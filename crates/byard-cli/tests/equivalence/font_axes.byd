@@ -1,0 +1,24 @@
+// The axes of a variable font, and the weight among them.
+//# tap: Go
+//# wait: 60
+//# wait: 300
+View Main() {
+    var on = false
+    var words = "words"
+    let heavy = style {
+        variations: (wght: 200, wdth: 90)
+        on hover { variations: (wght: 800) }
+    }
+    Column #[p: 10] {
+        Text("plain") #[variations: (wdth: 80)]
+        Text("weight") #[variations: (wght: 500, opsz: 24)]
+        Text("moves") #[variations: (FILL: on ? 1 : 0 with anim.linear(200ms), GRAD: 0, wght: 700)]
+        Text("fast") #[variations: (wght: on ? 700 : 300)]
+        Text("weight that moves") #[variations: (wght: on ? 700 : 300 with anim.linear(200ms))]
+        Text("over a style") #[typo: headline, variations: (wght: 250)]
+        Text("while pointed at") #[..heavy, tap => on = !on]
+        Button("Go too") #[variations: (wght: 650)] => on = !on
+        TextField #[bind: words, variations: (wght: 650, wdth: 90)]
+        Button("Go") => on = !on
+    }
+}

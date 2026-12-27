@@ -319,8 +319,8 @@ macro_rules! mounted {
                         shape, row, place, wrap, scrolls, width, height, min_width, min_height, max_width,
                         max_height, gap, row_gap, columns: _, rows: _, col_gap, grid_col, grid_row, col_span, row_span, padding, margin, align, justify, align_self,
                         grow, basis, shrink, bg, radius, smooth, border, border_width, opacity,
-                        carries, cut, color, size, weight, line, tracking, family,width_axis,text_wrap, max_lines, clip,
-                        text_align, hint, selection, indicator,
+                        carries, cut, color, size, weight, line, tracking, family,variations,text_wrap, max_lines, clip,
+                        text_align, hint, selection, indicator, border_gap, group_mode, group_param,
                     } = props;
                     let said = Said::default().case(shape).say(row).case(place).say(wrap).say(scrolls);
                     let said = said.say(width).say(height).say(min_width).say(min_height);
@@ -334,8 +334,12 @@ macro_rules! mounted {
                     let said = said.say(grow).say(basis).say(shrink).say(bg).say(radius);
                     let said = said.say(smooth).say(border).say(border_width).say(opacity);
                     let said = said.say(carries).say(cut).say(color).say(size).say(weight).say(line);
-                    let said = said.say(tracking).say(family).say(width_axis).say(text_wrap).say(max_lines).say(clip);
-                    said.case(text_align).say(hint).say(selection).say(indicator)
+                    let mut said = said.say(tracking).say(family);
+                    for (tag, val) in variations {
+                        said = said.say(u32::from_be_bytes(tag)).say(val);
+                    }
+                    let said = said.say(text_wrap).say(max_lines).say(clip);
+                    said.case(text_align).say(hint).say(selection).say(indicator).say(border_gap).say(usize::from(group_mode)).say(group_param)
                 }
                 let none = Said::default;
                 let curve = |said: Said, curve: Curve| match curve {
@@ -440,6 +444,24 @@ macro_rules! mounted {
                         }
                         screen.sent("path",&said);
                     }
+                    Node::ClipMask { commands, even_odd } => {
+                        use $crate::$module::Segment as S;
+                        let mut said = none().say(even_odd);
+                        for &cmd in commands {
+                            said = match cmd {
+                                S::Move(p) => said.word(Some("move")).say(p),
+                                S::Line(p) => said.word(Some("line")).say(p),
+                                S::Quad(a, p) => said.word(Some("quad")).say(a).say(p),
+                                S::Cubic(a, b, p) => said.word(Some("cubic")).say(a).say(b).say(p),
+                                S::Close => said.word(Some("close")),
+                            };
+                        }
+                        screen.sent("clipmask", &said);
+                    }
+                    Node::CanvasText { text, x, y, align, size, weight, family, tracking, color, opacity } => {
+                        let said = none().text(text).say(x).say(y).say(usize::from(align)).say(size).say(weight).say(family).say(tracking).say(color).say(opacity);
+                        screen.sent("ctext", &said);
+                    }
                     Node::Shadows { cast, moves: how } => {
                         let mut said = moves(none(), how);
                         for shadow in cast {
@@ -516,11 +538,15 @@ macro_rules! mounted {
                         if p.scrolls == [true, false] && width.is_none() && spans {
                             (width, grow, basis) = (Some(0.0), 1.0, None);
                         }
-                        screen.open(format_args!(
-                            "{:?} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?}",
-                            p.shape, p.row, width, p.height, p.gap, p.padding, p.margin,
-                            p.align, p.justify, grow, basis
-                        ));
+                        if matches!(p.shape, $crate::$module::Shape::Button) {
+                            screen.open(format_args!("Button w={:?} h={:?}", width, p.height));
+                        } else {
+                            screen.open(format_args!(
+                                "{:?} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?}",
+                                p.shape, p.row, width, p.height, p.gap, p.padding, p.margin,
+                                p.align, p.justify, grow, basis
+                            ));
+                        }
                     }
                     Node::Close => {
                         screen.sent("close", &none());
@@ -540,8 +566,8 @@ macro_rules! mounted {
                         screen.sent("button", &none().text(label).say(action).say(enabled).also(all(p)));
                         screen.button(action, label, [p.width, p.height], &p.size);
                     }
-                    Node::TextField { value, placeholder, enabled, control, props: p } => {
-                        let said = none().text(value).text(placeholder).say(enabled).say(control);
+                    Node::TextField { value, placeholder, lines, interactive, enabled, control, props: p } => {
+                        let said = none().text(value).text(placeholder).say(lines).say(interactive).say(enabled).say(control);
                         screen.sent("field", &said.also(all(p)));
                         screen.control("text", control, format_args!(
                             "TextField {value:?} placeholder={:?} enabled={enabled} w={:?} h={:?} size={:?}",

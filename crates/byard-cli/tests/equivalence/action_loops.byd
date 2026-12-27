@@ -1,0 +1,91 @@
+// Actions that go over a list and that stop before their end.
+//# tap: Add
+//# tap: Add
+//# tap: Find
+//# tap: Nested
+//# tap: Grow
+//# tap: Called
+//# tap: Matched
+//# tap: Second
+//# tap: Matched
+//# tap: Inner
+View Main() {
+    var xs = [3, 1, 2]
+    var n = 1
+    var total = 0
+    var said = ""
+    // Read inside a loop that writes what it is worked out from.
+    let twice = n * 2
+    let label = "{n}:{total}"
+    let stops = () => {
+        if n > 100 { return }
+        said = "{said}s"
+        if n > 0 { return }
+        said = "never"
+    }
+
+    Column {
+        Text("{said} {n} {total} {twice} {label}")
+        Text("{xs.join(" ")}")
+        Button("Add") => {
+            for x in xs {
+                total += twice * x
+                n += 1
+                said = label
+            }
+        }
+        Button("Find") => {
+            for x, i in xs {
+                said = "{x} at {i}"
+                if x == 1 { return }
+                n += 10
+            }
+            said = "none"
+        }
+        Button("Nested") => {
+            for x in xs {
+                for y in [10, 20] {
+                    if y * x > 25 { return }
+                    total += x * y
+                }
+            }
+        }
+        Button("Grow") => {
+            for x in xs {
+                xs = xs.push(x + xs.len)
+            }
+            n = xs.len
+        }
+        Button("Called") => {
+            stops()
+            said = "{said} after"
+        }
+        Button("Matched") => {
+            match n % 2 {
+                0 => {
+                    said = "even"
+                    return
+                }
+                else => said = "odd"
+            }
+            said = "{said} on"
+        }
+        Button("Second") => n += 1
+        Inner(on_pick: {|x|
+            if x > 1 { return }
+            said = "picked {x}"
+        })
+    }
+}
+
+View Inner(on_pick: Fn(Int)) {
+    var runs = 0
+    Column {
+        Text("{runs}")
+        Button("Inner") => {
+            on_pick(1)
+            on_pick(2)
+            runs += 1
+        }
+    }
+}

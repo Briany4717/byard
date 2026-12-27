@@ -212,6 +212,10 @@ impl<V: View> Runtime<V> {
             _ => WHEEL_LINE_PX,
         };
         let by = [event.delta.0 * line, event.delta.1 * line];
+        // A field with more lines than it shows is inside whatever scrolls it.
+        if self.wheel_field(event.pos, by[1]) {
+            return;
+        }
         let over = self
             .scrolling
             .scrollers

@@ -10,9 +10,6 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
-TextField requires a bind or value attribute: `TextField`
-    docs/guide/src/styling.md#states
-
 `Chart` has no descriptor: run `byard controllers`: `inject`
     examples/sky
 
@@ -24,9 +21,6 @@ a callback is only supported as a parameter of a component: `Fn`
 
 a lambda is only supported in a list method
     examples/aura_weather (2027)
-
-controller call does not match its descriptor: `processes`
-    docs/guide/src/desktop.md#processes (2027)
 
 deep links are not supported in native views; remove `deep_link`: `deep_link`
     crates/byard-cli/examples/navigation
@@ -57,6 +51,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     examples/sparkline_view
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Image`
+    crates/byard-cli/examples/launcher (2027)
     crates/byard-cli/examples/theme
     docs/guide/src/accessibility.md#hiding-decoration
     docs/guide/src/layout.md#images-and-icons
@@ -66,7 +61,10 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/menus.md#a-menu-bar-2
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Panel`
+    crates/byard-cli/examples/notifications (2027)
     docs/guide/src/desktop.md#desktop-services (2027)
+    docs/guide/src/desktop.md#files (2027)
+    docs/guide/src/desktop.md#notifications (2027)
     docs/guide/src/panels.md#panels-and-screens
     docs/guide/src/panels.md#popups
 
@@ -75,6 +73,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `VectorIcon`
     crates/byard-cli/examples/dev_loop
+    docs/guide/src/controls.md#button-2
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
     docs/guide/src/foreign-content.md#a-platform-view
@@ -88,36 +87,19 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/windows.md#window-is-the-windows-own
     examples/platform_view_probe
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `fn`
-    docs/guide/src/state.md#fn-a-function-inside-a-view
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
     docs/guide/src/events-and-actions.md#memory-pressure
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `path`
-    docs/guide/src/drawing.md#clip-masks
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `shortcut`
     docs/guide/src/events-and-actions.md#shortcuts
     docs/guide/src/events-and-actions.md#shortcuts-2
     docs/guide/src/events-and-actions.md#shortcuts-3
 
-expected a numeric property: `percent`
+expected a native shape or a body path: `path`
     crates/byard-cli/examples/drawing
 
-expected a numeric property: `weight`
-    crates/byard-cli/examples/text
-
-expected a role that native views have: `a11y_role`
-    docs/guide/src/accessibility.md#grids-and-spin-buttons
-    docs/guide/src/accessibility.md#grids-and-spin-buttons-2
-
-expected a single label without anchors or children: `Button`
-    docs/guide/src/accessibility.md#names-2
-    docs/guide/src/controls.md#button-2
-
-expected a writable state slot of the same type: `n`
-    docs/guide/src/views-and-parameters.md#binding-a-var-2
+expected a writable state slot of the same type: `notes`
+    docs/guide/src/controls.md#more-than-one-line
 
 expected a writable state slot of the same type: `query`
     docs/guide/src/controls.md#textfield-3
@@ -125,44 +107,10 @@ expected a writable state slot of the same type: `query`
 expected a writable state slot of the same type: `t`
     docs/guide/src/theming.md#colours-chosen-while-the-app-runs
 
-expected a writable state slot of the same type: `value`
-    docs/guide/src/learn/building.md#exercise-2-one-stepper-of-its-own
-
-expected an assignment or a supported native action: `for`
-    docs/guide/src/language-reference.md#actions-2
-
-expected fixed path commands: `path`
-    docs/guide/src/drawing.md#a-curve-from-data
-
-expected one of the words of this property: `alignment`
-    crates/byard-cli/examples/layout
-
-from edition 2027 text is counted by what a reader sees as one character, which native views do not do
-    docs/guide/src/language-reference.md#text-3 (2027)
-
-from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `asked`
-    docs/guide/src/data-and-io.md#late-answers (2027)
-
-from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `email`
-    docs/guide/src/controls.md#disabled-focused-invalid (2027)
-
-from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `name`
-    docs/guide/src/learn/principles.md#the-screen-follows-the-state
-    docs/guide/src/learn/principles.md#try-it-one-more-reader
-
-from edition 2027 text is counted by what a reader sees as one character, which native views do not do: `t`
-    docs/guide/src/views-and-parameters.md#at-the-call (2027)
-
 missing component argument: `label`
     docs/guide/src/packages.md#packages
     docs/guide/src/styling.md#states-of-another-element
     docs/guide/src/views-and-parameters.md#leaving-a-value-out
-
-multiline TextField is not supported in native views: `lines`
-    docs/guide/src/controls.md#more-than-one-line
-
-multiline TextField is not supported in native views: `min_lines`
-    crates/byard-cli/examples/forms
 
 native controller calls require edition 2027: `apps`
     crates/byard-cli/examples/launcher (2026)
@@ -245,63 +193,17 @@ unknown native binding: `screens`
     docs/guide/src/desktop.md#one-state-for-every-screen (2027)
     docs/guide/src/panels.md#a-bar-on-every-screen
 
+unknown record field: `file`
+    crates/byard-cli/examples/desk_bar (2027)
+
 unknown record field: `user`
     docs/guide/src/expressions.md#-a-value-or-a-default
 
-unsupported helper signature: `total`
-    docs/guide/src/language-reference.md#shared-functions-3
-
-unsupported native canvas shape: `text`
-    crates/byard-cli/examples/controls
-    docs/guide/src/drawing.md#drawing
-    docs/guide/src/drawing.md#the-shapes
-
-unsupported native controller type `Any` in `Greeter.greet`: `greeter`
-    examples/controller_demo (2027)
-
-unsupported native controller type `Any` in `Json.parse`: `json`
-    docs/guide/src/data-and-io.md#json (2027)
+unsupported lifecycle event in native view: `on`
+    docs/guide/src/data-and-io.md#system (2027)
 
 unsupported native controller type `Any` in `Store.get`: `store`
     crates/byard-cli/examples/data (2027)
-
-unsupported native controller type `AudioDevice?` in `Audio.output`: `audio`
-    docs/guide/src/desktop.md#audio
-
-unsupported native controller type `Battery?` in `Power.battery`: `power`
-    docs/guide/src/desktop.md#power (2027)
-
-unsupported native controller type `Command` in `Commands.on`: `commands`
-    docs/guide/src/desktop.md#commands (2027)
-
-unsupported native controller type `Connection?` in `Network.connection`: `network`
-    docs/guide/src/desktop.md#network (2027)
-
-unsupported native controller type `List<App>` in `Apps.list`: `apps`
-    crates/byard-cli/examples/launcher (2027)
-
-unsupported native controller type `List<Notification>` in `Notifications.list`: `server`
-    crates/byard-cli/examples/notifications (2027)
-    docs/guide/src/desktop.md#notifications (2027)
-
-unsupported native controller type `Player?` in `Media.player`: `media`
-    docs/guide/src/desktop.md#media (2027)
-
-unsupported native controller type `Run?` in `Processes.run`: `processes`
-    docs/guide/src/desktop.md#processes-2 (2027)
-
-unsupported native controller type `ServiceError` in `Files.json`: `files`
-    crates/byard-cli/examples/desk_bar (2027)
-    docs/guide/src/desktop.md#files (2027)
-
-unsupported native controller type `ServiceError` in `Sockets.lines`: `sockets`
-    docs/guide/src/desktop.md#sockets (2027)
-
-unsupported native controller type `Str?` in `System.saveFile`: `system`
-    docs/guide/src/data-and-io.md#system (2027)
-
-unsupported native data argument
-    docs/guide/src/data-and-io.md#http (2027)
 
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop
@@ -309,36 +211,17 @@ unsupported native event: `drag_over`
 unsupported native event: `pinch`
     docs/guide/src/events-and-actions.md#the-events
 
+unsupported native event: `wheel`
+    docs/guide/src/desktop.md#audio
+
 unsupported native expression
     docs/guide/src/styling.md#shadows-2
-
-unsupported native expression: `1`
-    docs/guide/src/language-reference.md#literals (2027)
-
-unsupported native expression: `brand`
-    docs/guide/src/language-reference.md#colours-durations-and-angles
-
-unsupported native expression: `isLow`
-    docs/guide/src/expressions.md#lambdas-2
-
-unsupported native expression: `res`
-    docs/guide/src/learn/principles.md#a-view-never-waits
-
-unsupported native expression: `sub`
-    docs/guide/src/language-reference.md#shared-functions-2
-
-unsupported native method
-    docs/guide/src/expressions.md#text-methods
-    docs/guide/src/language-reference.md#text-3 (2026)
 
 unsupported native property: `backdrop_tint`
     crates/byard-cli/examples/surfaces
 
 unsupported native property: `blur`
     docs/guide/src/styling.md#frosted-glass-and-ripple
-
-unsupported native property: `border_gap`
-    docs/guide/src/styling.md#a-gap-in-a-border
 
 unsupported native property: `cursor`
     docs/guide/src/events-and-actions.md#pointer-cursor
@@ -350,12 +233,7 @@ unsupported native property: `focused`
     docs/guide/src/accessibility.md#grids-and-spin-buttons-3
 
 unsupported native property: `fuse`
-    docs/guide/src/drawing.md#shapes-that-change-into-each-other-2
     docs/guide/src/styling.md#joined-backgrounds
-
-unsupported native property: `morph`
-    crates/byard-cli/examples/shape_morph
-    docs/guide/src/drawing.md#shapes-that-change-into-each-other
 
 unsupported native property: `ripple`
     docs/guide/src/styling.md#frosted-glass-and-ripple-2

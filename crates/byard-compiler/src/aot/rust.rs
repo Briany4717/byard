@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 15;
+pub(super) const SCHEMA: u32 = 16;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -761,6 +761,8 @@ pub enum Shape {
     Clip,
     /// One that moves what goes past its edge.
     ScrollView,
+    /// A button that holds children.
+    Button,
 }
 /// Where a stack puts what does not fill it.
 #[allow(dead_code)]
@@ -901,6 +903,12 @@ pub struct Props<'a> {
     pub border: Option<[f32; 4]>,
     /// How thick that line is.
     pub border_width: f32,
+    /// Gap in the top edge of the border (`[start, length]`).
+    pub border_gap: [f32; 2],
+    /// Canvas shape combine mode (0 none, 1 fuse, 2 morph).
+    pub group_mode: u8,
+    /// Canvas shape combine scalar (radius for fuse, phase for morph).
+    pub group_param: f32,
     /// What the alpha of all it draws is multiplied by.
     pub opacity: f32,
     /// Whether it draws nothing but the one element in it.
@@ -911,7 +919,7 @@ pub struct Props<'a> {
     pub color: Option<[f32; 4]>,
     /// Font size.
     pub size: f32,
-    /// Font weight, from 100 to 900.
+    /// Font weight, from 100 to 900, or 0 for the one its axes say.
     pub weight: u16,
     /// Height of a line, as a part of the font size.
     pub line: f32,
@@ -919,8 +927,8 @@ pub struct Props<'a> {
     pub tracking:f32,
     /// Index into FONTS.
     pub family:Option<usize>,
-    /// Variable typeface width.
-    pub width_axis:Option<f32>,
+    /// Variable typeface axes, `[0; 4]`-terminated.
+    pub variations: [([u8; 4], f32); 6],
     /// Whether text goes on to another line where it does not fit.
     pub text_wrap: bool,
     /// The most lines text takes, 0 for as many as there are.
@@ -972,6 +980,9 @@ impl Props<'_> {
         smooth: 0.0,
         border: None,
         border_width: 2.0,
+        border_gap: [0.0; 2],
+        group_mode: 0,
+        group_param: 0.0,
         opacity: 1.0,
         carries: false,
         cut: None,
@@ -980,7 +991,7 @@ impl Props<'_> {
         weight: 400,
         line: 1.2,
         tracking: 0.0,
-        family:None,width_axis:None,
+        family:None,variations:[([0; 4], 0.0); 6],
         text_wrap: true,
         max_lines: 0,
         clip: false,
@@ -1028,6 +1039,29 @@ pub enum Node<'a> {
         /// Size and appearance.
         props: &'a Props<'a>
     },
+    /// Text drawn inside the next canvas.
+    CanvasText {
+        /// Rendered text.
+        text: std::fmt::Arguments<'a>,
+        /// Horizontal anchor.
+        x: f32,
+        /// Vertical center.
+        y: f32,
+        /// Horizontal alignment (0 start, 1 center, 2 end).
+        align: u8,
+        /// Font size in logical pixels.
+        size: f32,
+        /// Font weight axis value.
+        weight: u16,
+        /// Optional font table slot.
+        family: Option<usize>,
+        /// Letter tracking.
+        tracking: f32,
+        /// Linear RGBA color.
+        color: [f32; 4],
+        /// Alpha multiplier.
+        opacity: f32,
+    },
     /// Geometry and paint attached to the next canvas.
     Drawing {
         /// Built-in geometry, absent for paths.
@@ -1058,6 +1092,13 @@ pub enum Node<'a> {
         even_odd:bool,
         /// Alpha multiplier.
         opacity:f32,
+    },
+    /// A clip mask attached to the next container.
+    ClipMask {
+        /// Local path segments.
+        commands: &'a [Segment],
+        /// Even-odd fill rule.
+        even_odd: bool,
     },
     /// What the element that comes next is besides what it draws.
     Area(&'a Area<'a>),
@@ -1202,6 +1243,10 @@ pub enum Node<'a> {
         value: &'a str,
         /// Placeholder shown while empty.
         placeholder: std::fmt::Arguments<'a>,
+        /// Line count specification: `[1, 1]` single, `[n, n]` fixed, `[min, max]` range (`0` unbounded).
+        lines: [u16; 2],
+        /// Whether the field is bound and accepts input.
+        interactive: bool,
         /// Whether the field accepts input.
         enabled: bool,
         /// Identifier passed to the input handler.
@@ -2102,6 +2147,9 @@ const WINDOW: &str = r"
                 smooth: props.smooth,
                 border: props.border,
                 border_width: props.border_width,
+                border_gap: props.border_gap,
+                group_mode: props.group_mode,
+                group_param: props.group_param,
                 opacity: props.opacity,
                 carries: props.carries,
                 cut: props.cut,
@@ -2110,7 +2158,7 @@ const WINDOW: &str = r"
                     weight: props.weight,
                     line: props.line,
                     tracking: props.tracking,
-                    family:props.family,width_axis:props.width_axis,
+                    family:props.family,variations:props.variations,
                     color: props.color,
                     wrap: props.text_wrap,
                     max_lines: props.max_lines,
@@ -2237,6 +2285,9 @@ const WINDOW: &str = r"
                     Segment::Cubic(a,b,p)=>P::Cubic(a,b,p),Segment::Close=>P::Close,
                 }));
             }
+            Node::CanvasText { text, x, y, align, size, weight, family, tracking, color, opacity } => {
+                column.canvas_text(text, host::CanvasText { x, y, align, size, weight, family, tracking, color, opacity });
+            }
             Node::Shadows { cast, moves } => {
                 let moves = moves.map(|(id, how)| (id, curve(how)));
                 column.shadows(moves, cast.iter().map(shadow));
@@ -2317,8 +2368,22 @@ const WINDOW: &str = r"
             Node::Button { label, action, enabled, props } => {
                 column.button(label, enabled, action, &style(props));
             }
-            Node::TextField { value, placeholder, enabled, control, props } => {
-                column.text_field(value, placeholder, enabled, control, &style(props));
+            Node::ClipMask { commands, even_odd } => {
+                let path = commands.iter().map(|&segment| match segment {
+                    Segment::Move(p) => host::PathCommand::Move(p),
+                    Segment::Line(p) => host::PathCommand::Line(p),
+                    Segment::Quad(a, p) => host::PathCommand::Quad(a, p),
+                    Segment::Cubic(a, b, p) => host::PathCommand::Cubic(a, b, p),
+                    Segment::Close => host::PathCommand::Close,
+                });
+                column.clip_mask(path, even_odd);
+            }
+            Node::TextField { value, placeholder, lines, interactive, enabled, control, props } => {
+                if interactive {
+                    column.text_field_lines(value, placeholder, lines, enabled, control, &style(props));
+                } else {
+                    column.text_field_sample_lines(placeholder, lines, enabled, control, &style(props));
+                }
             }
             Node::Toggle { checked, enabled, control, props } => {
                 column.toggle(checked, enabled, control, &style(props));

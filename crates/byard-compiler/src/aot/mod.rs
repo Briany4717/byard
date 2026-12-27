@@ -290,6 +290,8 @@ struct Lower<'a> {
     expressions: Expressions<'a>,
     model: Model,
     calls: controller::Calls<'a>,
+    /// The records made for those of a controller the program declares none for.
+    made_records: HashMap<(*const byard_core::bridge::contract::Interface, usize), usize>,
     stack: Vec<&'a Symbol>,
     scopes: Vec<ScopeNode>,
     cur_scope: usize,
@@ -343,6 +345,8 @@ struct Lower<'a> {
     empty: HashSet<Span>,
     /// What each `var` begins with, by the code that reads it.
     slots: HashMap<usize, Span>,
+    /// What a branch of the action being written begins with.
+    begins: Option<(Span, String)>,
     /// One that was found to be such a `var` and is not in `empty` yet.
     emptied: Option<Span>,
 }
@@ -455,6 +459,7 @@ fn lower_with_scopes<'a>(
         expressions: Expressions::new(root, &program.desugared, theme),
         model: Model::default(),
         calls,
+        made_records: HashMap::new(),
         stack: Vec::new(),
         scopes: vec![ScopeNode::new(None, ScopeKind::Root)],
         cur_scope: 0,
@@ -490,6 +495,7 @@ fn lower_with_scopes<'a>(
         in_callback: false,
         empty,
         slots: HashMap::new(),
+        begins: None,
         emptied: None,
     };
     if lower.leaving_styles.is_some() {
@@ -1525,6 +1531,10 @@ impl<'a> Lower<'a> {
                 }
                 (val, init_val)
             } else if let Some(default) = &param.default {
+                if param.bind {
+                    self.state(&param.name, default, param.ty.as_ref(), &mut env)?;
+                    continue;
+                }
                 let val = self
                     .expressions
                     .compile_in(default, &env.values, expected)?;
@@ -1608,6 +1618,20 @@ impl<'a> Lower<'a> {
                     env.values.insert_callback(name, action);
                     env.init_values.insert_callback(name, action);
                 }
+                Member::Fn {
+                    name,
+                    type_params,
+                    params,
+                    ret,
+                    body,
+                    ..
+                } if type_params.is_empty() => {
+                    let action = self.expressions.view_fn(params, ret.as_ref(), body)?;
+                    env.writable.remove(name);
+                    env.styles.remove(name);
+                    env.values.insert_callback(name, action);
+                    env.init_values.insert_callback(name, action);
+                }
                 Member::Let { name, init, ty, .. } => {
                     env.styles.remove(name);
                     let readers = self.readers(view, name.as_str());
@@ -1648,6 +1672,7 @@ impl<'a> Lower<'a> {
                     ..
                 } | Member::Var { .. }
                     | Member::Let { .. }
+                    | Member::Fn { .. }
                     | Member::Provide {
                         ty: Type::Named { .. },
                         ..
@@ -2102,8 +2127,15 @@ impl<'a> Lower<'a> {
                 let node = props.sent(|props| format!("send(Node::Spacer {{ props: {props} }});"));
                 self.scopes[self.cur_scope].visit_body.push_str(&node);
             }
-            Member::Element(el) if matches!(el.name.as_str(), "Text" | "Button") => {
+            Member::Element(el) if el.name.as_str() == "Text" => {
                 self.label(el, env)?;
+            }
+            Member::Element(el) if el.name.as_str() == "Button" => {
+                if !el.content.is_empty() || el.children.is_empty() {
+                    self.label(el, env)?;
+                } else {
+                    self.container(el, env)?;
+                }
             }
             Member::Element(el) if matches!(el.name.as_str(), "NavStack" | "NavHost") => {
                 self.lower_nav(el, env)?;
@@ -2712,6 +2744,7 @@ impl<'a> Lower<'a> {
             "ZStack" => "ZStack",
             "Grid" => "Grid",
             "ScrollView" => "ScrollView",
+            "Button" => "Button",
             _ => "Column",
         };
         let mut parts = self.parts(el, env)?;
@@ -2724,11 +2757,27 @@ impl<'a> Lower<'a> {
             parts.before.push_str(&scrolls);
         }
         parts.before.push_str(&Self::anchor(&mut parts.rest)?);
-        let role = layout::Role::Container(shape);
+        let role = if el.name.as_str() == "Button" {
+            layout::Role::Button
+        } else {
+            layout::Role::Container(shape)
+        };
+        let mask_index = (shape == "Clip")
+            .then(|| {
+                el.children.iter().position(
+                    |child| matches!(child, Member::Element(m) if m.name.as_str() == "path"),
+                )
+            })
+            .flatten();
         let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
         self.scopes[self.cur_scope]
             .visit_body
             .push_str(&parts.before);
+        if let Some(idx) = mask_index
+            && let Member::Element(mask) = &el.children[idx]
+        {
+            self.clip_mask(mask, env)?;
+        }
         if el.name.as_str() == "Canvas" {
             self.canvas(el, env)?;
             let node = props.sent(|props| format!("send(Node::Canvas {{ props: {props} }});"));
@@ -2739,11 +2788,13 @@ impl<'a> Lower<'a> {
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         visit.push_str(&open);
         // `parts` has read how it is measured.
-        let drawn = |child: &&Member| !matches!(child, Member::Measure { .. });
+        let drawn = |(i, child): (usize, &'a Member)| {
+            Some(i) != mask_index && !matches!(child, Member::Measure { .. })
+        };
         if rows.is_some() {
             self.rows = rows;
         }
-        for child in el.children.iter().filter(drawn) {
+        for (_, child) in el.children.iter().enumerate().filter(|&item| drawn(item)) {
             self.member(child, env)?;
         }
         self.scopes[self.cur_scope]

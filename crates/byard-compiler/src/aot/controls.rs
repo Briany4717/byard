@@ -202,6 +202,9 @@ impl<'a> Lower<'a> {
         let mut rest: Vec<&'a Attr> = Vec::new();
         let mut edited_handlers: Vec<(Option<&'a Symbol>, &'a Expr)> = Vec::new();
         let mut submit_handlers: Vec<(Option<&'a Symbol>, &'a Expr)> = Vec::new();
+        let mut lines_expr: Option<String> = None;
+        let mut min_lines_expr: Option<String> = None;
+        let mut max_lines_expr: Option<String> = None;
 
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -224,24 +227,33 @@ impl<'a> Lower<'a> {
                 (AttrKind::Event { payload, action }, "submit") => {
                     submit_handlers.push((payload.as_ref(), action));
                 }
-                (AttrKind::Prop { .. }, "lines" | "min_lines" | "max_lines") => {
-                    return Err((
-                        attr.span,
-                        "multiline TextField is not supported in native views",
-                    ));
+                (AttrKind::Prop { .. }, name @ ("lines" | "min_lines" | "max_lines")) => {
+                    let expr = prop(attr)?;
+                    let val = self.expressions.compile_in(expr, &env.values, None)?;
+                    if val.optional || val.kind != Kind::Int {
+                        return Err((attr.span, "expected an integer line count"));
+                    }
+                    let code =
+                        format!("(({}).clamp(1, 65_535) as u16)", self.expressions.code(val));
+                    match name {
+                        "lines" => lines_expr = Some(code),
+                        "min_lines" => min_lines_expr = Some(code),
+                        _ => max_lines_expr = Some(code),
+                    }
                 }
                 _ => rest.push(attr),
             }
         }
 
-        let Some(bind_attr) = bind_attr else {
-            return Err((el.span, "TextField requires a bind or value attribute"));
+        let lines_code = if let Some(n) = lines_expr {
+            format!("[{n}, {n}]")
+        } else if min_lines_expr.is_some() || max_lines_expr.is_some() {
+            let min = min_lines_expr.unwrap_or_else(|| "1u16".to_owned());
+            let max = max_lines_expr.unwrap_or_else(|| "0u16".to_owned());
+            format!("[{min}, {max}]")
+        } else {
+            "[1u16, 1u16]".to_owned()
         };
-        let (place, ty) = self.resolve_bind(bind_attr, env)?;
-        if ty.kind != Kind::Str {
-            return Err((bind_attr.span, "TextField bind must have type Str"));
-        }
-
         let placeholder_code = placeholder.unwrap_or_else(|| "format_args!(\"\")".to_owned());
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
@@ -252,10 +264,28 @@ impl<'a> Lower<'a> {
             mixed: None,
             picked: None,
         };
+        let Some(bind_attr) = bind_attr else {
+            let (props, enabled_expr) = self.held_props(el, &rest, held, Role::TextField, env)?;
+            let node = props.sent(|props| format!("send(Node::TextField {{ value: \"\", placeholder: {placeholder_code}, lines: {lines_code}, interactive: false, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
+            self.model.controls.push(ControlCode {
+                kind: ControlKind::Display,
+                dynamic: self.cur_scope != 0,
+                code: String::new(),
+                submit: String::new(),
+            });
+            self.site += 1;
+            return Ok(());
+        };
+        let (place, ty) = self.resolve_bind(bind_attr, env)?;
+        if ty.kind != Kind::Str {
+            return Err((bind_attr.span, "TextField bind must have type Str"));
+        }
+
         let (props, enabled_expr) = self.held_props(el, &rest, held, Role::TextField, env)?;
 
         let target = place_code(&place, &self.expressions);
-        let node = props.sent(|props| format!("send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+        let node = props.sent(|props| format!("send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, lines: {lines_code}, interactive: true, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
         self.scopes[self.cur_scope].visit_body.push_str(&node);
 
         let mut text_body = String::new();

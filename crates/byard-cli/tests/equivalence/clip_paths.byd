@@ -1,0 +1,45 @@
+// A clip in the shape of a path, which moves with what it reads and where the
+// clip is drawn.
+//# tap: Turn
+//# wait: 60
+//# wait: 300
+//# hover: 40 40
+//# hold: 40 40
+//# release: 40 40
+View Main() {
+    var taps = 0
+    let notch = taps % 2 == 0 ? 18 : 40
+    var turned = false
+    Column #[p: 12, gap: 8] {
+        Clip #[width: 180, height: 120, tap => taps += 1] {
+            path {
+                move(0, 0)
+                line(180, 0)
+                line(180, 60 - notch)
+                cubic(180 - notch, 60 - notch, 180 - notch, 60 + notch, 180, 60 + notch)
+                line(180, 120)
+                line(0, 120)
+                close()
+            }
+            Box #[bg: 0xE8543F, width: 90, height: 60] {}
+        }
+        Clip #[
+            width: 80,
+            height: 80,
+            scale: turned ? 1.5 : 1.0 with anim.linear(200ms),
+            rotate: turned ? 30deg : 0deg,
+        ] {
+            path(winding: even_odd) {
+                move(0, 0)
+                quad(40, 30, 80, 0)
+                line(80, 80)
+                line(0, 80)
+                close()
+            }
+            Text("inside")
+            Box #[bg: 0x2D9B8A, width: 90, height: 60] {}
+        }
+        Button("Turn") => turned = !turned
+        Text("{taps}")
+    }
+}

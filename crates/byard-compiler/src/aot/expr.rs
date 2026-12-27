@@ -240,6 +240,8 @@ pub(super) struct Scope<'a> {
     /// The names that are run instead of read. No name is in both tables.
     callbacks: HashMap<&'a Symbol, Runs>,
     slots: HashMap<&'a Symbol, bool>,
+    /// Narrowed first element (`xs[0]`) inside a non-empty list guard.
+    first_items: HashMap<&'a Symbol, Value>,
 }
 
 impl<'a> Scope<'a> {
@@ -251,7 +253,16 @@ impl<'a> Scope<'a> {
             values: self.values.iter().map(|(&k, &v)| (k, v)).collect(),
             slots: self.slots.iter().map(|(&k, &v)| (k, v)).collect(),
             callbacks: self.callbacks.iter().map(|(&k, &v)| (k, v)).collect(),
+            first_items: self.first_items.iter().map(|(&k, &v)| (k, v)).collect(),
         }
+    }
+
+    pub fn push_first(&mut self, name: &'a Symbol, value: Value) {
+        self.first_items.insert(name, value);
+    }
+
+    pub fn first(&self, name: &Symbol) -> Option<Value> {
+        self.first_items.get(name).copied()
     }
 
     pub fn get(&self, name: &Symbol) -> Option<&Value> {
@@ -311,6 +322,34 @@ const HELPER_REPLACE: u16 = 1 << 8;
 const HELPER_SPLIT: u16 = 1 << 9;
 const HELPER_URL: u16 = 1 << 10;
 const HELPER_DATES: u16 = 1 << 11;
+const HELPER_INDEX_OF: u16 = 1 << 12;
+const HELPER_GRAPHEMES: u16 = 1 << 13;
+const HELPER_SLICE: u16 = 1 << 14;
+
+const CUT: &str = r"
+#[allow(dead_code)]
+fn byld_cut<'t>(units: impl Iterator<Item = &'t str>, from: i64, to: Option<i64>) -> Str {
+    let place = |at: i64| usize::try_from(at.max(0)).unwrap_or(usize::MAX);
+    let from = place(from);
+    let count = to.map_or(usize::MAX, place).saturating_sub(from);
+    Str::Owned(units.skip(from).take(count).collect())
+}
+";
+
+/// A text cut by code points, which is what edition 2026 counts.
+const SCALARS: &str = r"
+#[allow(dead_code)]
+fn byld_scalars(text: &str) -> impl Iterator<Item = &str> {
+    text.char_indices().map(|(at, c)| &text[at..at + c.len_utf8()])
+}
+";
+
+const INDEX_OF: &str = r"
+fn byld_index_of(text: &str, needle: &str, count: impl Fn(&str) -> usize) -> i64 {
+    let at = text.find(needle);
+    at.map_or(-1, |at| i64::try_from(count(&text[..at])).unwrap_or(-1))
+}
+";
 
 /// Every occurrence, left to right. Nothing is found where nothing is looked for.
 const REPLACE: &str = r"
@@ -319,10 +358,15 @@ fn byld_replace(text: &str, from: &str, to: &str) -> Str {
 }
 ";
 
+/// Every piece between two of `sep`, or each of `units` when there is none.
 const SPLIT: &str = r"
-fn byld_split(text: &str, sep: &str) -> std::borrow::Cow<'static, [Str]> {
+fn byld_split<'t>(
+    text: &'t str,
+    sep: &str,
+    units: impl Iterator<Item = &'t str>,
+) -> std::borrow::Cow<'static, [Str]> {
     std::borrow::Cow::Owned(if sep.is_empty() {
-        text.chars().map(|c| Str::Owned(c.to_string())).collect()
+        units.map(|unit| Str::Owned(unit.to_owned())).collect()
     } else {
         text.split(sep).map(|part| Str::Owned(part.to_owned())).collect()
     })
@@ -344,9 +388,6 @@ fn byld_url(text: &str) -> Str {
 }
 "#;
 
-/// What stands in the way of counting text.
-const CLUSTERS: &str = "from edition 2027 text is counted by what a reader sees as one character, which native views do not do";
-
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
     pub(super) theme: &'a Theme,
@@ -361,7 +402,7 @@ pub(super) struct Expressions<'a> {
     codes: Vec<String>,
     // A helper is specialized once for each set of argument types.
     emitted: Vec<(Kind, bool, String)>,
-    cache: HashMap<(bool, usize, Vec<ValType>), usize>,
+    cache: HashMap<(bool, usize, Vec<Option<ValType>>), usize>,
     active: HashSet<(bool, usize)>,
     records: Vec<RecordInfo<'a>>,
     record_names: HashMap<&'a str, usize>,
@@ -642,6 +683,12 @@ impl<'a> Expressions<'a> {
         self.helpers & HELPER_FLOAT_TO_INT != 0
     }
 
+    pub(super) fn is_exhaustive_match(&self, span: Span) -> bool {
+        self.desugared
+            .exhaustive_matches
+            .contains(&(span.start, span.end))
+    }
+
     pub fn uses_text_to_int(&self) -> bool {
         self.helpers & HELPER_TEXT_TO_INT != 0
     }
@@ -869,7 +916,11 @@ impl<'a> Expressions<'a> {
             .ok_or((args[0].span(), "nested lists are not supported"))
     }
 
-    fn try_resolve_enum_name(&mut self, name: &str, span: Span) -> Result<Option<usize>, Failure> {
+    pub(super) fn try_resolve_enum_name(
+        &mut self,
+        name: &str,
+        span: Span,
+    ) -> Result<Option<usize>, Failure> {
         if let Some(&id) = self.enum_names.get(name) {
             return Ok(Some(id));
         }
@@ -1193,6 +1244,69 @@ impl<'a> Expressions<'a> {
         result
     }
 
+    /// Code that makes a value of `dst_ty` of `src_code`, which is one of
+    /// `src_ty`, when a record of one holds every field of the other. `None` when
+    /// they are the same or do not fit. Text is never read as an enum here: it
+    /// may be none of its cases.
+    pub(super) fn project_compat(
+        &mut self,
+        src_ty: ValType,
+        dst_ty: ValType,
+        src_code: &str,
+    ) -> Option<String> {
+        if src_ty == dst_ty || src_ty.optional != dst_ty.optional {
+            return None;
+        }
+        if src_ty.optional {
+            let inner = self.project_compat(
+                ValType::plain(src_ty.kind),
+                ValType::plain(dst_ty.kind),
+                "_opt",
+            )?;
+            return Some(format!("({src_code}).as_ref().map(|_opt| {inner})"));
+        }
+        match (src_ty.kind, dst_ty.kind) {
+            (Kind::Record(src), Kind::Record(dst)) => {
+                let dst_fields: Vec<(String, Kind, bool)> = self.records[dst]
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.as_ref().to_owned(), f.kind, f.optional))
+                    .collect();
+                let mut out = format!("{{ let _sr = &({src_code}); ByldRec{dst} {{");
+                for (di, (name, dkind, dopt)) in dst_fields.into_iter().enumerate() {
+                    let (si, sf_ty) = self.record_field(src, &name)?;
+                    let field_expr = format!("_sr.f{si}");
+                    let dst_ft = ValType {
+                        kind: dkind,
+                        optional: dopt,
+                    };
+                    let val_expr = if sf_ty == dst_ft {
+                        let tmp = if sf_ty.optional {
+                            self.place_opt(sf_ty.kind, field_expr)
+                        } else {
+                            self.place(sf_ty.kind, field_expr)
+                        };
+                        self.mark_traits();
+                        self.owned(tmp).into_owned()
+                    } else {
+                        self.project_compat(sf_ty, dst_ft, &field_expr)?
+                    };
+                    let _ = write!(out, "f{di}: {val_expr},");
+                }
+                out.push_str("} }");
+                Some(out)
+            }
+            (Kind::List(se), Kind::List(de)) => {
+                let dst_rust = self.rust_value_type(de.base.to_kind(), de.optional);
+                let item_expr = self.project_compat(se.to_val(), de.to_val(), "_it")?;
+                Some(format!(
+                    "std::borrow::Cow::<'static, [{dst_rust}]>::Owned(({src_code}).iter().map(|_it| {item_expr}).collect())"
+                ))
+            }
+            _ => None,
+        }
+    }
+
     fn compile_inner(
         &mut self,
         expr: &Expr,
@@ -1239,6 +1353,29 @@ impl<'a> Expressions<'a> {
             }
         }
         match expr {
+            Expr::Cast { value, ty, span } => {
+                let val = self.compile_in(value, scope, None)?;
+                let dst_ty = self.val_type_from_type(ty)?;
+                let src_ty = ValType {
+                    kind: val.kind,
+                    optional: val.optional,
+                };
+                if src_ty == dst_ty {
+                    return Ok(val);
+                }
+                let code = self.code(val).to_owned();
+                let Some(projected) = self.project_compat(src_ty, dst_ty, &code) else {
+                    return Err((
+                        *span,
+                        "expected a cast between records, or between lists of them",
+                    ));
+                };
+                Ok(if dst_ty.optional {
+                    self.value_opt(dst_ty.kind, projected)
+                } else {
+                    self.value(dst_ty.kind, projected)
+                })
+            }
             Expr::IntLit(n, _) | Expr::DurationLit(n, _) => {
                 Ok(self.value(Kind::Int, format!("({n}_i64)")))
             }
@@ -1567,7 +1704,80 @@ impl<'a> Expressions<'a> {
                         _ => Err(error),
                     };
                 }
-                if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
+                if name == "__color" {
+                    let [arg] = args.as_slice() else {
+                        return Err(error);
+                    };
+                    let val = self.compile_in(&arg.value, scope, None)?;
+                    if val.kind != Kind::Int {
+                        return Err(error);
+                    }
+                    let tag = crate::lexer::COLOR_HAS_ALPHA_TAG;
+                    let code = self.code(val);
+                    return Ok(if val.optional {
+                        self.value_opt(
+                            Kind::Str,
+                            format!(
+                                "({code}).map(|_c: i64| {{ let _rgb = _c & 0x00FF_FFFF; if _c & {tag}i64 != 0 {{ Str::Owned(format!(\"#{{_rgb:06X}}{{:02X}}\", (_c >> 24) & 0xFF)) }} else {{ Str::Owned(format!(\"#{{_rgb:06X}}\")) }} }})"
+                            ),
+                        )
+                    } else {
+                        self.value(
+                            Kind::Str,
+                            format!(
+                                "{{ let _c: i64 = {code}; let _rgb = _c & 0x00FF_FFFF; if _c & {tag}i64 != 0 {{ Str::Owned(format!(\"#{{_rgb:06X}}{{:02X}}\", (_c >> 24) & 0xFF)) }} else {{ Str::Owned(format!(\"#{{_rgb:06X}}\")) }} }}"
+                            ),
+                        )
+                    });
+                }
+                if name == "__duration" {
+                    let [arg] = args.as_slice() else {
+                        return Err(error);
+                    };
+                    let val = self.compile_in(&arg.value, scope, None)?;
+                    if val.kind != Kind::Int {
+                        return Err(error);
+                    }
+                    let code = self.code(val);
+                    return Ok(if val.optional {
+                        self.value_opt(
+                            Kind::Str,
+                            format!("({code}).map(|_ms| Str::Owned(format!(\"{{_ms}}ms\")))"),
+                        )
+                    } else {
+                        self.value(
+                            Kind::Str,
+                            format!("Str::Owned(format!(\"{{}}ms\", {code}))"),
+                        )
+                    });
+                }
+                if name == "__angle" {
+                    let [arg] = args.as_slice() else {
+                        return Err(error);
+                    };
+                    let val = self.compile_in(&arg.value, scope, None)?;
+                    if !val.kind.is_numeric() {
+                        return Err(error);
+                    }
+                    let val = self.widen(val, Some(Kind::Float));
+                    let code = self.code(val);
+                    return Ok(if val.optional {
+                        self.value_opt(
+                            Kind::Str,
+                            format!(
+                                "({code}).map(|_rad: f64| {{ let _deg = (_rad.to_degrees() * 100.0).round() / 100.0; Str::Owned(format!(\"{{_deg}}deg\")) }})"
+                            ),
+                        )
+                    } else {
+                        self.value(
+                            Kind::Str,
+                            format!(
+                                "{{ let _rad: f64 = {code}; let _deg = (_rad.to_degrees() * 100.0).round() / 100.0; Str::Owned(format!(\"{{_deg}}deg\")) }}"
+                            ),
+                        )
+                    });
+                }
+                if args.iter().any(|arg| arg.bind) {
                     return Err(error);
                 }
                 let index = self
@@ -1591,38 +1801,76 @@ impl<'a> Expressions<'a> {
                     }
                     return Err(error);
                 };
-                let mut values = Vec::with_capacity(args.len());
-                for (i, arg) in args.iter().enumerate() {
-                    let param = self.root.helpers[index].params.get(i);
-                    let param_expected = param
-                        .and_then(|p| p.ty.as_ref())
-                        .map(|ty| self.val_type_from_type(ty))
-                        .transpose()?
-                        .map(|mut vt| {
-                            if param.is_some_and(|p| p.optional) {
-                                vt.optional = true;
-                            }
-                            vt
-                        });
+                let param_count = self.root.helpers[index].params.len();
+                let mut ordered: Vec<Option<&crate::parser::ast::Arg>> = vec![None; param_count];
+                let mut next_pos = 0usize;
+                for arg in args {
+                    let at = if let Some(name) = &arg.name {
+                        self.root.helpers[index]
+                            .params
+                            .iter()
+                            .position(|p| &p.name == name)
+                            .ok_or(error)?
+                    } else {
+                        let at = next_pos;
+                        next_pos += 1;
+                        if at >= param_count {
+                            return Err(error);
+                        }
+                        at
+                    };
+                    if ordered[at].is_some() {
+                        return Err(error);
+                    }
+                    ordered[at] = Some(arg);
+                }
+                let mut values: Vec<Option<Value>> = Vec::with_capacity(param_count);
+                for (i, slot) in ordered.into_iter().enumerate() {
+                    let Some(arg) = slot else {
+                        if self.root.helpers[index].params[i].default.is_none() {
+                            return Err(error);
+                        }
+                        values.push(None);
+                        continue;
+                    };
+                    let param = &self.root.helpers[index].params[i];
+                    let generic = !self.root.helpers[index].type_params.is_empty();
+                    let param_expected = if generic {
+                        None
+                    } else {
+                        param
+                            .ty
+                            .as_ref()
+                            .map(|ty| self.val_type_from_type(ty))
+                            .transpose()?
+                            .map(|mut vt| {
+                                if param.optional {
+                                    vt.optional = true;
+                                }
+                                vt
+                            })
+                    };
                     let val = self.compile_in(&arg.value, scope, param_expected)?;
                     let val = self.coerce(val, param_expected);
-                    // One given nothing where its type says something reads it as the
-                    // nothing it is, in a function of its own.
-                    values.push(val);
+                    values.push(Some(val));
                 }
                 let sig = values
                     .iter()
-                    .map(|v| ValType {
-                        kind: v.kind,
-                        optional: v.optional,
+                    .map(|opt| {
+                        opt.map(|v| ValType {
+                            kind: v.kind,
+                            optional: v.optional,
+                        })
                     })
                     .collect::<Vec<_>>();
                 let id = self.specialize(false, index, sig, expr)?;
                 let mut arg_code = String::new();
-                for (i, &val) in values.iter().enumerate() {
-                    if i > 0 {
+                let mut first = true;
+                for val in values.into_iter().flatten() {
+                    if !first {
                         arg_code.push_str(", ");
                     }
+                    first = false;
                     arg_code.push_str(&self.owned(val));
                 }
                 let text = format!("byld_scalar_{id}({arg_code})");
@@ -2285,6 +2533,12 @@ impl<'a> Expressions<'a> {
         span: Span,
         scope: &Scope<'_>,
     ) -> Result<Value, Failure> {
+        if matches!(index, Expr::IntLit(0, _))
+            && let Expr::Ident(name, _) = base
+            && let Some(first) = scope.first(name)
+        {
+            return Ok(first);
+        }
         if let Expr::Array(items, _) = base
             && let Some(picked) = self.compile_pick(items, index, scope)?
         {
@@ -2561,7 +2815,7 @@ impl<'a> Expressions<'a> {
 
         if is_scalar_method
             || (matches!(method, "min" | "max") && !args.is_empty())
-            || (method == "contains" && base_val.kind == Kind::Str)
+            || (matches!(method, "contains" | "indexOf" | "slice") && base_val.kind == Kind::Str)
         {
             return self.compile_scalar_method(base_val, method, args, span, scope);
         }
@@ -2982,17 +3236,76 @@ impl<'a> Expressions<'a> {
             }
             (Kind::Str, "split") if !base.optional => {
                 let [arg] = args else { return Err(err) };
-                // Every character is a piece of its own when there is nothing
-                // to cut at, and what one is has changed with the edition.
-                let cuts = matches!(&arg.value, Expr::StrLit(parts, _)
-                    if parts.iter().any(|p| matches!(p, StrPart::Text(t) if !t.is_empty())));
-                if !cuts && self.root.editions.at(span) >= Edition::E2027 {
-                    return Err((arg.value.span(), CLUSTERS));
-                }
                 let sep = self.text_argument(arg, scope)?;
+                let graphemes = self.root.editions.at(span) >= Edition::E2027;
+                if graphemes {
+                    self.helpers |= HELPER_GRAPHEMES;
+                }
                 self.helpers |= HELPER_SPLIT;
-                let text = format!("byld_split(&({}), &({sep}))", self.codes[base.code]);
+                let units = if graphemes {
+                    "byld_graphemes::split(_s)"
+                } else {
+                    "byld_scalars(_s)"
+                };
+                let text = format!(
+                    "{{ let _s: &str = &({}); byld_split(_s, &({sep}), {units}) }}",
+                    self.codes[base.code]
+                );
                 self.value(Kind::List(ElemKind::STR), text)
+            }
+            (Kind::Str, "slice") if !base.optional => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(err);
+                }
+                let from =
+                    self.compile_in(&args[0].value, scope, Some(ValType::plain(Kind::Int)))?;
+                if from.kind != Kind::Int || from.optional {
+                    return Err(err);
+                }
+                let to_code = if let Some(arg) = args.get(1) {
+                    let to = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Int)))?;
+                    if to.kind != Kind::Int || to.optional {
+                        return Err(err);
+                    }
+                    format!("Some({})", self.code(to))
+                } else {
+                    String::from("None")
+                };
+                let graphemes = self.root.editions.at(span) >= Edition::E2027;
+                if graphemes {
+                    self.helpers |= HELPER_GRAPHEMES;
+                }
+                self.helpers |= HELPER_SLICE;
+                let units = if graphemes {
+                    "byld_graphemes::split"
+                } else {
+                    "byld_scalars"
+                };
+                let text = format!(
+                    "byld_cut({units}(&({})), {}, {to_code})",
+                    self.codes[base.code],
+                    self.code(from)
+                );
+                self.value(Kind::Str, text)
+            }
+            (Kind::Str, "indexOf") if !base.optional => {
+                let [arg] = args else { return Err(err) };
+                let needle = self.text_argument(arg, scope)?;
+                let graphemes = self.root.editions.at(span) >= Edition::E2027;
+                if graphemes {
+                    self.helpers |= HELPER_GRAPHEMES;
+                }
+                self.helpers |= HELPER_INDEX_OF;
+                let count = if graphemes {
+                    "byld_graphemes::count"
+                } else {
+                    "|text| text.chars().count()"
+                };
+                let text = format!(
+                    "byld_index_of(&({}), &({needle}), {count})",
+                    self.codes[base.code]
+                );
+                self.value(Kind::Int, text)
             }
             (Kind::Str, "urlEncoded") if args.is_empty() && !base.optional => {
                 self.helpers |= HELPER_URL;
@@ -3161,25 +3474,40 @@ impl<'a> Expressions<'a> {
 
     /// Writes the helpers for text the view calls.
     pub fn emit_text_helpers(&self, out: &mut String) {
-        for (helper, code) in [
+        for (mask, code) in [
             (HELPER_REPLACE, REPLACE),
             (HELPER_SPLIT, SPLIT),
             (HELPER_URL, URL),
+            (HELPER_SPLIT | HELPER_SLICE, SCALARS),
+            (HELPER_INDEX_OF, INDEX_OF),
+            (HELPER_SLICE, CUT),
         ] {
-            if self.helpers & helper != 0 {
+            if self.helpers & mask != 0 {
                 out.push_str(code);
             }
         }
-        if self.helpers & HELPER_DATES != 0 {
-            // The interpreter's own, which is all standard library.
-            let code = include_str!("../interp/dates.rs");
-            let code = code
-                .split_once("#[cfg(test)]")
-                .map_or(code, |(code, _)| code);
-            let _ = writeln!(
-                out,
-                "#[allow(dead_code, clippy::pedantic)]\nmod byld_dates {{\n{code}}}"
-            );
+        // The interpreter's own, which are all standard library.
+        for (mask, name, code) in [
+            (
+                HELPER_DATES,
+                "byld_dates",
+                include_str!("../interp/dates.rs"),
+            ),
+            (
+                HELPER_GRAPHEMES,
+                "byld_graphemes",
+                include_str!("../interp/graphemes.rs"),
+            ),
+        ] {
+            if self.helpers & mask != 0 {
+                let code = code
+                    .split_once("#[cfg(test)]")
+                    .map_or(code, |(code, _)| code);
+                let _ = writeln!(
+                    out,
+                    "#[allow(dead_code, clippy::pedantic)]\nmod {name} {{\n{code}}}"
+                );
+            }
         }
     }
 
@@ -3262,17 +3590,29 @@ impl<'a> Expressions<'a> {
             return Ok(self.place(Kind::Float, code).with_decimal(true));
         }
         if base.kind == Kind::Str && field == "len" {
-            if self.root.editions.at(span) >= Edition::E2027 {
-                return Err((span, CLUSTERS));
+            let graphemes = self.root.editions.at(span) >= Edition::E2027;
+            if graphemes {
+                self.helpers |= HELPER_GRAPHEMES;
             }
             let code = self.code(base);
-            return Ok(if base.optional {
-                self.value_opt(
-                    Kind::Int,
-                    format!("({code}).as_ref().map(|_s| _s.chars().count() as i64)"),
+            let expr = if graphemes {
+                format!("(byld_graphemes::count(AsRef::<str>::as_ref(&({code}))) as i64)")
+            } else {
+                format!("(AsRef::<str>::as_ref(&({code})).chars().count() as i64)")
+            };
+            let opt_expr = if graphemes {
+                format!(
+                    "({code}).as_ref().map(|_v| byld_graphemes::count(AsRef::<str>::as_ref(_v)) as i64)"
                 )
             } else {
-                self.value(Kind::Int, format!("(({code}).chars().count() as i64)"))
+                format!(
+                    "({code}).as_ref().map(|_v| AsRef::<str>::as_ref(_v).chars().count() as i64)"
+                )
+            };
+            return Ok(if base.optional {
+                self.value_opt(Kind::Int, opt_expr)
+            } else {
+                self.value(Kind::Int, expr)
             });
         }
         let Kind::Record(rec_id) = base.kind else {
@@ -3685,6 +4025,11 @@ impl<'a> Expressions<'a> {
     }
 
     fn constant(&mut self, name: &str, expr: &Expr) -> Result<Value, Failure> {
+        if let Some(px) = self.theme.breakpoint(name) {
+            return Ok(self
+                .value(Kind::Float, format!("({:?}_f64)", f64::from(px)))
+                .with_decimal(true));
+        }
         let index = self
             .root
             .consts
@@ -3862,7 +4207,7 @@ impl<'a> Expressions<'a> {
         &mut self,
         constant: bool,
         index: usize,
-        kinds: Vec<ValType>,
+        kinds: Vec<Option<ValType>>,
         expr: &Expr,
     ) -> Result<usize, Failure> {
         let key = (constant, index, kinds);
@@ -3894,7 +4239,7 @@ impl<'a> Expressions<'a> {
         &mut self,
         constant: bool,
         index: usize,
-        kinds: &[ValType],
+        kinds: &[Option<ValType>],
         expr: &Expr,
     ) -> Result<(Kind, Value, String), Failure> {
         let error = (expr.span(), "unsupported helper signature");
@@ -3905,14 +4250,40 @@ impl<'a> Expressions<'a> {
             (&decl.init, decl.ty.as_ref())
         } else {
             let decl = &self.root.helpers[index];
+            let generic = !decl.type_params.is_empty();
             if decl.params.len() != kinds.len() {
                 return Err(error);
             }
-            for (i, (param, kind)) in decl.params.iter().zip(kinds).enumerate() {
+            for (i, (param, passed)) in decl.params.iter().zip(kinds).enumerate() {
                 if param.bind {
                     return Err(error);
                 }
-                if let Some(ty) = param.ty.as_ref()
+                let Some(kind) = passed else {
+                    let Some(default_expr) = param.default.as_ref() else {
+                        return Err(error);
+                    };
+                    let expected = if generic {
+                        None
+                    } else {
+                        param
+                            .ty
+                            .as_ref()
+                            .map(|ty| self.val_type_from_type(ty))
+                            .transpose()?
+                            .map(|mut vt| {
+                                if param.optional {
+                                    vt.optional = true;
+                                }
+                                vt
+                            })
+                    };
+                    let default_val = self.compile_in(default_expr, &scope, expected)?;
+                    let default_val = self.coerce(default_val, expected);
+                    scope.insert(&param.name, default_val);
+                    continue;
+                };
+                if !generic
+                    && let Some(ty) = param.ty.as_ref()
                     && {
                         let mut declared = self.val_type_from_type(ty)?;
                         declared.optional |= param.optional;
@@ -3934,7 +4305,7 @@ impl<'a> Expressions<'a> {
                 };
                 scope.insert(&param.name, val);
             }
-            (&decl.body, decl.ret.as_ref())
+            (&decl.body, if generic { None } else { decl.ret.as_ref() })
         };
         let expected = ret.map(|ty| self.val_type_from_type(ty)).transpose()?;
         let value = self.compile_in(body, &scope, expected)?;

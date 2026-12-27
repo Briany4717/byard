@@ -193,22 +193,8 @@ impl Area<'_> {
 
 /// The words `a11y_role` takes, as the generated module writes them.
 static ROLES: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
-    // These make a group the arrow keys move in, or are a stop in one.
-    let grouped = |word: &str| {
-        matches!(
-            AccessRole::from_keyword(word),
-            Some(
-                AccessRole::Menu
-                    | AccessRole::MenuItem
-                    | AccessRole::Grid
-                    | AccessRole::GridCell
-                    | AccessRole::Row
-            )
-        )
-    };
-    let words = AccessRole::KEYWORDS.into_iter();
-    words
-        .filter(|word| !grouped(word))
+    AccessRole::KEYWORDS
+        .into_iter()
         .map(|word| (word, format!("{word:?}")))
         .collect()
 });
@@ -540,6 +526,7 @@ impl<'a> Lower<'a> {
         written.all(attrs, env, &mut HashSet::new())?;
         let Written { attrs, blocks } = written;
         let button = el.name.as_str() == "Button";
+        let child_button = button && el.content.is_empty() && !el.children.is_empty();
         let layer = el.name.as_str() == "Overlay";
         let (mut told, mut through) = (Told::default(), None);
         let mut on: Vec<Answer<'a>> = Vec::new();
@@ -595,6 +582,9 @@ impl<'a> Lower<'a> {
                 (_, "interactive") => through = Some(self.compile_bool_prop(attr, env)?),
                 _ => rest.push(attr),
             }
+        }
+        if child_button && !told.fields.contains("role:") {
+            told.fields.push_str("role: Some(\"button\"), ");
         }
         let mut area = told.fields();
         // What the element itself does comes after what its attributes say.
@@ -675,6 +665,7 @@ impl<'a> Lower<'a> {
         }
 
         let plain = button
+            && !child_button
             && area.is_empty()
             && !tracked
             && through.is_none()

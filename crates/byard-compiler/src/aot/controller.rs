@@ -132,7 +132,7 @@ impl<'a> Calls<'a> {
         if self.uses_data() {
             out.push_str("let mut answer=answer; loop {");
         }
-        out.push_str("match (&waiting.site, answer) {");
+        out.push_str("match (&self.bridge.waiting[index].site, answer) {");
         out.push_str(&self.resumes);
         if self.uses_data() {
             out.push_str("_=>break, } applied=true;break; }");
@@ -151,7 +151,7 @@ impl<'a> Calls<'a> {
 
 pub(super) fn scalar(ty: &Type) -> Option<(Kind, &'static str)> {
     match ty {
-        Type::Int(_) => Some((Kind::Int, "i64")),
+        Type::Int(_) | Type::Duration => Some((Kind::Int, "i64")),
         Type::Bool => Some((Kind::Bool, "bool")),
         Type::Float => Some((Kind::Float, "f64")),
         Type::Str => Some((Kind::Str, "String")),
@@ -174,10 +174,14 @@ fn sendable(api: &Interface, ty: &Type) -> bool {
         Type::Optional(inner) | Type::List(inner) => {
             **inner != Type::Nothing && sendable(api, inner)
         }
+        Type::Map(k, v) => plain_kind(k).is_some() && plain_kind(v).is_some(),
         Type::Named(index) => match &api.types[*index].1 {
-            Shape::Record(fields) => fields
-                .iter()
-                .all(|f| plain(&f.ty).is_some_and(|ty| plain_kind(ty).is_some())),
+            Shape::Record(fields) => fields.iter().all(|f| match plain(&f.ty) {
+                Some(Type::List(inner)) => plain(inner).is_some_and(|t| plain_kind(t).is_some()),
+                Some(Type::Map(k, v)) => plain_kind(k).is_some() && plain_kind(v).is_some(),
+                Some(ty) => plain_kind(ty).is_some(),
+                None => false,
+            }),
             _ => false,
         },
         ty => scalar(ty).is_some(),
@@ -204,11 +208,34 @@ fn plain_kind(ty: &Type) -> Option<Kind> {
         .filter(|kind| *kind != Kind::None)
 }
 
-/// The type of what a list has, or the type itself.
-fn innermost(ty: &Type) -> &Type {
+/// Collects all type indices transitively reachable from `ty`.
+fn collect_named(api: &Interface, ty: &Type, out: &mut std::collections::HashSet<usize>) {
     match ty {
-        Type::Optional(inner) | Type::List(inner) => innermost(inner),
-        ty => ty,
+        Type::Optional(inner) | Type::List(inner) => collect_named(api, inner, out),
+        Type::Map(k, v) => {
+            collect_named(api, k, out);
+            collect_named(api, v, out);
+        }
+        Type::Named(idx) => {
+            if !out.insert(*idx) {
+                return;
+            }
+            match &api.types[*idx].1 {
+                Shape::Record(fields) => {
+                    for f in fields {
+                        collect_named(api, &f.ty, out);
+                    }
+                }
+                Shape::Enum(cases) | Shape::Error(cases) => {
+                    for c in cases {
+                        for f in &c.fields {
+                            collect_named(api, &f.ty, out);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -233,7 +260,7 @@ impl<'a> Lower<'a> {
         if !self.fits(wanted, ty) {
             return Err((expr.span(), "this is not what the controller takes"));
         }
-        self.encode_argument(ty, &format!("&({code})"), true)
+        self.encode_argument(ty, &format!("&({code})"), 0)
             .ok_or((expr.span(), "unsupported native data argument"))
     }
 
@@ -249,12 +276,28 @@ impl<'a> Lower<'a> {
                     return false;
                 };
                 let given = &self.expressions.records()[record].fields;
-                fields.iter().all(|field| {
+                given.iter().all(|g| {
+                    let Some(field) = fields.iter().find(|f| *f.name == *g.name) else {
+                        return false;
+                    };
+                    self.fits(
+                        (api, &field.ty),
+                        ValType {
+                            kind: g.kind,
+                            optional: g.optional,
+                        },
+                    )
+                }) && fields.iter().all(|field| {
                     let may_miss = matches!(field.ty, Type::Optional(_));
                     let given = given.iter().find(|g| *g.name == *field.name);
                     given.map_or(may_miss, |given| {
-                        let kind = plain(&field.ty).and_then(plain_kind);
-                        kind == Some(given.kind) && (may_miss || !given.optional)
+                        self.fits(
+                            (api, &field.ty),
+                            ValType {
+                                kind: given.kind,
+                                optional: given.optional,
+                            },
+                        )
                     })
                 })
             }
@@ -263,9 +306,9 @@ impl<'a> Lower<'a> {
     }
 
     // Borrow the view's list and records. Only the outgoing data owns strings.
-    fn encode_argument(&self, ty: ValType, src: &str, composite: bool) -> Option<String> {
+    fn encode_argument(&self, ty: ValType, src: &str, depth: u8) -> Option<String> {
         if ty.optional && ty.kind != Kind::None {
-            let inner = self.encode_argument(ValType::plain(ty.kind), "v", composite)?;
+            let inner = self.encode_argument(ValType::plain(ty.kind), "v", depth)?;
             return Some(format!("({src}).as_ref().map_or(Data::Unit, |v| {inner})"));
         }
         Some(match ty.kind {
@@ -274,18 +317,19 @@ impl<'a> Lower<'a> {
             Kind::Int => format!("Data::Int(*({src}))"),
             Kind::Float => format!("Data::Float(*({src}))"),
             Kind::Str => format!("Data::Str(({src}).to_string())"),
-            Kind::List(elem) if composite => {
-                let inner = self.encode_argument(elem.to_val(), "item", true)?;
+            Kind::List(elem) if depth < 4 => {
+                let inner = self.encode_argument(elem.to_val(), "item", depth + 1)?;
                 format!("Data::List(({src}).iter().map(|item| {inner}).collect())")
             }
-            Kind::Record(index) if composite => {
+            Kind::Record(index) if depth < 4 => {
                 let mut code = format!("{{ let row = {src}; Data::Record(vec![");
                 for (i, field) in self.expressions.records()[index].fields.iter().enumerate() {
                     let field_type = ValType {
                         kind: field.kind,
                         optional: field.optional,
                     };
-                    let data = self.encode_argument(field_type, &format!("&row.f{i}"), false)?;
+                    let data =
+                        self.encode_argument(field_type, &format!("&row.f{i}"), depth + 1)?;
                     let _ = write!(code, "({:?}.into(),{data}),", field.name);
                 }
                 code.push_str("]) }");
@@ -356,10 +400,11 @@ impl<'a> Lower<'a> {
             Answer::Once(t) => (t, false),
             Answer::Each(t) => (t, true),
         };
-        if args.len() != method.params.len()
-            || (stream && ok.is_some())
-            || (!stream && each.or(done).is_some())
-        {
+        let trailing_optional = args.len() <= method.params.len()
+            && method.params[args.len()..]
+                .iter()
+                .all(|p| matches!(p.ty, Type::Optional(_)));
+        if !trailing_optional || (stream && ok.is_some()) || (!stream && each.or(done).is_some()) {
             return Err((*span, "controller call does not match its descriptor"));
         }
         let unsupported = |ty: &Type| {
@@ -380,10 +425,9 @@ impl<'a> Lower<'a> {
                     .then_some(item)
             })
             .or_else(|| {
-                method
-                    .err
-                    .as_ref()
-                    .filter(|ty| **ty != Type::Str && (stream || error_fields(api, ty).is_none()))
+                method.err.as_ref().filter(|ty| {
+                    **ty != Type::Str && **ty != Type::Any && error_fields(api, ty).is_none()
+                })
             })
         {
             self.calls.reason = Some(unsupported(ty));
@@ -410,14 +454,23 @@ impl<'a> Lower<'a> {
                 .inspect_err(|_| self.calls.reason = Some(unsupported(item)))?
         };
         let rust = &*payload.rust;
-        let extra = method
-            .err
-            .as_ref()
-            .and_then(|t| error_fields(api, t))
-            .unwrap_or_default();
+        let extra = if stream {
+            Vec::new()
+        } else {
+            method
+                .err
+                .as_ref()
+                .and_then(|t| error_fields(api, t))
+                .unwrap_or_default()
+        };
         let mut fields = String::new();
         let mut values = String::new();
-        for (i, (arg, param)) in args.iter().zip(&method.params).enumerate() {
+        for (i, param) in method.params.iter().enumerate() {
+            let Some(arg) = args.get(i) else {
+                let _ = writeln!(fields, "/// {:?}\np{i}: Data,", param.name);
+                let _ = write!(values, "p{i}: Data::Unit,");
+                continue;
+            };
             if data_parameter(&param.ty) && arg.name.is_none() && !arg.bind {
                 let value = self.data_argument(&arg.value, (api, &param.ty), env)?;
                 let _ = writeln!(fields, "/// {:?}\np{i}: Data,", param.name);
@@ -587,22 +640,27 @@ impl<'a> Lower<'a> {
                         "let mut _reply=_value;let _value=std::mem::replace(&mut _reply.f{at},Data::Unit);"
                     );
                 }
-                let _ = write!(
-                    resumes,
-                    "let _read=match {} {{Ok(v)=>v,Err(e)=>{{answer=Answer::Failed(e);continue;}}}};",
-                    read.projection
-                );
+                if read.branch.is_some() {
+                    // Read once the action gets there, if it does.
+                    resumes.push_str("let mut _data=Some(_value);let mut _wrong=None;");
+                } else {
+                    let _ = write!(
+                        resumes,
+                        "let _read=match {} {{Ok(v)=>v,Err(e)=>{{answer=Answer::Failed(e);continue;}}}};",
+                        read.projection
+                    );
+                }
                 if read.field.is_some() {
                     resumes.push_str("let _value=_reply;");
                 }
             }
             resumes.push_str(&restore);
             if which != 0 || !stream {
-                resumes.push_str("self.bridge.waiting.remove(index);");
+                resumes.push_str("let _call=self.bridge.waiting.remove(index);");
             }
             if let Some(arm) = arm {
                 let mut local = held.child();
-                let payload = match which {
+                let payload_kind = match which {
                     2 => {
                         let mut fields: Vec<_> = ["kind", "message"]
                             .into_iter()
@@ -643,12 +701,27 @@ impl<'a> Lower<'a> {
                     _ => Kind::None,
                 };
                 local.writable.remove(&arm.binding);
-                let place = self.expressions.place(payload, "_payload");
+                let place = if which == 0 && payload.optional {
+                    self.expressions.place_opt(payload_kind, "_payload")
+                } else {
+                    self.expressions.place(payload_kind, "_payload")
+                };
                 let old = self.expressions.checked_reply.take();
                 let read = checked.as_ref().filter(|_| which == 0);
                 if let Some(read) = read {
-                    let value = self.expressions.place(read.kind, "_read");
+                    let value = if read.optional {
+                        self.expressions.place_opt(read.kind, "_read")
+                    } else {
+                        self.expressions.place(read.kind, "_read")
+                    };
                     self.expressions.checked_reply = Some((read.cast, value));
+                    self.begins = read.branch.map(|branch| {
+                        let read = format!(
+                            "let _value=_data.take().unwrap_or(Data::Unit);let _read=match {} {{Ok(v)=>v,Err(e)=>{{_wrong=Some(e);return None;}}}};",
+                            read.projection
+                        );
+                        (branch, read)
+                    });
                 }
                 // The whole of a reply that is data is only what it was read as.
                 if read.is_some_and(|read| read.field.is_none()) {
@@ -662,6 +735,7 @@ impl<'a> Lower<'a> {
                 let before = std::mem::take(&mut self.flow);
                 let body = self.handler(&arm.action, &local)?;
                 self.expressions.checked_reply = old;
+                self.begins = None;
                 self.flow = before;
                 let (_, resume) = self.build_action_code(&body, &local);
                 let nav = if self.has_nav {
@@ -673,6 +747,18 @@ impl<'a> Lower<'a> {
                     resumes,
                     "let _ = (|| -> Option<()> {{ {nav} {resume} Some(()) }})();"
                 );
+                if read.is_some_and(|read| read.branch.is_some()) {
+                    // Nothing was done before it: the call goes on as failed.
+                    let back = if stream {
+                        ""
+                    } else {
+                        "self.bridge.waiting.insert(index,_call);"
+                    };
+                    let _ = write!(
+                        resumes,
+                        "if let Some(e)=_wrong {{{back}answer=Answer::Failed(e);continue;}}"
+                    );
+                }
             } else if which == 2 {
                 let _ = write!(
                     resumes,
@@ -693,7 +779,7 @@ pub(super) fn host_kind(ty: &Type) -> &'static str {
     match ty {
         Type::Nothing => "Unit",
         Type::Str => "Str",
-        Type::Int(_) => "Int",
+        Type::Int(_) | Type::Duration => "Int",
         Type::Bool => "Bool",
         Type::Float => "Float",
         _ => unreachable!("checked controller method"),
@@ -706,14 +792,22 @@ fn contract_type(ty: &Type) -> String {
             return format!("Type::Optional(Box::new({}))", contract_type(inner));
         }
         Type::List(inner) => return format!("Type::List(Box::new({}))", contract_type(inner)),
+        Type::Map(k, v) => {
+            return format!(
+                "Type::Map(Box::new({}), Box::new({}))",
+                contract_type(k),
+                contract_type(v)
+            );
+        }
+        Type::Set(inner) => return format!("Type::Set(Box::new({}))", contract_type(inner)),
         Type::Named(i) => return format!("Type::Named({i})"),
         Type::Any => "Type::Any",
         Type::Nothing => "Type::Nothing",
         Type::Str => "Type::Str",
         Type::Int(Range { min, max }) => return format!("Type::Int(Range{{min:{min},max:{max}}})"),
+        Type::Duration => "Type::Duration",
         Type::Bool => "Type::Bool",
         Type::Float => "Type::Float",
-        _ => unreachable!("checked controller method"),
     }
     .into()
 }
@@ -730,50 +824,71 @@ impl Calls<'_> {
                 "Interface {{name:{:?}.into(), version:{}, types:vec![",
                 api.name, api.version
             );
+            let mut reachable = std::collections::HashSet::new();
+            for (a, m) in &self.methods {
+                if *a != api {
+                    continue;
+                }
+                let (Answer::Each(t) | Answer::Once(t)) = &m.answer;
+                collect_named(api, t, &mut reachable);
+                for param in &m.params {
+                    collect_named(api, &param.ty, &mut reachable);
+                }
+                if let Some(err) = &m.err {
+                    collect_named(api, err, &mut reachable);
+                }
+            }
             for (idx, (name, shape)) in api.types.iter().enumerate() {
-                if let byard_core::bridge::contract::Shape::Error(cases) = shape
-                    && self
-                        .methods
-                        .iter()
-                        .any(|(a, m)| *a == api && m.err == Some(Type::Named(idx)))
-                {
-                    let _ = write!(out, "({name:?}.into(),Shape::Error(vec![");
-                    for case in cases {
-                        let _ = write!(out, "Case{{name:{:?}.into(),fields:vec![", case.name);
-                        for field in &case.fields {
+                if !reachable.contains(&idx) {
+                    let _ = write!(out, "({name:?}.into(),Shape::Record(vec![])),");
+                    continue;
+                }
+                match shape {
+                    byard_core::bridge::contract::Shape::Error(cases) => {
+                        let _ = write!(out, "({name:?}.into(),Shape::Error(vec![");
+                        for case in cases {
+                            let _ = write!(out, "Case{{name:{:?}.into(),fields:vec![", case.name);
+                            for field in &case.fields {
+                                let _ = write!(
+                                    out,
+                                    "Field{{name:{:?}.into(),ty:{}}},",
+                                    field.name,
+                                    contract_type(&field.ty)
+                                );
+                            }
+                            out.push_str("]},");
+                        }
+                        out.push_str("])),");
+                    }
+                    byard_core::bridge::contract::Shape::Enum(cases) => {
+                        let _ = write!(out, "({name:?}.into(),Shape::Enum(vec![");
+                        for case in cases {
+                            let _ = write!(out, "Case{{name:{:?}.into(),fields:vec![", case.name);
+                            for field in &case.fields {
+                                let _ = write!(
+                                    out,
+                                    "Field{{name:{:?}.into(),ty:{}}},",
+                                    field.name,
+                                    contract_type(&field.ty)
+                                );
+                            }
+                            out.push_str("]},");
+                        }
+                        out.push_str("])),");
+                    }
+                    byard_core::bridge::contract::Shape::Record(fields) => {
+                        let _ = write!(out, "({name:?}.into(),Shape::Record(vec![");
+                        for f in fields {
                             let _ = write!(
                                 out,
                                 "Field{{name:{:?}.into(),ty:{}}},",
-                                field.name,
-                                contract_type(&field.ty)
+                                f.name,
+                                contract_type(&f.ty)
                             );
                         }
-                        out.push_str("]},");
-                    }
-                    out.push_str("])),");
-                    continue;
-                }
-                let _ = write!(out, "({name:?}.into(),Shape::Record(vec![");
-                if let byard_core::bridge::contract::Shape::Record(fields) = shape
-                    && self.methods.iter().any(|(a, m)| {
-                        let (Answer::Each(t) | Answer::Once(t)) = &m.answer;
-                        let sent = m.params.iter().map(|param| &param.ty);
-                        *a == api
-                            && std::iter::once(t)
-                                .chain(sent)
-                                .any(|t| innermost(t) == &Type::Named(idx))
-                    })
-                {
-                    for f in fields {
-                        let _ = write!(
-                            out,
-                            "Field{{name:{:?}.into(),ty:{}}},",
-                            f.name,
-                            contract_type(&f.ty)
-                        );
+                        out.push_str("])),");
                     }
                 }
-                out.push_str("])),");
             }
             out.push_str("],needs:vec![");
             for need in &api.needs {
@@ -885,6 +1000,9 @@ impl Calls<'_> {
 ",
         );
         for (i, (api, m)) in self.methods.iter().enumerate() {
+            if matches!(m.answer, Answer::Each(_)) {
+                continue;
+            }
             let Some(extra) = m.err.as_ref().and_then(|t| error_fields(api, t)) else {
                 continue;
             };

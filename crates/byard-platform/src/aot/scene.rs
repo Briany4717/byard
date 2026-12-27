@@ -40,6 +40,8 @@ pub(super) enum Kind {
     },
     TextField {
         control: usize,
+        lines: [u16; 2],
+        interactive: bool,
         enabled: bool,
     },
     Toggle {
@@ -104,6 +106,8 @@ pub(super) struct Extra {
     pub shadows: Range<usize>,
     pub paths: Range<usize>,
     pub glow: Option<Glow>,
+    /// Optional clip path mask (command range and even-odd fill rule).
+    pub clip_mask: Option<(usize, usize, bool)>,
     /// How it scrolls what is in it.
     pub scroll: Option<Placed>,
     /// How its screens give way to one another.
@@ -117,6 +121,12 @@ pub(super) struct Extra {
     pub anchor: Option<Anchor>,
 }
 
+/// One item painted inside a canvas in written order.
+pub(super) enum CanvasItem {
+    Path(Range<usize>, super::CanvasPaint),
+    Text(Words, super::CanvasText),
+}
+
 /// The elements of one visit, each container before what is in it.
 #[derive(Default)]
 pub(super) struct Tree {
@@ -127,7 +137,7 @@ pub(super) struct Tree {
     pub handlers: Vec<(Event, usize)>,
     pub extras: Vec<Extra>,
     pub shadows: Vec<Shadow>,
-    pub paths: Vec<(Range<usize>, super::CanvasPaint)>,
+    pub paths: Vec<CanvasItem>,
     pub commands: Vec<super::PathCommand>,
     /// The items that are layers over the window, in the order written.
     pub layers: Vec<usize>,
@@ -397,7 +407,31 @@ impl Column<'_> {
         let i = self.tree.paths.len();
         self.tree
             .paths
-            .push((start..self.tree.commands.len(), paint));
+            .push(CanvasItem::Path(start..self.tree.commands.len(), paint));
+        let paths = &mut self.extra().paths;
+        if paths.start == paths.end {
+            paths.start = i;
+        }
+        paths.end = i + 1;
+    }
+
+    /// Attach a clip path mask to the next container.
+    pub fn clip_mask(
+        &mut self,
+        commands: impl IntoIterator<Item = super::PathCommand>,
+        even_odd: bool,
+    ) {
+        let start = self.tree.commands.len();
+        self.tree.commands.extend(commands);
+        let end = self.tree.commands.len();
+        self.extra().clip_mask = Some((start, end, even_odd));
+    }
+
+    /// Draw text relative to the next canvas's top left.
+    pub fn canvas_text(&mut self, text: Arguments<'_>, style: super::CanvasText) {
+        let words = self.tree.say(text);
+        let i = self.tree.paths.len();
+        self.tree.paths.push(CanvasItem::Text(words, style));
         let paths = &mut self.extra().paths;
         if paths.start == paths.end {
             paths.start = i;
@@ -509,9 +543,67 @@ impl Column<'_> {
         control: usize,
         style: &Style,
     ) {
+        self.text_field_lines(value, placeholder, [1, 1], enabled, control, style);
+    }
+
+    /// Add a single- or multi-line editable text field.
+    pub fn text_field_lines(
+        &mut self,
+        value: &str,
+        placeholder: Arguments<'_>,
+        lines: [u16; 2],
+        enabled: bool,
+        control: usize,
+        style: &Style,
+    ) {
         let value = self.tree.say(format_args!("{value}"));
         let hint = self.tree.say(placeholder);
-        self.push(style, Kind::TextField { control, enabled }, value, hint);
+        self.push(
+            style,
+            Kind::TextField {
+                control,
+                lines,
+                interactive: true,
+                enabled,
+            },
+            value,
+            hint,
+        );
+    }
+
+    /// Draw a text field without binding, focus or input actions.
+    pub fn text_field_sample(
+        &mut self,
+        placeholder: Arguments<'_>,
+        enabled: bool,
+        control: usize,
+        style: &Style,
+    ) {
+        self.text_field_sample_lines(placeholder, [1, 1], enabled, control, style);
+    }
+
+    /// Draw a single- or multi-line text field without binding, focus or input actions.
+    pub fn text_field_sample_lines(
+        &mut self,
+        placeholder: Arguments<'_>,
+        lines: [u16; 2],
+        enabled: bool,
+        control: usize,
+        style: &Style,
+    ) {
+        let value = self.tree.say(format_args!(""));
+        let hint = self.tree.say(placeholder);
+        self.push(
+            style,
+            Kind::TextField {
+                control,
+                lines,
+                interactive: false,
+                enabled,
+            },
+            value,
+            hint,
+        );
     }
 
     /// Add a binary toggle switch.
@@ -915,11 +1007,57 @@ fn leaf(
         Kind::Slider { .. } => atlas.add_growing_leaf(sized(200.0, 24.0), style.grow),
         // One that grows and says no width has none of its own, so it cannot
         // squeeze what is beside it.
-        Kind::TextField { .. } if style.width.is_none() && style.grow > 0.0 => {
-            atlas.add_fill_leaf(style.height.unwrap_or(36.0), style.grow)
+        Kind::TextField { lines, .. } => {
+            let [min_l, max_l] = lines;
+            let multi = min_l > 1 || max_l != 1;
+            let mut face = style.text.face();
+            face.spacing.line = byard_core::text::TypeSpacing::default().line;
+            let line_h = style.text.size * face.spacing.line;
+            let [pad_top, _, pad_bottom, _] = style.padding;
+            if multi && style.height.is_none() && min_l != max_l {
+                let fill = style.width.is_none() && (style.grow > 0.0 || spans);
+                let w = style.width.unwrap_or(200.0);
+                let boxed = TextBox {
+                    height: None,
+                    grow: style.grow,
+                    basis: (fill && style.grow > 0.0).then_some(0.0),
+                    padding: spacing(style.padding),
+                    margin: spacing(style.margin),
+                    min_height: Some(f32::from(min_l) * line_h + pad_top + pad_bottom),
+                    max_height: (max_l != 0)
+                        .then_some(f32::from(max_l) * line_h + pad_top + pad_bottom),
+                };
+                atlas.add_text_leaf_boxed(
+                    byard_core::atlas::TextLeaf {
+                        content: tree.text(item.label).to_owned(),
+                        font_size: style.text.size,
+                        weight: face.weight,
+                        spacing: face.spacing,
+                        axes: face.axes.to_keep(),
+                        family: tree.family(&style.text).map(std::sync::Arc::clone),
+                        width: (!fill).then_some(w),
+                        fallback: (w, line_h + pad_top + pad_bottom),
+                        max_lines: None,
+                    },
+                    boxed,
+                )
+            } else {
+                let h = style.height.unwrap_or_else(|| {
+                    if multi {
+                        f32::from(min_l) * line_h + pad_top + pad_bottom
+                    } else {
+                        36.0
+                    }
+                });
+                if style.width.is_none() && style.grow > 0.0 {
+                    atlas.add_fill_leaf(h, style.grow)
+                } else if spans {
+                    atlas.add_stretched_leaf(sized(200.0, h))
+                } else {
+                    atlas.add_growing_leaf(sized(200.0, h), style.grow)
+                }
+            }
         }
-        Kind::TextField { .. } if spans => atlas.add_stretched_leaf(sized(200.0, 36.0)),
-        Kind::TextField { .. } => atlas.add_growing_leaf(sized(200.0, 36.0), style.grow),
         Kind::Text | Kind::Container | Kind::Button { .. } => text_leaf(
             atlas,
             measurer,

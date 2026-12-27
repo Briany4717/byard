@@ -523,6 +523,28 @@ fn a_checked_reply_runs_the_error_arm_on_the_first_wrong_field() {
 }
 
 #[test]
+fn a_reply_is_read_only_where_the_action_gets_to_reading_it() {
+    compare_replies(
+        "guarded_reply",
+        r#"
+    let mut view=View::default();
+    assert_eq!(view.take_orders().len(), 3);
+    show(&view);
+    let reply=|v|Answer::M0(Ok(Data::Record(vec![("count".into(),v)])));
+    let text=|said: &str|reply(Data::Str(said.into()));
+    view.advance(100);
+    let update=view.answer(vec![(1,reply(Data::Int(3))),(2,text("two"))]).unwrap();
+    assert!(update.changed && update.unhandled.is_none());
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(3,text("three"))]).unwrap().changed);
+    assert!(view.answer(vec![(3,text("three"))]).is_none());
+    show(&view);
+"#,
+    );
+}
+
+#[test]
 fn what_a_server_says_is_read_to_the_bottom_or_told_where_it_is_wrong() {
     compare_replies(
         "http_reply",

@@ -10,7 +10,7 @@ use super::{Bindings, Failure, Lower};
 use crate::interp::anim::is_keyframes_call;
 use crate::interp::intrinsics::{draws_itself, is_measured};
 use crate::interp::theme::{ShapeToken, resolve_typo};
-use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StateBlock, StrPart};
+use crate::parser::ast::{Arg, Attr, AttrKind, ElementNode, Expr, Member, StateBlock, StrPart};
 use crate::symbol::Symbol;
 use byard_core::controls;
 use byard_core::text::TypeSpacing;
@@ -342,12 +342,12 @@ const WEIGHT: Words = &[
 ];
 
 /// How a `typo` sets text, each part as an expression.
-struct Type {
-    family: String,
-    size: String,
-    weight: String,
-    line: String,
-    tracking: String,
+pub(super) struct Type {
+    pub(super) family: String,
+    pub(super) size: String,
+    pub(super) weight: String,
+    pub(super) line: String,
+    pub(super) tracking: String,
 }
 
 impl Type {
@@ -375,6 +375,22 @@ fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: Strin
     } else {
         fields.push((name, body));
     }
+}
+
+/// Whether `attr` gives a font its axes, and one is the weight.
+fn weighs(attr: &Attr) -> bool {
+    let AttrKind::Prop {
+        value: Expr::Tuple(axes, _),
+    } = &attr.kind
+    else {
+        return false;
+    };
+    let weight = |axis: &Arg| {
+        axis.name
+            .as_ref()
+            .is_some_and(|name| name.as_str() == "wght")
+    };
+    attr.name.as_str() == "variations" && axes.iter().any(weight)
 }
 
 /// [`put`], while `cond` is so: what was there stands for when it is not, or
@@ -422,11 +438,19 @@ impl<'a> Lower<'a> {
         leaf: &mut dyn FnMut(&mut Self, &'a Expr) -> Result<String, Failure>,
     ) -> Result<String, Failure> {
         let Expr::Ternary {
-            cond, then, els, ..
+            cond,
+            then,
+            els,
+            span,
         } = expr
         else {
             return leaf(self, expr);
         };
+        let exhaustive = self.expressions.is_exhaustive_match(*span)
+            && matches!(els.as_ref(), Expr::Ident(name, at) if name.as_str() == "none" && at == span);
+        if exhaustive {
+            return self.choose(then, env, leaf);
+        }
         let cond = self.choice(cond, env)?;
         let then = self.choose(then, env, leaf)?;
         let els = self.choose(els, env, leaf)?;
@@ -459,6 +483,17 @@ impl<'a> Lower<'a> {
     /// A number as an `f32`, converted like the interpreter converts an
     /// integer or float length.
     pub(super) fn number(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+        self.number_or(expr, None, env)
+    }
+
+    /// Like [`number`](Self::number), falling back to `unsaid` when an optional
+    /// numeric expression (such as `Float.round()`) evaluates to `none`.
+    pub(super) fn number_or(
+        &mut self,
+        expr: &'a Expr,
+        unsaid: Option<&str>,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
         if let Expr::Animated { value, .. } = expr {
             let mover = self.alone(expr)?;
             return self.one(value, mover.as_ref(), env);
@@ -467,8 +502,17 @@ impl<'a> Lower<'a> {
             return Ok(format!("({})[0]", self.steps(expr, Some(Parts::One), env)?));
         }
         let value = self.expressions.compile_in(expr, &env.values, None)?;
-        if value.optional || !matches!(value.kind, Kind::Int | Kind::Float) {
+        if !matches!(value.kind, Kind::Int | Kind::Float) {
             return Err((expr.span(), "expected a numeric property"));
+        }
+        if value.optional {
+            let Some(fallback) = unsaid else {
+                return Err((expr.span(), "expected a numeric property"));
+            };
+            return Ok(format!(
+                "(({}).map_or({fallback}, |_v| _v as f32))",
+                self.expressions.code(value)
+            ));
         }
         Ok(format!("(({}) as f32)", self.expressions.code(value)))
     }
@@ -647,7 +691,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Keep just the families the emitted view uses. Aliases of one face share its byte string.
-    fn font_slot(&mut self, family: &str) -> Option<usize> {
+    pub(super) fn font_slot(&mut self, family: &str) -> Option<usize> {
         let theme = self.expressions.theme;
         let font = theme.font(family)?;
         let fonts = &mut self.model.fonts;
@@ -664,7 +708,7 @@ impl<'a> Lower<'a> {
 
     /// How a `typo` sets text: a style of the theme, by its name or through
     /// the theme, or a size.
-    fn typo(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<Type, Failure> {
+    pub(super) fn typo(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<Type, Failure> {
         if let Expr::Ternary {
             cond, then, els, ..
         } = expr
@@ -715,7 +759,7 @@ impl<'a> Lower<'a> {
             if let Some((_, axis)) = WEIGHT.iter().find(|(word, _)| said == Some(*word)) {
                 return Ok((*axis).to_owned());
             }
-            let value = this.number(expr, env)?;
+            let value = this.number_or(expr, Some("400.0"), env)?;
             Ok(format!("({value}.round().clamp(100.0, 900.0) as u16)"))
         })
     }
@@ -772,7 +816,19 @@ impl<'a> Lower<'a> {
                 let (tall, wide) = theme.button_padding;
                 Some([tall, wide, tall, wide])
             }
-            Role::TextField => Some([0.0, 0.0, 0.0, controls::PAD]),
+            Role::TextField => {
+                let multi = el.attrs.iter().any(|a| {
+                    matches!(a.name.as_str(), "lines" | "min_lines" | "max_lines")
+                        && !matches!(
+                            &a.kind,
+                            AttrKind::Prop {
+                                value: Expr::IntLit(1, _),
+                            }
+                        )
+                });
+                let pad_y = if multi { 8.0 } else { 0.0 };
+                Some([pad_y, 0.0, pad_y, controls::PAD])
+            }
             _ => None,
         };
         match role {
@@ -805,6 +861,7 @@ impl<'a> Lower<'a> {
                 }
             }
             Role::Button => {
+                put(&mut fields, "shape", "Shape::Button".to_owned());
                 put(&mut fields, "align", "Align::Center".to_owned());
                 put(&mut fields, "justify", "Justify::Center".to_owned());
                 let sized = states.iter().flat_map(|state| state.attrs);
@@ -876,10 +933,24 @@ impl<'a> Lower<'a> {
                 .iter()
                 .filter_map(|state| Some((state.cond.as_str(), state.attrs.iter().find(same)?)))
                 .collect();
-            self.lay(base, &over, role, env, (&mut fields, &mut drawing))?;
+            self.lay(
+                base,
+                &over,
+                role,
+                el.name.as_str() == "Canvas",
+                env,
+                (&mut fields, &mut drawing),
+            )?;
         }
         for (attr, caller) in given {
-            self.lay(Some(attr), &[], role, &caller, (&mut fields, &mut drawing))?;
+            self.lay(
+                Some(attr),
+                &[],
+                role,
+                el.name.as_str() == "Canvas",
+                &caller,
+                (&mut fields, &mut drawing),
+            )?;
         }
         let mut literal = String::from("Props { ");
         for (steps, field, from) in [
@@ -926,6 +997,7 @@ impl<'a> Lower<'a> {
         base: Option<&'a Attr>,
         over: &[(&str, &'a Attr)],
         role: Role,
+        is_canvas: bool,
         env: &Bindings<'a>,
         (fields, drawing): (&mut Vec<(&'static str, String)>, &mut Drawing),
     ) -> Result<(), Failure> {
@@ -945,6 +1017,30 @@ impl<'a> Lower<'a> {
             if !matches!(role, Role::Spacer | Role::Text)
                 && self.lit_field(attr, &course, env, &mut drawing.lit, cond)?
             {
+                continue;
+            }
+            if is_canvas && matches!(name, "fuse" | "morph") {
+                let mode = if name == "fuse" { "1u8" } else { "2u8" };
+                let param = self.amount(attr, &course, env)?;
+                let param = if name == "fuse" {
+                    format!("{param}.max(0.0)")
+                } else {
+                    param
+                };
+                put_while(
+                    fields,
+                    "group_mode",
+                    mode.to_owned(),
+                    cond,
+                    "Props::DEFAULT.group_mode".to_owned(),
+                );
+                put_while(
+                    fields,
+                    "group_param",
+                    param,
+                    cond,
+                    "Props::DEFAULT.group_param".to_owned(),
+                );
                 continue;
             }
             if name == "shadow"
@@ -1030,6 +1126,22 @@ impl<'a> Lower<'a> {
         for state in states {
             if let Some(attr) = state.attrs.iter().find(typo) {
                 self.typed(attr, Some(&state.cond), env, fields)?;
+            }
+        }
+        // A weight among the axes is the weight, but for one that is written.
+        if attrs.iter().any(|attr| weighs(attr)) {
+            if let Some(both) = attrs.iter().find(|attr| attr.name.as_str() == "weight") {
+                return Err((
+                    both.span,
+                    "`weight:` and a `wght` among the variations both set the weight",
+                ));
+            }
+            put(fields, "weight", "0".to_owned());
+        }
+        for state in states {
+            if state.attrs.iter().any(weighs) {
+                let default = "Props::DEFAULT.weight".to_owned();
+                put_while(fields, "weight", "0".to_owned(), Some(&state.cond), default);
             }
         }
         Ok(())
@@ -1155,6 +1267,22 @@ impl<'a> Lower<'a> {
             "smooth" => set("smooth", self.amount(attr, course, env)?),
             "border" => set("border", self.color(attr, course, env)?),
             "border_width" => set("border_width", self.amount(attr, course, env)?),
+            "border_gap" => {
+                let Expr::Tuple(args, _) = prop(attr)? else {
+                    return Err((attr.span, "expected a border gap pair"));
+                };
+                let [a, b] = args.as_slice() else {
+                    return Err((attr.span, "expected a border gap pair"));
+                };
+                let start = self.number(&a.value, env)?;
+                let len = self.number(&b.value, env)?;
+                set(
+                    "border_gap",
+                    format!(
+                        "{{ let _l = {len}; if _l > 0.0 {{ [{start}, _l] }} else {{ [0.0; 2] }} }}"
+                    ),
+                );
+            }
             "opacity" => {
                 let opacity = self.amount_or(attr, course, env, "Props::DEFAULT.opacity")?;
                 set("opacity", opacity);
@@ -1181,20 +1309,38 @@ impl<'a> Lower<'a> {
                     .ok_or((attr.span, FONTS))?;
                 set("family", format!("Some({slot})"));
             }
-            "variations" if role == Role::Text => {
+            "variations" if matches!(role, Role::Text | Role::Button | Role::TextField) => {
                 let Expr::Tuple(args, _) = prop(attr)? else {
                     return Err((attr.span, "expected font axes"));
                 };
-                let [axis] = args.as_slice() else {
-                    return Err((attr.span, "expected a single width axis"));
-                };
-                if axis.name.as_ref().is_none_or(|n| n.as_str() != "wdth") {
-                    return Err((attr.span, "expected the wdth font axis"));
+                if args.len() > 6 {
+                    return Err((attr.span, "expected at most six font axes"));
                 }
-                set(
-                    "width_axis",
-                    format!("Some({})", self.number(&axis.value, env)?),
-                );
+                let mut axes: Vec<([u8; 4], &'a Expr)> = Vec::with_capacity(args.len());
+                for axis in args {
+                    let Some(name) = axis.name.as_ref() else {
+                        return Err((axis.span, "expected a named font axis"));
+                    };
+                    let Ok(tag): Result<[u8; 4], _> = name.as_str().as_bytes().try_into() else {
+                        return Err((axis.span, "expected a four-letter font axis"));
+                    };
+                    axes.push((tag, &axis.value));
+                }
+                axes.sort_by_key(|(tag, _)| *tag);
+                let mut list = String::from("[");
+                for i in 0..6 {
+                    if i > 0 {
+                        list.push_str(", ");
+                    }
+                    if let Some((tag, expr)) = axes.get(i) {
+                        let num = self.number(expr, env)?;
+                        let _ = write!(list, "({tag:?}, {num})");
+                    } else {
+                        list.push_str("([0; 4], 0.0)");
+                    }
+                }
+                list.push(']');
+                set("variations", list);
             }
             _ => return Err((attr.span, "unsupported native property")),
         }

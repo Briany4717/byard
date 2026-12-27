@@ -22,6 +22,7 @@
 //! | `//# hold: 20 30` | Presses there and does not let go. |
 //! | `//# release: 20 30` | Lets go there. |
 //! | `//# twice: 20 30` | Presses there twice, as fast as a double press is. |
+//! | `//# thrice: 20 30` | Presses there three times, as fast as that. |
 //! | `//# wheel: 20 30 0 -3` | Turns the wheel there: no lines sideways, and three down. |
 //! | `//# swipe: 20 30 0 0.4 1` | Goes back with two fingers there, that far each time. The first begins and the last lets go. |
 //! | `//# key: Tab` | Presses that key and lets it go. |
@@ -159,6 +160,7 @@ pub(super) enum Pointer {
     Hold,
     Release,
     Twice,
+    Thrice,
 }
 
 /// A step a fixture asks for, by what a reader of it would call the control.
@@ -204,6 +206,7 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
             "hold" => point(Pointer::Hold),
             "release" => point(Pointer::Release),
             "twice" => point(Pointer::Twice),
+            "thrice" => point(Pointer::Thrice),
             "wheel" => {
                 let all: Vec<f32> = rest.split(' ').map_while(|n| n.parse().ok()).collect();
                 Step::Wheel(all.try_into().unwrap_or_else(|_| wrong()))
@@ -417,8 +420,9 @@ impl<'a> Reference<'a> {
             }
             (Some(place), _) => self.session.press(place),
             // Some controls have nothing there to press while disabled, and a
-            // button may have nothing to do.
-            (None, _) if !enabled || name == "Button" => {}
+            // button may have nothing to do (and a TextField with neither bind
+            // nor value registers no edit handlers).
+            (None, _) if !enabled || name == "Button" || name == "TextField" => {}
             (None, _) => {
                 return Err(format!("control {at}, a {name}, is nowhere to press"));
             }
@@ -549,7 +553,8 @@ impl<'a> Reference<'a> {
             Pointer::Hover => self.session.hover(at),
             Pointer::Hold => self.session.hold(at),
             Pointer::Release => self.session.release(at),
-            Pointer::Twice => self.session.press_twice(at),
+            Pointer::Twice => self.session.press_times(at, 2),
+            Pointer::Thrice => self.session.press_times(at, 3),
         }
         self.show(format!("{does:?} {} {}", at.0, at.1));
     }
@@ -925,7 +930,7 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     }
     let _ = writeln!(
         main,
-        "const SCHEMA: u32 = 15;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
+        "const SCHEMA: u32 = 16;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
     );
     let main_path = dir.join("main.rs");
     fs::write(&main_path, main).unwrap();

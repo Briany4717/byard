@@ -304,6 +304,27 @@ impl Words<'_> {
         });
     }
 
+    fn clipmask(&mut self, column: &mut Column<'_>) {
+        use byard_platform::aot::PathCommand as P;
+        let even_odd = self.read();
+        let mut cmds = Vec::new();
+        while let Some(word) = self.0.next() {
+            cmds.push(match word {
+                "move" => P::Move([self.read(), self.read()]),
+                "line" => P::Line([self.read(), self.read()]),
+                "quad" => P::Quad([self.read(), self.read()], [self.read(), self.read()]),
+                "cubic" => P::Cubic(
+                    [self.read(), self.read()],
+                    [self.read(), self.read()],
+                    [self.read(), self.read()],
+                ),
+                "close" => P::Close,
+                other => panic!("{other} is no clip mask command"),
+            });
+        }
+        column.clip_mask(cmds, even_odd);
+    }
+
     fn path(&mut self, column: &mut Column<'_>) {
         use byard_platform::aot::Primitive;
         use byard_platform::aot::{CanvasPaint, PathCommand as P};
@@ -344,6 +365,33 @@ impl Words<'_> {
             });
         }
         column.drawing(paint, commands);
+    }
+
+    fn ctext(&mut self, column: &mut Column<'_>) {
+        let label = self.text();
+        let x = self.read();
+        let y = self.read();
+        let align = self.read();
+        let size = self.read();
+        let weight = self.read();
+        let family = self.maybe();
+        let tracking = self.read();
+        let color = self.four();
+        let opacity = self.read();
+        column.canvas_text(
+            format_args!("{label}"),
+            byard_platform::aot::CanvasText {
+                x,
+                y,
+                align,
+                size,
+                weight,
+                family,
+                tracking,
+                color,
+                opacity,
+            },
+        );
     }
 
     fn shadows(&mut self, column: &mut Column<'_>) {
@@ -486,7 +534,11 @@ impl Words<'_> {
                 line: self.read(),
                 tracking: self.read(),
                 family: self.maybe(),
-                width_axis: self.maybe(),
+                variations: std::array::from_fn(|_| {
+                    let tag: u32 = self.read();
+                    let val: f32 = self.read();
+                    (tag.to_be_bytes(), val)
+                }),
                 wrap: self.read(),
                 max_lines: self.read(),
                 clip: self.read(),
@@ -501,6 +553,9 @@ impl Words<'_> {
             hint: self.color(),
             selection: self.color(),
             indicator: self.read(),
+            border_gap: [self.read(), self.read()],
+            group_mode: u8::try_from(self.read::<usize>()).unwrap_or(0),
+            group_param: self.read(),
         }
     }
 }
@@ -620,7 +675,9 @@ fn element(line: &str, column: &mut Column<'_>) {
             "End" => Anchor::End,
             other => panic!("{other} is no side of a window"),
         }),
+        "clipmask" => words.clipmask(column),
         "path" => words.path(column),
+        "ctext" => words.ctext(column),
         "shadows" => words.shadows(column),
         "grid" => {
             let style = words.style();
@@ -640,9 +697,15 @@ fn element(line: &str, column: &mut Column<'_>) {
         }
         "field" => {
             let (value, hint) = (words.text(), words.text());
-            let (enabled, control) = (words.read(), words.read());
+            let lines = [words.read(), words.read()];
+            let (interactive, enabled, control) = (words.read(), words.read(), words.read());
             let hint = format_args!("{hint}");
-            column.text_field(&value, hint, enabled, control, &words.style());
+            let style = words.style();
+            if interactive {
+                column.text_field_lines(&value, hint, lines, enabled, control, &style);
+            } else {
+                column.text_field_sample_lines(hint, lines, enabled, control, &style);
+            }
         }
         "toggle" => {
             let (checked, enabled, control) = (words.read(), words.read(), words.read());

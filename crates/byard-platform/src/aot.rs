@@ -5,7 +5,7 @@
 use crate::clipboard::SystemClipboard;
 use byard_core::access::walk::Walk;
 use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
-use byard_core::edit::{EditStore, Keymap, Outcome, access_runs};
+use byard_core::edit::{EditStore, Keymap, access_runs};
 use byard_core::frame::{PaintDigest, RenderFrame, TargetId, TextInputState};
 use byard_core::{
     ByardError, Clipboard, Engine, EventKind, GesturePhase, ImeEvent, InputEvent, InputPayload,
@@ -17,9 +17,10 @@ mod app;
 mod area;
 mod canvas;
 pub use byard_core::canvas::{PathCommand, Primitive};
-pub use canvas::CanvasPaint;
+pub use canvas::{CanvasPaint, CanvasText};
 mod controllers;
 mod effects;
+mod fields;
 mod layers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
@@ -576,83 +577,6 @@ impl<V: View> Runtime<V> {
             control,
             value: raw,
         });
-    }
-
-    fn field_insert(&mut self, control: usize, text: &str, time_ms: u64) {
-        let Some(index) = self.find(Target::Control(control)) else {
-            return;
-        };
-        if !self.items[index].enabled {
-            return;
-        }
-        let Ok(elem) = u32::try_from(control) else {
-            return;
-        };
-        let Some(current) = (match &self.items[index].kind {
-            Use::TextField { value, .. } => Some(value.as_str()),
-            _ => None,
-        }) else {
-            return;
-        };
-        let outcome = {
-            let state = self.edit.state(elem);
-            state.multiline = false;
-            state.sync(current);
-            state.insert(current, text, time_ms)
-        };
-        self.edit.note(&outcome);
-        match outcome {
-            Outcome::None => {}
-            Outcome::Moved => self.dirty = true,
-            Outcome::Value(new) => self.send_input(Input::Text {
-                control,
-                value: &new,
-            }),
-        }
-    }
-
-    fn field_key(&mut self, control: usize, key: &str, mods: KeyModifiers) {
-        let Some(index) = self.find(Target::Control(control)) else {
-            return;
-        };
-        if !self.items[index].enabled {
-            return;
-        }
-        let Ok(elem) = u32::try_from(control) else {
-            return;
-        };
-        let Some(current) = (match &self.items[index].kind {
-            Use::TextField { value, .. } => Some(value.as_str()),
-            _ => None,
-        }) else {
-            return;
-        };
-        if key == "Enter" && !Keymap::here().is_shortcut(mods) {
-            self.send_input(Input::Submit { control });
-            return;
-        }
-        let outcome = {
-            let state = self.edit.state(elem);
-            state.multiline = false;
-            state.sync(current);
-            state.on_key_in(
-                current,
-                key,
-                mods,
-                Keymap::here(),
-                &mut *self.clipboard,
-                None,
-            )
-        };
-        self.edit.note(&outcome);
-        match outcome {
-            Outcome::None => {}
-            Outcome::Moved => self.dirty = true,
-            Outcome::Value(new) => self.send_input(Input::Text {
-                control,
-                value: &new,
-            }),
-        }
     }
 
     #[allow(clippy::too_many_lines)]

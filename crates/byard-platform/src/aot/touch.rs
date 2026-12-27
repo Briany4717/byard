@@ -3,14 +3,15 @@
 
 use std::ops::Range;
 
-use byard_core::access::{AccessId, ActivationKeys};
+use byard_core::access::{AccessId, AccessRole, ActivationKeys};
+use byard_core::atlas::layout::parse_grid_template;
 use byard_core::controls::{DOUBLE_TAP_MS, LONG_PRESS_MS, TAP_MS, TAP_SLOP};
-use byard_core::edit::{FieldFont, Outcome};
+use byard_core::edit::FieldFont;
 use byard_core::frame::{Rect, Transform};
 use byard_core::{InputEvent, PointerId};
 
 use super::area::{Details, Event, Target, Touch};
-use super::paint::measure;
+use super::style::Flow;
 use super::{Input, Runtime, View};
 
 pub(super) const CONTROL_ID_BASE: u32 = 1 << 30;
@@ -46,8 +47,10 @@ pub(super) enum Use {
     TextField {
         value: String,
         font: FieldFont,
-        /// The space before its text.
-        pad: f32,
+        /// Padding around the text (`[top, right, bottom, left]`).
+        padding: [f32; 4],
+        /// Whether the field holds multiple lines.
+        multi: bool,
     },
     /// A switch or a checkbox.
     Toggle,
@@ -61,11 +64,27 @@ pub(super) enum Use {
     },
 }
 
-/// A radio group selects on focus, a tab list selects on activation.
+/// What the arrow keys go through, by its place in the tree. A radio group picks
+/// what they reach; the others wait for a press.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Group {
     Radios(usize),
     Tabs(usize),
+    Grid(usize),
+    Menu(usize),
+}
+
+impl Group {
+    /// The one that begins at the item `at` of the tree, for its role.
+    pub fn of(role: AccessRole, at: usize) -> Option<Self> {
+        Some(match role {
+            AccessRole::RadioGroup => Self::Radios(at),
+            AccessRole::TabList => Self::Tabs(at),
+            AccessRole::Grid => Self::Grid(at),
+            AccessRole::Menu => Self::Menu(at),
+            _ => return None,
+        })
+    }
 }
 
 /// An element of the last frame that can be used.
@@ -168,6 +187,7 @@ impl<V: View> Runtime<V> {
     fn answers(&self, item: &Item, what: Event) -> bool {
         match item.kind {
             Use::Toggle | Use::Radio { .. } if what == Event::Tap => true,
+            Use::TextField { .. } if what == Event::DoubleTap && item.enabled => true,
             _ => self.action(item, what).is_some(),
         }
     }
@@ -220,7 +240,7 @@ impl<V: View> Runtime<V> {
     }
 
     /// The element a press at `at` is the business of.
-    fn press_owner(&self, at: (f32, f32)) -> Option<usize> {
+    pub(super) fn press_owner(&self, at: (f32, f32)) -> Option<usize> {
         let presses = |item: &Item| {
             let on = self.scene.tree.handlers.get(item.on.start..item.on.end);
             !matches!(item.kind, Use::Actions)
@@ -473,7 +493,7 @@ impl<V: View> Runtime<V> {
                 }
                 Use::TextField { .. } => {
                     self.dragging_field = Some((event.pointer, control));
-                    self.press_field(at, control, event);
+                    self.press_field(at, event);
                 }
                 Use::Toggle | Use::Radio { .. } | Use::Actions => {}
             }
@@ -489,40 +509,6 @@ impl<V: View> Runtime<V> {
         if self.swipe_from(event.pos) {
             self.scrolling.drag = None;
         }
-    }
-
-    fn press_field(&mut self, at: usize, control: usize, event: &InputEvent) {
-        let item = &self.items[at];
-        let (Use::TextField { value, font, pad }, Ok(elem)) = (&item.kind, u32::try_from(control))
-        else {
-            return;
-        };
-        let state = self.edit.state(elem);
-        state.multiline = false;
-        state.sync(value);
-        let x = item.local(event.pos).0 - (item.rect[0] + pad) + state.scroll;
-        let measurer = &mut self.scene.measurer;
-        let mut width = |text: &str| measure(measurer, font, text);
-        let out = state.press(value, font, x, event.mods.shift, &mut width);
-        self.dirty |= !matches!(out, Outcome::None);
-    }
-
-    fn drag_field(&mut self, control: usize, at: (f32, f32)) {
-        let Some(item) = self.find(Target::Control(control)) else {
-            return;
-        };
-        let item = &self.items[item];
-        let (Use::TextField { value, font, pad }, Ok(elem)) = (&item.kind, u32::try_from(control))
-        else {
-            return;
-        };
-        let state = self.edit.state(elem);
-        state.sync(value);
-        let x = item.local(at).0 - (item.rect[0] + pad) + state.scroll;
-        let measurer = &mut self.scene.measurer;
-        let mut width = |text: &str| measure(measurer, font, text);
-        let out = state.drag(value, font, x, None, &mut width);
-        self.dirty |= !matches!(out, Outcome::None);
     }
 
     pub(super) fn pointer_move(&mut self, event: &InputEvent) {
@@ -614,6 +600,7 @@ impl<V: View> Runtime<V> {
                     .topmost(event.pos, |item| self.answers(item, Event::DoubleTap))
                     .is_some();
                 if double {
+                    self.select_word(event);
                     self.happen_at(event.pos, Event::DoubleTap);
                 } else {
                     self.happen_at(event.pos, Event::Tap);
@@ -682,25 +669,9 @@ impl<V: View> Runtime<V> {
         let Some((group, _)) = self.items[here].group else {
             return false;
         };
-        let member = |item: &Item| {
-            item.enabled && item.focusable && item.group.is_some_and(|(g, _)| g == group)
-        };
-        let mut live = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| member(item))
-            .map(|(i, _)| i);
-        let next = match key {
-            "ArrowRight" | "ArrowDown" => live.clone().find(|&i| i > here).or_else(|| live.next()),
-            "ArrowLeft" | "ArrowUp" => live
-                .clone()
-                .rev()
-                .find(|&i| i < here)
-                .or_else(|| live.next_back()),
-            "Home" if matches!(group, Group::Tabs(_)) => live.next(),
-            "End" if matches!(group, Group::Tabs(_)) => live.next_back(),
-            _ => None,
+        let next = match group {
+            Group::Grid(grid) => self.next_cell(grid, here, key),
+            _ => self.next_member(group, here, key),
         };
         let Some(at) = next else {
             return false;
@@ -710,6 +681,78 @@ impl<V: View> Runtime<V> {
             self.happen(at, Event::Tap);
         }
         true
+    }
+
+    /// The one of `group` that `key` goes to from the item `here`, round from
+    /// the last to the first. A menu goes along its own axis: the other one is
+    /// for what it opens (RFC-0066).
+    fn next_member(&self, group: Group, here: usize, key: &str) -> Option<usize> {
+        let (across, down) = match group {
+            Group::Menu(menu) => {
+                let flat = self.scene.tree.items[menu].style.flow == Flow::Row;
+                (flat, !flat)
+            }
+            _ => (true, true),
+        };
+        let forward = match key {
+            "ArrowRight" if across => true,
+            "ArrowDown" if down => true,
+            "ArrowLeft" if across => false,
+            "ArrowUp" if down => false,
+            "Home" | "End" if !matches!(group, Group::Radios(_)) => key == "End",
+            _ => return None,
+        };
+        let mut live = self.items.iter().enumerate().filter_map(|(at, item)| {
+            let of = item.group.is_some_and(|(of, _)| of == group);
+            (of && item.enabled && item.focusable).then_some(at)
+        });
+        let first = live.next()?;
+        let last = live.next_back().unwrap_or(first);
+        let mut between = std::iter::once(first).chain(live).chain([last]);
+        match (key, forward) {
+            ("Home", _) => Some(first),
+            ("End", _) => Some(last),
+            (_, true) => between.find(|&at| at > here).or(Some(first)),
+            (_, false) => between.rev().find(|&at| at < here).or(Some(last)),
+        }
+    }
+
+    /// The cell of the grid at `grid` in the tree that `key` goes to from the
+    /// item `here`. The rows are its `row` elements, or those the columns of a
+    /// layout `Grid` make when it has none.
+    fn next_cell(&self, grid: usize, here: usize, key: &str) -> Option<usize> {
+        let tree = &self.scene.tree;
+        let of = |item: &Item| item.group.is_some_and(|(of, _)| of == Group::Grid(grid));
+        let cells: Vec<usize> = (0..self.items.len())
+            .filter(|&at| self.items[at].focusable && of(&self.items[at]))
+            .collect();
+        let mut rows = Vec::new();
+        let mut at = grid + 1;
+        while at < tree.items[grid].end {
+            let role = tree.items[at].area.and_then(|area| tree.areas[area].role);
+            if role == Some(AccessRole::Row) {
+                rows.push(at);
+            }
+            // What the keyboard goes through on its own keeps its own rows.
+            let apart = role.is_some_and(|role| Group::of(role, at).is_some());
+            at = if apart { tree.items[at].end } else { at + 1 };
+        }
+        let shape = &tree.items[grid];
+        let columns = if rows.is_empty() && shape.style.flow == Flow::Grid {
+            parse_grid_template(tree.text(shape.label)).map_or(0, |tracks| tracks.len())
+        } else {
+            0
+        };
+        let row = |cell: usize| {
+            cell.checked_div(columns).unwrap_or_else(|| {
+                let place = self.items[cells[cell]].within.start;
+                rows.partition_point(|&row| row < place)
+            })
+        };
+        let enabled = |cell: usize| self.items[cells[cell]].enabled;
+        let from = cells.iter().position(|&cell| cell == here)?;
+        let next = byard_core::controls::next_cell(key, from, cells.len(), row, enabled)?;
+        cells.get(next).copied()
     }
 
     /// Tells what has the keyboard of a key.

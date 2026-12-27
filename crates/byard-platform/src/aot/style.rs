@@ -25,11 +25,11 @@ pub enum Flow {
 pub struct Lettering {
     /// Family index in the native view's font table.
     pub family: Option<usize>,
-    /// Variable font width axis.
-    pub width_axis: Option<f32>,
+    /// Variable font axes, `[0; 4]`-terminated.
+    pub variations: [([u8; 4], f32); 6],
     /// Font size in logical pixels.
     pub size: f32,
-    /// The weight, from 100 to 900.
+    /// The weight, from 100 to 900, or 0 for the one the axes say.
     pub weight: u16,
     /// The height of a line and the space after each letter, as parts of the
     /// size.
@@ -53,7 +53,7 @@ impl Default for Lettering {
         let spacing = TypeSpacing::default();
         Self {
             family: None,
-            width_axis: None,
+            variations: [([0; 4], 0.0); 6],
             size: 16.0,
             weight: 400,
             line: spacing.line,
@@ -74,11 +74,31 @@ impl Lettering {
                 line: self.line,
                 tracking: self.tracking,
             },
-            axes: self.width_axis.map_or_else(Default::default, |width| {
-                byard_core::text::Axes::of(Some(&[(*b"wdth", width)]))
-            }),
-            weight: self.weight,
+            axes: byard_core::text::Axes::of(self.written_axes()),
+            weight: self.weight(),
         }
+    }
+
+    /// The weight it is set in. One of 0 is that of the `wght` axis.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn weight(&self) -> u16 {
+        if self.weight != 0 {
+            return self.weight;
+        }
+        let axis = self.variations.iter().find(|(tag, _)| tag == b"wght");
+        axis.map_or(400, |(_, value)| value.round().clamp(100.0, 900.0) as u16)
+    }
+
+    fn written_axes(&self) -> Option<&[([u8; 4], f32)]> {
+        let mut axes = self.variations.iter();
+        let count = axes.position(|(tag, _)| *tag == [0; 4]);
+        let axes = &self.variations[..count.unwrap_or(self.variations.len())];
+        (!axes.is_empty()).then_some(axes)
+    }
+
+    /// The axes of its font, for what draws it.
+    pub(super) fn axes(&self) -> Option<byard_core::frame::Variations> {
+        self.written_axes().map(std::sync::Arc::from)
     }
 }
 
@@ -139,6 +159,12 @@ pub struct Style {
     pub border: Option<[f32; 4]>,
     /// How thick that line is.
     pub border_width: f32,
+    /// Gap in the top edge of the border (`[start, length]`).
+    pub border_gap: [f32; 2],
+    /// Canvas shape combine mode (0 none, 1 fuse, 2 morph).
+    pub group_mode: u8,
+    /// Canvas shape combine scalar (radius for fuse, phase for morph).
+    pub group_param: f32,
     /// What the alpha of all it draws is multiplied by.
     pub opacity: f32,
     /// Whether it draws nothing but the one element in it.
@@ -184,6 +210,9 @@ impl Default for Style {
             smooth: 0.0,
             border: None,
             border_width: 2.0,
+            border_gap: [0.0; 2],
+            group_mode: 0,
+            group_param: 0.0,
             opacity: 1.0,
             carries: false,
             cut: None,

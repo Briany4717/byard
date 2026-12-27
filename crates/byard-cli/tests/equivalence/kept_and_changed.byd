@@ -1,0 +1,50 @@
+// Lists worked out once and read in several places, changed row by row in a
+// loop, cut, and read as another type.
+//# tap: Double
+//# tap: Add
+//# tap: Double
+//# tap: Drop
+//# tap: Mark
+//# tap: Add
+//# tap: Mark
+type Row = { name: Str, n: Int, on: Bool }
+type Short = { name: Str, n: Int }
+
+fn firsts(rows: List<Row>, most: Int) -> List<Row> => rows.slice(0, most)
+
+View Main() {
+    var rows: List<Row> = [{ name: "a", n: 1, on: false }, { name: "b", n: 2, on: true }]
+    var least = 1
+    let big = rows.filter(r => r.n > least)
+    let names = big.map(r => r.name)
+    let top = firsts(big, 2)
+    let shorts = top as List<Short>
+    Column #[gap: 2] {
+        Text("{big.len} {names.join(", ")}")
+        for r in big key r.name { Text("{r.name} {r.n} {r.on}") }
+        for s in shorts key s.name { Text("{s.name}:{s.n}") }
+        for i, r in rows.slice(1, 3) key r.name { Text("{i} {r.name}") }
+        Text("{big.slice(0, 1).map(r => r.n)} {names.reverse().join("")}")
+        Button("Double") => {
+            for i, r in rows {
+                rows[i].n = r.n * 2
+                least = big.len
+            }
+        }
+        Button("Add") => {
+            for k in 0..3 {
+                rows = rows.push({ name: "x{rows.len}", n: k + big.len, on: false })
+            }
+        }
+        Button("Drop") => {
+            for r in big {
+                rows = rows.filter(q => q.name != r.name || q.on)
+            }
+        }
+        Button("Mark") => {
+            for i, r in rows {
+                if r.n > least { rows[i].on = !r.on }
+            }
+        }
+    }
+}

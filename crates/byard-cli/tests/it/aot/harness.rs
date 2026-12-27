@@ -263,12 +263,14 @@ impl Session {
         self.dispatch([down, up]);
     }
 
-    /// Presses a point twice, the second time right after the first.
-    pub(super) fn press_twice(&mut self, pos: (f32, f32)) {
+    /// Presses a point some `times`, each right after the one before.
+    pub(super) fn press_times(&mut self, pos: (f32, f32), times: usize) {
         self.press_at(pos);
-        let down = self.pointer(EventKind::PointerDown, pos, 100);
-        let up = self.pointer(EventKind::PointerUp, pos, 8);
-        self.dispatch([down, up]);
+        for _ in 1..times {
+            let down = self.pointer(EventKind::PointerDown, pos, 100);
+            let up = self.pointer(EventKind::PointerUp, pos, 8);
+            self.dispatch([down, up]);
+        }
     }
 
     /// Moves the pointer to a point.

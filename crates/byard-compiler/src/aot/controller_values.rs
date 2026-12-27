@@ -5,10 +5,12 @@ use super::{ElemKind, Expr, Failure, Kind, Lower, Span};
 use crate::parser::ast::Type as Written;
 use byard_core::bridge::contract::{Interface, Shape, Type};
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 pub(super) struct Payload {
     pub kind: Kind,
+    pub optional: bool,
     pub rust: Cow<'static, str>,
     pub declaration: String,
     /// What makes the view's own of the `_value` that came, or nothing for data,
@@ -19,6 +21,7 @@ pub(super) struct Payload {
 impl Payload {
     pub const DATA: Self = Self {
         kind: Kind::None,
+        optional: false,
         rust: Cow::Borrowed("Data"),
         declaration: String::new(),
         projection: Cow::Borrowed(""),
@@ -28,12 +31,15 @@ impl Payload {
 /// Data in a reply that an arm reads as a type before anything else it does.
 pub(super) struct Checked {
     pub kind: Kind,
+    pub optional: bool,
     /// What makes a value of that type of the data in `_value`, or a `Failure`.
     pub projection: String,
     /// The `as` that says the type.
     pub cast: Span,
     /// The field of the reply it reads, or none for the whole of it.
     pub field: Option<usize>,
+    /// The branch it is the first thing of, when only a condition gets there.
+    pub branch: Option<Span>,
 }
 
 impl<'a> Lower<'a> {
@@ -44,69 +50,25 @@ impl<'a> Lower<'a> {
         mid: usize,
         span: Span,
     ) -> Result<Payload, Failure> {
+        let (item, optional) = if let Type::Optional(inner) = item {
+            (&**inner, true)
+        } else {
+            (item, false)
+        };
         let ty = element(item);
         let mut declaration = String::new();
+        let mut emitted = HashSet::new();
         let (kind, rust, projection): (_, Cow<'static, str>, _) = if let Type::Named(index) = ty {
             let (name, Shape::Record(fields)) = &api.types[*index] else {
                 return Err((span, "expected a record reply"));
             };
-            let rec = if super::root_view(&self.program.views)
-                .is_some_and(|v| v.records.iter().any(|r| r.name.as_str() == name))
-            {
-                self.expressions.resolve_record_name(name, span)?
-            } else {
-                let fields = fields
-                    .iter()
-                    .filter(|f| f.ty != Type::Any)
-                    .map(|f| {
-                        let (kind, _, optional) =
-                            field_type(&f.ty).ok_or((span, "unsupported reply field"))?;
-                        Ok(RecordFieldInfo {
-                            name: Cow::Borrowed(&*f.name),
-                            kind,
-                            optional,
-                        })
-                    })
-                    .collect::<Result<_, Failure>>()?;
-                self.expressions.add_synthetic_record(fields)
-            };
-            let mut projection = format!("ByldRec{rec} {{");
-            for (i, field) in self.expressions.records()[rec].fields.iter().enumerate() {
-                let Some((j, _)) = fields.iter().enumerate().find(|(_, f)| {
-                    f.name == field.name
-                        && field_type(&f.ty).is_some_and(|(k, _, optional)| {
-                            k == field.kind && optional == field.optional
-                        })
-                }) else {
-                    return Err((span, "controller record does not supply the view's fields"));
-                };
-                let convert = match (field.kind, field.optional) {
-                    (Kind::Str, true) => ".map(Str::Owned)",
-                    (Kind::Str, false) => ".into()",
-                    _ => "",
-                };
-                let _ = write!(projection, "f{i}:_value.f{j}{convert},");
-            }
-            projection.push('}');
-            let _ = write!(
+            let rec = self.resolve_or_synth_record(api, *index, name, fields, span)?;
+            let projection = self.project_record(api, fields, rec, "_value", span)?;
+            payload_rust_type(api, ty, mid, &mut emitted, &mut declaration, span)?;
+            let _ = writeln!(
                 declaration,
-                "/// Owned controller reply record.\npub struct Payload{mid} {{"
+                "/// Owned controller reply record.\npub type Payload{mid} = Payload{mid}T{index};"
             );
-            for (j, f) in fields.iter().enumerate() {
-                if f.ty == Type::Any {
-                    let _ = writeln!(declaration, "/// {:?}\npub f{j}:Data,", f.name);
-                    continue;
-                }
-                let (_, rust, optional) =
-                    field_type(&f.ty).ok_or((span, "unsupported controller record field"))?;
-                let rust = if optional {
-                    format!("Option<{rust}>")
-                } else {
-                    rust.into()
-                };
-                let _ = writeln!(declaration, "/// {:?}\npub f{j}:{rust},", f.name);
-            }
-            declaration.push_str("}\n");
             (
                 Kind::Record(rec),
                 format!("Payload{mid}").into(),
@@ -124,25 +86,288 @@ impl<'a> Lower<'a> {
         if matches!(item, Type::List(_)) {
             let elem =
                 ElemKind::from_val(kind, false).ok_or((span, "unsupported controller list"))?;
+            let projection = format!(
+                "std::borrow::Cow::<'static, [{0}]>::Owned(_value.into_iter().map(|_value| {projection}).collect())",
+                self.expressions.rust_value_type(kind, false)
+            );
+            let (rust, projection) = if optional {
+                (
+                    format!("Option<Vec<{rust}>>").into(),
+                    format!("_value.map(|_value| {projection})").into(),
+                )
+            } else {
+                (format!("Vec<{rust}>").into(), projection.into())
+            };
             Ok(Payload {
                 kind: Kind::List(elem),
-                rust: format!("Vec<{rust}>").into(),
-                declaration,
-                projection: format!(
-                    "std::borrow::Cow::<'static, [{0}]>::Owned(_value.into_iter().map(|_value| {projection}).collect())",
-                    self.expressions.rust_value_type(kind, false)
-                )
-                .into(),
-            })
-        } else {
-            Ok(Payload {
-                kind,
+                optional,
                 rust,
                 declaration,
-                projection: projection.into(),
+                projection,
+            })
+        } else {
+            let (rust, projection) = if optional {
+                (
+                    format!("Option<{rust}>").into(),
+                    format!("_value.map(|_value| {projection})").into(),
+                )
+            } else {
+                (rust, projection.into())
+            };
+            Ok(Payload {
+                kind,
+                optional,
+                rust,
+                declaration,
+                projection,
             })
         }
     }
+
+    /// The record the view keeps the controller's own record `index` in: the one
+    /// of its name the program declares, or one made of what it holds.
+    fn resolve_or_synth_record(
+        &mut self,
+        api: &'a Interface,
+        index: usize,
+        name: &str,
+        fields: &'a [byard_core::bridge::contract::Field],
+        span: Span,
+    ) -> Result<usize, Failure> {
+        if super::root_view(&self.program.views)
+            .is_some_and(|v| v.records.iter().any(|r| r.name.as_str() == name))
+        {
+            return self.expressions.resolve_record_name(name, span);
+        }
+        let key = (std::ptr::from_ref(api), index);
+        if let Some(&made) = self.made_records.get(&key) {
+            return Ok(made);
+        }
+        let mut synth = Vec::new();
+        for f in fields {
+            if f.ty == Type::Any {
+                continue;
+            }
+            let (kind, optional) = self.field_kind(api, &f.ty, span)?;
+            synth.push(RecordFieldInfo {
+                name: Cow::Borrowed(&*f.name),
+                kind,
+                optional,
+            });
+        }
+        let made = self.expressions.add_synthetic_record(synth);
+        self.made_records.insert(key, made);
+        Ok(made)
+    }
+
+    fn field_kind(
+        &mut self,
+        api: &'a Interface,
+        ty: &Type,
+        span: Span,
+    ) -> Result<(Kind, bool), Failure> {
+        let (inner, optional) = if let Type::Optional(inner) = ty {
+            (&**inner, true)
+        } else {
+            (ty, false)
+        };
+        let kind = match inner {
+            Type::List(elem) => {
+                let (ekind, eopt) = self.field_kind(api, elem, span)?;
+                let elem_kind = ElemKind::from_val(ekind, eopt)
+                    .ok_or((span, "unsupported reply list field"))?;
+                Kind::List(elem_kind)
+            }
+            Type::Named(idx) => match &api.types[*idx].1 {
+                Shape::Enum(cases) if cases.iter().all(|c| c.fields.is_empty()) => {
+                    // The view's own of that name, when it has each of the cases.
+                    let own = (self.expressions).try_resolve_enum_name(&api.types[*idx].0, span)?;
+                    let holds = |&id: &usize| self.view_enum_holds(id, cases);
+                    own.filter(holds).map_or(Kind::Str, Kind::Enum)
+                }
+                Shape::Record(fields) => {
+                    let rec =
+                        self.resolve_or_synth_record(api, *idx, &api.types[*idx].0, fields, span)?;
+                    Kind::Record(rec)
+                }
+                _ => return Err((span, "unsupported reply field")),
+            },
+            other => {
+                let (kind, _) = scalar(other).ok_or((span, "unsupported reply field"))?;
+                if kind == Kind::None {
+                    return Err((span, "unsupported reply field"));
+                }
+                kind
+            }
+        };
+        Ok((kind, optional))
+    }
+
+    /// Whether the enum `id` of the view, which carries nothing, has every one
+    /// of `cases`.
+    fn view_enum_holds(&self, id: usize, cases: &[byard_core::bridge::contract::Case]) -> bool {
+        let own = &self.expressions.enums()[id];
+        let has = |name: &str| own.variants.iter().any(|variant| *variant.name == *name);
+        own.is_plain() && cases.iter().all(|case| has(&case.name))
+    }
+
+    fn project_value(
+        &mut self,
+        api: &'a Interface,
+        wire_ty: &Type,
+        view_kind: Kind,
+        view_optional: bool,
+        src: &str,
+        span: Span,
+    ) -> Result<String, Failure> {
+        let (wire_inner, wire_opt) = if let Type::Optional(inner) = wire_ty {
+            (&**inner, true)
+        } else {
+            (wire_ty, false)
+        };
+        if wire_opt != view_optional {
+            return Err((span, "controller record does not supply the view's fields"));
+        }
+        let body = |this: &mut Self, v: &str| -> Result<String, Failure> {
+            match (wire_inner, view_kind) {
+                (Type::Str, Kind::Str) => Ok(format!("Str::Owned({v})")),
+                (Type::Named(idx), Kind::Str) if is_unit_enum(api, *idx) => {
+                    Ok(format!("Str::Owned({v})"))
+                }
+                (Type::Named(idx), Kind::Enum(eid)) if is_unit_enum(api, *idx) => {
+                    let Shape::Enum(cases) = &api.types[*idx].1 else {
+                        return Err((span, "controller record does not supply the view's fields"));
+                    };
+                    if !this.view_enum_holds(eid, cases) {
+                        return Err((span, "controller enum does not match the view's enum"));
+                    }
+                    let mut expr = format!("match ({v}).as_str() {{ ");
+                    let variants = &this.expressions.enums()[eid].variants;
+                    for (vi, variant) in variants.iter().enumerate().skip(1) {
+                        let _ = write!(expr, "{:?} => ByldEnum{eid}::V{vi}, ", variant.name);
+                    }
+                    // The host has already held what comes to the contract, whose
+                    // cases are all in the view's enum: only the first is left.
+                    let _ = write!(expr, "_ => ByldEnum{eid}::V0 }}");
+                    Ok(expr)
+                }
+                (Type::Named(idx), Kind::Record(rec)) => {
+                    let Shape::Record(fields) = &api.types[*idx].1 else {
+                        return Err((span, "controller record does not supply the view's fields"));
+                    };
+                    this.project_record(api, fields, rec, v, span)
+                }
+                (Type::List(inner), Kind::List(elem)) => {
+                    let item_expr = this.project_value(
+                        api,
+                        inner,
+                        elem.base.to_kind(),
+                        elem.optional,
+                        "_item",
+                        span,
+                    )?;
+                    let rust_ty = this
+                        .expressions
+                        .rust_value_type(elem.base.to_kind(), elem.optional);
+                    Ok(format!(
+                        "std::borrow::Cow::<'static, [{rust_ty}]>::Owned(({v}).into_iter().map(|_item| {item_expr}).collect())"
+                    ))
+                }
+                (other, kind) => {
+                    let (k, _) = scalar(other)
+                        .ok_or((span, "controller record does not supply the view's fields"))?;
+                    if k != kind {
+                        return Err((span, "controller record does not supply the view's fields"));
+                    }
+                    Ok(v.to_owned())
+                }
+            }
+        };
+        if wire_opt {
+            let inner = body(self, "_opt")?;
+            Ok(format!("({src}).map(|_opt| {inner})"))
+        } else {
+            body(self, src)
+        }
+    }
+
+    fn project_record(
+        &mut self,
+        api: &'a Interface,
+        fields: &'a [byard_core::bridge::contract::Field],
+        rec: usize,
+        src: &str,
+        span: Span,
+    ) -> Result<String, Failure> {
+        let mut projection = format!("ByldRec{rec} {{");
+        let rec_fields: Vec<(String, Kind, bool)> = self.expressions.records()[rec]
+            .fields
+            .iter()
+            .map(|f| (f.name.as_ref().to_owned(), f.kind, f.optional))
+            .collect();
+        for (i, (fname, fkind, fopt)) in rec_fields.into_iter().enumerate() {
+            let Some((j, f)) = fields.iter().enumerate().find(|(_, f)| *f.name == *fname) else {
+                return Err((span, "controller record does not supply the view's fields"));
+            };
+            let expr = self.project_value(api, &f.ty, fkind, fopt, &format!("{src}.f{j}"), span)?;
+            let _ = write!(projection, "f{i}:{expr},");
+        }
+        projection.push('}');
+        Ok(projection)
+    }
+}
+
+/// The Rust type a reply's `ty` comes in, whose records are put in `declaration`
+/// the first time.
+fn payload_rust_type(
+    api: &Interface,
+    ty: &Type,
+    mid: usize,
+    emitted: &mut HashSet<usize>,
+    declaration: &mut String,
+    span: Span,
+) -> Result<String, Failure> {
+    match ty {
+        Type::Optional(inner) => Ok(format!(
+            "Option<{}>",
+            payload_rust_type(api, inner, mid, emitted, declaration, span)?
+        )),
+        Type::List(inner) => Ok(format!(
+            "Vec<{}>",
+            payload_rust_type(api, inner, mid, emitted, declaration, span)?
+        )),
+        Type::Named(idx) => match &api.types[*idx].1 {
+            Shape::Enum(cases) if cases.iter().all(|c| c.fields.is_empty()) => {
+                Ok("String".to_owned())
+            }
+            Shape::Record(fields) => {
+                if emitted.insert(*idx) {
+                    let mut body = format!(
+                        "/// Owned controller reply record.\npub struct Payload{mid}T{idx} {{"
+                    );
+                    for (j, f) in fields.iter().enumerate() {
+                        let rust = if f.ty == Type::Any {
+                            "Data".to_owned()
+                        } else {
+                            payload_rust_type(api, &f.ty, mid, emitted, declaration, span)?
+                        };
+                        let _ = writeln!(body, "/// {:?}\npub f{j}:{rust},", f.name);
+                    }
+                    body.push_str("}\n");
+                    declaration.push_str(&body);
+                }
+                Ok(format!("Payload{mid}T{idx}"))
+            }
+            _ => Err((span, "unsupported controller record field")),
+        },
+        other => scalar(other)
+            .map(|(_, rust)| rust.to_owned())
+            .ok_or((span, "unsupported controller record field")),
+    }
+}
+
+fn is_unit_enum(api: &Interface, idx: usize) -> bool {
+    matches!(&api.types[idx].1, Shape::Enum(cases) if cases.iter().all(|c| c.fields.is_empty()))
 }
 
 pub(super) fn element(t: &Type) -> &Type {
@@ -161,21 +386,37 @@ pub(super) fn fields_of<'a>(
     }
 }
 
-fn field_type(ty: &Type) -> Option<(Kind, &'static str, bool)> {
-    let (ty, optional) = if let Type::Optional(inner) = ty {
-        (&**inner, true)
-    } else {
-        (ty, false)
-    };
-    let (kind, rust) = scalar(ty)?;
-    (kind != Kind::None).then_some((kind, rust, optional))
+fn supported_field(api: &Interface, ty: &Type, depth: u8, allow_any: bool) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    match ty {
+        Type::Any => allow_any,
+        Type::Optional(inner) => {
+            !matches!(**inner, Type::Optional(_)) && supported_field(api, inner, depth, false)
+        }
+        Type::List(inner) => supported_field(api, inner, depth + 1, false),
+        Type::Named(idx) => match &api.types[*idx].1 {
+            Shape::Enum(cases) => cases.iter().all(|c| c.fields.is_empty()),
+            Shape::Record(fields) => fields
+                .iter()
+                .all(|f| supported_field(api, &f.ty, depth + 1, false)),
+            Shape::Error(_) => false,
+        },
+        other => scalar(other).is_some_and(|(kind, _)| kind != Kind::None),
+    }
 }
 
 pub(super) fn supported(api: &Interface, t: &Type) -> bool {
+    let t = if let Type::Optional(inner) = t {
+        &**inner
+    } else {
+        t
+    };
+    let allow_any = !matches!(t, Type::List(_));
     match element(t) {
         Type::Named(i) => {
-            let data = |ty: &Type| *ty == Type::Any && !matches!(t, Type::List(_));
-            matches!(&api.types[*i].1,Shape::Record(fields) if fields.iter().all(|f| data(&f.ty) || field_type(&f.ty).is_some()))
+            matches!(&api.types[*i].1, Shape::Record(fields) if fields.iter().all(|f| supported_field(api, &f.ty, 0, allow_any)))
         }
         _ => scalar(element(t)).is_some(),
     }
@@ -183,37 +424,45 @@ pub(super) fn supported(api: &Interface, t: &Type) -> bool {
 
 pub(super) fn decode(api: &Interface, t: &Type, mid: usize, out: &mut String) {
     match t {
+        Type::Optional(inner) => {
+            out.push_str("let v = match v { HostValue::Unit => None, v => { ");
+            decode(api, inner, mid, out);
+            out.push_str("Some(v) } };");
+        }
         Type::List(inner) => {
             out.push_str("let HostValue::List(items)=v else {return None}; let v=items.into_iter().map(|v| {");
             decode(api, inner, mid, out);
             out.push_str("Some(v)}).collect::<Option<Vec<_>>>()?;");
         }
-        Type::Named(i) => {
-            let Shape::Record(fields) = &api.types[*i].1 else {
-                unreachable!()
-            };
-            out.push_str("let HostValue::Record(mut fields)=v else {return None};");
-            let _ = write!(out, "let v=Payload{mid} {{");
-            for (j, f) in fields.iter().enumerate() {
-                let _ = write!(
-                    out,
-                    "f{j}:{{let field=fields.iter().position(|(k,_)| k=={:?}).map(|pos|fields.swap_remove(pos).1);",
-                    f.name
-                );
-                if let Type::Optional(inner) = &f.ty {
-                    out.push_str("match field {None|Some(HostValue::Unit)=>None,Some(v)=>{");
-                    decode(api, inner, mid, out);
-                    out.push_str("Some(v)}}},");
-                } else if f.ty == Type::Any {
-                    out.push_str("field.map_or(Data::Unit,data)},");
-                } else {
-                    out.push_str("let v=field?;");
-                    decode(api, &f.ty, mid, out);
-                    out.push_str("v},");
-                }
+        Type::Named(i) => match &api.types[*i].1 {
+            Shape::Enum(cases) if cases.iter().all(|c| c.fields.is_empty()) => {
+                out.push_str("let HostValue::Str(v)=v else {return None};");
             }
-            out.push_str("};");
-        }
+            Shape::Record(fields) => {
+                out.push_str("let HostValue::Record(mut fields)=v else {return None};");
+                let _ = write!(out, "let v=Payload{mid}T{i} {{");
+                for (j, f) in fields.iter().enumerate() {
+                    let _ = write!(
+                        out,
+                        "f{j}:{{let field=fields.iter().position(|(k,_)| k=={:?}).map(|pos|fields.swap_remove(pos).1);",
+                        f.name
+                    );
+                    if let Type::Optional(inner) = &f.ty {
+                        out.push_str("match field {None|Some(HostValue::Unit)=>None,Some(v)=>{");
+                        decode(api, inner, mid, out);
+                        out.push_str("Some(v)}}},");
+                    } else if f.ty == Type::Any {
+                        out.push_str("field.map_or(Data::Unit,data)},");
+                    } else {
+                        out.push_str("let v=field?;");
+                        decode(api, &f.ty, mid, out);
+                        out.push_str("v},");
+                    }
+                }
+                out.push_str("};");
+            }
+            _ => unreachable!(),
+        },
         Type::Any => out.push_str("let v=data(v);"),
         Type::Nothing => out.push_str("let HostValue::Unit=v else {return None}; let v=();"),
         _ => {
@@ -274,10 +523,26 @@ impl Lower<'_> {
             Expr::Block(stmts, _) => stmts.first()?,
             stmt => stmt,
         };
+        let (first, branch) = match first {
+            Expr::If {
+                then, els: None, ..
+            } => match then.as_ref() {
+                Expr::Block(stmts, _) => (stmts.first()?, Some(then.span())),
+                stmt => (stmt, Some(then.span())),
+            },
+            other => (other, None),
+        };
         let (Expr::Assign { value, .. } | Expr::Let { value, .. }) = first else {
             return None;
         };
-        let Expr::Cast { value, ty, span } = value.as_ref() else {
+        let cast_expr = match value.as_ref() {
+            Expr::Cast { .. } => value.as_ref(),
+            Expr::Member { base, .. } if matches!(base.as_ref(), Expr::Cast { .. }) => {
+                base.as_ref()
+            }
+            _ => return None,
+        };
+        let Expr::Cast { value, ty, span } = cast_expr else {
             return None;
         };
         let field = match (value.as_ref(), fields) {
@@ -291,23 +556,31 @@ impl Lower<'_> {
             }
             _ => return None,
         };
-        let kind = self.expressions.kind_from_type(ty).ok()?;
+        let vt = self.expressions.val_type_from_type(ty).ok()?;
         let mut projection = String::from(
             "(|| -> Result<_,Failure> {let path=|rest:&str|rest.to_owned();let v=_value;Ok(",
         );
         self.decode_data(ty, &mut projection)?;
         projection.push_str(")})()");
         Some(Checked {
-            kind,
+            kind: vt.kind,
+            optional: vt.optional,
             projection,
             cast: *span,
             field,
+            branch,
         })
     }
 
     /// Writes what makes a value of type `ty` of the `Data` in `v`, or fails with where
     /// it is not one: `path` says the place of what is in it.
     fn decode_data(&mut self, ty: &Written, out: &mut String) -> Option<()> {
+        if let Written::Optional { inner, .. } = ty {
+            out.push_str("if let Data::Unit = v { None } else { Some(");
+            self.decode_data(inner, out)?;
+            out.push_str(") }");
+            return Some(());
+        }
         let kind = self.expressions.kind_from_type(ty).ok()?;
         let Written::Named { name, args, .. } = ty else {
             return None;

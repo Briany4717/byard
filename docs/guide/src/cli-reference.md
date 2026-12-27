@@ -441,15 +441,19 @@ A wrong shape runs `err` with kind `shape` and the place it is wrong at. Other u
 
 ### Native language support
 
-Native schema 15 accepts the following constructs.
+Native schema 16 accepts the following constructs.
 
 - A sized `Canvas` with circles, arcs, lines, rectangles, polygons, cubic
   Béziers and body paths. Paths accept `move`, `line`, `quad`, `cubic` and
   `close` with reactive coordinates, fills, strokes, gradients, opacity,
   winding rules, line caps and joins. A canvas can select shapes with `when`
-  or repeat them over a list or a short literal range. The host receives
-  each `Node::Drawing` in order before the corresponding `Node::Canvas`.
-  SVG strings, canvas text and loops inside a path are not supported.
+  or repeat them over a list or a short literal range, and so can the body of a
+  path its commands. `text` is drawn with its `typo`, and `fuse` and `morph` make
+  one of the shapes of a canvas. The host receives each `Node::Drawing` and
+  `Node::CanvasText` in order before the corresponding `Node::Canvas`.
+  SVG strings (`path(d: …)`) are not supported.
+- `Clip` with `rrect` and with a `path`, whose shape comes in a `Node::ClipMask`
+  right before its `Node::Open`.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -457,7 +461,10 @@ Native schema 15 accepts the following constructs.
   supported records. Records support literals, spread updates, field reads
   (including nested reads), equality, component parameters and bindings, and
   pure file-level helper parameters and return values. Pure file-level helpers
-  specialize once per argument signature. Arithmetic (`+ - * / %`), unary minus,
+  specialize once per argument signature, and a call may name what it gives them
+  and leave out what has a default. A `fn` written in a view is one too, and reads
+  the state of the view. A record is read as another type with `as` when it has
+  its fields. Text read as an `enum` stops the build. Arithmetic (`+ - * / %`), unary minus,
   comparisons, short-circuit logic and conditional expressions compile to Rust,
   promoting mixed `Int`/`Float` operands to `Float` as the interpreter does.
   Float division or remainder by `0.0` yields `0.0`; when either operand of a
@@ -517,7 +524,8 @@ Native schema 15 accepts the following constructs.
   on an unmounted or retired button returns `None`.
 - Button assignments (including whole-record assignments, record field writes,
   whole-list assignments and list element writes), float `+=` and `-=`,
-  integer increments, decrements, local bindings, conditional blocks and named
+  integer increments, decrements, local bindings, conditional blocks, `for` over a
+  list or a range, `return` and named
   actions, with or without parameters. (`++` and `--` on floats are rejected.) A
   `let` of the view that an action reads after it wrote what the `let` comes from
   has its new value, as in the interpreter; a value bound by `when let` stops the
@@ -585,7 +593,7 @@ Native schema 15 accepts the following constructs.
   Two written with the same fields in another order are of one type. A field
   written `none` needs a `type`.
 - A range of whole numbers, `a..b`, as the list it is.
-- Editable single-line controls `TextField`, `Toggle`, `Checkbox`, `RadioButton`
+- Editable controls `TextField`, `Toggle`, `Checkbox`, `RadioButton`
   and `Slider`, emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox`,
   `Node::Radio` and `Node::Slider` and driven through `View::input(Input::...)`. By default a control
   requires a `bind` (or `value`) pointing to writable view state, component
@@ -594,9 +602,11 @@ Native schema 15 accepts the following constructs.
   `error[aot]`. Inputs for unmounted, retired or disabled controls return
   `None`. `TextField` takes a `Str` bind, `placeholder`, `disabled`, `width`,
   `height`, `size`, `color`, and `input`/`change`/`submit` handlers (with an
-  optional payload name bound to the current `Str` value), `invalid` and
-  `placeholder_color`; multiline attributes
-  (`lines`, `min_lines`, `max_lines`) are rejected. `Toggle` takes a `Bool`
+  optional payload name bound to the current `Str` value), `invalid`,
+  `placeholder_color`, and `lines` or `min_lines` and `max_lines` for one of
+  several lines. Its node says how many in `lines`, the fewest and the most, with 0
+  for no most. Without `bind` or `value` it shows its placeholder and takes no
+  input, and its node has `interactive: false`. `Toggle` takes a `Bool`
   bind, `disabled`, `width`, `height` and `bg`. `Checkbox` adds `indeterminate`
   and `color`. Without `bind` or `value`, a checkbox displays its state without
   accepting focus or input. Omit `change` on these display-only checkboxes.
@@ -612,7 +622,8 @@ Native schema 15 accepts the following constructs.
 
   `CodeEditor` and any unsupported control attribute stop the
   build with an `error[aot]` diagnostic. The native window host reuses
-  `byard_core::edit` for text field focus, typing, caret, selection, clipboard,
+  `byard_core::edit` for text field focus, typing, caret, selection by a drag or by
+  two and three presses, scrolling, clipboard,
   IME composition and commit, Backspace/Delete/arrows/Home/End, Space/click for
   toggles, checkboxes and radio buttons, drag/arrow keys for sliders, and exposes matching
   accessibility roles, values and actions while staying idle when nothing
@@ -643,15 +654,16 @@ Native schema 15 accepts the following constructs.
   (`width`, `min_width`, `max_height`, …), `gap`, `row_gap`, `p` and `m` with
   their sides and tuples, `grow`, `shrink`, `basis`, `align`, `align_self`,
   `justify`, `alignment`, `direction`, `wrap`, `bg`, `radius`, `rrect`, `smooth`,
-  `border`, `border_width`, `opacity` and the lettering of a text (`size`,
+  `border`, `border_width`, `border_gap`, `opacity` and the lettering of a text (`size`,
   `weight`, `typo`, `color`, `max_lines`, `overflow`, `text_align`) are laid out
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
   says nothing of them. What a `let` makes of a list, by a `filter` or a `sortBy`,
   is kept until a state it reads changes. Unsupported properties such as `blur` and `ripple` stop
   the build with an `error[aot]` diagnostic.
-- A declared project font selected by a theme style or a literal `font`.
-  `Text` also accepts a reactive width axis through `variations: (wdth: ...)`.
+- A declared project font selected by a theme style or a literal `font`, with up to
+  six axes in `variations`, which may change with state or move `with` a curve. A
+  `wght` among them is the weight.
   The generated module embeds the used faces in `FONTS`. Custom hosts use
   `Props.family` as an index into that table for both layout and paint.
 - `translate`, `scale`, `rotate` and `origin`, `gradient` and `gradient_offset`,
@@ -699,9 +711,10 @@ Native schema 15 accepts the following constructs.
   runs the action in `Area::measured` when the element is given another place or
   size, and what it writes is drawn at the next frame. An animation that was
   only waiting for the first measure starts from it.
-- The `a11y_*` attributes except `a11y_described_by` and menu and grid roles.
-  A `radio_group` or `tab_list` takes one Tab stop. Arrows skip disabled
-  members and wrap. Moving onto a radio selects it. A tab waits for
+- The `a11y_*` attributes except `a11y_described_by`.
+  A `radio_group`, `tab_list`, `menu` or `grid` takes one Tab stop. Arrows skip
+  disabled members and wrap, but for those of a grid, which stop at its edges.
+  Moving onto a radio selects it. A tab waits for
   activation and also accepts Home and End to move focus.
 - A named `Slot` can be forwarded and checked against `none`. Layout attributes
   on a component call are evaluated in the caller and applied to the roots

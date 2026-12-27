@@ -2,6 +2,7 @@
 // by its test: `BYARD_BLESS=1 cargo test -p iris the_views_have`.
 
 type Prefs = {
+    language: Str,
     themeMode: Str,
     themeLight: Str,
     themeDark: Str,
@@ -180,6 +181,7 @@ type Prefs = {
 
 // What they are when nobody says otherwise.
 let usualPrefs: Prefs = {
+    language: "system",
     themeMode: "system",
     themeLight: "Iris",
     themeDark: "Iris",

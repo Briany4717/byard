@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 
 use super::CargoAsk;
+use crate::words::{self, Language};
 
 /// Something `cargo` builds, for the menu it is chosen from.
 #[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
@@ -93,7 +94,17 @@ impl Workspace {
     ///
     /// What `cargo` says is wrong with its files.
     pub fn read(root: &Path) -> Result<Self, String> {
-        let cargo = crate::programs::find("cargo").ok_or("`cargo` is not installed")?;
+        Self::read_in(Language::En, root)
+    }
+
+    /// [`read`](Self::read) with errors written in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// What `cargo` says is wrong with its files.
+    pub fn read_in(lang: Language, root: &Path) -> Result<Self, String> {
+        let cargo = crate::programs::find("cargo")
+            .ok_or_else(|| words::tr(lang, "`cargo` is not installed"))?;
         let mut command = Command::new(cargo);
         crate::programs::with_its_own(&mut command);
         let out = command
@@ -106,7 +117,11 @@ impl Workspace {
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
             let said = said.trim().trim_start_matches("error: ");
-            return Err(said.lines().next().unwrap_or("it failed").to_owned());
+            return Err(said
+                .lines()
+                .next()
+                .unwrap_or_else(|| words::tr(lang, "it failed"))
+                .to_owned());
         }
         Self::parse(&out.stdout)
     }

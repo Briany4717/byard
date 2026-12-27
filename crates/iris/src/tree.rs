@@ -12,6 +12,7 @@ use byard_compiler::parser::parse;
 
 use crate::globs::Globs;
 use crate::settings::Prefs;
+use crate::words::{self, Arg, Language};
 
 /// Folders a build or a tool writes in all the time, and never a person: what
 /// happens in one is not looked at.
@@ -127,6 +128,21 @@ pub fn walk(
     entry: Option<&Path>,
     listed: &Listed,
 ) -> Result<(Vec<TreeRow>, bool), TreeError> {
+    walk_in(Language::En, root, name, entry, listed)
+}
+
+/// As [`walk`], with user-facing labels spoken in `lang`.
+///
+/// # Errors
+///
+/// [`TreeError::NotAFolder`] when `root` is not a folder that can be read.
+pub fn walk_in(
+    lang: Language,
+    root: &Path,
+    name: &str,
+    entry: Option<&Path>,
+    listed: &Listed,
+) -> Result<(Vec<TreeRow>, bool), TreeError> {
     let top = std::fs::read_dir(root).map_err(|e| TreeError::NotAFolder {
         path: root.to_path_buf(),
         reason: e.to_string(),
@@ -134,9 +150,9 @@ pub fn walk(
     let mut walker = Walker {
         rows: vec![TreeRow {
             id: String::new(),
-            name: name.to_string(),
+            name: name.to_owned(),
             depth: 0,
-            kind: "project".to_string(),
+            kind: "project".to_owned(),
             expandable: true,
             ancestors: Vec::new(),
             hint: home_relative(root),
@@ -145,6 +161,7 @@ pub fn walk(
         truncated: false,
         entry: entry.map(slashed),
         listed,
+        lang,
     };
     let inside = walker.entries(top, "");
     walker.folder(inside, "", &[String::new()]);
@@ -163,17 +180,29 @@ pub enum TreeError {
     },
 }
 
-impl std::fmt::Display for TreeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl TreeError {
+    /// Formats this error for a person in `lang`.
+    #[must_use]
+    pub fn format_in(&self, lang: Language) -> String {
         match self {
             Self::NotAFolder { path, reason } => {
-                write!(
-                    f,
-                    "{} is not a folder that can be read: {reason}",
-                    path.display()
+                let shown = path.display().to_string();
+                words::say(
+                    lang,
+                    "{path} is not a folder that can be read: {reason}",
+                    &[
+                        ("path", Arg::from(shown.as_str())),
+                        ("reason", Arg::from(reason.as_str())),
+                    ],
                 )
             }
         }
+    }
+}
+
+impl std::fmt::Display for TreeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.format_in(Language::En))
     }
 }
 
@@ -184,6 +213,7 @@ struct Walker<'a> {
     truncated: bool,
     entry: Option<String>,
     listed: &'a Listed,
+    lang: Language,
 }
 
 /// A folder's entry, read once.
@@ -280,7 +310,7 @@ impl Walker<'_> {
                     Vec::new()
                 };
                 let hint = if self.entry.as_deref() == Some(child.as_str()) {
-                    "entry".to_string()
+                    words::tr(self.lang, "entry").to_owned()
                 } else {
                     String::new()
                 };

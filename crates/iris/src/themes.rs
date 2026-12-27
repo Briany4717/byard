@@ -31,6 +31,7 @@ use byard_compiler::interp::theme::{parse_hex, to_camel};
 use serde_json::Value as Json;
 
 use crate::plugins::Plugins;
+use crate::words::{self, Arg, Language};
 
 /// The theme Iris is drawn with when none is chosen, whose colours are those
 /// of its `byard.toml`.
@@ -136,6 +137,12 @@ impl Wardrobe {
     /// its place, and one of the user's that of both.
     #[must_use]
     pub fn all(&self) -> Themes {
+        self.all_in(Language::En)
+    }
+
+    /// As [`all`](Self::all), with problem messages spoken in `lang`.
+    #[must_use]
+    pub fn all_in(&self, lang: Language) -> Themes {
         let mut out = Themes::default();
         for look in shipped() {
             out.looks.push(look);
@@ -144,7 +151,7 @@ impl Wardrobe {
         let files = plugged.iter().map(|(path, by)| (path, by.as_str()));
         let own = self.files();
         for (path, plugin) in files.chain(own.iter().map(|path| (path, ""))) {
-            match read(path, plugin) {
+            match read(lang, path, plugin) {
                 Ok(looks) => {
                     for look in looks {
                         out.looks
@@ -179,7 +186,7 @@ impl Wardrobe {
     fn look(&self, name: &str, dark: bool) -> Look {
         let is = |look: &Look| look.name == name && look.dark == dark;
         let find = |path: &Path, plugin: &str| {
-            let looks = read(path, plugin).unwrap_or_default();
+            let looks = read(Language::En, path, plugin).unwrap_or_default();
             looks.into_iter().find(is)
         };
         let own = || self.files().iter().find_map(|path| find(path, ""));
@@ -202,12 +209,27 @@ impl Wardrobe {
     ///
     /// The I/O error, when it cannot be written.
     pub fn copy(&self, name: &str, dark: bool) -> io::Result<(PathBuf, String)> {
+        self.copy_in(Language::En, name, dark)
+    }
+
+    /// As [`copy`](Self::copy), with the generated theme title spoken in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, when it cannot be written.
+    pub fn copy_in(&self, lang: Language, name: &str, dark: bool) -> io::Result<(PathBuf, String)> {
         std::fs::create_dir_all(&self.folder)?;
         let look = self.look(name, dark);
         for n in 1.. {
             let (title, stem) = match n {
-                1 => ("My theme".to_string(), "my-theme".to_string()),
-                n => (format!("My theme {n}"), format!("my-theme-{n}")),
+                1 => (
+                    words::tr(lang, "My theme").to_owned(),
+                    "my-theme".to_owned(),
+                ),
+                n => (
+                    words::say(lang, "My theme {n}", &[("n", Arg::from(n))]),
+                    format!("my-theme-{n}"),
+                ),
             };
             let path = self.folder.join(format!("{stem}.toml"));
             let text = write(&look, &title);
@@ -247,7 +269,7 @@ fn shipped() -> impl Iterator<Item = Look> {
     let own = [true, false].map(iris).into_iter();
     own.chain(SHIPPED.iter().flat_map(|text| {
         // What is shipped is read by a test.
-        looks(text, false).unwrap_or_default()
+        looks(Language::En, text, false).unwrap_or_default()
     }))
 }
 
@@ -274,12 +296,12 @@ fn iris(dark: bool) -> Look {
 
 /// The looks of the file at `path`, of the plugin named `plugin` when it is
 /// not the user's own.
-fn read(path: &Path, plugin: &str) -> Result<Vec<Look>, String> {
+fn read(lang: Language, path: &Path, plugin: &str) -> Result<Vec<Look>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut read = if path.extension().is_some_and(|e| e == "json") {
-        from_zed(&text)?
+        from_zed(lang, &text)?
     } else {
-        looks(&text, true)?
+        looks(lang, &text, true)?
     };
     if !plugin.is_empty() {
         for look in &mut read {
@@ -519,24 +541,32 @@ fn by_scheme(dark: bool, in_dark: i64, in_light: i64) -> i64 {
 // ── Iris's format ────────────────────────────────────────────────────────
 
 /// The looks a theme's file has, or what is wrong with it.
-fn looks(text: &str, own: bool) -> Result<Vec<Look>, String> {
+fn looks(lang: Language, text: &str, own: bool) -> Result<Vec<Look>, String> {
     let file: toml::Table = toml::from_str(text).map_err(|e| {
         let line = e
             .span()
             .map(|at| text[..at.start.min(text.len())].matches('\n').count() + 1);
         match line {
-            Some(line) => format!("line {line}: {}", e.message()),
-            None => e.message().to_string(),
+            Some(line) => words::say(
+                lang,
+                "line {line}: {error}",
+                &[("line", Arg::from(line)), ("error", Arg::from(e.message()))],
+            ),
+            None => e.message().to_owned(),
         }
     })?;
     for key in file.keys() {
         if !["name", "by", "dark", "light"].contains(&key.as_str()) {
-            return Err(format!("`{key}` is no part of a theme"));
+            return Err(words::say(
+                lang,
+                "`{key}` is no part of a theme",
+                &[("key", Arg::from(key.as_str()))],
+            ));
         }
     }
     let name = file.get("name").and_then(toml::Value::as_str);
     let name = name.map(str::trim).filter(|n| !n.is_empty());
-    let name = name.ok_or("it has no `name`")?;
+    let name = name.ok_or_else(|| words::tr(lang, "it has no `name`"))?;
     let by = file.get("by").and_then(toml::Value::as_str).unwrap_or("");
     let mut out = Vec::new();
     for dark in [true, false] {
@@ -544,21 +574,33 @@ fn looks(text: &str, own: bool) -> Result<Vec<Look>, String> {
         let Some(table) = file.get(scheme) else {
             continue;
         };
-        let table = table
-            .as_table()
-            .ok_or_else(|| format!("`{scheme}` is a table of colours, `[{scheme}]`"))?;
-        let written = written(table, scheme)?;
+        let table = table.as_table().ok_or_else(|| {
+            words::say(
+                lang,
+                "`{scheme}` is a table of colours, `[{scheme}]`",
+                &[("scheme", Arg::from(scheme))],
+            )
+        })?;
+        let written = written(lang, table, scheme)?;
         let missing = || {
             let lacks: Vec<_> = NEEDED
                 .iter()
                 .filter(|n| !written.colors.contains_key(*n))
                 .map(|n| format!("`{n}`"))
                 .collect();
-            format!("`[{scheme}]` needs {}", lacks.join(", "))
+            let keys = lacks.join(", ");
+            words::say(
+                lang,
+                "`[{scheme}]` needs {keys}",
+                &[
+                    ("scheme", Arg::from(scheme)),
+                    ("keys", Arg::from(keys.as_str())),
+                ],
+            )
         };
         out.push(Look {
-            name: name.to_string(),
-            by: by.to_string(),
+            name: name.to_owned(),
+            by: by.to_owned(),
             dark,
             own,
             plugin: String::new(),
@@ -566,23 +608,33 @@ fn looks(text: &str, own: bool) -> Result<Vec<Look>, String> {
         });
     }
     if out.is_empty() {
-        return Err("it has neither a `[dark]` nor a `[light]`".to_string());
+        return Err(words::tr(lang, "it has neither a `[dark]` nor a `[light]`").to_owned());
     }
     Ok(out)
 }
 
-fn written(table: &toml::Table, scheme: &str) -> Result<Written, String> {
+fn written(lang: Language, table: &toml::Table, scheme: &str) -> Result<Written, String> {
     let mut out = Written::default();
     let color = |at: &str, value: &toml::Value| {
         let hex = value.as_str().and_then(parse_hex);
-        hex.ok_or_else(|| format!("`{at}` is no colour: write it as \"#RRGGBB\""))
+        hex.ok_or_else(|| {
+            words::say(
+                lang,
+                "`{at}` is no colour: write it as \"#RRGGBB\"",
+                &[("at", Arg::from(at))],
+            )
+        })
     };
     for (key, value) in table {
         let at = format!("{scheme}.{key}");
         match (key.as_str(), value) {
             ("lights", toml::Value::Array(lights)) => {
                 if lights.len() != 5 {
-                    return Err(format!("`{at}` has five colours"));
+                    return Err(words::say(
+                        lang,
+                        "`{at}` has five colours",
+                        &[("at", Arg::from(at.as_str()))],
+                    ));
                 }
                 for light in lights {
                     out.lights.push(color(&at, light)?);
@@ -592,13 +644,13 @@ fn written(table: &toml::Table, scheme: &str) -> Result<Written, String> {
                 for (key, value) in code {
                     let at = format!("{at}.{key}");
                     let known = CODE.iter().find(|n| *n == key);
-                    let known = known.ok_or_else(|| unknown(&at, key, &CODE))?;
+                    let known = known.ok_or_else(|| unknown(lang, &at, key, &CODE))?;
                     out.colors.insert(known, color(&at, value)?);
                 }
             }
             _ => {
                 let known = NAMES.iter().find(|n| *n == key);
-                let known = known.ok_or_else(|| unknown(&at, key, &NAMES))?;
+                let known = known.ok_or_else(|| unknown(lang, &at, key, &NAMES))?;
                 out.colors.insert(known, color(&at, value)?);
             }
         }
@@ -606,11 +658,19 @@ fn written(table: &toml::Table, scheme: &str) -> Result<Written, String> {
     Ok(out)
 }
 
-fn unknown(at: &str, key: &str, known: &[&str]) -> String {
+fn unknown(lang: Language, at: &str, key: &str, known: &[&str]) -> String {
     let near = byard_compiler::util::closest_match(key, known.iter().copied());
     match near {
-        Some(near) => format!("`{at}` is no colour of a theme, did you mean `{near}`?"),
-        None => format!("`{at}` is no colour of a theme"),
+        Some(near) => words::say(
+            lang,
+            "`{at}` is no colour of a theme, did you mean `{near}`?",
+            &[("at", Arg::from(at)), ("near", Arg::from(near))],
+        ),
+        None => words::say(
+            lang,
+            "`{at}` is no colour of a theme",
+            &[("at", Arg::from(at))],
+        ),
     }
 }
 
@@ -686,14 +746,19 @@ fn write(look: &Look, name: &str) -> String {
 // ── Zed's format ─────────────────────────────────────────────────────────
 
 /// The looks of a theme family made for Zed.
-fn from_zed(text: &str) -> Result<Vec<Look>, String> {
+fn from_zed(lang: Language, text: &str) -> Result<Vec<Look>, String> {
     let file: Json = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let by = file.get("author").and_then(Json::as_str).unwrap_or("");
     let themes = file.get("themes").and_then(Json::as_array);
-    let themes = themes.ok_or("it is no theme made for Zed: it has no `themes`")?;
+    let themes =
+        themes.ok_or_else(|| words::tr(lang, "it is no theme made for Zed: it has no `themes`"))?;
     let looks: Vec<Look> = themes.iter().filter_map(|t| zed_look(t, by)).collect();
     if looks.is_empty() {
-        return Err("none of its themes says its background, its text and its accent".to_string());
+        return Err(words::tr(
+            lang,
+            "none of its themes says its background, its text and its accent",
+        )
+        .to_owned());
     }
     Ok(looks)
 }

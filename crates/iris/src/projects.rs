@@ -7,6 +7,7 @@ use byard_project::starter::{self, Starter};
 
 use crate::layout::Recent;
 use crate::tree;
+use crate::words::{self, Arg, Language};
 
 /// The folder of the projects of someone who has none yet, in their own.
 const FIRST: &str = "Byard";
@@ -40,6 +41,12 @@ fn folder(within: &str, recent: &[Recent]) -> PathBuf {
 /// Where a project called `title` goes in the folder `within`.
 #[must_use]
 pub fn place(title: &str, within: &str, recent: &[Recent]) -> Place {
+    place_in(Language::En, title, within, recent)
+}
+
+/// As [`place`], with user-facing messages spoken in `lang`.
+#[must_use]
+pub fn place_in(lang: Language, title: &str, within: &str, recent: &[Recent]) -> Place {
     let within = folder(within, recent);
     let name = starter::folder_name(title);
     let own = name.as_ref().map(|name| within.join(name));
@@ -47,8 +54,14 @@ pub fn place(title: &str, within: &str, recent: &[Recent]) -> Place {
     Place {
         shown: tree::home_relative(own.as_deref().unwrap_or(&within)),
         problem: match name {
-            Some(name) if taken => format!("There is a {name} there already."),
-            None if !title.trim().is_empty() => "Its name needs a letter or a number.".to_owned(),
+            Some(name) if taken => words::say(
+                lang,
+                "There is a {name} there already.",
+                &[("name", Arg::from(name.as_str()))],
+            ),
+            None if !title.trim().is_empty() => {
+                words::tr(lang, "Its name needs a letter or a number.").to_owned()
+            }
             _ => String::new(),
         },
         within: within.to_string_lossy().into_owned(),
@@ -62,15 +75,40 @@ pub fn place(title: &str, within: &str, recent: &[Recent]) -> Place {
 ///
 /// What a person can do something about: its name, its folder, or the disk.
 pub fn create(title: &str, within: &str, starter: &str) -> Result<PathBuf, String> {
+    create_in(Language::En, title, within, starter)
+}
+
+/// As [`create`], with user-facing errors spoken in `lang`.
+///
+/// # Errors
+///
+/// What a person can do something about: its name, its folder, or the disk.
+pub fn create_in(
+    lang: Language,
+    title: &str,
+    within: &str,
+    starter: &str,
+) -> Result<PathBuf, String> {
     let title = title.trim();
-    let place = place(title, within, &[]);
+    let place = place_in(lang, title, within, &[]);
     if !place.problem.is_empty() {
         return Err(place.problem);
     }
-    let name = starter::folder_name(title).ok_or("Give the project a name.")?;
+    let name =
+        starter::folder_name(title).ok_or_else(|| words::tr(lang, "Give the project a name."))?;
     let starter = Starter::named(starter).unwrap_or_default();
     let within = PathBuf::from(place.within);
-    let failed = |why: &dyn std::fmt::Display| format!("cannot make {}: {why}", place.shown);
+    let failed = |why: &dyn std::fmt::Display| {
+        let error = why.to_string();
+        words::say(
+            lang,
+            "cannot make {shown}: {error}",
+            &[
+                ("shown", Arg::from(place.shown.as_str())),
+                ("error", Arg::from(error.as_str())),
+            ],
+        )
+    };
     std::fs::create_dir_all(&within).map_err(|e| failed(&e))?;
     let own = within.join(name);
     starter::create(&own, title, starter).map_err(|e| failed(&e))?;

@@ -6,6 +6,8 @@ use std::fmt::Write;
 use std::io;
 use std::path::Path;
 
+use crate::words::{self, Arg, Language};
+
 /// The largest picture that is put in a page.
 const LARGEST: u64 = 20 * 1024 * 1024;
 
@@ -28,10 +30,19 @@ pub struct Told<'a> {
 ///
 /// A picture that cannot be read or is none, or the disk.
 pub fn write(path: &Path, told: Told<'_>) -> io::Result<()> {
-    std::fs::write(path, page(told)?)
+    write_in(Language::En, path, told)
 }
 
-fn page(told: Told<'_>) -> io::Result<String> {
+/// As [`write`], with user-facing errors spoken in `lang`.
+///
+/// # Errors
+///
+/// A picture that cannot be read or is none, or the disk.
+pub fn write_in(lang: Language, path: &Path, told: Told<'_>) -> io::Result<()> {
+    std::fs::write(path, page(lang, told)?)
+}
+
+fn page(lang: Language, told: Told<'_>) -> io::Result<String> {
     let mut page = format!(
         "<!doctype html>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n\
@@ -48,13 +59,19 @@ fn page(told: Told<'_>) -> io::Result<String> {
             Some(e) if e.eq_ignore_ascii_case("png") => "png",
             Some(e) if e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg") => "jpeg",
             _ => {
-                return Err(io::Error::other(format!(
-                    "{picture} is not a PNG or a JPEG"
+                return Err(io::Error::other(words::say(
+                    lang,
+                    "{picture} is not a PNG or a JPEG",
+                    &[("picture", Arg::from(picture.as_str()))],
                 )));
             }
         };
         if std::fs::metadata(picture)?.len() > LARGEST {
-            return Err(io::Error::other(format!("{picture} is larger than 20 MB")));
+            return Err(io::Error::other(words::say(
+                lang,
+                "{picture} is larger than 20 MB",
+                &[("picture", Arg::from(picture.as_str()))],
+            )));
         }
         let _ = write!(page, "<img alt=\"\" src=\"data:image/{kind};base64,");
         base64(&std::fs::read(picture)?, &mut page);
@@ -130,7 +147,7 @@ mod tests {
             numbers: "Iris 1",
             pictures: &pictures,
         };
-        let text = page(told).unwrap();
+        let text = page(Language::En, told).unwrap();
         assert!(
             text.contains("<p>&lt;script&gt;alert(1)&lt;/script&gt;\nand more</p>"),
             "{text}"
@@ -141,19 +158,25 @@ mod tests {
         );
         assert!(text.contains("<pre>Iris 1</pre>"), "{text}");
         assert!(
-            !page(Told {
-                numbers: "",
-                ..told
-            })
+            !page(
+                Language::En,
+                Told {
+                    numbers: "",
+                    ..told
+                }
+            )
             .unwrap()
             .contains("<pre>")
         );
         let other = [dir.join("a.txt").to_string_lossy().into_owned()];
         assert!(
-            page(Told {
-                pictures: &other,
-                ..told
-            })
+            page(
+                Language::En,
+                Told {
+                    pictures: &other,
+                    ..told
+                }
+            )
             .is_err()
         );
         let _ = std::fs::remove_dir_all(&dir);

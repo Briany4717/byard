@@ -6,6 +6,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::programs;
+use crate::words::{self, Arg, Language};
 
 /// The ones Iris knows how to talk to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,14 +39,16 @@ impl Adapter {
     /// # Errors
     ///
     /// How to get one, when there is none.
-    pub(super) fn find(own: &str) -> Result<Self, String> {
+    pub(super) fn find(lang: Language, own: &str) -> Result<Self, String> {
         if !own.is_empty() {
             let program = PathBuf::from(own);
             return if program.is_file() {
                 Ok(Self::of(program))
             } else {
-                Err(format!(
-                    "there is no debugger at {own}, as the settings say"
+                Err(words::say(
+                    lang,
+                    "there is no debugger at {path}, as the settings say",
+                    &[("path", Arg::from(own))],
                 ))
             };
         }
@@ -54,13 +57,17 @@ impl Adapter {
             .find_map(|name| programs::find(name).or_else(|| of_the_system(name)));
         found.map(Self::of).ok_or_else(|| {
             let how = if cfg!(target_os = "macos") {
-                "`xcode-select --install` gets one"
+                words::tr(lang, "`xcode-select --install` gets one")
             } else if cfg!(windows) {
-                "LLVM has one, `lldb-dap`"
+                words::tr(lang, "LLVM has one, `lldb-dap`")
             } else {
-                "install `gdb` or `lldb`"
+                words::tr(lang, "install `gdb` or `lldb`")
             };
-            format!("there is no debugger on this computer: {how}")
+            words::say(
+                lang,
+                "there is no debugger on this computer: {how}",
+                &[("how", Arg::from(how))],
+            )
         })
     }
 
@@ -192,6 +199,6 @@ mod tests {
             (&json!("/a/app"), &json!("one"))
         );
         assert_eq!(at("codelldb").launch(&what, None)["type"], "lldb");
-        assert!(Adapter::find("/nowhere/gdb").is_err());
+        assert!(Adapter::find(Language::En, "/nowhere/gdb").is_err());
     }
 }

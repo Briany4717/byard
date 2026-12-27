@@ -14,6 +14,7 @@ use super::actions::ACTIONS;
 use crate::globs::Globs;
 use crate::plugins::Plugins;
 use crate::settings::Prefs;
+use crate::words::{self, Arg, Language};
 
 /// The most files a project is searched in. Past it the rest are not read:
 /// a project is a page of views, and a folder this large is not one.
@@ -68,6 +69,12 @@ impl Kind {
         }
     }
 
+    /// The heading its results are under in the All tab, in `lang`.
+    #[must_use]
+    pub fn heading_in(self, lang: Language) -> &'static str {
+        words::tr(lang, self.heading())
+    }
+
     /// The kind a tab shows, or `None` for All.
     #[must_use]
     pub fn of_tab(tab: &str) -> Option<Self> {
@@ -112,13 +119,15 @@ pub struct Index {
     prefs: Arc<Prefs>,
     /// Which plugins it was read with.
     plugged: u64,
+    /// The language it was read for.
+    lang: Language,
 }
 
 impl Index {
     /// Reads the project at `root`, what `prefs` list of it, with the actions
-    /// of `plugins`.
+    /// of `plugins`, in `lang`.
     #[must_use]
-    pub fn read(root: &Path, prefs: Arc<Prefs>, plugins: &Plugins) -> Self {
+    pub fn read(root: &Path, prefs: Arc<Prefs>, plugins: &Plugins, lang: Language) -> Self {
         let plugged = plugins.generation();
         let (files, truncated) = walk(root, &Globs::new(&prefs.scan_exclusions));
         let stamp = stamp_of(root, &files);
@@ -135,8 +144,8 @@ impl Index {
                 declarations(id, &text, &mut entries);
             }
         }
-        tokens(root, &mut entries);
-        entries.extend(ACTIONS.iter().map(|action| action.entry(&prefs)));
+        tokens(root, lang, &mut entries);
+        entries.extend(ACTIONS.iter().map(|action| action.entry(&prefs, lang)));
         plugins.each_action(|id, title, plugin, keys| {
             entries.push(Entry {
                 kind: Kind::Action,
@@ -155,13 +164,15 @@ impl Index {
             truncated,
             prefs,
             plugged,
+            lang,
         }
     }
 
-    /// Whether it was read with these settings and these plugins.
+    /// Whether it was read with these settings, these plugins and this language.
     #[must_use]
-    pub fn follows(&self, prefs: &Arc<Prefs>, plugins: &Plugins) -> bool {
-        self.plugged == plugins.generation()
+    pub fn follows(&self, prefs: &Arc<Prefs>, plugins: &Plugins, lang: Language) -> bool {
+        self.lang == lang
+            && self.plugged == plugins.generation()
             && (Arc::ptr_eq(&self.prefs, prefs) || self.prefs == *prefs)
     }
 
@@ -303,7 +314,7 @@ fn declarations(id: &str, text: &str, out: &mut Vec<Entry>) {
 /// The theme's colour, type and shape tokens, as byld names them, each
 /// opening `byard.toml` where the project declares it. A token the project
 /// takes from `byard-base` as it is opens nothing.
-fn tokens(root: &Path, out: &mut Vec<Entry>) {
+fn tokens(root: &Path, lang: Language, out: &mut Vec<Entry>) {
     let Ok(manifest) = byard_project::manifest::Manifest::discover(Some(root)) else {
         return;
     };
@@ -315,29 +326,61 @@ fn tokens(root: &Path, out: &mut Vec<Entry>) {
             .get(token)
             .map_or((String::new(), 0), |line| ("byard.toml".to_string(), *line))
     };
+    let color_also = if lang.is_spanish() {
+        "colour color"
+    } else {
+        "colour"
+    };
+    let type_also = if lang.is_spanish() {
+        "type tipografia fuente font"
+    } else {
+        "type"
+    };
+    let shape_also = if lang.is_spanish() {
+        "shape forma"
+    } else {
+        "shape"
+    };
     for token in theme.color_tokens() {
         let light = theme.color(token, false);
         let dark = theme.has_dark().then(|| theme.color(token, true)).flatten();
         let detail = match (light, dark) {
-            (Some(l), Some(d)) if l != d => format!("{} light, {} dark", hex(l), hex(d)),
+            (Some(l), Some(d)) if l != d => {
+                let l_hex = hex(l);
+                let d_hex = hex(d);
+                words::say(
+                    lang,
+                    "{light} light, {dark} dark",
+                    &[
+                        ("light", Arg::from(l_hex.as_str())),
+                        ("dark", Arg::from(d_hex.as_str())),
+                    ],
+                )
+            }
             (Some(l), _) => hex(l),
-            (None, Some(d)) => format!("{} dark", hex(d)),
+            (None, Some(d)) => {
+                let d_hex = hex(d);
+                words::say(lang, "{dark} dark", &[("dark", Arg::from(d_hex.as_str()))])
+            }
             (None, None) => String::new(),
         };
         let (file, line) = place(token);
-        out.push(token_entry(token, detail, "colour", file, line));
+        out.push(token_entry(token, detail, color_also, file, line));
     }
     for token in theme.typo_tokens() {
         let detail = theme.typo(token).map_or_else(String::new, |t| {
-            let family = t.family.as_deref().unwrap_or("system font");
+            let family = t
+                .family
+                .as_deref()
+                .unwrap_or_else(|| words::tr(lang, "system font"));
             format!("{} px, {family}", t.size)
         });
         let (file, line) = place(token);
-        out.push(token_entry(token, detail, "type", file, line));
+        out.push(token_entry(token, detail, type_also, file, line));
     }
     for token in theme.shape_tokens() {
         let (file, line) = place(token);
-        out.push(token_entry(token, String::new(), "shape", file, line));
+        out.push(token_entry(token, String::new(), shape_also, file, line));
     }
 }
 
@@ -464,7 +507,7 @@ mod tests {
             vec!["byard.toml".to_string(), "src/main.byd".to_string()]
         );
         assert!(!truncated);
-        let index = Index::read(&root, prefs, &Plugins::default());
+        let index = Index::read(&root, prefs, &Plugins::default(), Language::En);
         assert!(index.is_current(&root));
         std::fs::write(root.join("src/more.byd"), "").unwrap();
         assert!(!index.is_current(&root));

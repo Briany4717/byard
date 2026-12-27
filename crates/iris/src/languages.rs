@@ -26,6 +26,8 @@ use byard_compiler::highlight::Kind;
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::words::{self, Arg, Language as Spoken};
+
 /// Those that come with Iris.
 const SHIPPED: [&str; 19] = [
     include_str!("../languages/rust.toml"),
@@ -146,9 +148,18 @@ impl Language {
     ///
     /// What is wrong with it.
     pub fn read(text: &str) -> Result<Self, String> {
+        Self::read_in(Spoken::En, text)
+    }
+
+    /// As [`read`](Self::read), with user-facing errors spoken in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with it.
+    pub fn read_in(lang: Spoken, text: &str) -> Result<Self, String> {
         let w: Written = toml::from_str(text).map_err(|e| e.message().to_owned())?;
         if w.name.trim().is_empty() {
-            return Err("its name is empty".to_owned());
+            return Err(words::tr(lang, "its name is empty").to_owned());
         }
         let mut words = HashMap::new();
         for (list, kind) in [
@@ -168,7 +179,13 @@ impl Language {
         }
         let mut patterns = Vec::with_capacity(w.patterns.len());
         for p in &w.patterns {
-            let kind = kind_of(&p.color).ok_or_else(|| format!("no colour is \"{}\"", p.color))?;
+            let kind = kind_of(&p.color).ok_or_else(|| {
+                words::say(
+                    lang,
+                    "no colour is \"{color}\"",
+                    &[("color", Arg::from(p.color.as_str()))],
+                )
+            })?;
             let like = Regex::new(&p.like).map_err(|e| format!("\"{}\": {e}", p.like))?;
             patterns.push((like, style_of(kind)));
         }

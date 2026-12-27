@@ -6,6 +6,7 @@ use byard_core::KeyChord;
 
 use super::index::{Entry, Kind};
 use crate::settings::Prefs;
+use crate::words::{self, Language};
 
 /// One action.
 #[derive(Debug, Clone, Copy)]
@@ -24,17 +25,32 @@ impl Action {
     /// Its entry in the index: its keys in `prefs`, as the platform writes
     /// them, are its detail.
     #[must_use]
-    pub fn entry(&self, prefs: &Prefs) -> Entry {
+    pub fn entry(&self, prefs: &Prefs, lang: Language) -> Entry {
         let keys = KeyChord::parse(prefs.text(self.keys));
         let detail = keys.map_or_else(|_| String::new(), |chord| crate::settings::shown(&chord));
+        let also = if lang.is_spanish() {
+            let mut text = String::from(self.name);
+            if !self.words.is_empty() {
+                text.push(' ');
+                text.push_str(self.words);
+                let translated = words::tr(lang, self.words);
+                if translated != self.words && !translated.is_empty() {
+                    text.push(' ');
+                    text.push_str(translated);
+                }
+            }
+            text
+        } else {
+            String::from(self.words)
+        };
         Entry {
             kind: Kind::Action,
-            name: self.name.to_string(),
+            name: String::from(words::tr(lang, self.name)),
             detail,
-            also: self.words.to_string(),
+            also,
             file: String::new(),
             line: 0,
-            action: self.id.to_string(),
+            action: String::from(self.id),
         }
     }
 }
@@ -349,7 +365,12 @@ mod tests {
         assert_eq!(ids.len(), ACTIONS.len());
         let prefs = Prefs::default();
         for action in ACTIONS.iter().filter(|a| !a.keys.is_empty()) {
-            assert_ne!(action.entry(&prefs).detail, "", "{}", action.id);
+            assert_ne!(
+                action.entry(&prefs, Language::En).detail,
+                "",
+                "{}",
+                action.id
+            );
         }
     }
 

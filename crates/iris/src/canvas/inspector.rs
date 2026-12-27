@@ -10,7 +10,7 @@
 //! nothing is written until the handle is let go (Q9).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use byard_compiler::diagnostics::Span;
 use byard_compiler::edit::{Change, Document};
@@ -23,6 +23,7 @@ use super::project::Resolved;
 use super::props::{self, Element, Kind, Prop, Value};
 use super::selection::{Selected, Selection};
 use super::snap::Snapper;
+use crate::words::{self, Arg, Language};
 
 /// The attributes a handle changes, in the order they are drawn.
 const HANDLES: [&str; 6] = ["width", "height", "p", "m", "gap", "radius"];
@@ -221,6 +222,7 @@ pub struct Inspector {
     snapper: Mutex<Option<(Arc<Resolved>, Arc<Snapper>)>>,
     drag: Mutex<Drags>,
     snap: AtomicBool,
+    is_spanish: OnceLock<Arc<AtomicBool>>,
 }
 
 /// The handle being dragged, and the last gesture that ended. A drag's
@@ -285,6 +287,24 @@ impl Inspector {
             snapper: Mutex::new(None),
             drag: Mutex::new(Drags::default()),
             snap: AtomicBool::new(true),
+            is_spanish: OnceLock::new(),
+        }
+    }
+
+    /// Reads the UI language from `is_spanish`.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.is_spanish.set(is_spanish);
+    }
+
+    pub(crate) fn language(&self) -> Language {
+        if self
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
         }
     }
 
@@ -326,7 +346,8 @@ impl Inspector {
                     Some((name.to_string(), path))
                 });
                 Some(Found {
-                    lock: super::flow::lock_reason(
+                    lock: super::flow::lock_reason_in(
+                        self.language(),
                         record,
                         &element,
                         kind,
@@ -372,6 +393,7 @@ impl Inspector {
     /// The selected element as it is now, as the panel shows it, with
     /// whether there is an edit to undo and one to redo.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn state(&self, (can_undo, can_redo): (bool, bool)) -> InspectorState {
         let selected = self.selection.get();
         let drag = lock(&self.drag)
@@ -431,8 +453,13 @@ impl Inspector {
         }
         // The panel reads the file as the frame was drawn from it, so the
         // record's spans name its elements even while a save is on its way.
+        let lang = self.language();
         let Some(text) = found.program.text_of(&found.file) else {
-            state.locked = format!("{} is not a file of the program", found.file);
+            state.locked = words::say(
+                lang,
+                "{file} is not a file of the program",
+                &[("file", Arg::from(found.file.as_str()))],
+            );
             return state;
         };
         let (line, column) =
@@ -445,10 +472,15 @@ impl Inspector {
             state.locked = reason;
             return state;
         }
-        let doc = match Document::new(text.to_string()) {
+        let doc = match Document::new(text.to_owned()) {
             Ok(doc) => doc,
             Err(e) => {
-                state.locked = format!("the file does not parse: {e}");
+                let err = e.to_string();
+                state.locked = words::say(
+                    lang,
+                    "the file does not parse: {error}",
+                    &[("error", Arg::from(err.as_str()))],
+                );
                 return state;
             }
         };
@@ -461,13 +493,13 @@ impl Inspector {
         ) {
             Ok(element) => element,
             Err(e) => {
-                state.locked = e.to_string();
+                state.locked = e.message(lang);
                 return state;
             }
         };
         state.view.clone_from(&element.view);
         let dark = self.dark(&selected.cell);
-        state.groups = groups(&element, &doc, Some(&found.program), dark);
+        state.groups = groups(lang, &element, &doc, Some(&found.program), dark);
         // The handles stay while one is dragged: the dragged one is the
         // element the drag's moves go to.
         state.handles = handles(&element, &found);
@@ -510,27 +542,32 @@ impl Inspector {
         &self,
         editor: &Editor,
     ) -> Result<(String, Element, Arc<Resolved>), Refused> {
+        let lang = editor.language();
         let selected = self.selection.get();
         let found = self
             .find(&selected)
-            .ok_or_else(|| Refused::Nothing("nothing is selected".to_string()))?;
+            .ok_or_else(|| Refused::Nothing(words::tr(lang, "nothing is selected").to_owned()))?;
         if !found.project {
-            return Err(Refused::Nothing(format!(
-                "{} is written in a package",
-                found.kind
+            return Err(Refused::Nothing(words::say(
+                lang,
+                "{kind} is written in a package",
+                &[("kind", Arg::from(found.kind.as_str()))],
             )));
         }
         // The element as the frame drew it, found in the file it was drawn
         // from, then in the file as it is now: by its path, and only when it
         // is still the same text there (RFC-0078 Q3).
         let seen_text = found.program.text_of(&found.file).ok_or_else(|| {
-            Refused::Nothing(format!("{} is not a file of the program", found.file))
+            Refused::Nothing(words::say(
+                lang,
+                "{file} is not a file of the program",
+                &[("file", Arg::from(found.file.as_str()))],
+            ))
         })?;
-        let seen =
-            Document::new(seen_text.to_string()).map_err(|e| Refused::Edit(e.to_string()))?;
+        let seen = Document::new(seen_text.to_owned()).map_err(|e| Refused::Edit(e.to_string()))?;
         let span = Span::new(found.element.span.start, found.element.span.end);
         let node = props::node_at(&seen, span).ok_or_else(|| {
-            Refused::Nothing("no element of the file is written there".to_string())
+            Refused::Nothing(words::tr(lang, "no element of the file is written there").to_owned())
         })?;
         let doc =
             Document::new(editor.read(&found.file)?).map_err(|e| Refused::Edit(e.to_string()))?;
@@ -541,9 +578,10 @@ impl Inspector {
                     && slice(doc.source(), now.span) == slice(seen_text, node.span)
             })
             .ok_or_else(|| {
-                Refused::Nothing(format!(
-                    "{} changed since the preview drew it; try again once it redraws",
-                    found.file
+                Refused::Nothing(words::say(
+                    lang,
+                    "{file} changed since the preview drew it; try again once it redraws",
+                    &[("file", Arg::from(found.file.as_str()))],
                 ))
             })?;
         let element = props::describe(
@@ -552,7 +590,7 @@ impl Inspector {
             &found.program.views,
             &found.program.program.declarations,
         )
-        .map_err(|e| Refused::Nothing(e.to_string()))?;
+        .map_err(|e| Refused::Nothing(e.message(lang)))?;
         Ok((found.file, element, found.program))
     }
 
@@ -564,16 +602,17 @@ impl Inspector {
     /// Why nothing was written: nothing selected, an attribute that is
     /// locked or of another kind, an edit that would add an error.
     pub fn set(&self, editor: &Editor, name: &str, input: Input) -> Result<(), Refused> {
+        let lang = editor.language();
         let (file, element, program) = self.element(editor)?;
-        let prop = editable(&element, name)?;
+        let prop = editable(lang, &element, name)?;
         let input = match input {
             Input::Typed(typed) => {
                 let tokens = props::tokens(&program.theme, &prop.kind, &prop.name);
-                read_typed(prop, &tokens, &typed)?
+                read_typed(lang, prop, &tokens, &typed)?
             }
             input => input,
         };
-        let text = value_text(&element, prop, input)?;
+        let text = value_text(lang, &element, prop, input)?;
         editor.apply(&file, &props::set(&element, prop, text))?;
         self.host.refresh();
         Ok(())
@@ -591,11 +630,14 @@ impl Inspector {
         part: &str,
         value: f64,
     ) -> Result<(), Refused> {
+        let lang = editor.language();
         let (file, element, _) = self.element(editor)?;
-        let prop = editable(&element, name)?;
+        let prop = editable(lang, &element, name)?;
         let Value::Tuple(parts) = &prop.value else {
-            return Err(Refused::Nothing(format!(
-                "`{name}` is not written as a tuple"
+            return Err(Refused::Nothing(words::say(
+                lang,
+                "`{name}` is not written as a tuple",
+                &[("name", Arg::from(name))],
             )));
         };
         let text = tuple_text(
@@ -616,12 +658,19 @@ impl Inspector {
     ///
     /// As [`set`](Self::set), and when the value is not one number.
     pub fn split(&self, editor: &Editor, name: &str) -> Result<(), Refused> {
+        let lang = editor.language();
         let (file, element, _) = self.element(editor)?;
-        let prop = editable(&element, name)?;
+        let prop = editable(lang, &element, name)?;
         let n = match prop.value {
             Value::Number(n) => n,
             Value::Unset => 0.0,
-            _ => return Err(Refused::Nothing(format!("`{name}` is not one number"))),
+            _ => {
+                return Err(Refused::Nothing(words::say(
+                    lang,
+                    "`{name}` is not one number",
+                    &[("name", Arg::from(name))],
+                )));
+            }
         };
         let text = tuple_text([("vertical", n), ("horizontal", n)].into_iter());
         editor.apply(&file, &props::set(&element, prop, text))?;
@@ -658,13 +707,16 @@ impl Inspector {
             }
             drags.now = Some(self.begin(editor, name, gesture)?);
         }
+        let lang = editor.language();
         let Some(now) = drags.now.as_mut() else {
-            return Err(Refused::Nothing("no handle is dragged".to_string()));
+            return Err(Refused::Nothing(
+                words::tr(lang, "no handle is dragged").to_owned(),
+            ));
         };
-        let value = self.snapped(name, now.start + delta)?;
+        let value = self.snapped(lang, name, now.start + delta)?;
         if value != now.value {
             now.value = value;
-            let change = handle_change(&now.element, name, value)?;
+            let change = handle_change(lang, &now.element, name, value)?;
             let text = editor.try_change(&now.file, &change)?;
             self.host.draw_text(&now.file, Some(text));
             self.selection_touched();
@@ -701,12 +753,13 @@ impl Inspector {
                 self.begin(editor, name, gesture)?
             }
         };
-        let value = self.snapped(name, done.start + delta);
+        let lang = editor.language();
+        let value = self.snapped(lang, name, done.start + delta);
         let written = value.and_then(|value| {
             if f64_eq(done.start, value) {
                 return Ok(());
             }
-            let change = handle_change(&done.element, &done.name, value)?;
+            let change = handle_change(lang, &done.element, &done.name, value)?;
             editor.apply(&done.file, &change)
         });
         // The file now holds what was drawn, or the drag is dropped: the
@@ -731,24 +784,24 @@ impl Inspector {
     /// A drag of the handle `name` of the selected element, as gesture
     /// `gesture`, from its value now.
     fn begin(&self, editor: &Editor, name: &str, gesture: u64) -> Result<Drag, Refused> {
+        let lang = editor.language();
         let (file, element, _) = self.element(editor)?;
-        let start = self.handle_start(&element, name)?;
+        let start = self.handle_start(lang, &element, name)?;
         Ok(Drag {
             gesture,
             file,
             element,
-            name: name.to_string(),
+            name: name.to_owned(),
             start,
             value: i64::MIN,
         })
     }
 
     /// `value` for attribute `name`, snapped as the handles snap now.
-    fn snapped(&self, name: &str, value: f64) -> Result<i64, Refused> {
-        let program = self
-            .host
-            .program()
-            .ok_or_else(|| Refused::Nothing("the previews have not run yet".to_string()))?;
+    fn snapped(&self, lang: Language, name: &str, value: f64) -> Result<i64, Refused> {
+        let program = self.host.program().ok_or_else(|| {
+            Refused::Nothing(words::tr(lang, "the previews have not run yet").to_owned())
+        })?;
         Ok(self
             .snapper(&program)
             .snap(name, value, self.snap.load(Ordering::Relaxed)))
@@ -781,21 +834,23 @@ impl Inspector {
     /// Where the handle `name` of `element` starts: the number written, or
     /// what an unset attribute is (0, or the size drawn for a width or a
     /// height).
-    fn handle_start(&self, element: &Element, name: &str) -> Result<f64, Refused> {
-        let prop = editable(element, name)?;
+    fn handle_start(&self, lang: Language, element: &Element, name: &str) -> Result<f64, Refused> {
+        let prop = editable(lang, element, name)?;
         match &prop.value {
             Value::Number(n) => Ok(*n),
             Value::Unset if name == "width" || name == "height" => {
                 let selected = self.selection.get();
-                let found = self
-                    .find(&selected)
-                    .ok_or_else(|| Refused::Nothing("nothing is selected".to_string()))?;
+                let found = self.find(&selected).ok_or_else(|| {
+                    Refused::Nothing(words::tr(lang, "nothing is selected").to_owned())
+                })?;
                 let at = usize::from(name == "height") + 2;
                 Ok(f64::from(found.element.rect[at]))
             }
             Value::Unset => Ok(0.0),
-            _ => Err(Refused::Nothing(format!(
-                "`{name}` is not written as one number"
+            _ => Err(Refused::Nothing(words::say(
+                lang,
+                "`{name}` is not written as one number",
+                &[("name", Arg::from(name))],
             ))),
         }
     }
@@ -826,19 +881,26 @@ pub enum Input {
 
 /// What `typed` is for `prop`: a token the theme has for its kind, or a
 /// value of its kind.
-fn read_typed(prop: &Prop, tokens: &[String], typed: &str) -> Result<Input, Refused> {
+fn read_typed(
+    lang: Language,
+    prop: &Prop,
+    tokens: &[String],
+    typed: &str,
+) -> Result<Input, Refused> {
     let typed = typed.trim();
     if prop.kind == Kind::Text {
-        return Ok(Input::Text(typed.to_string()));
+        return Ok(Input::Text(typed.to_owned()));
     }
     let bare = typed.rsplit('.').next().unwrap_or(typed);
     if tokens.iter().any(|t| t == bare) {
-        return Ok(Input::Token(bare.to_string()));
+        return Ok(Input::Token(bare.to_owned()));
     }
     match prop.kind {
         Kind::Color => parse_color(typed).map(Input::Color).ok_or_else(|| {
-            Refused::Nothing(format!(
-                "`{typed}` is not a colour (#1E8E3E) or a colour token"
+            Refused::Nothing(words::say(
+                lang,
+                "`{typed}` is not a colour (#1E8E3E) or a colour token",
+                &[("typed", Arg::from(typed))],
             ))
         }),
         Kind::Number | Kind::Length => typed
@@ -847,25 +909,35 @@ fn read_typed(prop: &Prop, tokens: &[String], typed: &str) -> Result<Input, Refu
             .filter(|n| n.is_finite())
             .map(Input::Number)
             .ok_or_else(|| {
-                Refused::Nothing(format!("`{}` takes a number, not `{typed}`", prop.name))
+                Refused::Nothing(words::say(
+                    lang,
+                    "`{name}` takes a number, not `{typed}`",
+                    &[
+                        ("name", Arg::from(prop.name.as_str())),
+                        ("typed", Arg::from(typed)),
+                    ],
+                ))
             }),
-        Kind::Choice(_) => Ok(Input::Case(typed.to_string())),
-        Kind::Typo => Ok(Input::Token(bare.to_string())),
+        Kind::Choice(_) => Ok(Input::Case(typed.to_owned())),
+        Kind::Typo => Ok(Input::Token(bare.to_owned())),
         Kind::Bool => match typed {
             "true" => Ok(Input::Bool(true)),
             "false" => Ok(Input::Bool(false)),
-            _ => Err(Refused::Nothing(format!(
-                "`{}` is true or false",
-                prop.name
+            _ => Err(Refused::Nothing(words::say(
+                lang,
+                "`{name}` is true or false",
+                &[("name", Arg::from(prop.name.as_str()))],
             ))),
         },
-        Kind::Event => Err(Refused::Nothing(format!(
-            "`{}` is a handler, written in the editor: add it with Add handler",
-            prop.name
+        Kind::Event => Err(Refused::Nothing(words::say(
+            lang,
+            "`{name}` is a handler, written in the editor: add it with Add handler",
+            &[("name", Arg::from(prop.name.as_str()))],
         ))),
-        Kind::Text | Kind::Other => Err(Refused::Nothing(format!(
-            "`{}` is not edited on the canvas",
-            prop.name
+        Kind::Text | Kind::Other => Err(Refused::Nothing(words::say(
+            lang,
+            "`{name}` is not edited on the canvas",
+            &[("name", Arg::from(prop.name.as_str()))],
         ))),
     }
 }
@@ -885,30 +957,40 @@ fn parse_color(typed: &str) -> Option<i64> {
 }
 
 /// `input` as byld, for `prop` of `element`.
-fn value_text(element: &Element, prop: &Prop, input: Input) -> Result<String, Refused> {
+fn value_text(
+    lang: Language,
+    element: &Element,
+    prop: &Prop,
+    input: Input,
+) -> Result<String, Refused> {
     let wrong = |what: &str| {
-        Err(Refused::Nothing(format!(
-            "`{}` does not take {what}",
-            prop.name
+        Err(Refused::Nothing(words::say(
+            lang,
+            "`{name}` does not take {what}",
+            &[
+                ("name", Arg::from(prop.name.as_str())),
+                ("what", Arg::from(what)),
+            ],
         )))
     };
     match (input, &prop.kind) {
         (Input::Number(n), Kind::Number | Kind::Length) if n.is_finite() => {
             Ok(props::number_text(n))
         }
-        (Input::Number(_), _) => wrong("a number"),
+        (Input::Number(_), _) => wrong(words::tr(lang, "a number")),
         (Input::Text(text), Kind::Text) => Ok(props::quote(&text)),
-        (Input::Text(_), _) => wrong("a text"),
+        (Input::Text(_), _) => wrong(words::tr(lang, "a text")),
         (Input::Bool(on), Kind::Bool) => Ok(on.to_string()),
-        (Input::Bool(_), _) => wrong("true or false"),
+        (Input::Bool(_), _) => wrong(words::tr(lang, "true or false")),
         (Input::Case(case), Kind::Choice(cases)) if cases.contains(&case) => Ok(case),
         (Input::Case(case), _) => wrong(&format!("`{case}`")),
         (Input::Token(token), Kind::Color | Kind::Typo | Kind::Length) => {
             let Some(theme) = &element.theme else {
-                return Err(Refused::Nothing(format!(
-                    "`{}` does not inject the theme, so a token cannot be written; \
+                return Err(Refused::Nothing(words::say(
+                    lang,
+                    "`{view}` does not inject the theme, so a token cannot be written; \
                      add `inject Theme as t` in the editor",
-                    element.view
+                    &[("view", Arg::from(element.view.as_str()))],
                 )));
             };
             let name_ok =
@@ -916,17 +998,21 @@ fn value_text(element: &Element, prop: &Prop, input: Input) -> Result<String, Re
             if name_ok {
                 Ok(format!("{theme}.{token}"))
             } else {
-                wrong(&format!("the token `{token}`"))
+                wrong(&words::say(
+                    lang,
+                    "the token `{token}`",
+                    &[("token", Arg::from(token.as_str()))],
+                ))
             }
         }
-        (Input::Token(_), _) => wrong("a theme token"),
+        (Input::Token(_), _) => wrong(words::tr(lang, "a theme token")),
         (Input::Color(rgb), Kind::Color) => {
             let like = prop.written.as_ref().map(|(t, _)| t.as_str());
             Ok(props::color_text(rgb, like))
         }
-        (Input::Color(_), _) => wrong("a colour"),
+        (Input::Color(_), _) => wrong(words::tr(lang, "a colour")),
         // Read before this is called.
-        (Input::Typed(_), _) => wrong("text to be read"),
+        (Input::Typed(_), _) => wrong(words::tr(lang, "text to be read")),
     }
 }
 
@@ -945,29 +1031,47 @@ fn f64_eq(a: f64, b: i64) -> bool {
 }
 
 /// The attribute `name` of `element`, if the panel can write it.
-fn editable<'e>(element: &'e Element, name: &str) -> Result<&'e Prop, Refused> {
+fn editable<'e>(lang: Language, element: &'e Element, name: &str) -> Result<&'e Prop, Refused> {
     let prop = element
         .props
         .iter()
         .find(|p| p.name == name)
-        .ok_or_else(|| Refused::Nothing(format!("{} has no `{name}`", element.name)))?;
+        .ok_or_else(|| {
+            Refused::Nothing(words::say(
+                lang,
+                "{element} has no `{name}`",
+                &[
+                    ("element", Arg::from(element.name.as_str())),
+                    ("name", Arg::from(name)),
+                ],
+            ))
+        })?;
     if prop.value == Value::Locked {
         let text = prop.written.as_ref().map_or("", |(t, _)| t.as_str());
-        return Err(Refused::Nothing(format!(
-            "`{name}` is set by an expression, `{text}`; change it in the editor"
+        return Err(Refused::Nothing(words::say(
+            lang,
+            "`{name}` is set by an expression, `{text}`; change it in the editor",
+            &[("name", Arg::from(name)), ("text", Arg::from(text))],
         )));
     }
     if prop.kind == Kind::Other {
-        return Err(Refused::Nothing(format!(
-            "`{name}` is not edited on the canvas"
+        return Err(Refused::Nothing(words::say(
+            lang,
+            "`{name}` is not edited on the canvas",
+            &[("name", Arg::from(name))],
         )));
     }
     Ok(prop)
 }
 
 /// The change that writes `value` for the handle `name`.
-fn handle_change(element: &Element, name: &str, value: i64) -> Result<Change, Refused> {
-    let prop = editable(element, name)?;
+fn handle_change(
+    lang: Language,
+    element: &Element,
+    name: &str,
+    value: i64,
+) -> Result<Change, Refused> {
+    let prop = editable(lang, element, name)?;
     Ok(props::set(element, prop, value.to_string()))
 }
 
@@ -1062,6 +1166,7 @@ fn whole(value: f64) -> i64 {
 
 /// The panel's groups of `element`'s attributes.
 fn groups(
+    lang: Language,
     element: &Element,
     doc: &Document,
     program: Option<&Resolved>,
@@ -1069,12 +1174,12 @@ fn groups(
 ) -> Vec<PropGroup> {
     let mut out: Vec<PropGroup> = Vec::new();
     for prop in &element.props {
-        let title = prop.group.title();
+        let title = prop.group.title_in(lang);
         let row = row(prop, doc.source(), program, dark);
         match out.last_mut() {
             Some(group) if group.title == title => group.props.push(row),
             _ => out.push(PropGroup {
-                title: title.to_string(),
+                title: title.to_owned(),
                 props: vec![row],
             }),
         }

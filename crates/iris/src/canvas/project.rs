@@ -17,6 +17,8 @@ use byard_compiler::parser::ast::ViewDecl;
 use byard_compiler::resolve::{Resolution, ResolvedProgram, SourceFile, SourceMap};
 use byard_project::manifest::Manifest;
 
+use crate::words::{self, Arg, Language};
+
 /// A project, read once, whose program is resolved again for each change.
 pub struct ProjectFiles {
     manifest: Manifest,
@@ -75,14 +77,28 @@ impl std::fmt::Debug for Resolved {
 }
 
 impl ProjectFile {
-    fn text<'a>(&self, overlay: &'a Overlay) -> Result<Option<Cow<'a, str>>, String> {
+    fn text<'a>(
+        &self,
+        lang: Language,
+        overlay: &'a Overlay,
+    ) -> Result<Option<Cow<'a, str>>, String> {
         if let Some(text) = overlay.get(&self.id) {
             return Ok(Some(Cow::Borrowed(text.as_str())));
         }
         match std::fs::read_to_string(&self.path) {
             Ok(text) => Ok(Some(Cow::Owned(text))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("cannot read {}: {e}", self.id)),
+            Err(e) => {
+                let err = e.to_string();
+                Err(words::say(
+                    lang,
+                    "cannot read {path}: {error}",
+                    &[
+                        ("path", Arg::from(self.id.as_str())),
+                        ("error", Arg::from(err.as_str())),
+                    ],
+                ))
+            }
         }
     }
 }
@@ -141,10 +157,24 @@ impl ProjectFiles {
     ///
     /// Why the file cannot be read.
     pub fn text<'a>(&self, id: &str, overlay: &'a Overlay) -> Result<Option<Cow<'a, str>>, String> {
+        self.text_in(Language::En, id, overlay)
+    }
+
+    /// [`text`](Self::text) with errors written in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// Why the file cannot be read.
+    pub fn text_in<'a>(
+        &self,
+        lang: Language,
+        id: &str,
+        overlay: &'a Overlay,
+    ) -> Result<Option<Cow<'a, str>>, String> {
         let Some(file) = self.files.iter().find(|f| f.id == id) else {
             return Ok(None);
         };
-        file.text(overlay)
+        file.text(lang, overlay)
     }
 
     /// The program, with `overlay`'s texts in place of their files. A file
@@ -154,9 +184,18 @@ impl ProjectFiles {
     ///
     /// Why a file cannot be read.
     pub fn resolve(&self, overlay: &Overlay) -> Result<Resolved, String> {
+        self.resolve_in(Language::En, overlay)
+    }
+
+    /// [`resolve`](Self::resolve) with errors written in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// Why a file cannot be read.
+    pub fn resolve_in(&self, lang: Language, overlay: &Overlay) -> Result<Resolved, String> {
         let mut sources = Vec::with_capacity(self.files.len());
         for file in &self.files {
-            let Some(text) = file.text(overlay)? else {
+            let Some(text) = file.text(lang, overlay)? else {
                 continue;
             };
             sources.push(SourceFile {

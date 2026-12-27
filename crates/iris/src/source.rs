@@ -17,6 +17,7 @@ use byard_compiler::parser::ast::{ElementNode, Member};
 use byard_compiler::parser::parse;
 
 use crate::languages::{Language, Languages};
+use crate::words::{self, Arg, Language as Spoken};
 
 /// The largest file the editor reads. A `.byd` file is a page of views; one
 /// past this is generated or not source at all, and colouring it would hold
@@ -113,18 +114,32 @@ pub enum SourceError {
     NotText,
 }
 
+impl SourceError {
+    /// Formats this error for a person in `lang`.
+    #[must_use]
+    pub fn format_in(&self, lang: Spoken) -> String {
+        match self {
+            Self::Unreadable(reason) => words::say(
+                lang,
+                "cannot read the file: {reason}",
+                &[("reason", Arg::from(reason.as_str()))],
+            ),
+            Self::TooLarge(bytes) => words::say(
+                lang,
+                "the file is {size} KiB, more than the {max} KiB the editor shows",
+                &[
+                    ("size", Arg::from(*bytes / 1024)),
+                    ("max", Arg::from(MAX_BYTES / 1024)),
+                ],
+            ),
+            Self::NotText => words::tr(lang, "the file is not UTF-8 text").to_owned(),
+        }
+    }
+}
+
 impl std::fmt::Display for SourceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unreadable(reason) => write!(f, "cannot read the file: {reason}"),
-            Self::TooLarge(bytes) => write!(
-                f,
-                "the file is {} KiB, more than the {} KiB the editor shows",
-                bytes / 1024,
-                MAX_BYTES / 1024
-            ),
-            Self::NotText => f.write_str("the file is not UTF-8 text"),
-        }
+        f.write_str(&self.format_in(Spoken::En))
     }
 }
 
@@ -137,6 +152,19 @@ impl std::error::Error for SourceError {}
 ///
 /// [`SourceError`] when it cannot be read, is too large or is not text.
 pub fn read(path: &std::path::Path, languages: &Languages) -> Result<Source, SourceError> {
+    read_in(Spoken::En, path, languages)
+}
+
+/// As [`read`], with user-facing labels spoken in `lang`.
+///
+/// # Errors
+///
+/// [`SourceError`] when it cannot be read, is too large or is not text.
+pub fn read_in(
+    lang: Spoken,
+    path: &std::path::Path,
+    languages: &Languages,
+) -> Result<Source, SourceError> {
     let bytes = std::fs::read(path).map_err(|e| SourceError::Unreadable(e.to_string()))?;
     if bytes.len() > MAX_BYTES {
         return Err(SourceError::TooLarge(bytes.len()));
@@ -145,7 +173,7 @@ pub fn read(path: &std::path::Path, languages: &Languages) -> Result<Source, Sou
     if text.contains('\0') {
         return Err(SourceError::NotText);
     }
-    Ok(build(&text, &languages.of(path)))
+    Ok(build_in(lang, &text, &languages.of(path)))
 }
 
 /// The editor's form of `text`, coloured as `language`.
@@ -155,6 +183,12 @@ pub fn read(path: &std::path::Path, languages: &Languages) -> Result<Source, Sou
 /// line order.
 #[must_use]
 pub fn build(text: &str, language: &Arc<Language>) -> Source {
+    build_in(Spoken::En, text, language)
+}
+
+/// As [`build`], with user-facing labels spoken in `lang`.
+#[must_use]
+pub fn build_in(lang: Spoken, text: &str, language: &Arc<Language>) -> Source {
     let starts = line_starts(text);
     let (kinds, outline, scopes, previews) = if language.is_byld() {
         let parsed = parse(text);
@@ -198,9 +232,9 @@ pub fn build(text: &str, language: &Arc<Language>) -> Source {
     Source {
         lines,
         outline,
-        line_ending: line_ending(text).to_string(),
-        encoding: "UTF-8".to_string(),
-        indent: indent(text),
+        line_ending: line_ending(text).to_owned(),
+        encoding: "UTF-8".to_owned(),
+        indent: indent(lang, text),
         language: language.name.as_str().to_owned(),
     }
 }
@@ -231,11 +265,17 @@ pub struct Analysis {
 /// colours the lines it draws itself.
 #[must_use]
 pub fn analyse(text: &str, path: &Path, language: &Arc<Language>) -> Analysis {
+    analyse_in(Spoken::En, text, path, language)
+}
+
+/// As [`analyse`], with user-facing labels spoken in `lang`.
+#[must_use]
+pub fn analyse_in(lang: Spoken, text: &str, path: &Path, language: &Arc<Language>) -> Analysis {
     let starts = line_starts(text);
     let lines = starts.len();
     let mut out = Analysis {
-        line_ending: line_ending(text).to_string(),
-        indent: indent(text),
+        line_ending: line_ending(text).to_owned(),
+        indent: indent(lang, text),
         ..Analysis::default()
     };
     out.sticky = crate::sticky::sticky_lines(text, &starts, language, lines)
@@ -686,7 +726,7 @@ fn line_ending(text: &str) -> &'static str {
 
 /// How one level of indentation is written in `text`: the indentation that
 /// most lines step in by, as the status bar names it.
-fn indent(text: &str) -> String {
+fn indent(lang: Spoken, text: &str) -> String {
     let mut tabs = 0_usize;
     let mut steps = [0_usize; 9];
     let mut last = 0_usize;
@@ -713,13 +753,13 @@ fn indent(text: &str) -> String {
         .max_by_key(|(width, n)| (**n, std::cmp::Reverse(*width)))
         .map_or((4, 0), |(width, n)| (width, *n));
     if tabs > used {
-        "Tab".to_string()
+        words::tr(lang, "Tab").to_owned()
     } else if used == 0 {
-        "4 spaces".to_string()
+        words::tr(lang, "4 spaces").to_owned()
     } else if step == 1 {
-        "1 space".to_string()
+        words::tr(lang, "1 space").to_owned()
     } else {
-        format!("{step} spaces")
+        words::say(lang, "{step} spaces", &[("step", Arg::from(step))])
     }
 }
 

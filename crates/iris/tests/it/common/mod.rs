@@ -158,6 +158,10 @@ pub struct Glow {
     fields: HashMap<AtlasPlace, Field>,
     /// The files open in Code mode, as the `CodeEditor` shows them.
     pub buffers: Arc<iris::buffers::Buffers>,
+    dir: PathBuf,
+    views: Vec<byard_compiler::parser::ast::ViewDecl>,
+    words: Arc<byard::Words>,
+    reloaded: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Where an icon's field is in the atlas: its layer, x and y.
@@ -181,17 +185,67 @@ impl Glow {
         Self::start_linked(data, run, start, (width, height), None)
     }
 
+    /// Iris started as `start` in Spanish, with a data folder and a discovery
+    /// directory of its own, at the default window size.
+    #[allow(dead_code)]
+    pub fn start_in_spanish(name: &str, start: Start) -> Self {
+        Self::start_with_language(name, start, iris::words::Language::Es)
+    }
+
+    /// Iris started as `start` with system fallback `lang`, with a data folder
+    /// and a discovery directory of its own, at the default window size.
+    #[allow(dead_code)]
+    pub fn start_with_language(name: &str, start: Start, lang: iris::words::Language) -> Self {
+        let data = scratch(name).join("data");
+        let run = run_dir(name);
+        Self::start_linked_in(&data, &run, start, (W, H), None, lang)
+    }
+
     /// [`start_in`](Self::start_in), in step with an editor through `link`
-    /// when there is one, as `iris::app` runs it.
+    /// when there is one, as `iris::app` runs it. Defaults the system locale
+    /// fallback to English so tests do not depend on host `LANG`.
     pub fn start_linked(
+        data: &Path,
+        run: &Path,
+        start: Start,
+        size: (f32, f32),
+        link: Option<Arc<iris::editor_link::EditorLink>>,
+    ) -> Self {
+        Self::start_linked_in(data, run, start, size, link, iris::words::Language::En)
+    }
+
+    /// [`start_linked`](Self::start_linked) with an explicit system language
+    /// fallback.
+    pub fn start_linked_in(
         data: &Path,
         run: &Path,
         start: Start,
         (width, height): (f32, f32),
         link: Option<Arc<iris::editor_link::EditorLink>>,
+        system_lang: iris::words::Language,
     ) -> Self {
+        let relay = Relay::new().unwrap();
+        let mut registry = byard_core::cap::default_registry(iris::APP_ID);
+        let mut iris = Iris::with_source_and_link(
+            data,
+            Arc::new(DiscoverySource::at(run)),
+            start,
+            link.as_ref().map(Arc::clone),
+        )
+        .with_system_language(system_lang);
+        // The first steps are for the tests that say how many were seen.
+        if data.join("first-steps.json").is_file() {
+            iris = iris.guiding();
+        }
+        let words = iris.words();
+        let is_spanish = iris.language_flag();
+        let reloaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&reloaded);
+        words.on_change(move || flag.store(true, std::sync::atomic::Ordering::Release));
+
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
+        let mut manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
+        manifest.words = words.catalog();
         let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
         let told: Vec<_> = program
             .errors
@@ -200,18 +254,6 @@ impl Glow {
             .collect();
         assert!(told.is_empty(), "{told:?}");
 
-        let relay = Relay::new().expect("relay");
-        let mut registry = byard_core::cap::default_registry(iris::APP_ID);
-        let mut iris = Iris::with_source_and_link(
-            data,
-            Arc::new(DiscoverySource::at(run)),
-            start,
-            link.as_ref().map(Arc::clone),
-        );
-        // The first steps are for the tests that say how many were seen.
-        if data.join("first-steps.json").is_file() {
-            iris = iris.guiding();
-        }
         let buffers = iris.buffers();
         let settings = iris.settings_held();
         let plugins = iris.plugins_held();
@@ -227,6 +269,7 @@ impl Glow {
         // As `iris::with_parts` does: the files in Code mode, edited by the
         // canvas in place and shared with the `CodeEditor`.
         designer.edit_buffers_of(Arc::clone(&buffers));
+        designer.follow_language(Arc::clone(&is_spanish));
         let mut shared = byard_core::render::Shared::new();
         shared.insert(buffers.documents());
         shared.insert(panels);
@@ -239,6 +282,7 @@ impl Glow {
         let finder = iris::Finder::in_memory();
         designer.note_edits_in(finder.locations());
         finder.go_by(settings, plugins);
+        finder.follow_language(is_spanish);
         registry.insert(Arc::new(finder));
         registry.insert(Arc::new(designer));
         register_canvas();
@@ -270,10 +314,34 @@ impl Glow {
             run: run.to_path_buf(),
             fields: HashMap::new(),
             buffers,
+            dir: dir.to_path_buf(),
+            views: program.views,
+            words,
+            reloaded,
         };
         glow.step(&[]);
         glow.answer_all();
         glow
+    }
+
+    fn apply_word_reload(&mut self) {
+        if !self
+            .reloaded
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        let mut manifest = byard_project::manifest::Manifest::discover(Some(&self.dir)).unwrap();
+        manifest.words = self.words.catalog();
+        let (next, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+        if let Some(lowered) = byard_compiler::interp::reload::apply_program(
+            &mut self.interp,
+            &self.views,
+            &next.views,
+        ) {
+            self.tree = lowered;
+        }
+        self.views = next.views;
     }
 
     /// The window that is open: the start window or the project's, one at a
@@ -289,6 +357,7 @@ impl Glow {
     /// Draws the window that is open at the test's size, whether or not it has
     /// something new, with its accessibility tree when `access` asks for it.
     fn draw(&mut self, access: bool) {
+        self.apply_word_reload();
         // A window that opens in a frame has the size it was written with, and
         // the test's from the next one.
         for fresh in [true, false] {
@@ -327,6 +396,7 @@ impl Glow {
     /// One frame: the events, a tick, and the picture. A fault fails the
     /// test.
     pub fn step(&mut self, events: &[InputEvent]) {
+        self.apply_word_reload();
         self.interp.set_now_ms(self.now);
         self.interp.dispatch_events(events);
         self.interp.tick();
@@ -358,6 +428,7 @@ impl Glow {
     }
 
     fn drain_answers(&mut self) -> bool {
+        self.apply_word_reload();
         let mut results = Vec::new();
         while let Some(result) = self.relay.try_recv_io_result() {
             results.push(result);

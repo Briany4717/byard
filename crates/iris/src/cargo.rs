@@ -12,13 +12,15 @@ mod run;
 pub mod tests_of;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 use byard_compiler::code::Documents;
 use tokio::sync::watch;
 
 use crate::problems::Problem;
+use crate::words::{self, Arg, Language};
 use metadata::{Targets, Workspace};
 use output::Output;
 
@@ -157,9 +159,18 @@ impl CargoAsk {
     /// What it runs, as a person calls it.
     #[must_use]
     pub fn names(&self) -> String {
+        self.names_in(Language::En)
+    }
+
+    /// [`names`](Self::names) written in `lang`.
+    #[must_use]
+    pub fn names_in(&self, lang: Language) -> String {
         let of = [&self.filter, &self.target, &self.package];
         let name = of.into_iter().find(|n| !n.is_empty());
-        let name = name.map_or("the project", |n| n.trim_end_matches("::"));
+        let name = name.map_or_else(
+            || words::tr(lang, "the project"),
+            |n| n.trim_end_matches("::"),
+        );
         name.to_owned()
     }
 
@@ -258,6 +269,7 @@ pub struct Cargo {
     held: Mutex<Held>,
     told: watch::Sender<u64>,
     output: Output,
+    is_spanish: OnceLock<Arc<AtomicBool>>,
 }
 
 impl std::fmt::Debug for Cargo {
@@ -280,6 +292,24 @@ impl Cargo {
             held: Mutex::default(),
             told: watch::Sender::new(0),
             output: Output::new(documents),
+            is_spanish: OnceLock::new(),
+        }
+    }
+
+    /// Reads the UI language from `is_spanish`.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.is_spanish.set(is_spanish);
+    }
+
+    pub(super) fn language(&self) -> Language {
+        if self
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
         }
     }
 
@@ -368,9 +398,10 @@ impl Cargo {
     }
 
     fn read(&self) -> Result<Arc<Workspace>, String> {
+        let lang = self.language();
         let project = self.held().project.as_deref().map(Path::to_path_buf);
-        let project = project.ok_or("no project is open")?;
-        let read = Workspace::read(&project).map(Arc::new);
+        let project = project.ok_or_else(|| words::tr(lang, "no project is open"))?;
+        let read = Workspace::read_in(lang, &project).map(Arc::new);
         {
             let mut held = self.held();
             if held.project.as_ref() == Some(&project) {
@@ -419,7 +450,7 @@ impl Cargo {
     /// As [`start`](Self::start).
     pub fn again(self: &Arc<Self>) -> Result<(), String> {
         let ask = self.held().asked.take();
-        self.start(ask.ok_or("nothing was run yet")?)
+        self.start(ask.ok_or_else(|| words::tr(self.language(), "nothing was run yet"))?)
     }
 
     /// Forgets what the compiler said of the file at `path`: a server says it
@@ -489,8 +520,13 @@ impl Cargo {
     }
 
     fn begin(self: &Arc<Self>, ask: CargoAsk, then: Option<Then>) -> Result<(), String> {
-        let cargo = crate::programs::find("cargo")
-            .ok_or("`cargo` is not installed: rustup.rs says how to get Rust")?;
+        let lang = self.language();
+        let cargo = crate::programs::find("cargo").ok_or_else(|| {
+            words::tr(
+                lang,
+                "`cargo` is not installed: rustup.rs says how to get Rust",
+            )
+        })?;
         self.stop();
         let (shown, argv) = (ask.shown(), ask.argv());
         // What another command said is not what a program that runs does.
@@ -498,7 +534,7 @@ impl Cargo {
         let (turn, root) = {
             let mut held = self.held();
             let root = held.project.as_deref().map(Path::to_path_buf);
-            let root = root.ok_or("no project is open")?;
+            let root = root.ok_or_else(|| words::tr(lang, "no project is open"))?;
             let turn = held.now.turn + 1;
             held.now = Arc::new(CargoNow {
                 turn,
@@ -525,7 +561,12 @@ impl Cargo {
             }
             Err(why) => {
                 self.change(turn, |now, _| "failed".clone_into(&mut now.state));
-                return Err(format!("cargo cannot be run: {why}"));
+                let err = why.to_string();
+                return Err(words::say(
+                    lang,
+                    "cargo cannot be run: {why}",
+                    &[("why", Arg::from(err.as_str()))],
+                ));
             }
         }
         self.changed();
@@ -546,9 +587,13 @@ impl Cargo {
     ///
     /// When none does.
     pub fn say(&self, text: &str) -> Result<(), String> {
+        let lang = self.language();
         let held = self.held();
-        let running = held.running.as_ref().ok_or("no program is running")?;
-        running.say(text)?;
+        let running = held
+            .running
+            .as_ref()
+            .ok_or_else(|| words::tr(lang, "no program is running"))?;
+        running.say(lang, text)?;
         drop(held);
         self.output.add(&format!("{text}\n"));
         Ok(())

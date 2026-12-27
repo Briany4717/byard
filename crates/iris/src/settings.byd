@@ -22,10 +22,35 @@ type SettingLine = {
     example: Str,
     from: Str,
     clash: Str,
+    search: Str,
 }
 
-fn isAbout(line: SettingLine, q: Str) -> Bool =>
-    "{line.section} {line.group} {line.title} {line.says} {line.key}".toLower().contains(q)
+fn fold(s: Str) -> Str =>
+    s
+.toLower()
+.replace("á", "a")
+.replace("à", "a")
+.replace("ä", "a")
+.replace("â", "a")
+.replace("é", "e")
+.replace("è", "e")
+.replace("ë", "e")
+.replace("ê", "e")
+.replace("í", "i")
+.replace("ì", "i")
+.replace("ï", "i")
+.replace("î", "i")
+.replace("ó", "o")
+.replace("ò", "o")
+.replace("ö", "o")
+.replace("ô", "o")
+.replace("ú", "u")
+.replace("ù", "u")
+.replace("ü", "u")
+.replace("û", "u")
+.replace("ñ", "n")
+
+fn isAbout(line: SettingLine, q: Str) -> Bool => line.search.contains(q)
 
 View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() = {}) {
     inject Theme as t
@@ -42,7 +67,7 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
     var down = 0.0
     on change(query) => down = 0.0
 
-    let q = query.trim().toLower()
+    let q = fold(query.trim())
     let found = lines.filter(l => q == "" ? l.sectionId == section : isAbout(l, q))
     // A group is keyed by its canonical section id, display section and display
     // group so headings keep working when section names are translated.

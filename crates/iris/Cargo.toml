@@ -12,6 +12,8 @@ rust-version.workspace = true
 [dependencies]
 # The themes' files.
 toml = { workspace = true }
+# The computer's locale for the default language.
+sys-locale = "0.3"
 # `system` for the folder picker; the `byard` command is not linked.
 byard          = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["system", "code-editor"] }
 # The lexer, the parser and the highlighting the editor colours with, and

@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "c694eae3b004ca6fdab13ebfe3a336ba",
+  "digest": "47529a078fe7311bf100f50dc2ce1912",
   "needs": [],
   "types": {
     "Launch": {
@@ -29,6 +29,7 @@
     },
     "Prefs": {
       "record": {
+        "language": "Str",
         "themeMode": "Str",
         "themeLight": "Str",
         "themeDark": "Str",
@@ -327,7 +328,8 @@
         "step": "Float",
         "example": "Str",
         "from": "Str",
-        "clash": "Str"
+        "clash": "Str",
+        "search": "Str"
       }
     },
     "Choice": { "record": { "key": "Str", "value": "Str" } },
@@ -364,6 +366,7 @@
         "shown": "Str",
         "brings": "Str",
         "asks": "List<Str>",
+        "asksShown": "List<Str>",
         "problems": "List<Str>"
       }
     },

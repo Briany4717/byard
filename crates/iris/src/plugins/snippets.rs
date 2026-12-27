@@ -11,6 +11,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::settings::jsonc;
+use crate::words::{self, Arg, Language};
 
 /// The file of the ones that are for every language.
 const EVERY: &str = "snippets";
@@ -32,6 +33,12 @@ pub type Snippets = HashMap<String, Vec<Written>>;
 /// Adds the ones in `folder` to `into`, and what is wrong with a file to
 /// `problems`.
 pub fn read(folder: &Path, into: &mut Snippets, problems: &mut Vec<String>) {
+    read_in(Language::En, folder, into, problems);
+}
+
+/// Adds the ones in `folder` to `into`, and what is wrong with a file to
+/// `problems` in `lang`.
+pub fn read_in(lang: Language, folder: &Path, into: &mut Snippets, problems: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -41,7 +48,7 @@ pub fn read(folder: &Path, into: &mut Snippets, problems: &mut Vec<String>) {
     for path in files {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
-        match read.and_then(|text| parse(&text)) {
+        match read.and_then(|text| parse_in(lang, &text)) {
             Ok(found) => into.entry(stem.to_lowercase()).or_default().extend(found),
             Err(why) => problems.push(format!("snippets/{stem}.json: {why}")),
         }
@@ -49,12 +56,25 @@ pub fn read(folder: &Path, into: &mut Snippets, problems: &mut Vec<String>) {
 }
 
 /// Reads a file of them.
+#[cfg(test)]
 fn parse(text: &str) -> Result<Vec<Written>, String> {
+    parse_in(Language::En, text)
+}
+
+fn parse_in(lang: Language, text: &str) -> Result<Vec<Written>, String> {
     let file = jsonc::read(text)?;
-    let all = file.as_object().ok_or("it is not an object")?;
+    let all = file
+        .as_object()
+        .ok_or_else(|| words::tr(lang, "it is not an object"))?;
     let mut out = Vec::with_capacity(all.len());
     for (name, snippet) in all {
-        let body = lines(snippet.get("body")).ok_or_else(|| format!("\"{name}\" has no body"))?;
+        let body = lines(snippet.get("body")).ok_or_else(|| {
+            words::say(
+                lang,
+                "\"{name}\" has no body",
+                &[("name", Arg::from(name.as_str()))],
+            )
+        })?;
         let about = lines(snippet.get("description")).unwrap_or_else(|| name.to_owned());
         let one = |prefix: &str| Written {
             prefix: prefix.to_owned(),

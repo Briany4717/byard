@@ -6,6 +6,8 @@ use std::path::Path;
 use byard_core::KeyChord;
 use serde::Deserialize;
 
+use crate::words::{self, Arg, Language};
+
 /// The file that makes a folder a plugin.
 pub const FILE: &str = "plugin.toml";
 /// What a plugin whose panels use the network asks for.
@@ -62,27 +64,48 @@ impl<'a> Consent<'a> {
         Self::Other(key)
     }
 
-    /// The display label for this consent key.
+    /// The display label for this consent key in English.
     #[must_use]
     pub fn display(self) -> std::borrow::Cow<'a, str> {
+        self.display_in(Language::En)
+    }
+
+    /// The display label for this consent key in `lang`.
+    #[must_use]
+    pub fn display_in(self, lang: Language) -> std::borrow::Cow<'a, str> {
         match self {
-            Self::Network => std::borrow::Cow::Borrowed(NETWORK),
-            Self::Run(command) => std::borrow::Cow::Owned(format!("run {command}")),
-            Self::Program(program) => {
-                std::borrow::Cow::Owned(format!("let its panels run {program} with any words"))
-            }
+            Self::Network => std::borrow::Cow::Borrowed(words::tr(lang, NETWORK)),
+            Self::Run(command) => std::borrow::Cow::Owned(words::say(
+                lang,
+                "run {command}",
+                &[("command", Arg::from(command))],
+            )),
+            Self::Program(program) => std::borrow::Cow::Owned(words::say(
+                lang,
+                "let its panels run {program} with any words",
+                &[("program", Arg::from(program))],
+            )),
             Self::Other(key) => std::borrow::Cow::Borrowed(key),
         }
     }
 }
 
-/// Describes a persisted consent key for display.
+/// Describes a persisted consent key for display in English.
 ///
 /// Canonical keys stay in English inside `plugins.json` so existing grants
 /// remain valid across language switches.
 #[must_use]
 pub fn describe_consent(key: &str) -> std::borrow::Cow<'_, str> {
-    Consent::parse(key).display()
+    describe_consent_in(Language::En, key)
+}
+
+/// Describes a persisted consent key for display in `lang`.
+///
+/// Canonical keys stay in English inside `plugins.json` so existing grants
+/// remain valid across language switches.
+#[must_use]
+pub fn describe_consent_in(lang: Language, key: &str) -> std::borrow::Cow<'_, str> {
+    Consent::parse(key).display_in(lang)
 }
 
 /// `word`, between quotes unless it reads as one word and nothing else.
@@ -197,11 +220,35 @@ impl Manifest {
     ///
     /// What is wrong with it, as its author reads it.
     pub fn read(folder: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(folder.join(FILE)).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => format!("there is no {FILE} in it"),
-            _ => format!("{FILE} cannot be read: {e}"),
+        Self::read_in(Language::En, folder)
+    }
+
+    /// Reads the one of the plugin in `folder`, reporting errors in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with it, as its author reads it.
+    pub fn read_in(lang: Language, folder: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(folder.join(FILE)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                words::say(
+                    lang,
+                    "there is no {file} in it",
+                    &[("file", Arg::from(FILE))],
+                )
+            } else {
+                let err = e.to_string();
+                words::say(
+                    lang,
+                    "{file} cannot be read: {error}",
+                    &[
+                        ("file", Arg::from(FILE)),
+                        ("error", Arg::from(err.as_str())),
+                    ],
+                )
+            }
         })?;
-        Self::parse(&text)
+        Self::parse_in(lang, &text)
     }
 
     /// Reads one from its text.
@@ -210,52 +257,104 @@ impl Manifest {
     ///
     /// What is wrong with it.
     pub fn parse(text: &str) -> Result<Self, String> {
+        Self::parse_in(Language::En, text)
+    }
+
+    /// Reads one from its text, reporting errors in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with it.
+    pub fn parse_in(lang: Language, text: &str) -> Result<Self, String> {
         let read: Self = toml::from_str(text).map_err(|e| {
             let line = e
                 .span()
                 .map(|at| text[..at.start.min(text.len())].matches('\n').count() + 1);
             match line {
-                Some(line) => format!("{FILE}, line {line}: {}", e.message()),
-                None => format!("{FILE}: {}", e.message()),
+                Some(line) => words::say(
+                    lang,
+                    "{file}, line {line}: {message}",
+                    &[
+                        ("file", Arg::from(FILE)),
+                        ("line", Arg::from(line)),
+                        ("message", Arg::from(e.message())),
+                    ],
+                ),
+                None => words::say(
+                    lang,
+                    "{file}: {message}",
+                    &[
+                        ("file", Arg::from(FILE)),
+                        ("message", Arg::from(e.message())),
+                    ],
+                ),
             }
         })?;
-        read.check()?;
+        read.check(lang)?;
         Ok(read)
     }
 
-    fn check(&self) -> Result<(), String> {
-        known_by("the plugin", &self.id)?;
+    fn check(&self, lang: Language) -> Result<(), String> {
+        known_by(lang, words::tr(lang, "the plugin"), &self.id)?;
         if self.name.trim().is_empty() {
-            return Err("its name is empty".to_owned());
+            return Err(words::tr(lang, "its name is empty").into());
         }
         let mut ids = BTreeSet::new();
         for action in &self.actions {
-            known_by("an action", &action.id)?;
+            known_by(lang, words::tr(lang, "an action"), &action.id)?;
             if !ids.insert(&action.id) {
-                return Err(format!("two of its actions are \"{}\"", action.id));
+                return Err(words::say(
+                    lang,
+                    "two of its actions are \"{id}\"",
+                    &[("id", Arg::from(action.id.as_str()))],
+                ));
             }
             if action.run.first().is_none_or(|p| p.trim().is_empty()) {
-                return Err(format!("the action \"{}\" runs nothing", action.id));
+                return Err(words::say(
+                    lang,
+                    "the action \"{id}\" runs nothing",
+                    &[("id", Arg::from(action.id.as_str()))],
+                ));
             }
             if !action.keys.is_empty() {
-                KeyChord::parse(&action.keys)
-                    .map_err(|e| format!("the keys of \"{}\": {e}", action.id))?;
+                KeyChord::parse(&action.keys).map_err(|e| {
+                    words::say(
+                        lang,
+                        "the keys of \"{id}\": {error}",
+                        &[
+                            ("id", Arg::from(action.id.as_str())),
+                            ("error", Arg::from(e.as_str())),
+                        ],
+                    )
+                })?;
             }
         }
         ids.clear();
         for panel in &self.panels {
-            known_by("a panel", &panel.id)?;
+            known_by(lang, words::tr(lang, "a panel"), &panel.id)?;
             if !ids.insert(&panel.id) {
-                return Err(format!("two of its panels are \"{}\"", panel.id));
+                return Err(words::say(
+                    lang,
+                    "two of its panels are \"{id}\"",
+                    &[("id", Arg::from(panel.id.as_str()))],
+                ));
             }
             // What the side has of its own.
             if ["Attributes", "Live"].contains(&panel.title.trim()) {
-                return Err(format!("a panel cannot be called \"{}\"", panel.title));
+                return Err(words::say(
+                    lang,
+                    "a panel cannot be called \"{title}\"",
+                    &[("title", Arg::from(panel.title.as_str()))],
+                ));
             }
             let named = panel.view.chars().next().is_some_and(char::is_uppercase)
                 && panel.view.chars().all(|c| c.is_alphanumeric() || c == '_');
             if !named {
-                return Err(format!("\"{}\" is not the name of a view", panel.view));
+                return Err(words::say(
+                    lang,
+                    "\"{view}\" is not the name of a view",
+                    &[("view", Arg::from(panel.view.as_str()))],
+                ));
             }
         }
         Ok(())
@@ -274,11 +373,13 @@ impl Manifest {
 }
 
 /// An id is part of file names and of the ids the views run things by.
-fn known_by(what: &str, id: &str) -> Result<(), String> {
+fn known_by(lang: Language, what: &str, id: &str) -> Result<(), String> {
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     if id.is_empty() || id.len() > 60 || !id.chars().all(plain) || id.starts_with('-') {
-        return Err(format!(
-            "the id of {what} is \"{id}\": it is small letters, digits and hyphens"
+        return Err(words::say(
+            lang,
+            "the id of {what} is \"{id}\": it is small letters, digits and hyphens",
+            &[("what", Arg::from(what)), ("id", Arg::from(id))],
         ));
     }
     Ok(())

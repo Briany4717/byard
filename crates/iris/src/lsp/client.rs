@@ -18,6 +18,8 @@ use lsp_server::{Message, Notification, Request, RequestId, Response};
 use lsp_types::{PublishDiagnosticsParams, ServerCapabilities, WorkspaceEdit};
 use serde_json::{Value, json};
 
+use crate::words::{self, Arg, Language};
+
 /// How long a server that was told to end has to do it.
 const TO_END: Duration = Duration::from_secs(2);
 /// How many of the last lines of its errors are kept, to say why it ended.
@@ -71,6 +73,7 @@ pub struct Client {
     child: Mutex<Option<Child>>,
     ending: AtomicBool,
     said: Mutex<VecDeque<String>>,
+    lang: Language,
 }
 
 impl std::fmt::Debug for Client {
@@ -100,6 +103,20 @@ impl Client {
         options: Arc<Value>,
         hears: Hears,
     ) -> Arc<Self> {
+        Self::start_in(Language::En, name, program, words, root, options, hears)
+    }
+
+    /// As [`start`](Self::start), with user-facing messages spoken in `lang`.
+    #[must_use]
+    pub fn start_in(
+        lang: Language,
+        name: &str,
+        program: &Path,
+        words: &[String],
+        root: &Path,
+        options: Arc<Value>,
+        hears: Hears,
+    ) -> Arc<Self> {
         let (out, to_write) = unbounded();
         let client = Arc::new(Self {
             name: name.to_owned(),
@@ -113,9 +130,18 @@ impl Client {
             child: Mutex::default(),
             ending: AtomicBool::new(false),
             said: Mutex::default(),
+            lang,
         });
         if let Err(why) = client.run(program, words, root, to_write, hears) {
-            *lock(&client.state) = State::NotStarted(format!("{name} cannot be started: {why}"));
+            let error = why.to_string();
+            *lock(&client.state) = State::NotStarted(words::say(
+                lang,
+                "{name} cannot be started: {error}",
+                &[
+                    ("name", Arg::from(name)),
+                    ("error", Arg::from(error.as_str())),
+                ],
+            ));
         }
         client
     }
@@ -140,7 +166,10 @@ impl Client {
         let streams = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         *lock(&self.child) = Some(child);
         let (Some(stdin), Some(stdout), Some(stderr)) = streams else {
-            return Err(std::io::Error::other("it has no streams"));
+            return Err(std::io::Error::other(words::tr(
+                self.lang,
+                "it has no streams",
+            )));
         };
         let thread = |of: &str| std::thread::Builder::new().name(format!("{} {of}", self.name));
         thread("writer").spawn(move || write(stdin, &to_write))?;
@@ -204,7 +233,11 @@ impl Client {
     ) -> RequestId {
         let id = RequestId::from(self.next.fetch_add(1, Ordering::Relaxed));
         if matches!(*lock(&self.state), State::NotStarted(_) | State::Gone(_)) {
-            answer(Err(format!("{} is not running", self.name)));
+            answer(Err(words::say(
+                self.lang,
+                "{name} is not running",
+                &[("name", Arg::from(self.name.as_str()))],
+            )));
             return id;
         }
         lock(&self.waiting).insert(RequestId::clone(&id), Box::new(answer));
@@ -251,7 +284,11 @@ impl Client {
                 .ok()
                 .and_then(|mut v| serde_json::from_value(v.get_mut("capabilities")?.take()).ok());
             let Some(can) = can else {
-                *lock(&client.state) = State::Gone(format!("{} gave no answer", client.name));
+                *lock(&client.state) = State::Gone(words::say(
+                    client.lang,
+                    "{name} gave no answer",
+                    &[("name", Arg::from(client.name.as_str()))],
+                ));
                 return;
             };
             let _ = client.can.set(can);
@@ -268,15 +305,37 @@ impl Client {
         let said = lock(&self.said).make_contiguous().join("\n");
         let why = match (said.as_str(), code) {
             _ if self.ending.load(Ordering::Acquire) => String::new(),
-            ("", Some(code)) => format!("{} ended with code {code}", self.name),
-            ("", None) => format!("{} was ended", self.name),
-            (said, _) => format!("{} ended: {said}", self.name),
+            ("", Some(code)) => words::say(
+                self.lang,
+                "{name} ended with code {code}",
+                &[
+                    ("name", Arg::from(self.name.as_str())),
+                    ("code", Arg::from(code)),
+                ],
+            ),
+            ("", None) => words::say(
+                self.lang,
+                "{name} was ended",
+                &[("name", Arg::from(self.name.as_str()))],
+            ),
+            (said, _) => words::say(
+                self.lang,
+                "{name} ended: {said}",
+                &[
+                    ("name", Arg::from(self.name.as_str())),
+                    ("said", Arg::from(said)),
+                ],
+            ),
         };
         *lock(&self.state) = State::Gone(why);
         lock(&self.doing).clear();
         let waiting = std::mem::take(&mut *lock(&self.waiting));
         for answer in waiting.into_values() {
-            answer(Err(format!("{} is not running", self.name)));
+            answer(Err(words::say(
+                self.lang,
+                "{name} is not running",
+                &[("name", Arg::from(self.name.as_str()))],
+            )));
         }
     }
 

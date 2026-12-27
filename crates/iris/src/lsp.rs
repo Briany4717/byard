@@ -12,6 +12,7 @@ pub mod trust;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
@@ -21,6 +22,7 @@ use tokio::sync::watch;
 use crate::problems::Problem;
 use crate::programs;
 use crate::settings::{Prefs, Settings};
+use crate::words::{self, Arg, Language};
 use client::{Client, Hears, State, Told};
 use trust::Trust;
 
@@ -97,6 +99,7 @@ pub struct Servers {
     hears: OnceLock<Hears>,
     held: Mutex<Held>,
     told: watch::Sender<u64>,
+    language: OnceLock<Arc<AtomicBool>>,
 }
 
 impl std::fmt::Debug for Servers {
@@ -122,6 +125,19 @@ impl Servers {
             hears: OnceLock::new(),
             held: Mutex::default(),
             told: watch::Sender::new(0),
+            language: OnceLock::new(),
+        }
+    }
+
+    /// Follows the shared language flag for user-facing server messages.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.language.set(is_spanish);
+    }
+
+    fn lang(&self) -> Language {
+        match self.language.get() {
+            Some(flag) if flag.load(Ordering::Relaxed) => Language::Es,
+            _ => Language::En,
         }
     }
 
@@ -193,7 +209,15 @@ impl Servers {
         let how = self.how(kind);
         let hears = Arc::clone(self.hears.get()?);
         let options = Arc::clone(&how.options);
-        let client = Client::start(kind.name, &how.program, &how.words, &root, options, hears);
+        let client = Client::start_in(
+            self.lang(),
+            kind.name,
+            &how.program,
+            &how.words,
+            &root,
+            options,
+            hears,
+        );
         held.running.insert(kind.name, Arc::clone(&client));
         held.how.insert(kind.name, how);
         drop(held);
@@ -332,25 +356,30 @@ impl Servers {
         let Some(kind) = held.shown.and_then(|n| KNOWN.iter().find(|k| k.name == n)) else {
             return ServerNow::default();
         };
+        let lang = self.lang();
+        let not_installed = || {
+            let install = words::tr(lang, kind.install);
+            words::say(
+                lang,
+                "{name} is not installed: {install}",
+                &[
+                    ("name", Arg::from(kind.name)),
+                    ("install", Arg::from(install)),
+                ],
+            )
+        };
         let (state, says) = match held.running.get(kind.name) {
             None if held.asks => ("asks", String::new()),
             None => ("off", String::new()),
             Some(client) => match client.state() {
                 State::Starting => ("starting", String::new()),
                 State::Ready => ("ready", client.doing()),
-                State::NotStarted(_) => {
-                    let why = format!("{} is not installed: {}", kind.name, kind.install);
-                    ("gone", why)
-                }
+                State::NotStarted(_) => ("gone", not_installed()),
                 State::Gone(why) => {
                     // These match rustup's English stderr text.
                     let missing =
                         why.contains("Unknown binary") || why.contains("is not installed");
-                    let why = if missing {
-                        format!("{} is not installed: {}", kind.name, kind.install)
-                    } else {
-                        why
-                    };
+                    let why = if missing { not_installed() } else { why };
                     ("gone", why)
                 }
             },

@@ -8,9 +8,11 @@
 //! trait.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::settings::Settings;
+use crate::words::{self, Language};
 
 /// Something that shows a place in a file to the user.
 pub trait Editor: Send + Sync {
@@ -28,6 +30,7 @@ pub trait Editor: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct CommandEditor {
     settings: Arc<Settings>,
+    language: OnceLock<Arc<AtomicBool>>,
 }
 
 impl CommandEditor {
@@ -35,7 +38,22 @@ impl CommandEditor {
     /// the setting takes effect at once.
     #[must_use]
     pub const fn new(settings: Arc<Settings>) -> Self {
-        Self { settings }
+        Self {
+            settings,
+            language: OnceLock::new(),
+        }
+    }
+
+    /// Follows the shared language flag for user-facing error messages.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.language.set(is_spanish);
+    }
+
+    fn lang(&self) -> Language {
+        match self.language.get() {
+            Some(flag) if flag.load(Ordering::Relaxed) => Language::Es,
+            _ => Language::En,
+        }
     }
 }
 
@@ -49,7 +67,7 @@ impl Editor for CommandEditor {
             i64::from(column.max(1)),
         );
         if argv.is_empty() {
-            return Err("the editor command is empty".to_owned());
+            return Err(words::tr(self.lang(), "the editor command is empty").to_owned());
         }
         crate::controller::spawn(&argv)?;
         Ok(argv.join(" "))

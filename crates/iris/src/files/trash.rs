@@ -3,9 +3,11 @@
 use std::io;
 use std::path::Path;
 
-/// Puts what is at `path` in the trash.
+use crate::words::Language;
+
+/// Puts what is at `path` in the trash, with fallback error text in `lang`.
 #[cfg(target_os = "macos")]
-pub fn take(path: &Path) -> io::Result<()> {
+pub fn take_in(_lang: Language, path: &Path) -> io::Result<()> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
 
     // The address of a file that is not there is one too.
@@ -17,9 +19,9 @@ pub fn take(path: &Path) -> io::Result<()> {
         .map_err(|e| io::Error::other(e.localizedDescription().to_string()))
 }
 
-/// Puts what is at `path` in the trash.
+/// Puts what is at `path` in the trash, with fallback error text in `lang`.
 #[cfg(windows)]
-pub fn take(path: &Path) -> io::Result<()> {
+pub fn take_in(lang: Language, path: &Path) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
 
     // No window of a terminal while it works.
@@ -45,14 +47,14 @@ pub fn take(path: &Path) -> io::Result<()> {
     Err(io::Error::other(
         said.lines()
             .next()
-            .unwrap_or("Windows did not take it")
+            .unwrap_or(crate::words::tr(lang, "Windows did not take it"))
             .to_owned(),
     ))
 }
 
-/// Puts what is at `path` in the trash.
+/// Puts what is at `path` in the trash, with fallback error text in `lang`.
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn take(path: &Path) -> io::Result<()> {
+pub fn take_in(_lang: Language, path: &Path) -> io::Result<()> {
     let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from);
     let data = data.filter(|data| data.is_absolute());
     let data = data.or_else(|| Some(crate::tree::home()?.join(".local/share")));

@@ -7,15 +7,16 @@ use std::path::Path;
 
 use crate::controller::{Failure, inside};
 use crate::tree::{self, Listed};
+use crate::words::{self, Arg, Language};
 
 mod trash;
 
 /// What the tree calls `name` in the folder `within`: a name with `/` goes
 /// through folders of its own.
-fn id_of(within: &str, name: &str) -> Result<String, Failure> {
+fn id_of(lang: Language, within: &str, name: &str) -> Result<String, Failure> {
     let parts: Vec<&str> = name.split('/').map(str::trim).collect();
     if parts.iter().any(|part| part.is_empty()) {
-        return Err(Failure::io("Give it a name."));
+        return Err(Failure::io(words::tr(lang, "Give it a name.")));
     }
     let name = parts.join("/");
     Ok(if within.is_empty() {
@@ -35,8 +36,12 @@ fn taken(path: &Path, own: Option<&Path>) -> bool {
     path.symlink_metadata().is_ok() && !same()
 }
 
-fn there_already(id: &str) -> Failure {
-    Failure::io(format!("There is a {id} already."))
+fn there_already(lang: Language, id: &str) -> Failure {
+    Failure::io(words::say(
+        lang,
+        "There is a {id} already.",
+        &[("id", Arg::from(id))],
+    ))
 }
 
 /// Makes the file `name` in the folder `within` of the project at `root`, and
@@ -47,14 +52,23 @@ fn there_already(id: &str) -> Failure {
 ///
 /// [`Failure`] when the name cannot be one, is taken, or cannot be written.
 pub fn make(root: &Path, within: &str, name: &str) -> Result<String, Failure> {
-    let mut id = id_of(within, name)?;
+    make_in(Language::En, root, within, name)
+}
+
+/// As [`make`], with user-facing errors spoken in `lang`.
+///
+/// # Errors
+///
+/// [`Failure`] when the name cannot be one, is taken, or cannot be written.
+pub fn make_in(lang: Language, root: &Path, within: &str, name: &str) -> Result<String, Failure> {
+    let mut id = id_of(lang, within, name)?;
     let last = id.rsplit('/').next().unwrap_or(&id);
     if !last.contains('.') {
         id.push_str(".byd");
     }
     let path = inside(root, &id)?;
     if taken(&path, None) {
-        return Err(there_already(&id));
+        return Err(there_already(lang, &id));
     }
     let text = if path.extension().is_some_and(|e| e == "byd") {
         begun(root, &path)
@@ -65,7 +79,17 @@ pub fn make(root: &Path, within: &str, name: &str) -> Result<String, Failure> {
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(&path, text));
-    written.map_err(|e| Failure::io(format!("cannot make {id}: {e}")))?;
+    written.map_err(|e| {
+        let error = e.to_string();
+        Failure::io(words::say(
+            lang,
+            "cannot make {id}: {error}",
+            &[
+                ("id", Arg::from(id.as_str())),
+                ("error", Arg::from(error.as_str())),
+            ],
+        ))
+    })?;
     Ok(id)
 }
 
@@ -75,12 +99,36 @@ pub fn make(root: &Path, within: &str, name: &str) -> Result<String, Failure> {
 ///
 /// As [`make`]'s.
 pub fn make_folder(root: &Path, within: &str, name: &str) -> Result<String, Failure> {
-    let id = id_of(within, name)?;
+    make_folder_in(Language::En, root, within, name)
+}
+
+/// As [`make_folder`], with user-facing errors spoken in `lang`.
+///
+/// # Errors
+///
+/// As [`make`]'s.
+pub fn make_folder_in(
+    lang: Language,
+    root: &Path,
+    within: &str,
+    name: &str,
+) -> Result<String, Failure> {
+    let id = id_of(lang, within, name)?;
     let path = inside(root, &id)?;
     if taken(&path, None) {
-        return Err(there_already(&id));
+        return Err(there_already(lang, &id));
     }
-    std::fs::create_dir_all(&path).map_err(|e| Failure::io(format!("cannot make {id}: {e}")))?;
+    std::fs::create_dir_all(&path).map_err(|e| {
+        let error = e.to_string();
+        Failure::io(words::say(
+            lang,
+            "cannot make {id}: {error}",
+            &[
+                ("id", Arg::from(id.as_str())),
+                ("error", Arg::from(error.as_str())),
+            ],
+        ))
+    })?;
     Ok(id)
 }
 
@@ -119,16 +167,36 @@ fn begun(root: &Path, path: &Path) -> String {
 ///
 /// As [`make`]'s.
 pub fn rename(root: &Path, id: &str, name: &str) -> Result<String, Failure> {
+    rename_in(Language::En, root, id, name)
+}
+
+/// As [`rename`], with user-facing errors spoken in `lang`.
+///
+/// # Errors
+///
+/// As [`make`]'s.
+pub fn rename_in(lang: Language, root: &Path, id: &str, name: &str) -> Result<String, Failure> {
     let within = id.rsplit_once('/').map_or("", |(within, _)| within);
-    let new = id_of(within, name)?;
+    let new = id_of(lang, within, name)?;
     if new == id {
         return Ok(new);
     }
     let (from, to) = (inside(root, id)?, inside(root, &new)?);
     if taken(&to, Some(&from)) {
-        return Err(there_already(&new));
+        return Err(there_already(lang, &new));
     }
-    let failed = |e: io::Error| Failure::io(format!("cannot call {id} {name}: {e}"));
+    let failed = |e: io::Error| {
+        let error = e.to_string();
+        Failure::io(words::say(
+            lang,
+            "cannot call {id} {name}: {error}",
+            &[
+                ("id", Arg::from(id)),
+                ("name", Arg::from(name)),
+                ("error", Arg::from(error.as_str())),
+            ],
+        ))
+    };
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
     }
@@ -160,8 +228,24 @@ fn follow_entry(root: &Path, from: &str, to: &str) {
 ///
 /// [`Failure`] when there is no such file, or the system has no trash for it.
 pub fn discard(root: &Path, id: &str) -> Result<(), Failure> {
+    discard_in(Language::En, root, id)
+}
+
+/// As [`discard`], with user-facing errors spoken in `lang`.
+///
+/// # Errors
+///
+/// [`Failure`] when there is no such file, or the system has no trash for it.
+pub fn discard_in(lang: Language, root: &Path, id: &str) -> Result<(), Failure> {
     let path = inside(root, id)?;
-    trash::take(&path).map_err(|e| Failure::io(format!("cannot put {id} in the trash: {e}")))
+    trash::take_in(lang, &path).map_err(|e| {
+        let error = e.to_string();
+        Failure::io(words::say(
+            lang,
+            "cannot put {id} in the trash: {error}",
+            &[("id", Arg::from(id)), ("error", Arg::from(error.as_str()))],
+        ))
+    })
 }
 
 #[cfg(test)]

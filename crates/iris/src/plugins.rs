@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::languages::{Language, Languages};
+use crate::words::{self, Arg, Language as UiLanguage};
 use crate::{programs, tree};
 use manifest::{Action, Gives, Manifest, Reads};
 pub use run::Place;
@@ -100,8 +102,11 @@ pub struct PluginRow {
     pub shown: String,
     /// What it adds: `2 themes, 1 action`.
     pub brings: String,
-    /// The commands it waits for a yes to.
+    /// The commands it waits for a yes to (canonical persisted keys).
     pub asks: Vec<String>,
+    /// The commands it waits for a yes to, translated for display.
+    #[host(rename = "asksShown")]
+    pub asks_shown: Vec<String>,
     /// What is wrong with it.
     pub problems: Vec<String>,
 }
@@ -188,6 +193,8 @@ pub struct Plugins {
     snippets: PathBuf,
     languages: Languages,
     held: Mutex<Held>,
+    /// Shared Spanish flag from `Iris`.
+    is_spanish: Arc<AtomicBool>,
     /// How many times they were read, told each time.
     told: watch::Sender<u64>,
 }
@@ -202,10 +209,34 @@ impl Plugins {
             snippets: data_dir.join("snippets"),
             languages: Languages::default(),
             held: Mutex::default(),
+            is_spanish: Arc::new(AtomicBool::new(false)),
             told: watch::Sender::new(0),
         };
         plugins.read();
         plugins
+    }
+
+    /// Follows the shared Spanish flag from `Iris`.
+    #[must_use]
+    pub fn with_language(mut self, is_spanish: Arc<AtomicBool>) -> Self {
+        self.is_spanish = is_spanish;
+        self
+    }
+
+    /// The language used for display strings and errors.
+    #[must_use]
+    pub fn language(&self) -> UiLanguage {
+        if self.is_spanish.load(Ordering::Relaxed) {
+            UiLanguage::Es
+        } else {
+            UiLanguage::En
+        }
+    }
+
+    /// Wakes `watch::plugins` so translated rows and notices re-emit after a
+    /// language switch.
+    pub fn note_language_change(&self) {
+        self.told.send_modify(|times| *times += 1);
     }
 
     /// The languages there are, with theirs.
@@ -284,19 +315,25 @@ impl Plugins {
             Some((folder.to_owned(), id.as_str().to_owned(), true))
         }));
         folders.sort_unstable();
+        let lang = self.language();
         let looked_in = folders.iter().map(|f| f.0.as_path().to_owned()).collect();
         for (folder, id, linked) in folders {
-            match Manifest::read(&folder) {
+            match Manifest::read_in(lang, &folder) {
                 // One that takes the name of another would have what the person
                 // let that one do. One that is being written may have a new
                 // name, and begins again with nothing let to it.
                 Ok(manifest)
                     if manifest.id != id && (!linked || kept.contains_key(&manifest.id)) =>
                 {
-                    problems.push(format!(
-                        "{}: it says it is \"{}\", and it was added as \"{id}\"",
-                        name_of(&folder),
-                        manifest.id
+                    let folder_name = name_of(&folder);
+                    problems.push(words::say(
+                        lang,
+                        "{folder}: it says it is \"{manifest_id}\", and it was added as \"{id}\"",
+                        &[
+                            ("folder", Arg::from(folder_name.as_str())),
+                            ("manifest_id", Arg::from(manifest.id.as_str())),
+                            ("id", Arg::from(id.as_str())),
+                        ],
                     ));
                 }
                 Ok(manifest) => {
@@ -317,10 +354,10 @@ impl Plugins {
                         .position(|p: &Plugin| p.manifest.id == manifest.id);
                     match twice {
                         Some(at) if linked => {
-                            plugins[at] = Plugin::read(manifest, folder, linked, kept);
+                            plugins[at] = Plugin::read(lang, manifest, folder, linked, kept);
                         }
                         Some(_) => {}
-                        None => plugins.push(Plugin::read(manifest, folder, linked, kept)),
+                        None => plugins.push(Plugin::read(lang, manifest, folder, linked, kept)),
                     }
                 }
                 Err(why) => problems.push(format!("{}: {why}", name_of(&folder))),
@@ -336,7 +373,7 @@ impl Plugins {
                 .collect(),
         );
         let mut own = Snippets::new();
-        snippets::read(&self.snippets, &mut own, &mut problems);
+        snippets::read_in(lang, &self.snippets, &mut own, &mut problems);
         *self.held() = Held {
             looked_in: Arc::new(looked_in),
             plugins: Arc::new(plugins),
@@ -369,20 +406,36 @@ impl Plugins {
         if let Some(folder) = self.file.parent() {
             std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         }
-        crate::buffers::write_atomically(&self.file, &text)
-            .map_err(|e| format!("{} cannot be written: {e}", tree::shown(&self.file)))
+        crate::buffers::write_atomically(&self.file, &text).map_err(|e| {
+            let path = tree::shown(&self.file);
+            let err = e.to_string();
+            words::say(
+                self.language(),
+                "{path} cannot be written: {error}",
+                &[
+                    ("path", Arg::from(path.as_str())),
+                    ("error", Arg::from(err.as_str())),
+                ],
+            )
+        })
     }
 
     /// What the views show.
     #[must_use]
     pub fn now(&self) -> PluginsNow {
+        self.now_in(self.language())
+    }
+
+    /// What the views show, translated into `lang`.
+    #[must_use]
+    pub fn now_in(&self, lang: UiLanguage) -> PluginsNow {
         let (plugins, problems) = {
             let held = self.held();
             (Arc::clone(&held.plugins), Arc::clone(&held.problems))
         };
         let on = || plugins.iter().filter(|p| p.on);
         PluginsNow {
-            rows: plugins.iter().map(Plugin::row).collect(),
+            rows: plugins.iter().map(|p| p.row(lang)).collect(),
             actions: on()
                 .flat_map(|p| {
                     p.manifest.actions.iter().map(|a| PluginAction {
@@ -451,17 +504,29 @@ impl Plugins {
     ///
     /// Why it may not.
     pub fn reads(&self, id: &str, language: Option<&str>) -> Result<Reads, String> {
+        let lang = self.language();
         self.with_action(id, |plugin, action| {
             let writes = action.reads != Reads::Nothing || action.gives == Gives::Text;
             if language.is_none() && writes {
-                return Err(format!("{} needs a file that is open", action.title));
+                return Err(words::say(
+                    lang,
+                    "{title} needs a file that is open",
+                    &[("title", Arg::from(action.title.as_str()))],
+                ));
             }
             let of = |l: &String| language.is_some_and(|language| l.eq_ignore_ascii_case(language));
             if !action.languages.is_empty() && !action.languages.iter().any(of) {
                 let some = action.languages.join(", ");
-                return Err(format!("{} is for {some}", action.title));
+                return Err(words::say(
+                    lang,
+                    "{title} is for {languages}",
+                    &[
+                        ("title", Arg::from(action.title.as_str())),
+                        ("languages", Arg::from(some.as_str())),
+                    ],
+                ));
             }
-            plugin.may(&manifest::asks_to_run(&action.run))?;
+            plugin.may(lang, &manifest::asks_to_run(&action.run))?;
             Ok(action.reads)
         })
     }
@@ -472,9 +537,10 @@ impl Plugins {
     ///
     /// Why it was not run, or what went wrong.
     pub fn run(&self, id: &str, place: &Place, input: &str) -> Result<Came, String> {
+        let lang = self.language();
         self.with_action(id, |plugin, action| {
-            plugin.may(&manifest::asks_to_run(&action.run))?;
-            let wrote = run::run(&action.run, &plugin.folder, place, input, LONGEST)?;
+            plugin.may(lang, &manifest::asks_to_run(&action.run))?;
+            let wrote = run::run_in(lang, &action.run, &plugin.folder, place, input, LONGEST)?;
             Ok(match action.gives {
                 Gives::Nothing => Came::Nothing,
                 Gives::Notice => Came::Notice(wrote.trim().to_owned()),
@@ -488,6 +554,7 @@ impl Plugins {
         id: &str,
         then: impl FnOnce(&Plugin, &Action) -> Result<T, String>,
     ) -> Result<T, String> {
+        let lang = self.language();
         let plugins = self.plugins();
         let (plugin, action) = id.split_once('/').unwrap_or((id, ""));
         let plugin = plugins.iter().find(|p| p.on && p.manifest.id == plugin);
@@ -497,7 +564,11 @@ impl Plugins {
         });
         match found {
             Some((plugin, action)) => then(plugin, action),
-            None => Err(format!("there is no action {id}")),
+            None => Err(words::say(
+                lang,
+                "there is no action {id}",
+                &[("id", Arg::from(id))],
+            )),
         }
     }
 
@@ -509,14 +580,19 @@ impl Plugins {
         let plugin = plugins.iter().find(|p| p.on && p.manifest.id == plugin)?;
         let panel = plugin.manifest.panels.iter().find(|p| p.id == panel)?;
         let programs = plugin.manifest.programs.iter();
+        let lang = self.language();
         Some(PanelSource {
             id: plugin.manifest.id.as_str().to_owned(),
             folder: plugin.folder.as_path().to_owned(),
             title: panel.title.as_str().to_owned(),
             view: panel.view.as_str().to_owned(),
-            network: plugin.manifest.network && plugin.may(manifest::NETWORK).is_ok(),
+            network: plugin.manifest.network && plugin.may(lang, manifest::NETWORK).is_ok(),
             programs: programs
-                .filter(|p| plugin.may(&manifest::asks_for_program(p.trim())).is_ok())
+                .filter(|p| {
+                    plugin
+                        .may(lang, &manifest::asks_for_program(p.trim()))
+                        .is_ok()
+                })
                 .map(|p| p.trim().to_owned())
                 .collect(),
         })
@@ -548,12 +624,24 @@ impl Plugins {
     ///
     /// Why it could not be.
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        let lang = self.language();
         let plugins = self.plugins();
         let plugin = plugins.iter().find(|p| p.manifest.id == id);
-        let plugin = plugin.ok_or_else(|| format!("there is no plugin {id}"))?;
+        let plugin = plugin
+            .ok_or_else(|| words::say(lang, "there is no plugin {id}", &[("id", Arg::from(id))]))?;
         if !plugin.linked {
-            std::fs::remove_dir_all(&plugin.folder)
-                .map_err(|e| format!("{} cannot be removed: {e}", tree::shown(&plugin.folder)))?;
+            std::fs::remove_dir_all(&plugin.folder).map_err(|e| {
+                let path = tree::shown(&plugin.folder);
+                let err = e.to_string();
+                words::say(
+                    lang,
+                    "{path} cannot be removed: {error}",
+                    &[
+                        ("path", Arg::from(path.as_str())),
+                        ("error", Arg::from(err.as_str())),
+                    ],
+                )
+            })?;
         }
         let mut kept = self.kept();
         kept.remove(id);
@@ -567,15 +655,20 @@ impl Plugins {
     ///
     /// Why it could not be added.
     pub fn add(&self, from: &str) -> Result<String, String> {
+        let lang = self.language();
         let from = from.trim();
         if is_address(from) {
             return self.fetch(from);
         }
         let folder = Path::new(from);
-        let folder = folder
-            .canonicalize()
-            .map_err(|_| format!("{from} is no folder, and no address of a repository"))?;
-        let manifest = Manifest::read(&folder)?;
+        let folder = folder.canonicalize().map_err(|_| {
+            words::say(
+                lang,
+                "{from} is no folder, and no address of a repository",
+                &[("from", Arg::from(from))],
+            )
+        })?;
+        let manifest = Manifest::read_in(lang, &folder)?;
         self.is_new(&manifest)?;
         // Nothing that was let to another of its name, taken away by hand, is
         // let to it.
@@ -591,22 +684,28 @@ impl Plugins {
     fn is_new(&self, manifest: &Manifest) -> Result<(), String> {
         let plugins = self.plugins();
         match plugins.iter().find(|p| p.manifest.id == manifest.id) {
-            Some(there) => Err(format!("{} is there already", there.manifest.name)),
+            Some(there) => Err(words::say(
+                self.language(),
+                "{name} is there already",
+                &[("name", Arg::from(there.manifest.name.as_str()))],
+            )),
             None => Ok(()),
         }
     }
 
     /// Installs the one in the repository at `address`.
     fn fetch(&self, address: &str) -> Result<String, String> {
+        let lang = self.language();
         std::fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
         // Under another name until it is known to be one.
         let new = self.folder.join(format!(".new-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&new);
         let done = git(
+            lang,
             &["clone", "--quiet", "--depth", "1", "--", address],
             Some(&new),
         )
-        .and_then(|()| Manifest::read(&new))
+        .and_then(|()| Manifest::read_in(lang, &new))
         .and_then(|manifest| {
             self.is_new(&manifest)?;
             std::fs::rename(&new, self.folder.join(&manifest.id)).map_err(|e| e.to_string())?;
@@ -632,22 +731,33 @@ impl Plugins {
     ///
     /// Why it could not be brought.
     pub fn update(&self, id: &str) -> Result<bool, String> {
+        let lang = self.language();
         let plugins = self.plugins();
         let plugin = plugins
             .iter()
             .find(|p| p.manifest.id == id && !p.from.is_empty());
-        let plugin = plugin.ok_or_else(|| format!("{id} did not come from an address"))?;
+        let plugin = plugin.ok_or_else(|| {
+            words::say(
+                lang,
+                "{id} did not come from an address",
+                &[("id", Arg::from(id))],
+            )
+        })?;
         let at = tree::shown(&plugin.folder);
         let head = || std::fs::read_to_string(plugin.folder.join(".git/FETCH_HEAD")).ok();
         let version = |m: &Manifest| m.version.as_str().to_owned();
         let before = (head(), version(&plugin.manifest));
-        git(&["-C", &at, "pull", "--quiet", "--ff-only"], None)?;
+        git(lang, &["-C", &at, "pull", "--quiet", "--ff-only"], None)?;
         self.read();
-        let now = Manifest::read(&plugin.folder)?;
+        let now = Manifest::read_in(lang, &plugin.folder)?;
         if now.id != id {
-            return Err(format!(
-                "the new one says it is \"{}\", not \"{id}\"",
-                now.id
+            return Err(words::say(
+                lang,
+                "the new one says it is \"{new_id}\", not \"{id}\"",
+                &[
+                    ("new_id", Arg::from(now.id.as_str())),
+                    ("id", Arg::from(id)),
+                ],
             ));
         }
         Ok((head(), version(&now)) != before && now != plugin.manifest)
@@ -685,17 +795,34 @@ impl Plugins {
                     include_str!("../template/snippets/byld.json"),
                 )
             })
-            .map_err(|e| format!("{} cannot be written: {e}", tree::shown(&folder)))?;
+            .map_err(|e| {
+                let path = tree::shown(&folder);
+                let err = e.to_string();
+                words::say(
+                    self.language(),
+                    "{path} cannot be written: {error}",
+                    &[
+                        ("path", Arg::from(path.as_str())),
+                        ("error", Arg::from(err.as_str())),
+                    ],
+                )
+            })?;
         self.add(&folder.to_string_lossy())?;
         Ok(folder)
     }
 }
 
 impl Plugin {
-    fn read(manifest: Manifest, folder: PathBuf, linked: bool, kept: &Kept) -> Self {
+    fn read(
+        lang: UiLanguage,
+        manifest: Manifest,
+        folder: PathBuf,
+        linked: bool,
+        kept: &Kept,
+    ) -> Self {
         let mut problems = Vec::new();
         let mut snippets = Snippets::new();
-        snippets::read(&folder.join("snippets"), &mut snippets, &mut problems);
+        snippets::read_in(lang, &folder.join("snippets"), &mut snippets, &mut problems);
         let mut languages = Vec::new();
         for path in files(&folder.join("languages"), |e| e == "toml") {
             let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
@@ -720,18 +847,23 @@ impl Plugin {
     }
 
     /// Whether the person said yes to `command`.
-    fn may(&self, command: &str) -> Result<(), String> {
+    fn may(&self, lang: UiLanguage, command: &str) -> Result<(), String> {
         if self.asks.iter().any(|c| c == command) {
             let name = &self.manifest.name;
-            let shown = manifest::describe_consent(command);
-            return Err(format!(
-                "{name} waits for your yes to {shown}: it is in Plugins"
+            let shown = manifest::describe_consent_in(lang, command);
+            return Err(words::say(
+                lang,
+                "{name} waits for your yes to {shown}: it is in Plugins",
+                &[
+                    ("name", Arg::from(name.as_str())),
+                    ("shown", Arg::from(shown.as_ref())),
+                ],
             ));
         }
         Ok(())
     }
 
-    fn row(&self) -> PluginRow {
+    fn row(&self, lang: UiLanguage) -> PluginRow {
         let m = &self.manifest;
         PluginRow {
             id: m.id.as_str().to_owned(),
@@ -743,14 +875,19 @@ impl Plugin {
             linked: self.linked,
             updates: !self.from.is_empty(),
             shown: tree::home_relative(&self.folder),
-            brings: self.brings(),
+            brings: self.brings(lang),
             asks: self.asks.iter().map(ToOwned::to_owned).collect(),
+            asks_shown: self
+                .asks
+                .iter()
+                .map(|k| manifest::describe_consent_in(lang, k).into_owned())
+                .collect(),
             problems: self.problems.iter().map(ToOwned::to_owned).collect(),
         }
     }
 
     /// What it adds, counted.
-    fn brings(&self) -> String {
+    fn brings(&self, lang: UiLanguage) -> String {
         let snippets = self.snippets.values().map(Vec::len).sum();
         let mut out = String::new();
         for (n, one, more) in [
@@ -762,7 +899,8 @@ impl Plugin {
         ] {
             if n > 0 {
                 let comma = if out.is_empty() { "" } else { ", " };
-                let _ = write!(out, "{comma}{n} {}", if n == 1 { one } else { more });
+                let label = words::tr(lang, if n == 1 { one } else { more });
+                let _ = write!(out, "{comma}{n} {label}");
             }
         }
         out
@@ -796,8 +934,9 @@ fn is_address(from: &str) -> bool {
 }
 
 /// Runs git, which asks nothing: there is nobody to answer.
-fn git(words: &[&str], into: Option<&Path>) -> Result<(), String> {
-    let program = programs::find("git").ok_or("git is not on this computer")?;
+fn git(lang: UiLanguage, words: &[&str], into: Option<&Path>) -> Result<(), String> {
+    let program =
+        programs::find("git").ok_or_else(|| words::tr(lang, "git is not on this computer"))?;
     let out = programs::with_no_console(&mut Command::new(program))
         .args(words)
         .args(into)
@@ -805,13 +944,21 @@ fn git(words: &[&str], into: Option<&Path>) -> Result<(), String> {
         .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("git cannot be run: {e}"))?;
+        .map_err(|e| {
+            let err = e.to_string();
+            words::say(
+                lang,
+                "git cannot be run: {error}",
+                &[("error", Arg::from(err.as_str()))],
+            )
+        })?;
     if out.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&out.stderr);
     let last = said.lines().rev().find(|l| !l.trim().is_empty());
-    Err(format!("git: {}", last.unwrap_or("it failed").trim()))
+    let detail = last.map_or_else(|| words::tr(lang, "it failed"), str::trim);
+    Err(format!("git: {detail}"))
 }
 
 #[cfg(test)]

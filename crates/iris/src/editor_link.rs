@@ -30,7 +30,8 @@ pub mod view;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -159,6 +160,8 @@ struct Shared {
     /// Counts up with each change of the status.
     status: tokio::sync::watch::Sender<u64>,
     listeners: Mutex<Listeners>,
+    /// Shared spoken-language flag for user-facing messages.
+    language: OnceLock<Arc<AtomicBool>>,
 }
 
 /// The subscribers, each with the number its [`Subscription`] names.
@@ -169,6 +172,13 @@ struct Listeners {
 }
 
 impl Shared {
+    fn lang(&self) -> crate::words::Language {
+        match self.language.get() {
+            Some(flag) if flag.load(Ordering::Relaxed) => crate::words::Language::Es,
+            _ => crate::words::Language::En,
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         // Every change to the state is a few assignments of whole values.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -265,6 +275,7 @@ impl EditorLink {
             changed: Condvar::new(),
             status,
             listeners: Mutex::new(Listeners::default()),
+            language: OnceLock::new(),
         });
         let (commands, inbox) = mpsc::unbounded_channel();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -285,6 +296,11 @@ impl EditorLink {
             thread: Some(thread),
             runtime: handle,
         })
+    }
+
+    /// Shares the spoken-language flag for user-facing messages.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.shared.language.set(is_spanish);
     }
 
     /// Follows the project at `root`: connects to the language server whose

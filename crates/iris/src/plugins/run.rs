@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::programs;
+use crate::words::{self, Arg, Language};
 
 /// The most a program may write.
 const MOST: usize = 8 * 1024 * 1024;
@@ -49,6 +50,7 @@ impl Place {
 /// # Errors
 ///
 /// Why it could not be run, or what it said when it failed.
+#[cfg(test)]
 pub fn run(
     command: &[String],
     folder: &Path,
@@ -56,8 +58,32 @@ pub fn run(
     input: &str,
     most: Duration,
 ) -> Result<String, String> {
-    let (name, words) = command.split_first().ok_or("there is nothing to run")?;
-    let program = program(name, folder).ok_or_else(|| format!("there is no program {name}"))?;
+    run_in(Language::En, command, folder, place, input, most)
+}
+
+/// Runs `command` like [`run`], reporting errors in `lang`.
+///
+/// # Errors
+///
+/// Why it could not be run, or what it said when it failed.
+pub fn run_in(
+    lang: Language,
+    command: &[String],
+    folder: &Path,
+    place: &Place,
+    input: &str,
+    most: Duration,
+) -> Result<String, String> {
+    let (name, words) = command
+        .split_first()
+        .ok_or_else(|| words::tr(lang, "there is nothing to run"))?;
+    let program = program(name, folder).ok_or_else(|| {
+        words::say(
+            lang,
+            "there is no program {name}",
+            &[("name", Arg::from(name.as_str()))],
+        )
+    })?;
     let root = Some(Path::new(&place.root)).filter(|r| r.is_dir());
     let mut command = Command::new(program);
     programs::with_its_own(&mut command);
@@ -74,7 +100,17 @@ pub fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{name} cannot be run: {e}"))?;
+        .map_err(|e| {
+            let err = e.to_string();
+            words::say(
+                lang,
+                "{name} cannot be run: {error}",
+                &[
+                    ("name", Arg::from(name.as_str())),
+                    ("error", Arg::from(err.as_str())),
+                ],
+            )
+        })?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     std::thread::scope(|scope| {
         // Each on a thread of its own: a program that writes before it has read
@@ -92,7 +128,11 @@ pub fn run(
                 Ok(None) if began.elapsed() < most => std::thread::sleep(LOOK),
                 Ok(None) => {
                     programs::end(&mut child);
-                    break Err(format!("{name} took too long and was ended"));
+                    break Err(words::say(
+                        lang,
+                        "{name} took too long and was ended",
+                        &[("name", Arg::from(name.as_str()))],
+                    ));
                 }
                 Err(e) => break Err(e.to_string()),
             }
@@ -103,15 +143,34 @@ pub fn run(
         if !status.success() {
             let said = String::from_utf8_lossy(&said);
             let last = said.lines().rev().find(|l| !l.trim().is_empty());
-            return Err(match last {
-                Some(last) => format!("{name}: {}", last.trim()),
-                None => format!("{name} failed ({status})"),
+            return Err(if let Some(last) = last {
+                format!("{name}: {}", last.trim())
+            } else {
+                let status = status.to_string();
+                words::say(
+                    lang,
+                    "{name} failed ({status})",
+                    &[
+                        ("name", Arg::from(name.as_str())),
+                        ("status", Arg::from(status.as_str())),
+                    ],
+                )
             });
         }
         if wrote.len() >= MOST {
-            return Err(format!("{name} wrote too much"));
+            return Err(words::say(
+                lang,
+                "{name} wrote too much",
+                &[("name", Arg::from(name.as_str()))],
+            ));
         }
-        String::from_utf8(wrote).map_err(|_| format!("what {name} wrote is no text"))
+        String::from_utf8(wrote).map_err(|_| {
+            words::say(
+                lang,
+                "what {name} wrote is no text",
+                &[("name", Arg::from(name.as_str()))],
+            )
+        })
     })
 }
 

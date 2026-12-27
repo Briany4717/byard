@@ -14,7 +14,8 @@
 //! keep drawing.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,7 @@ use super::outputs::{Outputs, lock};
 use super::plan::{Planned, errors};
 use super::project::Resolved;
 use super::variants::Variant;
+use crate::words::{self, Language};
 
 /// How long a lane waits between two frames of a busy preview.
 const FRAME: Duration = Duration::from_millis(16);
@@ -79,11 +81,15 @@ pub(super) struct Lane {
 
 impl Lane {
     /// Starts lane `index`, which hands out through `out`.
-    pub fn start(index: usize, out: Arc<Outputs>) -> std::io::Result<Self> {
+    pub fn start(
+        index: usize,
+        out: Arc<Outputs>,
+        is_spanish: Arc<OnceLock<Arc<AtomicBool>>>,
+    ) -> std::io::Result<Self> {
         let (orders, inbox) = crossbeam_channel::unbounded();
         let thread = std::thread::Builder::new()
             .name(format!("iris previews {index}"))
-            .spawn(move || Worker::new(out).run(&inbox))?;
+            .spawn(move || Worker::new(out, is_spanish).run(&inbox))?;
         Ok(Self {
             orders,
             thread: Some(thread),
@@ -149,14 +155,28 @@ impl Entry {
 /// A lane's own state, on its thread.
 struct Worker {
     out: Arc<Outputs>,
+    is_spanish: Arc<OnceLock<Arc<AtomicBool>>>,
     entries: Vec<Entry>,
 }
 
 impl Worker {
-    fn new(out: Arc<Outputs>) -> Self {
+    fn new(out: Arc<Outputs>, is_spanish: Arc<OnceLock<Arc<AtomicBool>>>) -> Self {
         Self {
             out,
+            is_spanish,
             entries: Vec::new(),
+        }
+    }
+
+    fn language(&self) -> Language {
+        if self
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
         }
     }
 
@@ -243,7 +263,14 @@ impl Worker {
             } else if let Some(preview) = preview {
                 if entry.stopped.is_empty() || entry.cell.is_some() {
                     entry.stopped.clear();
-                    let outcome = run_cell(&mut entry, program, preview, change, &mut own);
+                    let outcome = run_cell(
+                        &mut entry,
+                        program,
+                        preview,
+                        change,
+                        &mut own,
+                        self.language(),
+                    );
                     match outcome {
                         Ok(redraw) => keep_frame = !redraw,
                         Err(Ended::Fault(fault)) => state.fault = fault,
@@ -269,6 +296,7 @@ impl Worker {
     fn step(&mut self) {
         let mut wakes = Vec::new();
         let mut drew = false;
+        let lang = self.language();
         for entry in &mut self.entries {
             if !entry.busy {
                 continue;
@@ -284,7 +312,7 @@ impl Worker {
             let mut frame = entry.spare.take().unwrap_or_default();
             let events = std::mem::take(&mut entry.events);
             let record = &mut entry.record;
-            let stepped = catch(|| cell.step(&mut frame, record, &events, elapsed));
+            let stepped = catch_in(lang, || cell.step(&mut frame, record, &events, elapsed));
             let mut slots = lock(&self.out.slots);
             let Some(slot) = slots.get_mut(&entry.id) else {
                 // The cell is no longer shown; the next run drops it.
@@ -375,6 +403,7 @@ fn run_cell(
     preview: &byard_compiler::preview::Preview,
     change: Option<&Change>,
     own: &mut Vec<(Arc<Vec<ViewDecl>>, ProgramChange)>,
+    lang: Language,
 ) -> Result<bool, Ended> {
     let reloaded = match entry.cell.as_mut() {
         Some(cell) => {
@@ -395,7 +424,7 @@ fn run_cell(
                 &own[at].1
             };
             cell.keeps_state_across(change, preview)
-                .then(|| catch(|| cell.reload(program, preview, change)))
+                .then(|| catch_in(lang, || cell.reload(program, preview, change)))
         }
         None => None,
     };
@@ -409,7 +438,7 @@ fn run_cell(
             entry.cell = None;
             return Err(Ended::Stopped(panic));
         }
-        None => match catch(|| Cell::start(program, preview, entry.variant)) {
+        None => match catch_in(lang, || Cell::start(program, preview, entry.variant)) {
             Ok(Ok(cell)) => {
                 entry.cell = Some(cell);
                 true
@@ -443,13 +472,19 @@ fn not_run_of(cell: &Cell) -> Vec<String> {
 }
 
 /// Runs `f`, turning a panic in it into its message.
+#[cfg(test)]
 pub(super) fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    catch_in(Language::En, f)
+}
+
+/// Runs `f`, turning a panic in it into its message in `lang`.
+pub(super) fn catch_in<R>(lang: Language, f: impl FnOnce() -> R) -> Result<R, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
         payload
             .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
+            .map(|s| (*s).to_owned())
             .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "the preview stopped".to_string())
+            .unwrap_or_else(|| words::tr(lang, "the preview stopped").to_owned())
     })
 }
 

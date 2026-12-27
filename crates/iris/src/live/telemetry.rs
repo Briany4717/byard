@@ -23,6 +23,7 @@ use byard_inspect_protocol::{
 
 use super::LiveFile;
 use super::sources::Sources;
+use crate::words::{self, Arg, Language};
 
 /// How much history is kept: ten minutes, as RFC-0077 §6 says.
 pub const KEPT: Duration = Duration::from_secs(600);
@@ -157,11 +158,22 @@ impl Timeline {
     /// `fault`, `pressure`, `traced`); any other is not the timeline's and
     /// is left out. `files` and `sources` give a fault its file and line.
     pub fn take(&mut self, message: ServerMessage, files: &[LiveFile], sources: &mut Sources) {
+        self.take_in(Language::En, message, files, sources);
+    }
+
+    /// As [`take`](Self::take), with user-facing event text spoken in `lang`.
+    pub fn take_in(
+        &mut self,
+        lang: Language,
+        message: ServerMessage,
+        files: &[LiveFile],
+        sources: &mut Sources,
+    ) {
         match message {
             ServerMessage::Telemetry(info) => self.reading(info),
-            ServerMessage::Reload(info) => self.reload(&info),
-            ServerMessage::Fault(info) => self.fault(&info, files, sources),
-            ServerMessage::Pressure(info) => self.pressure(&info),
+            ServerMessage::Reload(info) => self.reload(lang, &info),
+            ServerMessage::Fault(info) => self.fault(lang, &info, files, sources),
+            ServerMessage::Pressure(info) => self.pressure(lang, &info),
             ServerMessage::Traced(traced) => self.traced(traced),
             _ => {}
         }
@@ -185,31 +197,49 @@ impl Timeline {
         self.forget_old();
     }
 
-    fn reload(&mut self, info: &ReloadInfo) {
+    fn reload(&mut self, lang: Language, info: &ReloadInfo) {
         let title = match (info.kind.as_str(), info.deferred) {
             ("remount", true) => "Reloaded after the press, state reset",
             ("remount", false) => "Reloaded, state reset",
             (_, true) => "Reloaded after the press",
             _ => "Reloaded",
         };
-        let what = if info.views.is_empty() {
-            "nothing changed".to_owned()
+        let views = if info.views.is_empty() {
+            words::tr(lang, "nothing changed").to_owned()
         } else {
             info.views.join(", ")
         };
-        let detail = format!(
-            "{what} in {} ({} ms)",
-            if info.files.is_empty() {
-                "the program".to_owned()
-            } else {
-                info.files.join(", ")
-            },
-            fixed_ms(info.apply_us.saturating_mul(1_000)).trim()
+        let files = if info.files.is_empty() {
+            words::tr(lang, "the program").to_owned()
+        } else {
+            info.files.join(", ")
+        };
+        let ms = fixed_ms(info.apply_us.saturating_mul(1_000));
+        let detail = words::say(
+            lang,
+            "{views} in {files} ({ms} ms)",
+            &[
+                ("views", Arg::from(views.as_str())),
+                ("files", Arg::from(files.as_str())),
+                ("ms", Arg::from(ms.trim())),
+            ],
         );
-        self.push(info.at, "reload", title.to_owned(), detail, None);
+        self.push(
+            info.at,
+            "reload",
+            words::tr(lang, title).to_owned(),
+            detail,
+            None,
+        );
     }
 
-    fn fault(&mut self, info: &FaultInfo, files: &[LiveFile], sources: &mut Sources) {
+    fn fault(
+        &mut self,
+        lang: Language,
+        info: &FaultInfo,
+        files: &[LiveFile],
+        sources: &mut Sources,
+    ) {
         let place = info.span.and_then(|span| {
             let file = files.get(usize::try_from(span.file).ok()?)?;
             let line = sources
@@ -219,33 +249,42 @@ impl Timeline {
         });
         let detail = match place {
             Some((file, _, line)) if line > 0 => format!("{}:{line}", file.path),
-            Some((file, _, _)) => file.path.clone(),
-            None => "where it is written is not known".to_owned(),
+            Some((file, _, _)) => file.path.as_str().to_owned(),
+            None => words::tr(lang, "where it is written is not known").to_owned(),
         };
         self.push(
             info.at,
             "fault",
-            info.message.clone(),
+            info.message.as_str().to_owned(),
             detail,
             place.map(|(file, start, line)| (file, i64::from(start), line)),
         );
     }
 
-    fn pressure(&mut self, info: &PressureInfo) {
+    fn pressure(&mut self, lang: Language, info: &PressureInfo) {
         let title = if info.level == "critical" {
             "Critical memory pressure"
         } else {
             "Memory pressure"
         };
         let detail = match (info.resident_before, info.resident_after) {
-            (Some(before), Some(after)) => format!(
-                "resident {} MB, {} MB after the trim",
-                megabytes(before),
-                megabytes(after)
+            (Some(before), Some(after)) => words::say(
+                lang,
+                "resident {before} MB, {after} MB after the trim",
+                &[
+                    ("before", Arg::from(megabytes(before))),
+                    ("after", Arg::from(megabytes(after))),
+                ],
             ),
-            _ => "the engine trimmed its caches".to_owned(),
+            _ => words::tr(lang, "the engine trimmed its caches").to_owned(),
         };
-        self.push(info.at, "pressure", title.to_owned(), detail, None);
+        self.push(
+            info.at,
+            "pressure",
+            words::tr(lang, title).to_owned(),
+            detail,
+            None,
+        );
     }
 
     fn traced(&mut self, traced: Traced) {
@@ -306,6 +345,12 @@ impl Timeline {
     /// newest reading (0 for now; past the history, its start).
     #[must_use]
     pub fn view(&self, back: u64) -> LiveTelemetry {
+        self.view_in(Language::En, back)
+    }
+
+    /// As [`view`](Self::view), with user-facing labels spoken in `lang`.
+    #[must_use]
+    pub fn view_in(&self, lang: Language, back: u64) -> LiveTelemetry {
         let mut view = LiveTelemetry {
             events: self.events.iter().cloned().collect(),
             tracing: self.tracing,
@@ -335,12 +380,24 @@ impl Timeline {
         fixed_ms(reading.frame_ns)
             .trim()
             .clone_into(&mut view.frame);
-        view.scopes = scopes(reading);
-        view.counts = format!(
-            "{} boxes, {} texts, {} vectors",
-            reading.boxes, reading.texts, reading.vectors
+        view.scopes = scopes(lang, reading);
+        view.counts = words::say(
+            lang,
+            "{boxes} boxes, {texts} texts, {vectors} vectors",
+            &[
+                ("boxes", Arg::from(reading.boxes)),
+                ("texts", Arg::from(reading.texts)),
+                ("vectors", Arg::from(reading.vectors)),
+            ],
         );
-        view.retained = format!("{} of {}", reading.retained, reading.window);
+        view.retained = words::say(
+            lang,
+            "{retained} of {window}",
+            &[
+                ("retained", Arg::from(reading.retained)),
+                ("window", Arg::from(reading.window)),
+            ],
+        );
         let last = self.frames.partition_point(|f| f.at <= reading.at);
         let first_shown = last.saturating_sub(SHOWN_FRAMES);
         view.bars = self
@@ -385,13 +442,13 @@ fn bar(work_ns: u64, budget_ns: u64) -> LiveBar {
 
 /// The per-scope breakdown of `reading`, the app's first and then what the
 /// tools cost.
-fn scopes(reading: &TelemetryInfo) -> Vec<LiveScope> {
+fn scopes(lang: Language, reading: &TelemetryInfo) -> Vec<LiveScope> {
     let budget = reading.budget_ns.max(1);
-    let row = |name: &str, ns: u64, tool: bool| {
+    let row = |name: &'static str, ns: u64, tool: bool| {
         #[allow(clippy::cast_precision_loss, reason = "a frame time and a budget")]
         let share = (ns as f64 / budget as f64).min(1.0);
         LiveScope {
-            name: name.to_owned(),
+            name: words::tr(lang, name).to_owned(),
             ms: fixed_ms(ns).trim().to_owned(),
             share,
             tool,
@@ -470,7 +527,7 @@ pub fn trace(sessions: &super::Sessions, key: &str, on: bool) -> Result<(), Stri
 pub fn view_at(sessions: &super::Sessions, key: &str, back: i64) -> Result<LiveTelemetry, String> {
     let timeline = sessions.timeline(key)?;
     let back = u64::try_from(back).unwrap_or(0);
-    Ok(lock(&timeline).view(back))
+    Ok(lock(&timeline).view_in(sessions.lang(), back))
 }
 
 /// Opens the trace at `path` with the system's handler for it, as `byard
@@ -483,7 +540,11 @@ pub fn view_at(sessions: &super::Sessions, key: &str, back: i64) -> Result<LiveT
 pub fn open(sessions: &super::Sessions, key: &str, path: &str) -> Result<String, String> {
     let timeline = sessions.timeline(key)?;
     if path.is_empty() || lock(&timeline).trace != path {
-        return Err(format!("{path} is not a trace of this session"));
+        return Err(words::say(
+            sessions.lang(),
+            "{path} is not a trace of this session",
+            &[("path", Arg::from(path))],
+        ));
     }
     let argv = crate::controller::editor_argv("", std::path::Path::new(path), 1, 1);
     crate::controller::spawn(&argv)?;

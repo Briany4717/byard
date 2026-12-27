@@ -279,3 +279,24 @@ fn the_views_have_the_settings_of_the_table() {
     let written = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(written == text, "src/prefs.byd is not what the table says");
 }
+
+#[test]
+fn language_setting_keeps_endonyms_and_populates_search() {
+    let settings = Settings::at(&scratch("language"));
+    assert_eq!(settings.prefs().language, "system");
+    let first = &settings.rows_in(Language::Es)[0];
+    assert_eq!(first.key, "language");
+    assert_eq!(first.section_id, "Appearance");
+    assert_eq!(first.names[1], "English");
+    assert_eq!(first.names[2], "Español");
+    assert!(first.search.contains("espanol"));
+    assert!(first.search.contains("appearance"));
+
+    let tab = settings
+        .rows_in(Language::En)
+        .into_iter()
+        .find(|r| r.key == "tab_size")
+        .unwrap();
+    assert!(tab.search.contains("tab size"));
+    assert!(tab.search.contains("tab_size"));
+}

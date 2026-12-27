@@ -16,6 +16,7 @@ use smallvec::SmallVec;
 use super::inspector::Area;
 use super::project::Resolved;
 use super::seen::Seen;
+use crate::words::{self, Arg, Language};
 
 /// Where an element of a frame comes from: its own span and the calls of the
 /// view instances it is drawn in, innermost first. Two elements of one frame
@@ -64,25 +65,43 @@ pub fn lock_reason(
     kind: &str,
     declarations: &[ViewDeclaration],
 ) -> Option<String> {
+    lock_reason_in(Language::En, record, element, kind, declarations)
+}
+
+/// [`lock_reason`] written in `lang`.
+#[must_use]
+pub fn lock_reason_in(
+    lang: Language,
+    record: &FrameRecord,
+    element: &RecordedElement,
+    kind: &str,
+    declarations: &[ViewDeclaration],
+) -> Option<String> {
     let dictionary = record.dictionary.as_deref()?;
     let file = usize::try_from(element.span.file)
         .ok()
         .and_then(|at| dictionary.files.get(at));
     match file.map(|f| &f.origin) {
         Some(SourceOrigin::Package(name)) => {
-            return Some(format!("in the package `{name}`"));
+            return Some(words::say(
+                lang,
+                "in the package `{name}`",
+                &[("name", Arg::from(name.as_str()))],
+            ));
         }
-        None => return Some("not written in a file of the program".to_string()),
+        None => {
+            return Some(words::tr(lang, "not written in a file of the program").to_owned());
+        }
         Some(SourceOrigin::Project) => {}
     }
     if intrinsics::lookup_in(declarations, kind).is_none() {
-        return Some("drawn by Rust".to_string());
+        return Some(words::tr(lang, "drawn by Rust").to_owned());
     }
     if matches!(kind, "Canvas" | "Overlay") {
-        return Some("has its own editor, not in this version".to_string());
+        return Some(words::tr(lang, "has its own editor, not in this version").to_owned());
     }
     if first_copy(record, element).is_some() {
-        return Some("inside a `for` item: edit the first".to_string());
+        return Some(words::tr(lang, "inside a `for` item: edit the first").to_owned());
     }
     None
 }
@@ -322,10 +341,11 @@ impl super::inspector::Inspector {
     /// When nothing is selected, or the selection is not an item after the
     /// first.
     pub fn select_first(&self) -> Result<(), super::edits::Refused> {
+        let lang = self.language();
         let selected = self.selection.get();
-        let key = selected
-            .primary()
-            .ok_or_else(|| super::edits::Refused::Nothing("nothing is selected".to_string()))?;
+        let key = selected.primary().ok_or_else(|| {
+            super::edits::Refused::Nothing(words::tr(lang, "nothing is selected").to_owned())
+        })?;
         let first = self
             .host
             .read_record(&selected.cell, |record| {
@@ -335,7 +355,8 @@ impl super::inspector::Inspector {
             .flatten()
             .ok_or_else(|| {
                 super::edits::Refused::Nothing(
-                    "the selection is not a copy of a `for`'s first item".to_string(),
+                    words::tr(lang, "the selection is not a copy of a `for`'s first item")
+                        .to_owned(),
                 )
             })?;
         self.selection.select(&selected.cell, Some(first), false);

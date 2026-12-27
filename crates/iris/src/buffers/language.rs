@@ -19,6 +19,7 @@ use super::speaks::{Asked, Speaks};
 use super::{Buffers, Shared};
 use crate::controller::Failure;
 use crate::finder::fuzzy::Matcher;
+use crate::words::{self, Language};
 
 /// How long a question that is asked while one types waits for its answer.
 const SOON: Duration = Duration::from_secs(3);
@@ -251,9 +252,12 @@ impl Buffers {
         let Some((asked, at)) = self.at_caret(key) else {
             return Vec::new();
         };
-        let answer = asked
-            .speaks
-            .ask("textDocument/completion", asked.place(at), SOON);
+        let answer = asked.speaks.ask(
+            self.shared.lang(),
+            "textDocument/completion",
+            asked.place(at),
+            SOON,
+        );
         let items = match answer
             .ok()
             .and_then(|v| serde_json::from_value::<Option<CompletionResponse>>(v).ok())
@@ -317,7 +321,9 @@ impl Buffers {
             if let Some(Speaks::Server(client)) = self.shared.speaks(key) {
                 let speaks = Speaks::Server(client);
                 let whole = serde_json::to_value(&item).ok()?;
-                let whole = speaks.ask("completionItem/resolve", whole, SOON).ok();
+                let whole = speaks
+                    .ask(self.shared.lang(), "completionItem/resolve", whole, SOON)
+                    .ok();
                 let whole = whole.and_then(|v| serde_json::from_value::<CompletionItem>(v).ok());
                 item.additional_text_edits = whole.and_then(|w| w.additional_text_edits);
             }
@@ -344,7 +350,7 @@ impl Buffers {
         let place = asked.place(offset_at(&asked.text, line, column));
         asked
             .speaks
-            .ask("textDocument/hover", place, SOON)
+            .ask(self.shared.lang(), "textDocument/hover", place, SOON)
             .ok()
             .and_then(|v| serde_json::from_value::<Option<lsp_types::Hover>>(v).ok()?)
             .map(|h| hover_text(h.contents))
@@ -386,7 +392,10 @@ impl Buffers {
             _ => "textDocument/definition",
         };
         let place = asked.place(offset_at(&asked.text, line, column));
-        let found = asked.speaks.ask(method, place, LATER).ok();
+        let found = asked
+            .speaks
+            .ask(self.shared.lang(), method, place, LATER)
+            .ok();
         let Some(location) = found.and_then(first_place) else {
             return CodePlace::default();
         };
@@ -412,12 +421,14 @@ impl Buffers {
     ///
     /// [`Failure`] when no server answers.
     pub fn uses(&self, key: &str) -> Result<Uses, Failure> {
-        let (asked, at) = self.at_caret(key).ok_or_else(nobody)?;
+        let (asked, at) = self
+            .at_caret(key)
+            .ok_or_else(|| nobody(self.shared.lang()))?;
         let mut params = asked.place(at);
         params["context"] = json!({ "includeDeclaration": true });
         let found = asked
             .speaks
-            .ask("textDocument/references", params, LATER)
+            .ask(self.shared.lang(), "textDocument/references", params, LATER)
             .map_err(Failure::edit)?;
         let found = serde_json::from_value::<Option<Vec<Location>>>(found).ok();
         let mut found = found.flatten().unwrap_or_default();
@@ -468,10 +479,17 @@ impl Buffers {
     ///
     /// [`Failure`] with why it cannot.
     pub fn name_to_change(&self, key: &str) -> Result<String, Failure> {
-        let (asked, at) = self.at_caret(key).ok_or_else(nobody)?;
+        let (asked, at) = self
+            .at_caret(key)
+            .ok_or_else(|| nobody(self.shared.lang()))?;
         let answer = asked
             .speaks
-            .ask("textDocument/prepareRename", asked.place(at), LATER)
+            .ask(
+                self.shared.lang(),
+                "textDocument/prepareRename",
+                asked.place(at),
+                LATER,
+            )
             .map_err(Failure::edit)?;
         let own = || name_at(&asked.text, at).to_owned();
         let name = match serde_json::from_value::<Option<PrepareRenameResponse>>(answer) {
@@ -487,7 +505,10 @@ impl Buffers {
             _ => String::new(),
         };
         if name.is_empty() {
-            return Err(Failure::edit("there is no name here that can be changed"));
+            return Err(Failure::edit(words::tr(
+                self.shared.lang(),
+                "there is no name here that can be changed",
+            )));
         }
         Ok(name)
     }
@@ -499,17 +520,19 @@ impl Buffers {
     ///
     /// [`Failure`] with why it was not.
     pub fn change_name(&self, key: &str, name: &str) -> Result<i64, Failure> {
-        let (asked, at) = self.at_caret(key).ok_or_else(nobody)?;
+        let (asked, at) = self
+            .at_caret(key)
+            .ok_or_else(|| nobody(self.shared.lang()))?;
         let mut params = asked.place(at);
         params["newName"] = json!(name);
         let edit = asked
             .speaks
-            .ask("textDocument/rename", params, LATER)
+            .ask(self.shared.lang(), "textDocument/rename", params, LATER)
             .map_err(Failure::edit)?;
         let edit = serde_json::from_value::<Option<WorkspaceEdit>>(edit).ok();
-        let edit = edit
-            .flatten()
-            .ok_or_else(|| Failure::edit("there is nothing to change"))?;
+        let edit = edit.flatten().ok_or_else(|| {
+            Failure::edit(words::tr(self.shared.lang(), "there is nothing to change"))
+        })?;
         super::changes::made(&self.shared, edit)
     }
 
@@ -532,7 +555,9 @@ impl Buffers {
             "range": range,
             "context": { "diagnostics": there, "triggerKind": 1 },
         });
-        let answer = asked.speaks.ask("textDocument/codeAction", params, SOON);
+        let answer = asked
+            .speaks
+            .ask(self.shared.lang(), "textDocument/codeAction", params, SOON);
         let found = answer
             .ok()
             .and_then(|v| serde_json::from_value::<Option<Vec<CodeActionOrCommand>>>(v).ok())
@@ -577,19 +602,29 @@ impl Buffers {
         let fix = offered
             .filter(|o| *o.key == *key)
             .and_then(|o| o.fixes.into_iter().nth(usize::try_from(id).ok()?))
-            .ok_or_else(|| Failure::edit("that is no longer offered"))?;
+            .ok_or_else(|| {
+                Failure::edit(words::tr(self.shared.lang(), "that is no longer offered"))
+            })?;
         let edit = if let Some(edit) = fix.edit {
             edit
         } else {
-            let speaks = self.shared.speaks(key).ok_or_else(nobody)?;
+            let speaks = self
+                .shared
+                .speaks(key)
+                .ok_or_else(|| nobody(self.shared.lang()))?;
             let whole = serde_json::to_value(&fix).map_err(|e| Failure::edit(e.to_string()))?;
             let whole = speaks
-                .ask("codeAction/resolve", whole, LATER)
+                .ask(self.shared.lang(), "codeAction/resolve", whole, LATER)
                 .map_err(Failure::edit)?;
             serde_json::from_value::<CodeAction>(whole)
                 .ok()
                 .and_then(|a| a.edit)
-                .ok_or_else(|| Failure::edit("the language server did not say what to change"))?
+                .ok_or_else(|| {
+                    Failure::edit(words::tr(
+                        self.shared.lang(),
+                        "the language server did not say what to change",
+                    ))
+                })?
         };
         super::changes::made(&self.shared, edit)
     }
@@ -602,7 +637,12 @@ impl Buffers {
         };
         let help = asked
             .speaks
-            .ask("textDocument/signatureHelp", asked.place(at), SOON)
+            .ask(
+                self.shared.lang(),
+                "textDocument/signatureHelp",
+                asked.place(at),
+                SOON,
+            )
             .ok()
             .and_then(|v| serde_json::from_value::<Option<lsp_types::SignatureHelp>>(v).ok()?);
         let Some(help) = help else {
@@ -649,7 +689,7 @@ impl Buffers {
         });
         let edits = asked
             .speaks
-            .ask("textDocument/formatting", params, LATER)
+            .ask(self.shared.lang(), "textDocument/formatting", params, LATER)
             .ok()
             .and_then(|v| serde_json::from_value::<Option<Vec<TextEdit>>>(v).ok()?)
             .unwrap_or_default();
@@ -670,8 +710,8 @@ impl Buffers {
     }
 }
 
-fn nobody() -> Failure {
-    Failure::edit("no language server answers for this file")
+fn nobody(lang: Language) -> Failure {
+    Failure::edit(words::tr(lang, "no language server answers for this file"))
 }
 
 /// The name byte `at` of `text` is in, or at the end of.

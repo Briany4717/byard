@@ -27,6 +27,7 @@ use super::pick;
 use super::project::Resolved;
 use super::props;
 use super::seen::Seen;
+use crate::words::{self, Arg, Language};
 
 /// One entry of the palette.
 #[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
@@ -98,14 +99,25 @@ const INTRINSICS: [(&str, &str, &str, &str); 17] = [
 /// package's.
 #[must_use]
 pub fn palette(program: &Resolved) -> Vec<PaletteItem> {
+    palette_in(Language::En, program)
+}
+
+/// [`palette`] with group display names and disabled reasons in `lang`.
+/// `group_id` remains canonical English.
+#[must_use]
+pub fn palette_in(lang: Language, program: &Resolved) -> Vec<PaletteItem> {
     let mut items: Vec<PaletteItem> = INTRINSICS
         .iter()
         .map(|(group, name, source, needs)| PaletteItem {
-            name: (*name).to_string(),
+            name: (*name).to_owned(),
             group_id: group,
-            group: (*group).to_string(),
-            source: (*source).to_string(),
-            needs: (*needs).to_string(),
+            group: words::tr(lang, group).to_owned(),
+            source: (*source).to_owned(),
+            needs: if needs.is_empty() {
+                String::new()
+            } else {
+                words::tr(lang, needs).to_owned()
+            },
         })
         .collect();
     let mut views: Vec<&ViewDecl> = program
@@ -124,13 +136,13 @@ pub fn palette(program: &Resolved) -> Vec<PaletteItem> {
     for view in views {
         let (source, needs) = match made_up::call(view) {
             Ok(call) => (call, String::new()),
-            Err(why) => (String::new(), why.to_string()),
+            Err(why) => (String::new(), why.message(lang)),
         };
         let package = package_of(view);
         items.push(PaletteItem {
-            name: view.name.as_str().to_string(),
+            name: view.name.as_str().to_owned(),
             group_id: if package.is_some() { "" } else { "Views" },
-            group: package.map_or_else(|| "Views".to_string(), str::to_string),
+            group: package.map_or_else(|| words::tr(lang, "Views").to_owned(), str::to_owned),
             source,
             needs,
         });
@@ -330,14 +342,23 @@ fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 
 /// `node`, seen in `seen_text`, found in `doc` by its path: only when the
 /// node there is the same text.
-fn rebase(seen_text: &str, node: &NodeRef, doc: &Document) -> Result<NodeRef, Refused> {
+fn rebase(
+    lang: Language,
+    seen_text: &str,
+    node: &NodeRef,
+    doc: &Document,
+) -> Result<NodeRef, Refused> {
     doc.node(&node.path)
         .filter(|now| {
             now.name == node.name && slice(doc.source(), now.span) == slice(seen_text, node.span)
         })
         .ok_or_else(|| {
             Refused::Nothing(
-                "the file changed since the preview drew it; try again once it redraws".to_string(),
+                words::tr(
+                    lang,
+                    "the file changed since the preview drew it; try again once it redraws",
+                )
+                .to_owned(),
             )
         })
 }
@@ -351,10 +372,14 @@ struct Picked {
 }
 
 impl Picked {
-    fn seen_text(&self) -> Result<&str, Refused> {
-        self.program
-            .text_of(&self.file)
-            .ok_or_else(|| Refused::Nothing(format!("{} is not a file of the program", self.file)))
+    fn seen_text(&self, lang: Language) -> Result<&str, Refused> {
+        self.program.text_of(&self.file).ok_or_else(|| {
+            Refused::Nothing(words::say(
+                lang,
+                "{file} is not a file of the program",
+                &[("file", Arg::from(self.file.as_str()))],
+            ))
+        })
     }
 }
 
@@ -404,6 +429,15 @@ fn dedent(text: &str, column: usize) -> String {
 ///
 /// When it is not members of a view body.
 pub fn formatted_members(members: &str) -> Result<String, Refused> {
+    formatted_members_in(Language::En, members)
+}
+
+/// [`formatted_members`] with errors written in `lang`.
+///
+/// # Errors
+///
+/// When it is not members of a view body.
+pub fn formatted_members_in(lang: Language, members: &str) -> Result<String, Refused> {
     let wrapped = format!("View Copied() {{\n{members}\n}}\n");
     let formatted = byard_compiler::fmt::format(&wrapped).map_err(|e| match e {
         // The line in the text itself, not in the view it was wrapped in.
@@ -411,16 +445,28 @@ pub fn formatted_members(members: &str) -> Result<String, Refused> {
             line,
             column,
             message,
-        } => Refused::Edit(format!(
-            "not byld members: {}:{column}: {message}",
-            line.saturating_sub(1).max(1)
+        } => Refused::Edit(words::say(
+            lang,
+            "not byld members: {line}:{column}: {message}",
+            &[
+                ("line", Arg::from(line.saturating_sub(1).max(1))),
+                ("column", Arg::from(column)),
+                ("message", Arg::from(message.as_str())),
+            ],
         )),
-        FmtError::ChangedMeaning => Refused::Edit(format!("not byld members: {e}")),
+        FmtError::ChangedMeaning => {
+            let err = e.to_string();
+            Refused::Edit(words::say(
+                lang,
+                "not byld members: {error}",
+                &[("error", Arg::from(err.as_str()))],
+            ))
+        }
     })?;
     let body = formatted
         .strip_prefix("View Copied() {\n")
         .and_then(|b| b.strip_suffix("}\n"))
-        .ok_or_else(|| Refused::Edit("not byld members".to_string()))?;
+        .ok_or_else(|| Refused::Edit(words::tr(lang, "not byld members").to_owned()))?;
     Ok(body
         .lines()
         .map(|line| line.strip_prefix("    ").unwrap_or(line))
@@ -429,8 +475,8 @@ pub fn formatted_members(members: &str) -> Result<String, Refused> {
 }
 
 /// The members of `text`, each as its own text with its comments.
-fn split_members(text: &str) -> Result<Vec<String>, Refused> {
-    let formatted = formatted_members(text)?;
+fn split_members(lang: Language, text: &str) -> Result<Vec<String>, Refused> {
+    let formatted = formatted_members_in(lang, text)?;
     let wrapped = format!("View Pasted() {{\n{formatted}\n}}\n");
     let doc = Document::new(wrapped).map_err(|e| Refused::Edit(e.to_string()))?;
     let source = doc.source();
@@ -453,7 +499,7 @@ fn split_members(text: &str) -> Result<Vec<String>, Refused> {
     }
     if out.is_empty() {
         return Err(Refused::Nothing(
-            "the clipboard holds no element".to_string(),
+            words::tr(lang, "the clipboard holds no element").to_owned(),
         ));
     }
     Ok(out)
@@ -471,7 +517,7 @@ impl Inspector {
     #[must_use]
     pub fn target_at(&self, cell: &str, point: (f32, f32), moving: bool) -> Option<Target> {
         let moved = if moving {
-            self.picked()
+            self.picked(self.language())
                 .map(|p| p.nodes.into_iter().map(|n| n.path).collect())
                 .unwrap_or_default()
         } else {
@@ -485,10 +531,12 @@ impl Inspector {
     }
 
     /// The selected elements, as the frame drew them, in written order.
-    fn picked(&self) -> Result<Picked, Refused> {
+    fn picked(&self, lang: Language) -> Result<Picked, Refused> {
         let selected = self.selection.get();
         if selected.keys.is_empty() {
-            return Err(Refused::Nothing("nothing is selected".to_string()));
+            return Err(Refused::Nothing(
+                words::tr(lang, "nothing is selected").to_owned(),
+            ));
         }
         self.host
             .read_drawn(&selected.cell, |record, program| {
@@ -497,27 +545,38 @@ impl Inspector {
                 let mut nodes = Vec::new();
                 for key in &selected.keys {
                     let element = pick::by_key(record, *key).ok_or_else(|| {
-                        Refused::Nothing("the selection is not drawn".to_string())
+                        Refused::Nothing(words::tr(lang, "the selection is not drawn").to_owned())
                     })?;
                     let (path, project) = pick::file_of(record, element).ok_or_else(|| {
-                        Refused::Nothing("the selection is not written in a file".to_string())
+                        Refused::Nothing(
+                            words::tr(lang, "the selection is not written in a file").to_owned(),
+                        )
                     })?;
                     if !project {
-                        return Err(Refused::Nothing(format!("{path} is a package's file")));
+                        return Err(Refused::Nothing(words::say(
+                            lang,
+                            "{path} is a package's file",
+                            &[("path", Arg::from(path))],
+                        )));
                     }
                     if file.as_deref().is_some_and(|f| f != path) {
                         return Err(Refused::Nothing(
-                            "the selection is in two files".to_string(),
+                            words::tr(lang, "the selection is in two files").to_owned(),
                         ));
                     }
-                    file = Some(path.to_string());
-                    let doc = seen
-                        .doc(path)
-                        .ok_or_else(|| Refused::Nothing(format!("{path} does not parse")))?;
+                    file = Some(path.to_owned());
+                    let doc = seen.doc(path).ok_or_else(|| {
+                        Refused::Nothing(words::say(
+                            lang,
+                            "{path} does not parse",
+                            &[("path", Arg::from(path))],
+                        ))
+                    })?;
                     let node = node_of(doc, element).ok_or_else(|| {
-                        Refused::Nothing(format!(
-                            "a {} drawn by code is not one element of the file",
-                            pick::kind_of(record, element)
+                        Refused::Nothing(words::say(
+                            lang,
+                            "a {kind} drawn by code is not one element of the file",
+                            &[("kind", Arg::from(pick::kind_of(record, element)))],
                         ))
                     })?;
                     if !nodes.contains(&node) {
@@ -531,7 +590,9 @@ impl Inspector {
                     nodes,
                 })
             })
-            .ok_or_else(|| Refused::Nothing("the selection is not drawn".to_string()))?
+            .ok_or_else(|| {
+                Refused::Nothing(words::tr(lang, "the selection is not drawn").to_owned())
+            })?
     }
 
     /// Writes `source` (a palette entry's byld) where `point` of `cell` is:
@@ -547,19 +608,22 @@ impl Inspector {
         point: (f32, f32),
         source: &str,
     ) -> Result<(), Refused> {
+        let lang = editor.language();
         if source.is_empty() {
-            return Err(Refused::Nothing("this entry cannot be dropped".to_string()));
+            return Err(Refused::Nothing(
+                words::tr(lang, "this entry cannot be dropped").to_owned(),
+            ));
         }
-        let target = self
-            .target_at(cell, point, false)
-            .ok_or_else(|| Refused::Nothing("nothing there takes children".to_string()))?;
-        let seen = self.seen_text(cell, &target.file)?;
+        let target = self.target_at(cell, point, false).ok_or_else(|| {
+            Refused::Nothing(words::tr(lang, "nothing there takes children").to_owned())
+        })?;
+        let seen = self.seen_text(lang, cell, &target.file)?;
         editor.apply_with(&target.file, |doc| {
-            let container = rebase(&seen, &target.container, doc)?;
+            let container = rebase(lang, &seen, &target.container, doc)?;
             doc.apply(&Change::InsertChild {
                 container,
                 index: target.index,
-                source: source.to_string(),
+                source: source.to_owned(),
                 placement: Placement::Auto,
             })
             .map(|_| ())
@@ -570,11 +634,17 @@ impl Inspector {
     }
 
     /// The text of `file` as `cell`'s last frame was drawn from it.
-    fn seen_text(&self, cell: &str, file: &str) -> Result<String, Refused> {
+    fn seen_text(&self, lang: Language, cell: &str, file: &str) -> Result<String, Refused> {
         self.host
-            .read_drawn(cell, |_, program| program.text_of(file).map(str::to_string))
+            .read_drawn(cell, |_, program| program.text_of(file).map(str::to_owned))
             .flatten()
-            .ok_or_else(|| Refused::Nothing(format!("{file} is not drawn")))
+            .ok_or_else(|| {
+                Refused::Nothing(words::say(
+                    lang,
+                    "{file} is not drawn",
+                    &[("file", Arg::from(file))],
+                ))
+            })
     }
 
     /// Moves the selected elements to the drop target at `point` of the
@@ -586,24 +656,29 @@ impl Inspector {
     /// inside what moves, or the check (an element that reads a name not in
     /// scope there).
     pub fn move_to(&self, editor: &Editor, point: (f32, f32)) -> Result<(), Refused> {
-        let picked = self.picked()?;
+        let lang = editor.language();
+        let picked = self.picked(lang)?;
         let cell = self.selection.get().cell;
-        let target = self
-            .target_at(&cell, point, true)
-            .ok_or_else(|| Refused::Nothing("nothing there takes children".to_string()))?;
+        let target = self.target_at(&cell, point, true).ok_or_else(|| {
+            Refused::Nothing(words::tr(lang, "nothing there takes children").to_owned())
+        })?;
         let view = picked.nodes.first().map(|n| n.path.view.clone());
         if target.file != picked.file || Some(&target.container.path.view) != view.as_ref() {
             return Err(Refused::Nothing(
-                "a move goes within its view; moves across views are copy and paste".to_string(),
+                words::tr(
+                    lang,
+                    "a move goes within its view; moves across views are copy and paste",
+                )
+                .to_owned(),
             ));
         }
-        let seen = picked.seen_text()?;
+        let seen = picked.seen_text(lang)?;
         editor.apply_with(&picked.file, |doc| {
-            let container = rebase(seen, &target.container, doc)?;
+            let container = rebase(lang, seen, &target.container, doc)?;
             let mut nodes = picked
                 .nodes
                 .iter()
-                .map(|n| rebase(seen, n, doc))
+                .map(|n| rebase(lang, seen, n, doc))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut index = target.index;
             let mut container_path = container.path;
@@ -611,19 +686,18 @@ impl Inspector {
             // what is after it.
             while !nodes.is_empty() {
                 let node = nodes.remove(0);
-                let (block, at) = node
-                    .path
-                    .parent()
-                    .ok_or_else(|| Refused::Nothing("only an element moves".to_string()))?;
+                let (block, at) = node.path.parent().ok_or_else(|| {
+                    Refused::Nothing(words::tr(lang, "only an element moves").to_owned())
+                })?;
                 // The place in the target once the element left its block.
                 let to = if block == container_path && at < index {
                     index - 1
                 } else {
                     index
                 };
-                let container = doc
-                    .node(&container_path)
-                    .ok_or_else(|| Refused::Nothing("the target is gone".to_string()))?;
+                let container = doc.node(&container_path).ok_or_else(|| {
+                    Refused::Nothing(words::tr(lang, "the target is gone").to_owned())
+                })?;
                 let applied = doc
                     .apply(&Change::MoveTo {
                         element: node.clone(),
@@ -635,13 +709,12 @@ impl Inspector {
                     .map_err(|e| Refused::Edit(e.to_string()))?;
                 // Where the moved element is now, from the inverse: the next
                 // goes after it.
+                let no_place = || Refused::Edit(words::tr(lang, "a move gave no place").to_owned());
                 let moved = match &applied.inverse {
                     Change::MoveTo { element, .. } => element.path.clone(),
-                    _ => return Err(Refused::Edit("a move gave no place".to_string())),
+                    _ => return Err(no_place()),
                 };
-                let (now_block, now_at) = moved
-                    .parent()
-                    .ok_or_else(|| Refused::Edit("a move gave no place".to_string()))?;
+                let (now_block, now_at) = moved.parent().ok_or_else(no_place)?;
                 container_path = now_block;
                 index = now_at + 1;
                 for other in &mut nodes {
@@ -650,11 +723,14 @@ impl Inspector {
                         .after_removal(&node.path)
                         .map(|p| p.after_insertion(&moved))
                         .ok_or_else(|| {
-                            Refused::Nothing("an element moves into another that moves".to_string())
+                            Refused::Nothing(
+                                words::tr(lang, "an element moves into another that moves")
+                                    .to_owned(),
+                            )
                         })?;
-                    *other = doc
-                        .node(&shifted)
-                        .ok_or_else(|| Refused::Edit("a moved element is gone".to_string()))?;
+                    *other = doc.node(&shifted).ok_or_else(|| {
+                        Refused::Edit(words::tr(lang, "a moved element is gone").to_owned())
+                    })?;
                 }
             }
             Ok(())
@@ -670,13 +746,14 @@ impl Inspector {
     /// Why nothing was written: elements that are not siblings, or the
     /// check.
     pub fn wrap(&self, editor: &Editor, wrapper: Wrapper) -> Result<(), Refused> {
-        let picked = self.picked()?;
-        let seen = picked.seen_text()?;
+        let lang = editor.language();
+        let picked = self.picked(lang)?;
+        let seen = picked.seen_text(lang)?;
         editor.apply_with(&picked.file, |doc| {
             let elements = picked
                 .nodes
                 .iter()
-                .map(|n| rebase(seen, n, doc))
+                .map(|n| rebase(lang, seen, n, doc))
                 .collect::<Result<Vec<_>, _>>()?;
             doc.apply(&Change::Wrap {
                 elements,
@@ -697,13 +774,16 @@ impl Inspector {
     /// Why nothing was written: several selected, an element that cannot
     /// be unwrapped, or the check.
     pub fn unwrap(&self, editor: &Editor) -> Result<(), Refused> {
-        let picked = self.picked()?;
+        let lang = editor.language();
+        let picked = self.picked(lang)?;
         let [node] = picked.nodes.as_slice() else {
-            return Err(Refused::Nothing("unwrap takes one element".to_string()));
+            return Err(Refused::Nothing(
+                words::tr(lang, "unwrap takes one element").to_owned(),
+            ));
         };
-        let seen = picked.seen_text()?;
+        let seen = picked.seen_text(lang)?;
         editor.apply_with(&picked.file, |doc| {
-            let element = rebase(seen, node, doc)?;
+            let element = rebase(lang, seen, node, doc)?;
             doc.apply(&Change::Unwrap { element })
                 .map(|_| ())
                 .map_err(|e| Refused::Edit(e.to_string()))
@@ -720,19 +800,20 @@ impl Inspector {
     ///
     /// Why nothing was written: the check (a name another element reads).
     pub fn delete(&self, editor: &Editor) -> Result<(), Refused> {
-        let picked = self.picked()?;
-        let seen = picked.seen_text()?;
+        let lang = editor.language();
+        let picked = self.picked(lang)?;
+        let seen = picked.seen_text(lang)?;
         editor.apply_with(&picked.file, |doc| {
             let nodes = picked
                 .nodes
                 .iter()
-                .map(|n| rebase(seen, n, doc))
+                .map(|n| rebase(lang, seen, n, doc))
                 .collect::<Result<Vec<_>, _>>()?;
             // The last first, so the paths of the ones before stay right.
             for node in nodes.into_iter().rev() {
-                let element = doc
-                    .node(&node.path)
-                    .ok_or_else(|| Refused::Edit("an element to delete is gone".to_string()))?;
+                let element = doc.node(&node.path).ok_or_else(|| {
+                    Refused::Edit(words::tr(lang, "an element to delete is gone").to_owned())
+                })?;
                 doc.apply(&Change::Remove {
                     element,
                     drop_empty_block: true,
@@ -753,22 +834,24 @@ impl Inspector {
     ///
     /// Why nothing was written.
     pub fn duplicate(&self, editor: &Editor) -> Result<(), Refused> {
-        let picked = self.picked()?;
+        let lang = editor.language();
+        let picked = self.picked(lang)?;
         let [node] = picked.nodes.as_slice() else {
-            return Err(Refused::Nothing("duplicate takes one element".to_string()));
+            return Err(Refused::Nothing(
+                words::tr(lang, "duplicate takes one element").to_owned(),
+            ));
         };
-        let seen = picked.seen_text()?;
-        let source = copy_of(seen, node)?;
+        let seen = picked.seen_text(lang)?;
+        let source = copy_of(lang, seen, node)?;
         editor.apply_with(&picked.file, |doc| {
-            let node = rebase(seen, node, doc)?;
+            let node = rebase(lang, seen, node, doc)?;
             let source = rename_anchor(doc, &node, &source);
-            let (block, at) = node
-                .path
-                .parent()
-                .ok_or_else(|| Refused::Nothing("only an element is duplicated".to_string()))?;
+            let (block, at) = node.path.parent().ok_or_else(|| {
+                Refused::Nothing(words::tr(lang, "only an element is duplicated").to_owned())
+            })?;
             let container = doc
                 .node(&block)
-                .ok_or_else(|| Refused::Edit("its block is gone".to_string()))?;
+                .ok_or_else(|| Refused::Edit(words::tr(lang, "its block is gone").to_owned()))?;
             doc.apply(&Change::InsertChild {
                 container,
                 index: at + 1,
@@ -789,14 +872,15 @@ impl Inspector {
     ///
     /// When nothing is selected or it cannot be read.
     pub fn copy(&self) -> Result<String, Refused> {
-        let picked = self.picked()?;
-        let seen = picked.seen_text()?;
+        let lang = self.language();
+        let picked = self.picked(lang)?;
+        let seen = picked.seen_text(lang)?;
         let members = picked
             .nodes
             .iter()
-            .map(|n| copy_of(seen, n))
+            .map(|n| copy_of(lang, seen, n))
             .collect::<Result<Vec<_>, _>>()?;
-        formatted_members(&members.join("\n"))
+        formatted_members_in(lang, &members.join("\n"))
     }
 
     /// Writes the members `text` holds (what Copy, or an editor, put on the
@@ -807,22 +891,24 @@ impl Inspector {
     /// When nothing is selected, the text is not byld members, or the
     /// check.
     pub fn paste(&self, editor: &Editor, text: &str) -> Result<(), Refused> {
-        let picked = self.picked()?;
+        let lang = editor.language();
+        let picked = self.picked(lang)?;
         let Some(last) = picked.nodes.last() else {
-            return Err(Refused::Nothing("select where to paste".to_string()));
+            return Err(Refused::Nothing(
+                words::tr(lang, "select where to paste").to_owned(),
+            ));
         };
-        let members = split_members(text)?;
-        let seen = picked.seen_text()?;
+        let members = split_members(lang, text)?;
+        let seen = picked.seen_text(lang)?;
         editor.apply_with(&picked.file, |doc| {
-            let node = rebase(seen, last, doc)?;
-            let (block, at) = node
-                .path
-                .parent()
-                .ok_or_else(|| Refused::Nothing("paste after an element".to_string()))?;
+            let node = rebase(lang, seen, last, doc)?;
+            let (block, at) = node.path.parent().ok_or_else(|| {
+                Refused::Nothing(words::tr(lang, "paste after an element").to_owned())
+            })?;
             for (n, source) in members.into_iter().enumerate() {
-                let container = doc
-                    .node(&block)
-                    .ok_or_else(|| Refused::Edit("its block is gone".to_string()))?;
+                let container = doc.node(&block).ok_or_else(|| {
+                    Refused::Edit(words::tr(lang, "its block is gone").to_owned())
+                })?;
                 doc.apply(&Change::InsertChild {
                     container,
                     index: at + 1 + n,
@@ -848,19 +934,22 @@ impl Inspector {
     /// When the name is not a new view name, the elements are not the same
     /// shape, or the check (an element that reads a name of its view).
     pub fn extract(&self, editor: &Editor, name: &str) -> Result<(), Refused> {
+        let lang = editor.language();
         if !is_view_name(name) {
-            return Err(Refused::Nothing(format!(
-                "`{name}` is not a view's name: a capital letter, then letters and digits"
+            return Err(Refused::Nothing(words::say(
+                lang,
+                "`{name}` is not a view's name: a capital letter, then letters and digits",
+                &[("name", Arg::from(name))],
             )));
         }
-        let picked = self.picked()?;
-        let seen = picked.seen_text()?;
+        let picked = self.picked(lang)?;
+        let seen = picked.seen_text(lang)?;
         let texts: Vec<&str> = picked.nodes.iter().map(|n| slice(seen, n.span)).collect();
-        let shape = Extraction::of(&texts)?;
+        let shape = Extraction::of(lang, &texts)?;
         let first = picked
             .nodes
             .first()
-            .ok_or_else(|| Refused::Nothing("nothing is selected".to_string()))?;
+            .ok_or_else(|| Refused::Nothing(words::tr(lang, "nothing is selected").to_owned()))?;
         let view = first.path.view.clone();
         let inject = picked
             .program
@@ -890,37 +979,36 @@ impl Inspector {
             let nodes = picked
                 .nodes
                 .iter()
-                .map(|n| rebase(seen, n, doc))
+                .map(|n| rebase(lang, seen, n, doc))
                 .collect::<Result<Vec<_>, _>>()?;
             let after = doc
                 .node(&NodePath::view(view.clone()))
-                .ok_or_else(|| Refused::Edit("the view is gone".to_string()))?;
+                .ok_or_else(|| Refused::Edit(words::tr(lang, "the view is gone").to_owned()))?;
             doc.apply(&Change::InsertView { after, source })
                 .map_err(|e| Refused::Edit(e.to_string()))?;
             // The last first: a call replaces each element in its place,
             // with the comments that were above it.
             for (node, call) in nodes.iter().zip(&calls).rev() {
-                let (block, at) = node
-                    .path
-                    .parent()
-                    .ok_or_else(|| Refused::Nothing("only elements are extracted".to_string()))?;
+                let (block, at) = node.path.parent().ok_or_else(|| {
+                    Refused::Nothing(words::tr(lang, "only elements are extracted").to_owned())
+                })?;
                 let start = node.span.start as usize;
                 let mut member = comments_above(doc.source(), start).join("\n");
                 if !member.is_empty() {
                     member.push('\n');
                 }
                 member.push_str(call);
-                let element = doc
-                    .node(&node.path)
-                    .ok_or_else(|| Refused::Edit("an element is gone".to_string()))?;
+                let element = doc.node(&node.path).ok_or_else(|| {
+                    Refused::Edit(words::tr(lang, "an element is gone").to_owned())
+                })?;
                 doc.apply(&Change::Remove {
                     element,
                     drop_empty_block: false,
                 })
                 .map_err(|e| Refused::Edit(e.to_string()))?;
-                let container = doc
-                    .node(&block)
-                    .ok_or_else(|| Refused::Edit("its block is gone".to_string()))?;
+                let container = doc.node(&block).ok_or_else(|| {
+                    Refused::Edit(words::tr(lang, "its block is gone").to_owned())
+                })?;
                 doc.apply(&Change::InsertChild {
                     container,
                     index: at,
@@ -950,12 +1038,12 @@ fn theme_alias(view: &ViewDecl) -> Option<&str> {
 }
 
 /// `node`'s member as byld with the comments above it, from column 0.
-fn copy_of(seen: &str, node: &NodeRef) -> Result<String, Refused> {
+fn copy_of(lang: Language, seen: &str, node: &NodeRef) -> Result<String, Refused> {
     let start = node.span.start as usize;
     let text = slice(seen, node.span);
     if text.is_empty() {
         return Err(Refused::Nothing(
-            "the element is not in the file".to_string(),
+            words::tr(lang, "the element is not in the file").to_owned(),
         ));
     }
     let mut out = comments_above(seen, start).join("\n");
@@ -1005,18 +1093,25 @@ struct Extraction {
 impl Extraction {
     /// The extraction of `texts`, elements that must be the same tokens but
     /// for literals.
-    fn of(texts: &[&str]) -> Result<Self, Refused> {
+    fn of(lang: Language, texts: &[&str]) -> Result<Self, Refused> {
         let lexed: Vec<Vec<(Token, Span)>> = texts
             .iter()
             .map(|t| byard_compiler::lexer::lex(t).tokens)
             .collect();
         let first = lexed
             .first()
-            .ok_or_else(|| Refused::Nothing("nothing is selected".to_string()))?;
+            .ok_or_else(|| Refused::Nothing(words::tr(lang, "nothing is selected").to_owned()))?;
+        let not_same_shape = || {
+            Refused::Nothing(
+                words::tr(
+                    lang,
+                    "the elements are not the same shape: only their literals may differ",
+                )
+                .to_owned(),
+            )
+        };
         if lexed.iter().any(|l| l.len() != first.len()) {
-            return Err(Refused::Nothing(
-                "the elements are not the same shape: only their literals may differ".to_string(),
-            ));
+            return Err(not_same_shape());
         }
         let mut pieces = Vec::new();
         let mut params: Vec<(String, &'static str, Vec<String>)> = Vec::new();
@@ -1032,33 +1127,27 @@ impl Extraction {
                 .iter()
                 .all(|l| std::mem::discriminant(&l[at].0) == std::mem::discriminant(token));
             if !same {
-                return Err(Refused::Nothing(
-                    "the elements are not the same shape: only their literals may differ"
-                        .to_string(),
-                ));
+                return Err(not_same_shape());
             }
             let differs = texts_here.iter().any(|t| *t != texts_here[0]);
             match (literal, differs) {
                 (Some(ty), true) => {
-                    pieces.push(texts[0][cut..span.start as usize].to_string());
+                    pieces.push(texts[0][cut..span.start as usize].to_owned());
                     cut = span.end as usize;
                     let name = param_name(first, at, &params);
                     params.push((
                         name,
                         ty,
-                        texts_here.iter().map(|t| (*t).to_string()).collect(),
+                        texts_here.iter().map(|t| (*t).to_owned()).collect(),
                     ));
                 }
                 (None, true) => {
-                    return Err(Refused::Nothing(
-                        "the elements are not the same shape: only their literals may differ"
-                            .to_string(),
-                    ));
+                    return Err(not_same_shape());
                 }
                 (_, false) => {}
             }
         }
-        pieces.push(texts[0][cut..].to_string());
+        pieces.push(texts[0][cut..].to_owned());
         Ok(Self { pieces, params })
     }
 
@@ -1139,9 +1228,11 @@ mod tests {
 
     #[test]
     fn members_are_split_and_formatted_from_column_zero() {
-        let members =
-            split_members("// the title\nText(\"a\")   #[color: 0x1]\n  Row {\n Spacer\n}")
-                .unwrap();
+        let members = split_members(
+            Language::En,
+            "// the title\nText(\"a\")   #[color: 0x1]\n  Row {\n Spacer\n}",
+        )
+        .unwrap();
         assert_eq!(
             members,
             [
@@ -1149,16 +1240,19 @@ mod tests {
                 "Row {\n    Spacer\n}"
             ]
         );
-        assert!(split_members("").is_err());
-        assert!(split_members("View X() {}").is_err());
+        assert!(split_members(Language::En, "").is_err());
+        assert!(split_members(Language::En, "View X() {}").is_err());
     }
 
     #[test]
     fn literals_that_differ_become_parameters_named_after_their_attribute() {
-        let shape = Extraction::of(&[
-            "Row #[gap: 4] {\n    Text(\"One\")\n    Text(\"x\") #[size: 12]\n}",
-            "Row #[gap: 8] {\n    Text(\"Two\")\n    Text(\"x\") #[size: 12]\n}",
-        ])
+        let shape = Extraction::of(
+            Language::En,
+            &[
+                "Row #[gap: 4] {\n    Text(\"One\")\n    Text(\"x\") #[size: 12]\n}",
+                "Row #[gap: 8] {\n    Text(\"Two\")\n    Text(\"x\") #[size: 12]\n}",
+            ],
+        )
         .unwrap();
         assert_eq!(shape.params(), "gap: Int, text: Str");
         assert_eq!(shape.call("Line", 1), "Line(gap: 8, text: \"Two\")");
@@ -1167,10 +1261,10 @@ mod tests {
             "Row #[gap: gap] {\n    Text(text)\n    Text(\"x\") #[size: 12]\n}"
         );
         // Not the same shape: a name differs.
-        assert!(Extraction::of(&["Text(a)", "Text(b)"]).is_err());
-        assert!(Extraction::of(&["Text(\"a\")", "Row {}"]).is_err());
+        assert!(Extraction::of(Language::En, &["Text(a)", "Text(b)"]).is_err());
+        assert!(Extraction::of(Language::En, &["Text(\"a\")", "Row {}"]).is_err());
         // An interpolation is not a literal.
-        assert!(Extraction::of(&["Text(\"{a}\")", "Text(\"{b}\")"]).is_err());
+        assert!(Extraction::of(Language::En, &["Text(\"{a}\")", "Text(\"{b}\")"]).is_err());
     }
 
     #[test]

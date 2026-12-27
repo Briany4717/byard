@@ -43,6 +43,7 @@ pub mod themes;
 pub mod tree;
 pub mod usage;
 pub mod watch;
+pub mod words;
 
 pub use controller::{Iris, Start};
 pub use designer::Designer;
@@ -71,12 +72,14 @@ pub fn app(start: Start) -> byard::App {
     if let Some(program) = programs::find("byld-lsp") {
         link.serve_language_with(program);
     }
+    let source = std::sync::Arc::new(running::DiscoverySource::for_user());
     let iris = Iris::with_source_and_link(
         data,
-        std::sync::Arc::new(running::DiscoverySource::for_user()),
+        std::sync::Arc::clone(&source) as std::sync::Arc<dyn running::AppSource>,
         start,
         Some(std::sync::Arc::clone(&link)),
     );
+    source.follow_language(iris.language_flag());
     with_parts(iris.guiding(), Designer::linked(link), finder)
 }
 
@@ -99,15 +102,20 @@ pub fn with_designer(iris: Iris, designer: Designer) -> byard::App {
 /// canvas's edits are noted in.
 #[must_use]
 pub fn with_parts(iris: Iris, designer: Designer, finder: Finder) -> byard::App {
+    let words = iris.words();
+    let is_spanish = iris.language_flag();
     designer.note_edits_in(finder.locations());
     designer.edit_buffers_of(iris.buffers());
+    designer.follow_language(std::sync::Arc::clone(&is_spanish));
     finder.go_by(iris.settings_held(), iris.plugins_held());
+    finder.follow_language(is_spanish);
     let documents = iris.buffers().documents();
     let panels = iris.panels_held();
     let app = byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Iris")
         .size(1440, 810)
         .app_id(APP_ID)
+        .words(&words)
         .shader::<aurora::AuroraShader>()
         .native_view::<aurora::Aurora>()
         .native_view::<canvas::view::PreviewCanvas>()

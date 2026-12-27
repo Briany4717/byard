@@ -10,6 +10,7 @@ use tokio::sync::broadcast::error::RecvError;
 use super::panel::PanelHost;
 use super::run::{self, Place};
 use crate::controller::Failure;
+use crate::words::{self, Arg};
 
 /// The file in front, as a panel is told of it.
 #[derive(Debug, Default, PartialEq, Eq, byard::IntoHostValue)]
@@ -64,7 +65,7 @@ impl Editor {
     fn doc(&self) -> Result<Arc<Document>, Failure> {
         let key = self.host.with_front(|front| front.file.as_str().to_owned());
         let doc = self.host.buffers().documents().get(&key);
-        doc.ok_or_else(|| Failure::io("There is no file open.".to_owned()))
+        doc.ok_or_else(|| Failure::io(words::tr(self.host.language(), "There is no file open.")))
     }
 
     fn edit(&self, make: impl FnOnce(&mut Buffer)) -> Result<(), Failure> {
@@ -142,10 +143,12 @@ impl Editor {
     #[allow(clippy::needless_pass_by_value)]
     fn run(&self, command: Vec<String>, input: String) -> Result<String, Failure> {
         let program = command.first().map_or("", |p| p.trim());
+        let lang = self.host.language();
         if !self.programs.iter().any(|p| p == program) {
-            return Err(Failure::io(format!(
-                "\"{program}\" is not one of the programs this plugin may run: they are \
-                 `programs` in its plugin.toml, and each waits for a yes in Plugins."
+            return Err(Failure::io(words::say(
+                lang,
+                "\"{program}\" is not one of the programs this plugin may run: they are `programs` in its plugin.toml, and each waits for a yes in Plugins.",
+                &[("program", Arg::from(program))],
             )));
         }
         let mut place = self.host.with_front(|front| Place {
@@ -159,7 +162,8 @@ impl Editor {
             let language = self.host.language_of(&place.file);
             language.name.as_str().clone_into(&mut place.language);
         }
-        run::run(&command, &self.folder, &place, &input, super::LONGEST).map_err(Failure::io)
+        run::run_in(lang, &command, &self.folder, &place, &input, super::LONGEST)
+            .map_err(Failure::io)
     }
 }
 

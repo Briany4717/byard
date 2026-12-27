@@ -7,12 +7,15 @@
 //! it, and connects to the endpoint an app lists with the protocol's client.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use byard_inspect_protocol::{
     Client, ClientHello, ClientReader, ClientWriter, Found, PROTOCOL, discovery,
 };
+
+use crate::words::{self, Arg, Language};
 
 /// A running app, as its discovery file describes it.
 #[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
@@ -129,6 +132,8 @@ const NO_DIRECTORY: &str = "no directory for running apps on this system";
 pub struct DiscoverySource {
     /// The directory, or `None` on a system that has none.
     dir: Option<PathBuf>,
+    /// Shared flag saying whether Iris currently speaks Spanish.
+    language: OnceLock<Arc<AtomicBool>>,
 }
 
 impl DiscoverySource {
@@ -138,6 +143,7 @@ impl DiscoverySource {
     pub fn for_user() -> Self {
         Self {
             dir: discovery::discovery_dir(),
+            language: OnceLock::new(),
         }
     }
 
@@ -146,29 +152,72 @@ impl DiscoverySource {
     pub fn at(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: Some(dir.into()),
+            language: OnceLock::new(),
         }
     }
 
     /// A source on a system with no discovery directory.
     #[must_use]
     pub const fn nowhere() -> Self {
-        Self { dir: None }
+        Self {
+            dir: None,
+            language: OnceLock::new(),
+        }
+    }
+
+    /// Follows the shared language flag for user-facing error messages.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.language.set(is_spanish);
+    }
+
+    fn lang(&self) -> Language {
+        match self.language.get() {
+            Some(flag) if flag.load(Ordering::Relaxed) => Language::Es,
+            _ => Language::En,
+        }
     }
 
     /// The directory read, after making it if it does not exist and checking
     /// it can be trusted: a directory another user could write to could list
     /// an endpoint that is not an app's.
     fn ready(&self) -> Result<&Path, String> {
-        let dir = self.dir.as_deref().ok_or(NO_DIRECTORY)?;
-        discovery::prepare_dir(dir).map_err(|e| format!("the directory {} {e}", dir.display()))?;
+        let lang = self.lang();
+        let dir = self
+            .dir
+            .as_deref()
+            .ok_or_else(|| words::tr(lang, NO_DIRECTORY))?;
+        discovery::prepare_dir(dir).map_err(|e| {
+            let shown = dir.display().to_string();
+            let error = e.to_string();
+            words::say(
+                lang,
+                "the directory {dir} {error}",
+                &[
+                    ("dir", Arg::from(shown.as_str())),
+                    ("error", Arg::from(error.as_str())),
+                ],
+            )
+        })?;
         Ok(dir)
     }
 
     /// The apps in the directory, and a line for each file that is not a
     /// discovery file.
     fn scan(&self) -> Result<discovery::Scan, String> {
+        let lang = self.lang();
         let dir = self.ready()?;
-        discovery::scan(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))
+        discovery::scan(dir).map_err(|e| {
+            let shown = dir.display().to_string();
+            let error = e.to_string();
+            words::say(
+                lang,
+                "cannot read {dir}: {error}",
+                &[
+                    ("dir", Arg::from(shown.as_str())),
+                    ("error", Arg::from(error.as_str())),
+                ],
+            )
+        })
     }
 }
 
@@ -187,24 +236,52 @@ impl AppSource for DiscoverySource {
     }
 
     fn attach(&self, key: &str, hello: &ClientHello) -> Result<Link, String> {
+        let lang = self.lang();
         let scan = self.scan()?;
         let found = scan
             .found
             .iter()
             .find(|f| RunningApp::from_found(f).key == key)
-            .ok_or_else(|| format!("{key} is not running any more"))?;
+            .ok_or_else(|| {
+                words::say(
+                    lang,
+                    "{key} is not running any more",
+                    &[("key", Arg::from(key))],
+                )
+            })?;
         let app = &found.discovery.app;
-        let client = Client::attach(&found.discovery, hello)
-            .map_err(|e| format!("cannot attach to {app}: {e}"))?;
-        let (reader, writer) = client
-            .split()
-            .map_err(|e| format!("cannot attach to {app}: {e}"))?;
+        let cannot_attach = |e: &dyn std::fmt::Display| {
+            let error = e.to_string();
+            words::say(
+                lang,
+                "cannot attach to {app}: {error}",
+                &[
+                    ("app", Arg::from(app.as_str())),
+                    ("error", Arg::from(error.as_str())),
+                ],
+            )
+        };
+        let client = Client::attach(&found.discovery, hello).map_err(|e| cannot_attach(&e))?;
+        let (reader, writer) = client.split().map_err(|e| cannot_attach(&e))?;
         Ok(Link { reader, writer })
     }
 
     fn watch(&self, changed: Notify) -> Result<Box<dyn Send>, String> {
         use notify::Watcher;
+        let lang = self.lang();
         let dir = self.ready()?;
+        let cannot_watch = |e: &dyn std::fmt::Display| {
+            let shown = dir.display().to_string();
+            let error = e.to_string();
+            words::say(
+                lang,
+                "cannot watch {dir}: {error}",
+                &[
+                    ("dir", Arg::from(shown.as_str())),
+                    ("error", Arg::from(error.as_str())),
+                ],
+            )
+        };
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 // What the directory holds is read again after any event, not
@@ -218,10 +295,10 @@ impl AppSource for DiscoverySource {
                     changed();
                 }
             })
-            .map_err(|e| format!("cannot watch {}: {e}", dir.display()))?;
+            .map_err(|e| cannot_watch(&e))?;
         watcher
             .watch(dir, notify::RecursiveMode::NonRecursive)
-            .map_err(|e| format!("cannot watch {}: {e}", dir.display()))?;
+            .map_err(|e| cannot_watch(&e))?;
         Ok(Box::new(watcher))
     }
 }

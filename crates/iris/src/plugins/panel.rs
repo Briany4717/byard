@@ -40,6 +40,7 @@ use crate::buffers::Buffers;
 use crate::canvas::props::quote;
 use crate::languages::Language;
 use crate::themes::Wardrobe;
+use crate::words::{self, Arg, Language as UiLanguage};
 
 /// Iris's own pieces, which a panel takes with `use iris`.
 const PIECES: &str = include_str!("../parts.byd");
@@ -135,6 +136,10 @@ impl PanelHost {
         self.plugins.languages().of(Path::new(key))
     }
 
+    pub(super) fn language(&self) -> UiLanguage {
+        self.plugins.language()
+    }
+
     pub(super) fn ask(&self, ask: PanelAsk) {
         // With no window to hear it there is nobody to ask.
         let _ = self.asks.send(ask);
@@ -218,7 +223,7 @@ impl PanelHost {
 
 /// What is said to a panel that wants the network and may not have it.
 const NO_NETWORK: &str =
-    "\nHttp and System need `network = true` in plugin.toml, and then your yes in Plugins.";
+    "Http and System need `network = true` in plugin.toml, and then your yes in Plugins.";
 
 /// Tells the panel `id` when its files change, and its view when it is another
 /// panel: one that may do more or less than the one that runs.
@@ -453,7 +458,8 @@ impl Program {
         let shown = mistake.map(|mut why| {
             let asks = |name| why.contains(&format!("`{name}` is provided"));
             if !self.source.network && (asks("Http") || asks("System")) {
-                why.push_str(NO_NETWORK);
+                why.push('\n');
+                why.push_str(words::tr(self.host.language(), NO_NETWORK));
             }
             self.resolve(Some(&why))
         });
@@ -486,8 +492,13 @@ impl Program {
     fn resolve(&mut self, instead: Option<&str>) -> Result<Vec<ViewDecl>, String> {
         let view = &self.source.view;
         let mut files = Vec::new();
+        let lang = self.host.language();
         let root = if let Some(mistake) = instead {
-            let title = quote(&format!("{} has a mistake", self.source.title));
+            let title = quote(&words::say(
+                lang,
+                "{title} has a mistake",
+                &[("title", Arg::from(self.source.title.as_str()))],
+            ));
             let detail = quote(mistake);
             format!(
                 "use iris\nView Main() {{ \
@@ -497,8 +508,18 @@ impl Program {
             let folder = self.source.folder.join("src");
             for path in super::files(&folder, |e| e == "byd") {
                 let name = super::name_of(&path);
-                let source = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("src/{name} cannot be read: {e}"))?;
+                let source = std::fs::read_to_string(&path).map_err(|e| {
+                    let file = format!("src/{name}");
+                    let err = e.to_string();
+                    words::say(
+                        lang,
+                        "{file} cannot be read: {error}",
+                        &[
+                            ("file", Arg::from(file.as_str())),
+                            ("error", Arg::from(err.as_str())),
+                        ],
+                    )
+                })?;
                 files.push(SourceFile {
                     name: format!("src/{name}"),
                     source,
@@ -523,9 +544,11 @@ impl Program {
         let has = |view: &str| program.views.iter().any(|v| v.name.as_str() == view);
         let mistake = program.errors.iter().find(|e| !e.is_warning());
         match mistake {
-            Some(_) if instead.is_none() && !has(view) => {
-                Err(format!("There is no view {view} in src/."))
-            }
+            Some(_) if instead.is_none() && !has(view) => Err(words::say(
+                lang,
+                "There is no view {view} in src/.",
+                &[("view", Arg::from(view.as_str()))],
+            )),
             Some(e) => Err(self.sources.render_line(e)),
             None => Ok(program.views),
         }

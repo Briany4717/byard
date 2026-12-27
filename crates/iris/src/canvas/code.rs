@@ -9,6 +9,7 @@ use byard_compiler::resolve::line_col;
 
 use super::edits::{Editor, Refused};
 use super::inspector::Inspector;
+use crate::words::{self, Arg};
 
 /// One member of a file with no visual form, as the code strip lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
@@ -104,26 +105,37 @@ impl Inspector {
     /// When the element has that handler already, has no such event, or the
     /// edit cannot be made.
     pub fn add_handler(&self, editor: &Editor, name: &str) -> Result<(String, i64, i64), Refused> {
+        let lang = editor.language();
         let (file, element, _) = self.element(editor)?;
         let event = element
             .props
             .iter()
             .find(|p| p.name == name && p.kind == super::props::Kind::Event)
-            .ok_or_else(|| Refused::Nothing(format!("a {} has no `{name}` event", element.name)))?;
+            .ok_or_else(|| {
+                Refused::Nothing(words::say(
+                    lang,
+                    "a {element} has no `{name}` event",
+                    &[
+                        ("element", Arg::from(element.name.as_str())),
+                        ("name", Arg::from(name)),
+                    ],
+                ))
+            })?;
         if event.written.is_some() {
-            return Err(Refused::Nothing(format!(
-                "`{name}` has a handler already: open it in the editor"
+            return Err(Refused::Nothing(words::say(
+                lang,
+                "`{name}` has a handler already: open it in the editor",
+                &[("name", Arg::from(name))],
             )));
         }
         let path = element.node.path.clone();
+        let element_gone = || Refused::Edit(words::tr(lang, "the element is gone").to_owned());
         editor.apply_with(&file, |doc| {
             let index = match doc.member(&path) {
                 Some(Member::Element(el)) => el.attrs.len(),
-                _ => return Err(Refused::Edit("the element is gone".to_string())),
+                _ => return Err(element_gone()),
             };
-            let node = doc
-                .node(&path)
-                .ok_or_else(|| Refused::Edit("the element is gone".to_string()))?;
+            let node = doc.node(&path).ok_or_else(element_gone)?;
             doc.apply(&Change::InsertAttr {
                 element: node,
                 index,
@@ -143,7 +155,9 @@ impl Inspector {
                 .map(|a| a.span.start as usize),
             _ => None,
         }
-        .ok_or_else(|| Refused::Edit("the handler is not where it was written".to_string()))?;
+        .ok_or_else(|| {
+            Refused::Edit(words::tr(lang, "the handler is not where it was written").to_owned())
+        })?;
         let (line, column) = line_col(doc.source(), at);
         Ok((
             file,

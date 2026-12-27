@@ -141,16 +141,15 @@ to go along the line and goes across its box.
 
 ### 9. What is built
 
-All of the above, for Linux, macOS and Windows, with `estela export` to do without a window what
-**Export** does. Not built:
+All of the above, for Linux, macOS and Windows, with `byard estela`, `estela export` to do without
+a window what **Export** does, reading a file again when something else changes it, and a picture
+under the sheet to trace. Not built:
 
-- An icon of its own, and with it a place in the release archives and a `byard estela` command.
+- An icon of its own, and with it a place in the release archives.
 - The picker of icons in Iris, and the way from Iris to here.
 - What RFC-0091 adds to the engine: `VectorIcon` with a weight and a drop from one field.
   Estela reads and writes the file, works out every weight and exports each as SVG, so a family
   can be drawn in it before that.
-- A picture under the sheet to trace.
-- Reading a file again when something else changes it.
 - **Estela in a page.** `byard build --web` refuses an app with a controller or a native view of
   its own, and Estela is both. `estela-core` builds for it. The `byard` crate does not, and it is
   what an app's Rust is written against, so this is a change to RFC-0082 and not to Estela.

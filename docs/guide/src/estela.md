@@ -6,7 +6,15 @@ picture. It is a Byard app too.
 
 ![A drawing open in Estela, with one of its layers chosen](estela/window.png)
 
-It is not in the release archives yet. From a clone of the repository:
+It is not in the release archives yet. Once `estela` is installed (or beside `byard`), start it
+with `byard estela`:
+
+```sh
+byard estela                  # the start screen
+byard estela logo.estela      # a drawing, a family of icons or an SVG
+```
+
+Or from a clone of the repository:
 
 ```sh
 cargo run --release -p estela                  # the start screen
@@ -15,7 +23,9 @@ cargo run --release -p estela -- logo.estela   # a drawing, a family of icons or
 
 A drawing is kept in an `.estela` file: TOML, with a line for each layer, always in the same
 order, so a change to a drawing is a small diff. What you have not saved is kept too, and the
-start screen offers it if the program ended before you did.
+start screen offers it if the program ended before you did. When the open `.estela`, family or
+SVG file changes on disk, Estela reloads it if nothing is unsaved (and `Mod+Z` goes back), or
+asks which to keep when there are unsaved edits.
 
 ## Drawing
 
@@ -43,6 +53,11 @@ name. `Mod+K` finds anything that can be done by its name.
 
 An SVG file is placed on the board with **Place an SVG**, by letting go of it over the window,
 or by pasting it.
+
+To trace a picture under the sheet, open a PNG, JPEG or WebP with **Trace a picture** or drop
+it onto the sheet. The board's panel lets you move, resize, fade, hide or lock it. Its path is
+kept relative to the `.estela` file, and it is never written into an exported byld, SVG, PNG or
+APNG.
 
 ## Putting shapes together
 

@@ -24,6 +24,7 @@ byard <COMMAND>
 | [`clean`](#byard-clean) | Remove generated files and caches |
 | [`explain`](#byard-explain) | Say what an error means |
 | [`doc`](#byard-doc) | Write the page of a package from its `///` comments |
+| [`estela`](#byard-estela) | Start Estela, the studio for icons and drawings |
 | `help` | Print help for the program or a command |
 
 `byard --help` and `byard <command> --help` print the same descriptions as this page. `byard
@@ -781,6 +782,24 @@ an error that suggests the closest one.
 | Argument | |
 |----------|-|
 | `<NAME>` | The error's name, as `UnknownAttribute`. |
+
+## `byard estela`
+
+```text
+byard estela [FILE]
+```
+
+Starts [Estela](estela.md), Byard's studio for icons and drawings, on a file or on the start
+screen.
+
+| Argument | |
+|----------|-|
+| `[FILE]` | The drawing, icon family or SVG file to open. Defaults to the start screen. |
+
+`byard` looks for Estela next to itself, on `PATH`, in cargo's `bin` folder and, on macOS, in
+`Applications`. Set `BYARD_ESTELA` to point to a specific executable; if it is set and names no
+file, `byard` stops and says so rather than searching further. When Estela is missing or cannot
+run, `byard` prints the `cargo install` command for the matching version.
 
 ## `byard.toml` at a glance
 

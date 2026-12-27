@@ -2,7 +2,7 @@
 //!
 //! Each number, colour and choice has a key, `x`, `fill.stop.0.color` or
 //! `effect.1.count`, which is all the views know of it: they show what [`read`] gives
-//! and send what is typed or dragged back to [`write`]. So a new attribute is a row
+//! and send what is typed or dragged back to [`write()`]. So a new attribute is a row
 //! here, and nothing in byld.
 
 use std::sync::Arc;

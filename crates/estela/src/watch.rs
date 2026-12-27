@@ -2,7 +2,7 @@
 //! Estela.
 //!
 //! The parent folder is watched non-recursively so atomic saves (delete or rename and
-//! recreate) are always caught. Events are debounced until they pause for [`SETTLE`].
+//! recreate) are always caught. Events are debounced until they pause for `SETTLE`.
 //! Between changes nothing runs, and Estela's own saves are ignored because their bytes
 //! match what was written.
 

@@ -44,7 +44,7 @@ impl Runs {
         args: &[String],
         dir: &Path,
     ) -> Result<u32, String> {
-        let mut child = Command::new(program)
+        let mut child = crate::programs::with_no_console(&mut Command::new(program))
             .args(args)
             .current_dir(dir)
             .stdin(Stdio::null())

@@ -1592,7 +1592,7 @@ pub(crate) fn spawn(argv: &[String]) -> Result<u32, String> {
     let Some((program, rest)) = argv.split_first() else {
         return Err("there is no command to run".to_string());
     };
-    let mut child = std::process::Command::new(program)
+    let mut child = programs::with_no_console(&mut std::process::Command::new(program))
         .args(rest)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

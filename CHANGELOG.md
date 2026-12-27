@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Installers for Iris.** A release has a `.deb` for Debian and Ubuntu and an installer for Windows that asks for no administrator, each with `byard` and the language server beside Iris. On Windows Iris opens no console, for itself or for what it runs, and when it cannot open at all it writes why in its data folder.
 - **Say what you think, in Iris.** A form makes one page with a person's words, their pictures and some numbers, all of it on the screen before it is written, for them to give to whom they want. Iris sends nothing, and counts how it is used only for who says yes, in a file on their computer.
 - **First steps in Iris.** The first project a person opens shows where to press: a picture of a view, its attributes, the code, Run and the search, one tip at a time beside each. Doing what one says brings the next, and they are not shown again unless asked for.
 - **The files of a project from Iris's tree.** A right press on a row, or **+** over it, makes a file or a folder, renames one, puts it in the system's trash or shows it in the file manager. A new `.byd` file begins with a view named after it, what is open keeps its tab under its new name, and the `entry` of `byard.toml` follows a rename.

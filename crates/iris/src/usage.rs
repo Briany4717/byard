@@ -170,6 +170,12 @@ pub fn note_trouble(data: &Path) {
     }));
 }
 
+/// Writes in `data` why Iris could not open or go on: there is no window to
+/// say it in and, on Windows, no console.
+pub fn note_stopped(data: &Path, why: &dyn std::fmt::Display) {
+    note(&data.join(TROUBLE), &format!("Iris stopped: {why}"));
+}
+
 /// Adds `what` to `file`, once however often it goes wrong.
 fn note(file: &Path, what: &str) {
     let what = what.lines().next().unwrap_or_default();
@@ -179,6 +185,8 @@ fn note(file: &Path, what: &str) {
     }
     let mut lines: Vec<&str> = held.lines().chain([what]).collect();
     lines.drain(..lines.len().saturating_sub(KEPT));
+    // The first time Iris is started its folder is not there yet.
+    let _ = file.parent().map(std::fs::create_dir_all);
     let _ = std::fs::write(file, lines.join("\n"));
 }
 
@@ -203,6 +211,19 @@ fn memory() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_it_stopped_is_told_the_first_time_too() {
+        let data = std::env::temp_dir().join(format!("iris-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        note_stopped(&data, &"there is nothing to draw with\nat all");
+        let said = Usage::at(&data).said(false);
+        assert!(
+            said.contains("Iris stopped: there is nothing to draw with"),
+            "{said}"
+        );
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 
     #[test]
     fn what_was_done_is_counted_from_one_run_to_the_next_and_forgotten() {

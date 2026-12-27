@@ -1,6 +1,9 @@
 //! `iris [path]` opens the project at `path`, or the start screen.
 //! `iris --attach <pid>` attaches to the running app with that process id.
 
+// On Windows a program with a window of its own opens no console behind it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: iris [path] [--attach <pid>]";
@@ -30,10 +33,12 @@ fn main() -> std::process::ExitCode {
     }
     match parse(std::env::args().skip(1)) {
         Ok(start) => {
-            iris::usage::note_trouble(&byard::data_dir(iris::APP_ID));
+            let data = byard::data_dir(iris::APP_ID);
+            iris::usage::note_trouble(&data);
             match iris::app(start).run() {
                 Ok(()) => std::process::ExitCode::SUCCESS,
                 Err(e) => {
+                    iris::usage::note_stopped(&data, &e);
                     eprintln!("iris: {e}");
                     std::process::ExitCode::FAILURE
                 }

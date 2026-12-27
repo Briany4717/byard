@@ -20,6 +20,13 @@ And, to design and inspect with, Iris for the same computer:
 | Windows, 64-bit | `iris-…-x86_64-pc-windows-msvc.zip` |
 | Linux, x86-64, glibc 2.35 or newer | `iris-…-x86_64-unknown-linux-gnu.tar.gz` |
 
+To try Iris alone, take its installer, which brings `byard` and `byld-lsp` with it:
+
+| Computer | Installer |
+|----------|-----------|
+| Windows, 64-bit | `iris-…-x86_64-pc-windows-msvc-setup.exe` |
+| Debian 12, Ubuntu 22.04 or newer, x86-64 | `iris-…-x86_64-unknown-linux-gnu.deb` |
+
 Also `byard-guide.zip`, the guide for this build, and `byld.vsix`, the extension for VS Code.
 `byard-web-….tar.gz` is what `byard build --web` puts in a site; it downloads it by itself.
 `SHA256SUMS` lists the checksum of each file.
@@ -53,6 +60,8 @@ byard --version
   `~/.local/bin` and Iris in your launcher.
 - **Windows**: unpack the archive and put its folder on your `PATH`; `iris.exe` needs the
   `project` folder beside it.
+- **With the installer**: on Windows open it, and it asks for no administrator; on Debian and
+  Ubuntu, `sudo apt install ./iris-….deb`. Iris is then in your menu.
 
 Then, in a project:
 

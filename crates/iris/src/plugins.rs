@@ -797,7 +797,7 @@ fn is_address(from: &str) -> bool {
 /// Runs git, which asks nothing: there is nobody to answer.
 fn git(words: &[&str], into: Option<&Path>) -> Result<(), String> {
     let program = programs::find("git").ok_or("git is not on this computer")?;
-    let out = Command::new(program)
+    let out = programs::with_no_console(&mut Command::new(program))
         .args(words)
         .args(into)
         .env("GIT_TERMINAL_PROMPT", "0")

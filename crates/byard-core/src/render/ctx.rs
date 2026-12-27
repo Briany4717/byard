@@ -1106,7 +1106,8 @@ impl<'frame> RenderCtx<'frame> {
                 dest.rect,
                 // The texture is the frame's own size, so it fills `dest`.
                 [1.0, 1.0, 0.0, 0.0],
-            )],
+            )
+            .of_a_frame()],
         );
         self.batches.set_last_texture(PersistentTextureId {
             view: self.view,

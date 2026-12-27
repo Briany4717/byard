@@ -64,7 +64,7 @@ pub(super) struct OverlayLayout<'a> {
 struct OverlayChildSlot<'a> {
     node: &'a RenderNode,
     id: byard_core::atlas::layout::AtlasNodeId,
-    flat_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
+    flat_ids: Vec<super::layout::FlatNode>,
     /// The `for` row and view instance the child belongs to, for the emission
     /// pass, which runs away from where the child was written and starts from
     /// none.

@@ -75,6 +75,36 @@ pub(super) fn collect_pools(nodes: &[RenderNode], out: &mut Vec<usize>) {
     }
 }
 
+/// A layout node in the order the walk that paints reads them, a parent before its
+/// children, and how many of these its subtree takes, itself included.
+///
+/// The build is what knows how many: a list that builds only the rows in view, a menu the
+/// system draws or a screen on its way out are not what their elements would add up to. A
+/// walk that leaves a subtree out goes on right after it by this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FlatNode {
+    pub(super) id: byard_core::atlas::layout::AtlasNodeId,
+    len: u32,
+}
+
+impl FlatNode {
+    fn leaf(id: byard_core::atlas::layout::AtlasNodeId) -> Self {
+        Self { id, len: 1 }
+    }
+
+    /// Puts `id` before its children, which are what was built `from` there on. The
+    /// atlas makes a parent last, and paint reads it first.
+    fn enclose(flat: &mut Vec<Self>, from: usize, id: byard_core::atlas::layout::AtlasNodeId) {
+        let len = u32::try_from(flat.len() - from + 1).unwrap_or(u32::MAX);
+        flat.insert(from, Self { id, len });
+    }
+
+    /// Where what comes after it is, when it is `at`.
+    pub(super) fn after(self, at: usize) -> usize {
+        at + self.len as usize
+    }
+}
+
 /// One concrete node produced by expanding `when`/`for`, and the animation slot
 /// it belongs to (RFC-0025).
 ///
@@ -284,10 +314,10 @@ pub(super) struct RetainedLayout {
     /// `render`) because the retained path **must reuse the stored ids**:
     /// `next_target_index()` is `nodes_by_index.len()`, so re-deriving them
     /// would silently reassign every id.
-    pub(super) flat_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
+    pub(super) flat_ids: Vec<FlatNode>,
     /// Empty storage for the next walk. The last successful sequence must
     /// remain available until the retained build has been checked.
-    pub(super) spare_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
+    pub(super) spare_ids: Vec<FlatNode>,
     /// One empty buffer for wide containers. Inline children never take it.
     pub(super) spare_children: Vec<byard_core::atlas::layout::AtlasNodeId>,
     /// Viewport of the last successful build, a resize forces a rebuild.
@@ -510,7 +540,7 @@ impl Interpreter {
         tree: &'a [RenderNode],
         pools: Pools<'a>,
         viewport: (f32, f32),
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
         overlays: &[(&'a RenderNode, AnimSlot)],
         overlay_layouts: &mut Vec<OverlayLayout<'a>>,
     ) -> Option<(
@@ -539,7 +569,7 @@ impl Interpreter {
         pools: Pools<'a>,
         viewport: (f32, f32),
         root_size: (Option<f32>, Option<f32>),
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
         overlays: &[(&'a RenderNode, AnimSlot)],
         overlay_layouts: &mut Vec<OverlayLayout<'a>>,
     ) -> Option<(
@@ -614,9 +644,9 @@ impl Interpreter {
     /// (RFC-0018 structural reactivity): a `When` expands to its taken branch
     /// (condition re-read live), a `For` to its live pooled bodies, recursively.
     /// A concrete node (`Box`/`Text`/…) passes through unchanged, its *own*
-    /// children are expanded when it is built/walked, not here. Build, paint,
-    /// `flat_len`, and overlay collection all funnel through this one function, so
-    /// they agree on the exact node sequence and the flat-id cursor stays aligned.
+    /// children are expanded when it is built/walked, not here. Build, paint
+    /// and overlay collection all funnel through this one function, so they agree on
+    /// the exact node sequence and the flat-id cursor stays aligned.
     pub(super) fn expand_concrete<'a>(
         &self,
         nodes: &'a [RenderNode],
@@ -1658,7 +1688,7 @@ impl Interpreter {
         &mut self,
         nodes: &[RenderNode],
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> ChildIds {
         // The expansion refs borrow `nodes`/`pools`, never `self`, so `&mut self`
         // stays free for `build_layout_tree` below.
@@ -1689,45 +1719,6 @@ impl Interpreter {
         ids
     }
 
-    /// The number of flattened layout nodes a concrete [`RenderNode`] subtree
-    /// contributes, mirroring [`build_children`](Self::build_children)/
-    /// [`build_layout_tree`](Self::build_layout_tree) exactly (one entry plus its
-    /// expanded children). Used to advance the flat-id cursor past a culled
-    /// `ScrollView` child without walking it (RFC-0005). `when`/`for` are
-    /// expanded, so their live subtree is counted (RFC-0018).
-    pub(super) fn flat_len(&self, node: &RenderNode, pools: Pools<'_>) -> usize {
-        match node {
-            // A menu the host draws is one 0x0 leaf, its subtree not built.
-            RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()) => 1,
-            RenderNode::Box { children, .. } => {
-                1 + self
-                    .expand_concrete(children, pools)
-                    .iter()
-                    .map(|c| self.flat_len(c.node, pools))
-                    .sum::<usize>()
-            }
-            // RFC-0026: the container itself, plus, per live screen, that
-            // screen's synthesized wrapper and its subtree.
-            RenderNode::Nav { pool, .. } => {
-                let Some(p) = pools.navs.get(*pool) else {
-                    return 1;
-                };
-                1 + p
-                    .live
-                    .iter()
-                    .map(|screen| {
-                        1 + self
-                            .expand_concrete(&p.entries[screen.entry].nodes, pools)
-                            .iter()
-                            .map(|c| self.flat_len(c.node, pools))
-                            .sum::<usize>()
-                    })
-                    .sum::<usize>()
-            }
-            _ => 1,
-        }
-    }
-
     /// The layout leaf of a `Text`, measured against the environment the caller
     /// has restored.
     fn build_text_leaf(
@@ -1735,7 +1726,7 @@ impl Interpreter {
         attrs: &[Attr],
         state_blocks: &[crate::parser::ast::StateBlock],
         content: ScopeId,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
         // RFC-0016: a responsive `size:` changes what is measured, so
@@ -1815,7 +1806,7 @@ impl Interpreter {
                 self.atlas.add_fixed_text_leaf(size, boxed)?
             };
             self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
-            flat_ids.push(id);
+            flat_ids.push(FlatNode::leaf(id));
             return Ok(id);
         }
         let id = self.atlas.add_text_leaf_cow(
@@ -1834,7 +1825,7 @@ impl Interpreter {
         )?;
         let whole = self.stacked == Stacked::Scrolled && writes_height(attrs);
         self.apply_flex_item(attrs, id, false, whole)?;
-        flat_ids.push(id);
+        flat_ids.push(FlatNode::leaf(id));
         Ok(id)
     }
 
@@ -1862,7 +1853,7 @@ impl Interpreter {
         &mut self,
         node: &RenderNode,
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
         match node {
@@ -1887,31 +1878,29 @@ impl Interpreter {
                 use byard_core::atlas::layout::{ContainerStyle, FlexDir};
                 let Some(p) = pools.navs.get(*pool) else {
                     let id = self.atlas.add_leaf(LeafSize::new(0.0, 0.0))?;
-                    flat_ids.push(id);
+                    flat_ids.push(FlatNode::leaf(id));
                     return Ok(id);
                 };
                 let opened = self.record_open();
                 let mut screen_ids = Vec::with_capacity(p.live.len());
-                let mut temp_flat = Vec::new();
+                let parent = flat_ids.len();
                 for screen in &p.live {
-                    let mut child_flat = Vec::new();
+                    let around = flat_ids.len();
                     let child_ids =
-                        self.build_children(&p.entries[screen.entry].nodes, pools, &mut child_flat);
+                        self.build_children(&p.entries[screen.entry].nodes, pools, flat_ids);
                     let style = ContainerStyle::default()
                         .with_direction(FlexDir::Column)
                         .with_grow(1.0)
                         .with_absolute(!screen.in_flow);
                     let screen_id = self.atlas.add_container(style, &child_ids)?;
                     self.retained.recycle_children(child_ids);
-                    temp_flat.push(screen_id);
-                    temp_flat.extend(child_flat);
+                    FlatNode::enclose(flat_ids, around, screen_id);
                     screen_ids.push(screen_id);
                 }
                 let style = self.eval_container_style("NavStack", &p.attrs);
                 self.record_close(opened, "Box", &p.attrs, &style, 0);
                 let id = self.atlas.add_container(style, &screen_ids)?;
-                flat_ids.push(id);
-                flat_ids.extend(temp_flat);
+                FlatNode::enclose(flat_ids, parent, id);
                 Ok(id)
             }
             RenderNode::Spacer { attrs, .. } => {
@@ -1923,7 +1912,7 @@ impl Interpreter {
                 let basis = self.eval_float_prop(attrs, "basis").unwrap_or(0.0) as f32;
                 self.record_spacer(grow, basis);
                 let id = self.atlas.add_flex_leaf(grow, basis)?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // RFC-0017: an `Overlay` occupies zero space in its parent's flow,
@@ -1933,7 +1922,7 @@ impl Interpreter {
             // still take a `gap`, a share of `justify: between` or a grid cell.
             RenderNode::Overlay { .. } => {
                 let id = self.atlas.add_aside()?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             RenderNode::Image {
@@ -1948,7 +1937,7 @@ impl Interpreter {
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // A `Canvas` is a fixed-size drawing surface (RFC-0020 §1): both
@@ -1969,7 +1958,7 @@ impl Interpreter {
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // RFC-0039: a native view is laid out by asking it. The `width`
@@ -2000,7 +1989,7 @@ impl Interpreter {
                     .map_or(known, |e| e.view.measure(known));
                 let id = self.build_view_leaf(attrs, answer.width, answer.height)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // RFC-0069 §2: a platform view is laid out like a native one, from
@@ -2017,7 +2006,7 @@ impl Interpreter {
                 let h = self.eval_px_prop(attrs, "height");
                 let id = self.build_view_leaf(attrs, w, h)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // A VectorIcon is a square leaf sized by its `size` prop (default 24),
@@ -2033,7 +2022,7 @@ impl Interpreter {
                 let id = self.atlas.add_leaf(LeafSize::new(s, s))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             RenderNode::Text {
@@ -2074,7 +2063,7 @@ impl Interpreter {
                 // aligned while the paint walk skips the subtree.
                 if self.host_draws_menu(name.as_str()) {
                     let id = self.atlas.add_aside()?;
-                    flat_ids.push(id);
+                    flat_ids.push(FlatNode::leaf(id));
                     return Ok(id);
                 }
                 // RFC-0016 responsive variants reach layout here, one pass ahead
@@ -2289,7 +2278,7 @@ impl Interpreter {
         states: StateSource<'_>,
         children: &[RenderNode],
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
         self.record_control(name.as_str(), attrs, states.bound_sig);
@@ -2299,7 +2288,7 @@ impl Interpreter {
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(50.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(30.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             "Slider" => {
@@ -2312,7 +2301,7 @@ impl Interpreter {
                 } else {
                     self.atlas.add_growing_leaf(size, grow)?
                 };
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             // RFC-0018 Checkbox: an 18×18 square by default; `width`/
@@ -2322,7 +2311,7 @@ impl Interpreter {
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(18.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(18.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             // RFC-0018 RadioButton: a 20×20 circle by default.
@@ -2330,7 +2319,7 @@ impl Interpreter {
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(20.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(20.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             "TextField" => {
@@ -2386,7 +2375,7 @@ impl Interpreter {
                         },
                         boxed,
                     )?;
-                    flat_ids.push(id);
+                    flat_ids.push(FlatNode::leaf(id));
                     return Ok(id);
                 }
                 // A field that is told to grow and not how wide to start has no
@@ -2402,7 +2391,7 @@ impl Interpreter {
                         .atlas
                         .add_growing_leaf(LeafSize::new(width.unwrap_or(200.0), h), grow)?,
                 };
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             _ => {}
@@ -2431,7 +2420,7 @@ impl Interpreter {
                         .build_windowed_list(list_name, list_attrs, &rows, win, pools, flat_ids)?;
                     let style = self.eval_container_style(name.as_str(), attrs);
                     let id = self.atlas.add_container(style, &[list_id])?;
-                    flat_ids.insert(parent, id);
+                    FlatNode::enclose(flat_ids, parent, id);
                     return Ok(id);
                 }
             }
@@ -2488,7 +2477,7 @@ impl Interpreter {
         self.retained.recycle_children(child_ids);
         // The atlas creates parents last, but paint reads them first.
         // Shift this subtree once within the preallocated frame buffer.
-        flat_ids.insert(parent, id);
+        FlatNode::enclose(flat_ids, parent, id);
         match around {
             Some(around) => self.atlas.add_container(around, &[id]),
             None => Ok(id),
@@ -2547,7 +2536,7 @@ impl Interpreter {
         states: StateSource<'_>,
         children: &[RenderNode],
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
@@ -2555,13 +2544,13 @@ impl Interpreter {
             byard_core::atlas::layout::AtlasNodeId,
             byard_core::atlas::GridItemPlacement,
         )> = Vec::new();
-        let mut temp_flat = Vec::new();
+        let parent = flat_ids.len();
         let enclosing = self.anim_slot;
         for c in concrete.iter() {
             self.anim_slot = c.slot;
             self.stacked = Stacked::InGrid;
             self.grid_place = None;
-            if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {
+            if let Ok(cid) = self.build_layout_tree(c.node, pools, flat_ids) {
                 if let Some(p) = self.grid_place.take() {
                     placements.push((cid, p));
                 }
@@ -2583,8 +2572,7 @@ impl Interpreter {
             // simply auto-places, so it never aborts the frame.
             let _ = self.atlas.set_grid_item(cid, p);
         }
-        flat_ids.push(id);
-        flat_ids.extend(temp_flat);
+        FlatNode::enclose(flat_ids, parent, id);
         Ok(id)
     }
 
@@ -2685,16 +2673,16 @@ impl Interpreter {
         states: StateSource<'_>,
         children: &[RenderNode],
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
-        let mut temp_flat = Vec::new();
+        let parent = flat_ids.len();
         let enclosing = self.anim_slot;
         for c in concrete.iter() {
             self.anim_slot = c.slot;
             self.stacked = Stacked::Yes;
-            if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {
+            if let Ok(cid) = self.build_layout_tree(c.node, pools, flat_ids) {
                 child_ids.push(cid);
             }
             self.stacked = Stacked::No;
@@ -2705,8 +2693,7 @@ impl Interpreter {
         let base = self.eval_container_style("ZStack", attrs);
         let align = self.eval_stack_align(attrs);
         let id = self.atlas.add_stack_container(base, align, &child_ids)?;
-        flat_ids.push(id);
-        flat_ids.extend(temp_flat);
+        FlatNode::enclose(flat_ids, parent, id);
         Ok(id)
     }
 
@@ -2755,7 +2742,7 @@ impl Interpreter {
         rows: &ChildWalk<'_>,
         win: WindowSpec,
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
         #[allow(clippy::cast_precision_loss)]
@@ -2766,7 +2753,7 @@ impl Interpreter {
         let mut child_ids = self.retained.take_children(win.end - win.start + 2);
         let parent = flat_ids.len();
         let top = self.atlas.add_leaf(LeafSize::new(0.0, top_h))?;
-        flat_ids.push(top);
+        flat_ids.push(FlatNode::leaf(top));
         child_ids.push(top);
         let enclosing = self.anim_slot;
         for row in rows.visible(win) {
@@ -2777,7 +2764,7 @@ impl Interpreter {
             child_ids.push(id);
         }
         let bottom = self.atlas.add_leaf(LeafSize::new(0.0, bottom_h))?;
-        flat_ids.push(bottom);
+        flat_ids.push(FlatNode::leaf(bottom));
         child_ids.push(bottom);
 
         let mut style = self.eval_container_style(list_name.as_str(), list_attrs);
@@ -2786,7 +2773,7 @@ impl Interpreter {
         style.gap = 0.0;
         let id = self.atlas.add_container(style, &child_ids)?;
         self.retained.recycle_children(child_ids);
-        flat_ids.insert(parent, id);
+        FlatNode::enclose(flat_ids, parent, id);
         Ok(id)
     }
 }

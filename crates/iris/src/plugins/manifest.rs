@@ -30,6 +30,61 @@ pub fn asks_for_program(program: &str) -> String {
     format!("let its panels run {} with any words", plain(program))
 }
 
+/// A parsed form of a persisted consent key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent<'a> {
+    /// Panels may use the network.
+    Network,
+    /// An action may run this formatted command.
+    Run(&'a str),
+    /// Panels may run this formatted program with any arguments.
+    Program(&'a str),
+    /// An unrecognized key, kept as written.
+    Other(&'a str),
+}
+
+impl<'a> Consent<'a> {
+    /// Parses a canonical consent key stored in `plugins.json`.
+    #[must_use]
+    pub fn parse(key: &'a str) -> Self {
+        if key == NETWORK {
+            return Self::Network;
+        }
+        if let Some(program) = key
+            .strip_prefix("let its panels run ")
+            .and_then(|rest| rest.strip_suffix(" with any words"))
+        {
+            return Self::Program(program);
+        }
+        if let Some(command) = key.strip_prefix("run ") {
+            return Self::Run(command);
+        }
+        Self::Other(key)
+    }
+
+    /// The display label for this consent key.
+    #[must_use]
+    pub fn display(self) -> std::borrow::Cow<'a, str> {
+        match self {
+            Self::Network => std::borrow::Cow::Borrowed(NETWORK),
+            Self::Run(command) => std::borrow::Cow::Owned(format!("run {command}")),
+            Self::Program(program) => {
+                std::borrow::Cow::Owned(format!("let its panels run {program} with any words"))
+            }
+            Self::Other(key) => std::borrow::Cow::Borrowed(key),
+        }
+    }
+}
+
+/// Describes a persisted consent key for display.
+///
+/// Canonical keys stay in English inside `plugins.json` so existing grants
+/// remain valid across language switches.
+#[must_use]
+pub fn describe_consent(key: &str) -> std::borrow::Cow<'_, str> {
+    Consent::parse(key).display()
+}
+
 /// `word`, between quotes unless it reads as one word and nothing else.
 fn plain(word: &str) -> std::borrow::Cow<'_, str> {
     let is_plain = |c: char| c.is_alphanumeric() || "-_./:=@%+,{}~".contains(c);
@@ -231,7 +286,9 @@ fn known_by(what: &str, id: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gives, Manifest, NETWORK, Reads, asks_for_program, asks_to_run};
+    use super::{
+        Consent, Gives, Manifest, NETWORK, Reads, asks_for_program, asks_to_run, describe_consent,
+    };
 
     const WHOLE: &str = r#"
 id = "json-tools"
@@ -291,6 +348,23 @@ view = "Notes"
                 .all(|r| r != NETWORK)
         );
         assert_ne!(asks_for_program("the network"), NETWORK);
+    }
+
+    #[test]
+    fn consent_keys_parse_and_describe_without_changing_storage() {
+        assert_eq!(Consent::parse(NETWORK), Consent::Network);
+        assert_eq!(describe_consent(NETWORK), NETWORK);
+
+        let cmd = asks_to_run(&["jq".to_owned(), "-S".to_owned(), ".".to_owned()]);
+        assert_eq!(Consent::parse(&cmd), Consent::Run("jq -S ."));
+        assert_eq!(describe_consent(&cmd), cmd);
+
+        let prog = asks_for_program("git");
+        assert_eq!(Consent::parse(&prog), Consent::Program("git"));
+        assert_eq!(describe_consent(&prog), prog);
+
+        assert_eq!(Consent::parse("other"), Consent::Other("other"));
+        assert_eq!(describe_consent("other"), "other");
     }
 
     #[test]

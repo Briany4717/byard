@@ -92,6 +92,8 @@ struct Session {
     known: BTreeMap<i64, (PathBuf, i64)>,
     /// How many times it stopped: what is asked of one stop is not of another.
     times: u64,
+    /// Whether the program reported an exit event before terminating.
+    ended: bool,
     /// What is known of each frame that is shown.
     watched: Vec<Node>,
     locals: Vec<Node>,
@@ -341,6 +343,7 @@ impl Debugger {
             panics,
             known: BTreeMap::new(),
             times: 0,
+            ended: false,
             watched: Vec::new(),
             locals: Vec::new(),
         };
@@ -436,11 +439,20 @@ impl Debugger {
                     0 => "Ended".to_owned(),
                     code => format!("Ended with code {code}"),
                 };
-                self.change(turn, |held| held.now.why = why);
+                self.change(turn, |held| {
+                    held.now.why = why;
+                    if let Some(session) = &mut held.session {
+                        session.ended = true;
+                    }
+                });
             }
             "terminated" => {
-                let why = self.change(turn, |held| std::mem::take(&mut held.now.why));
-                let why = why.filter(|w| w.starts_with("Ended"));
+                let why = self.change(turn, |held| {
+                    let ended = held.session.as_ref().is_some_and(|s| s.ended);
+                    let why = std::mem::take(&mut held.now.why);
+                    ended.then_some(why)
+                });
+                let why = why.flatten();
                 self.over(turn, why.as_deref().unwrap_or("Ended"));
             }
             "breakpoint" => {

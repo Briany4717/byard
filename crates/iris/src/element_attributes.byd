@@ -3,9 +3,14 @@
 // the state of the view that drew it, the box the layout engine worked out,
 // and what it was given to work it out from.
 
-// "theme", "style", "state" or "inline", as the word beside a value reads.
-fn tierLabel(entry: LiveStyle) -> Str =>
-    entry.tier == "state" && entry.state != "" ? "state {entry.state}" : entry.tier
+// "Theme", "Style", "State" or "Inline", as the word beside a value reads.
+fn tierLabel(entry: LiveStyle) -> Str => match entry.tier {
+    "theme" => "Theme",
+    "style" => "Style",
+    "state" => entry.state != "" ? "state {entry.state}" : "State",
+    "inline" => "Inline",
+    else => "",
+}
 
 // "main.byd:12", or "" for a theme default.
 fn styleWhere(entry: LiveStyle) -> Str =>
@@ -103,9 +108,9 @@ View BoxModel(boxes: List<LiveFact>) {
             typo: t.ui,
             color: t.ink,
         ]
-        BoxRing(label: "margin", value: factValue(boxes, "margin")) {
-            BoxRing(label: "border", value: factValue(boxes, "border")) {
-                BoxRing(label: "padding", value: factValue(boxes, "padding")) {
+        BoxRing(label: "Margin", value: factValue(boxes, "margin")) {
+            BoxRing(label: "Border", value: factValue(boxes, "border")) {
+                BoxRing(label: "Padding", value: factValue(boxes, "padding")) {
                     Box #[p: (horizontal: 10, vertical: 5), radius: 6, bg: t.tone, align: center] {
                         Text(factValue(boxes, "content")) #[
                             typo: t.note,

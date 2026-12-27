@@ -33,6 +33,10 @@ use super::seen::Seen;
 pub struct PaletteItem {
     /// What it is called: `Row`, `Tile`, `kit.Card`.
     pub name: String,
+    /// Canonical English group id (`Layout`, `Text`, `Input`, `Media`,
+    /// `Shapes`, `Views`), or empty for a package; never translated.
+    #[host(rename = "groupId")]
+    pub group_id: &'static str,
     /// `Layout`, `Text`, `Input`, `Media`, `Shapes`, `Views` or a package's
     /// name.
     pub group: String,
@@ -98,6 +102,7 @@ pub fn palette(program: &Resolved) -> Vec<PaletteItem> {
         .iter()
         .map(|(group, name, source, needs)| PaletteItem {
             name: (*name).to_string(),
+            group_id: group,
             group: (*group).to_string(),
             source: (*source).to_string(),
             needs: (*needs).to_string(),
@@ -121,9 +126,11 @@ pub fn palette(program: &Resolved) -> Vec<PaletteItem> {
             Ok(call) => (call, String::new()),
             Err(why) => (String::new(), why.to_string()),
         };
+        let package = package_of(view);
         items.push(PaletteItem {
             name: view.name.as_str().to_string(),
-            group: package_of(view).map_or_else(|| "Views".to_string(), str::to_string),
+            group_id: if package.is_some() { "" } else { "Views" },
+            group: package.map_or_else(|| "Views".to_string(), str::to_string),
             source,
             needs,
         });

@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "83235f92a74777192d8c95b7b1a99f95",
+  "digest": "c694eae3b004ca6fdab13ebfe3a336ba",
   "needs": [],
   "types": {
     "Launch": {
@@ -313,6 +313,7 @@
       "record": {
         "key": "Str",
         "kind": "Str",
+        "sectionId": "Str",
         "section": "Str",
         "group": "Str",
         "title": "Str",

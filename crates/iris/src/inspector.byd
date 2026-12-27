@@ -318,7 +318,7 @@ View ElementTree() {
                     typo: t.note,
                     color: t.ink3,
                     wrap: false,
-                    a11y_label: counted(ins.elements, "element", "elements"),
+                    a11y_label: ins.elements == 1 ? "1 element" : "{ins.elements} elements",
                 ]
             }
         }

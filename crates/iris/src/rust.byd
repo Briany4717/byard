@@ -409,7 +409,12 @@ View TestLine(test: TestRow, on: Bool, on_tap: Fn() = {}) {
 
     Row #[
         a11y_role: button,
-        a11y_label: "{test.name}, {test.state == "ok" ? "passed" : test.state}",
+        a11y_label: match test.state {
+            "ok" => "{test.name}, passed",
+            "failed" => "{test.name}, failed",
+            "ignored" => "{test.name}, ignored",
+            else => test.name,
+        },
         a11y_selected: on,
         height: 30,
         p: (horizontal: 10),
@@ -449,7 +454,11 @@ View UsesPane() {
     let places = desk.uses.places
 
     Column #[a11y_role: group, a11y_label: "Uses"] {
-        FootHead(says: "{desk.uses.name}: {counted(places.len, "place", "places")}") {}
+        FootHead(
+            says: places.len == 1
+                ? "{desk.uses.name}: 1 place"
+                : "{desk.uses.name}: {places.len} places",
+        ) {}
         ScrollView #[grow: 1, basis: 0, windowed: true, row_height: 30] {
             Column {
                 for u in places key "{u.id}:{u.line}:{u.column}" {

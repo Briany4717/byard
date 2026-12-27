@@ -434,9 +434,6 @@ View Nothing(title: Str, detail: Str = "", working: Bool = false, content) {
     }
 }
 
-// "1 warning", "3 warnings".
-fn counted(n: Int, one: Str, many: Str) -> Str => "{n} {n == 1 ? one : many}"
-
 // A part of a panel under its own name, ruled off from the one before it.
 View Section(title: Str, label: Str = "", rule: Bool = true, content) {
     inject Theme as t

@@ -723,8 +723,9 @@ impl Plugin {
     fn may(&self, command: &str) -> Result<(), String> {
         if self.asks.iter().any(|c| c == command) {
             let name = &self.manifest.name;
+            let shown = manifest::describe_consent(command);
             return Err(format!(
-                "{name} waits for your yes to {command}: it is in Plugins"
+                "{name} waits for your yes to {shown}: it is in Plugins"
             ));
         }
         Ok(())

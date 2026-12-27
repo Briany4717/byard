@@ -91,6 +91,6 @@ fn problemCount(errors: Int, warnings: Int) -> Str =>
     errors + warnings == 0
     ? "None"
     : [
-        errors > 0 ? counted(errors, "error", "errors") : "",
-        warnings > 0 ? counted(warnings, "warning", "warnings") : "",
+        errors > 0 ? (errors == 1 ? "1 error" : "{errors} errors") : "",
+        warnings > 0 ? (warnings == 1 ? "1 warning" : "{warnings} warnings") : "",
     ].filter(s => s != "").join(", ")

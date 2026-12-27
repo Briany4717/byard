@@ -5,7 +5,7 @@
 
 // One thing that can be placed, as the `Designer` controller sends it: what a
 // press writes, or why it writes nothing.
-type PaletteItem = { name: Str, group: Str, source: Str, needs: Str }
+type PaletteItem = { name: Str, groupId: Str, group: Str, source: Str, needs: Str }
 
 // The pieces the bar has.
 let usual = ["Row", "Column", "Box", "Text", "Button"]
@@ -94,8 +94,9 @@ View Palette(items: List<PaletteItem>, placing: Str, on_pick: Fn(PaletteItem)) {
     let q = query.trim().toLower()
     let shown = items.filter(i => q == "" || i.name.toLower().contains(q))
     let own = ["Layout", "Text", "Input", "Media", "Shapes"]
-    let groups = shown.map(i => i.group).unique()
-    let ordered = groups.filter(g => !own.contains(g)) + groups.filter(g => own.contains(g))
+    let otherGroups = shown.filter(i => !own.contains(i.groupId)).map(i => i.group).unique()
+    let ownGroups = shown.filter(i => own.contains(i.groupId)).map(i => i.group).unique()
+    let ordered = otherGroups + ownGroups
 
     Sheet(width: 300, label: "Palette") {
         FieldBox(height: 36, lead: "search") {
@@ -159,7 +160,7 @@ View PaletteRow(item: PaletteItem, on: Bool, on_tap: Fn() = {}) {
         },
     ] {
         on hover { bg: t.surface3.alpha(usable ? 1.0 : 0.0) }
-        VectorIcon(icon(item.group == "Views" ? "view" : "element")) #[
+        VectorIcon(icon(item.groupId == "Views" ? "view" : "element")) #[
             size: 16,
             color: t.ink3,
             a11y_hidden: true,

@@ -50,7 +50,9 @@ pub enum State {
     Starting,
     /// It answers.
     Ready,
-    /// It ended, or could not be started, and why.
+    /// It could not be started, and why.
+    NotStarted(String),
+    /// It ended, and why.
     Gone(String),
 }
 
@@ -88,7 +90,7 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Client {
     /// Starts `program` with `words` for the project in `root`, to be as
     /// `options` say. `hears` is told what it says. One that cannot be started
-    /// is [`Gone`](State::Gone) from the beginning.
+    /// is [`NotStarted`](State::NotStarted) from the beginning.
     #[must_use]
     pub fn start(
         name: &str,
@@ -113,7 +115,7 @@ impl Client {
             said: Mutex::default(),
         });
         if let Err(why) = client.run(program, words, root, to_write, hears) {
-            *lock(&client.state) = State::Gone(format!("{name} cannot be started: {why}"));
+            *lock(&client.state) = State::NotStarted(format!("{name} cannot be started: {why}"));
         }
         client
     }
@@ -201,7 +203,7 @@ impl Client {
         answer: impl FnOnce(Result<Value, String>) + Send + 'static,
     ) -> RequestId {
         let id = RequestId::from(self.next.fetch_add(1, Ordering::Relaxed));
-        if matches!(*lock(&self.state), State::Gone(_)) {
+        if matches!(*lock(&self.state), State::NotStarted(_) | State::Gone(_)) {
             answer(Err(format!("{} is not running", self.name)));
             return id;
         }

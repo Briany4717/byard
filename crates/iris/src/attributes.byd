@@ -345,7 +345,7 @@ View Chosen(state: Inspected) {
                             },
                         )
                         MenuLine()
-                        MenuRow(label: "Delete", name: "delete", enabled: usable, on_tap: {
+                        MenuRow(label: "Delete element", name: "delete", enabled: usable, on_tap: {
                             menu = false
                             designer.delete(desk.root) err e => { fail(e.message) }
                         })

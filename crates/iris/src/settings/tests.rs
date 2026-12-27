@@ -38,6 +38,8 @@ fn the_keys_there_are_from_the_start_do_one_thing_each() {
     let settings = Settings::at(&scratch("keys"));
     for row in settings.rows() {
         assert_eq!(row.clash, "", "{}", row.key);
+        assert!(!row.section_id.is_empty(), "{}", row.key);
+        assert_eq!(row.section_id, row.section, "{}", row.key);
     }
     settings.set([("keymap.find", Some("mod+s"))]).unwrap();
     let rows = settings.rows();

@@ -338,10 +338,14 @@ impl Servers {
             Some(client) => match client.state() {
                 State::Starting => ("starting", String::new()),
                 State::Ready => ("ready", client.doing()),
+                State::NotStarted(_) => {
+                    let why = format!("{} is not installed: {}", kind.name, kind.install);
+                    ("gone", why)
+                }
                 State::Gone(why) => {
-                    let missing = why.contains("cannot be started")
-                        || why.contains("Unknown binary")
-                        || why.contains("is not installed");
+                    // These match rustup's English stderr text.
+                    let missing =
+                        why.contains("Unknown binary") || why.contains("is not installed");
                     let why = if missing {
                         format!("{} is not installed: {}", kind.name, kind.install)
                     } else {

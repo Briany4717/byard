@@ -762,6 +762,9 @@ pub struct SettingRow {
     pub key: String,
     /// `switch`, `choice`, `number`, `text`, `list`, `theme`, `font` or `keys`.
     pub kind: String,
+    /// The canonical English id of the section, never translated.
+    #[host(rename = "sectionId")]
+    pub section_id: &'static str,
     /// The part of the settings it is in.
     pub section: String,
     /// The group of that part.
@@ -1203,6 +1206,7 @@ fn row(setting: &Setting, value: &Value, usual: &Value, from: From) -> SettingRo
     SettingRow {
         key: setting.key.to_string(),
         kind: kind.to_string(),
+        section_id: setting.section,
         section: setting.section.to_string(),
         group: setting.group.to_string(),
         title: setting.title.to_string(),

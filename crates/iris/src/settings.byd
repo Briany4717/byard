@@ -7,6 +7,7 @@
 type SettingLine = {
     key: Str,
     kind: Str,
+    sectionId: Str,
     section: Str,
     group: Str,
     title: Str,
@@ -42,9 +43,10 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
     on change(query) => down = 0.0
 
     let q = query.trim().toLower()
-    let found = lines.filter(l => q == "" ? l.section == section : isAbout(l, q))
-    // A group is told by its section too, since a search finds across them.
-    let groups = found.map(l => "{l.section}\n{l.group}").unique()
+    let found = lines.filter(l => q == "" ? l.sectionId == section : isAbout(l, q))
+    // A group is keyed by its canonical section id, display section and display
+    // group so headings keep working when section names are translated.
+    let groups = found.map(l => "{l.sectionId}\n{l.section}\n{l.group}").unique()
     let wide = (window.width - 40).min(900)
 
     let read = () => {
@@ -81,11 +83,11 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
                 gap: 1,
             ] {
                 Text("Settings") #[typo: t.title, color: t.ink, p: (left: 10, top: 2, bottom: 10)]
-                for name in lines.map(l => l.section).unique() key name {
+                for id in lines.map(l => l.sectionId).unique() key id {
                     SectionRow(
-                        name: name,
-                        on: q == "" && section == name,
-                        on_tap: { query = "" section = name down = 0.0 },
+                        name: lines.filter(l => l.sectionId == id)[0]?.section ?? id,
+                        on: q == "" && section == id,
+                        on_tap: { query = "" section = id down = 0.0 },
                     )
                 }
                 Spacer
@@ -156,10 +158,14 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
                         }
                         for group in groups key group {
                             Column #[p: (top: 6, bottom: 12)] {
-                                Text(group.split("\n").filter(p => q != "" || p != section).join(
-                                    ", ",
-                                )) #[typo: t.noteStrong, color: t.ink3, p: (vertical: 6)]
-                                for l in found.filter(l => "{l.section}\n{l.group}" == group)
+                                Text(
+                                    q != ""
+                                        ? "{group.split("\n")[1] ?? ""}, {group.split("\n")[2] ?? ""}"
+                                        : group.split("\n")[2] ?? "",
+                                ) #[typo: t.noteStrong, color: t.ink3, p: (vertical: 6)]
+                                for l in found.filter(
+                                    l => "{l.sectionId}\n{l.section}\n{l.group}" == group
+                                )
                                 key l.key {
                                     SettingRow(
                                         line: l,

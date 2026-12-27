@@ -1993,6 +1993,11 @@ impl Host {
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
+            // Apps that reload live (hot reload or language changes) keep
+            // child-view vars across compatible reloads as well as the root's.
+            if reloads.is_some() {
+                interp.keep_instance_state(true);
+            }
             // macOS has a real menu bar; elsewhere Byard draws it in the
             // window (RFC-0071 §3).
             interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
@@ -3034,6 +3039,7 @@ mod tests {
     fn runtime_from(program: Program, reloads: &Reloads) -> AppRuntime {
         let Program { views, theme, .. } = program;
         let mut interp = Interpreter::new();
+        interp.keep_instance_state(true);
         interp.set_theme(theme);
         interp.load_views(&views);
         let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
@@ -3097,7 +3103,16 @@ mod tests {
     fn words_speak_changes_running_app_and_keeps_state() {
         let dir = hot_project(
             "words-state",
-            "View Main() { var count: Int = 0\n Text(\"Save\")\n Text(\"{count} files\") }",
+            "View LanguagePane() {\n\
+                 var section: Str = \"general\"\n\
+                 Text(\"Section: {section}\")\n\
+             }\n\
+             View Main() {\n\
+                 var count: Int = 0\n\
+                 Text(\"Save\")\n\
+                 Text(\"{count} files\")\n\
+                 LanguagePane()\n\
+             }",
         );
         let words = Arc::new(Words::default());
         let (program, _) = load_program_and_previews(&dir, Some(&words), None, None).unwrap();
@@ -3120,19 +3135,32 @@ mod tests {
             .write_var(count, byard_compiler::interp::env::Value::Int(5));
         assert!(texts(&mut app).iter().any(|t| t == "5 files"));
 
+        let section = app
+            .interp
+            .var_signal(&byard_compiler::Symbol::intern("section"))
+            .unwrap();
+        app.interp.write_var(
+            section,
+            byard_compiler::interp::env::Value::Str(String::from("editor")),
+        );
+        assert!(texts(&mut app).iter().any(|t| t == "Section: editor"));
+
         let spanish = Arc::new(crate::Catalog::from_iter([
             ("Save", "Guardar"),
             ("{count} files", "{count} archivos"),
+            ("Section: {section}", "Sección: {section}"),
         ]));
         words.speak(Some(spanish));
         let after = texts(&mut app);
         assert!(after.iter().any(|t| t == "Guardar"), "{after:?}");
         assert!(after.iter().any(|t| t == "5 archivos"), "{after:?}");
+        assert!(after.iter().any(|t| t == "Sección: editor"), "{after:?}");
 
         words.speak(None);
         let back = texts(&mut app);
         assert!(back.iter().any(|t| t == "Save"), "{back:?}");
         assert!(back.iter().any(|t| t == "5 files"), "{back:?}");
+        assert!(back.iter().any(|t| t == "Section: editor"), "{back:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

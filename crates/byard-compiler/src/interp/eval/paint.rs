@@ -2173,7 +2173,10 @@ impl Interpreter {
                             // The view is animating from state the engine
                             // cannot see, so it says so once per frame rather
                             // than holding a subscription open (RFC-0032).
+                            // This frame is drawn whole, and another comes
+                            // after it with nothing else to ask for one.
                             frame.request_full_redraw();
+                            self.any_active = true;
                         }
                         // RFC-0069 §10c: the view's caret, in its own pixels,
                         // becomes the IME's place for this frame. The last

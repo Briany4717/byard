@@ -2356,7 +2356,8 @@ pub struct RenderFrame {
 /// (RFC-0039).
 #[derive(Clone, Debug)]
 pub struct NativeOutcome {
-    /// Whether the view asked for the frame to be painted
+    /// Whether the view asked for this frame to be painted whole and for one more
+    /// after it
     /// ([`RenderCtx::request_repaint`](crate::render::RenderCtx::request_repaint)).
     pub repaint: bool,
     /// Where this view's controller requests landed in the frame's pool, so

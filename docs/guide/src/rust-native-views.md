@@ -115,7 +115,8 @@ impl NativeView for Sparkline {
 
 The context hands out no device, no queue and no texture to keep. A view that needs a frame
 because something changed inside it, such as a hover that byld cannot see, calls
-`cx.request_repaint()`.
+`cx.request_repaint()`. It asks for one more frame after the one being drawn, so a view that
+moves by itself calls it in each `render` while it moves, and not in the one where it stops.
 
 A view that needs pixels no engine pipeline draws describes a shader of its own: the
 instance record, its fields and the WGSL, registered with `App::shader`. The engine builds

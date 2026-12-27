@@ -11,7 +11,6 @@
 //! between Iris and the inspect protocol: it lists the apps, and connects
 //! to one. [`live`] keeps an attached app's element tree from what it sends.
 
-pub mod aurora;
 pub mod buffers;
 pub mod canvas;
 pub mod cargo;
@@ -45,6 +44,7 @@ pub mod usage;
 pub mod watch;
 pub mod words;
 
+pub use byard_tools::aurora;
 pub use controller::{Iris, Start};
 pub use designer::Designer;
 pub use finder::Finder;

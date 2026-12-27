@@ -37,7 +37,7 @@ impl NativeView for Pad {
 
     fn on_event(&mut self, event: &Event, _layout: Layout, cx: &mut EventCtx) -> Handled {
         LOG.lock()
-            .expect("the log")
+            .unwrap()
             .push((self.keeps, event.kind, event.local));
         if self.keeps && event.kind == EventKind::PointerDown {
             cx.capture_pointer();
@@ -66,7 +66,7 @@ impl NativeViewMeta for Pad {
 /// What the views were offered while a pointer was pressed at the first x, moved to
 /// the rest and let go at the last.
 fn drag(interp: &mut Interpreter, xs: &[f32]) -> Vec<(bool, EventKind, (f32, f32))> {
-    LOG.lock().expect("the log").clear();
+    LOG.lock().unwrap().clear();
     let event = |kind, x| {
         InputEvent::new(
             SurfaceId::MAIN,
@@ -83,7 +83,7 @@ fn drag(interp: &mut Interpreter, xs: &[f32]) -> Vec<(bool, EventKind, (f32, f32
         interp.dispatch_events(&[event(EventKind::PointerMove, *x)]);
     }
     interp.dispatch_events(&[event(EventKind::PointerUp, xs[xs.len() - 1])]);
-    std::mem::take(&mut *LOG.lock().expect("the log"))
+    std::mem::take(&mut *LOG.lock().unwrap())
 }
 
 #[test]

@@ -898,7 +898,8 @@ impl Interpreter {
             // RFC-0064: a multiline field scrolls with the wheel and a
             // trackpad, ahead of what is around it; `dispatch_events` asks it.
             if multi_geom.is_some() {
-                self.note_wheel(hit_rect, super::scroll::WheelTurns::Field(handle));
+                let turns = super::scroll::WheelTurns::Field(handle);
+                self.note_wheel(self.hit_area(hit_rect), turns);
             }
             // A selection that starts in the field goes on past its edge.
             self.router.capture_drag(idx);

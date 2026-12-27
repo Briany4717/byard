@@ -105,6 +105,7 @@ mod retained_across_views;
 mod runner_loop;
 mod runtime_faults;
 mod scope_reuse;
+mod scroll_in_transform;
 mod scroll_layers;
 mod scroll_offset;
 mod scrolled_away;

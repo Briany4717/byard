@@ -92,6 +92,8 @@ pub(super) struct NativeTarget {
     /// What moved both of them on the way to the window, but for scrolling
     /// (RFC-0011).
     pub(super) frame: Option<byard_core::frame::Transform>,
+    /// The enclosing viewport clip chain handle on the router.
+    pub(super) clip: Option<u32>,
     /// How many event handlers had been registered when the view was drawn.
     /// Handlers are registered in paint order, so any registered after this
     /// point belong to elements drawn over the view.
@@ -242,7 +244,11 @@ impl Interpreter {
                 if held.is_some() && !captured {
                     continue;
                 }
-                let outside = px < r.x || px >= r.x + r.w || py < r.y || py >= r.y + r.h;
+                let outside = px < r.x
+                    || px >= r.x + r.w
+                    || py < r.y
+                    || py >= r.y + r.h
+                    || !self.router.clip_allows(target.clip, ev.pos);
                 if outside && !captured {
                     continue;
                 }
@@ -907,7 +913,8 @@ impl Interpreter {
         let Some(icon) = icon else {
             return;
         };
-        let clipped = super::scroll::scrolled_hit_rect(rect, scroll_shift, cull_clip);
+        let clip = self.hit_clip_rect(cull_clip);
+        let clipped = super::scroll::scrolled_hit_rect(rect, scroll_shift, clip);
         self.router.register_cursor(elem_idx, clipped, icon);
     }
 
@@ -1574,6 +1581,7 @@ impl Interpreter {
                     }
                     let drag = target.map(|t| ScrollDrag {
                         start_pos: (px, py),
+                        frame: t.frame,
                         x: t.x.map(|a| self.capture_drag_axis(a)),
                         y: t.y.map(|a| self.capture_drag_axis(a)),
                         elem: t.elem,
@@ -1609,16 +1617,18 @@ impl Interpreter {
                         }
                     }
                     if let Some(d) = self.scroll_drag {
+                        let (sx, sy) = crate::interp::events::local_point(d.frame, d.start_pos);
+                        let (ex, ey) = crate::interp::events::local_point(d.frame, ev.pos);
                         if let Some(a) = d.x {
-                            let travel = ev.pos.0 - d.start_pos.0;
+                            let travel = ex - sx;
                             self.write_drag_axis(a, travel);
                         }
                         if let Some(a) = d.y {
-                            let travel = ev.pos.1 - d.start_pos.1;
+                            let travel = ey - sy;
                             self.write_drag_axis(a, travel);
                         }
                         if d.pull_refresh {
-                            self.drive_pull_drag(d, ev.pos.1);
+                            self.drive_pull_drag(d, ey);
                         }
                         // RFC-0021 fling projection: track the drag's velocity on
                         // its scrollable axis (vertical preferred) for the release.

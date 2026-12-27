@@ -14,7 +14,7 @@ use super::layout::{Concrete, Pools};
 use super::navigation::NavKind;
 use super::props::ShadowSpec;
 use super::scroll::{
-    PULL_THRESHOLD, ScrollAxis, ScrollTarget, SnapAlign, SnapMode, WheelTurns, WindowSpec,
+    HitArea, PULL_THRESHOLD, ScrollAxis, ScrollTarget, SnapAlign, SnapMode, WheelTurns, WindowSpec,
     scrolled_hit_rect, shifted_rect,
 };
 use super::states::{resolve_state_attrs, viewport_holds};
@@ -599,7 +599,7 @@ impl Interpreter {
                         let hit_rect = scrolled_hit_rect(
                             crate::interp::intrinsics::inflate_hit_rect(self_rect, parent_rect),
                             scroll_shift,
-                            cull_clip,
+                            self.hit_clip_rect(cull_clip),
                         );
                         self.note_hit_bounds(elem_idx, self_rect, scroll_shift, cull_clip);
                         self.register_event_attrs(
@@ -1030,7 +1030,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(current_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_clip_rect(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, current_rect, scroll_shift, cull_clip);
 
@@ -1081,7 +1081,7 @@ impl Interpreter {
                         self.router.drag_region(scrolled_hit_rect(
                             current_rect,
                             scroll_shift,
-                            cull_clip,
+                            self.hit_clip_rect(cull_clip),
                         ));
                     }
 
@@ -1444,6 +1444,8 @@ impl Interpreter {
                 } else {
                     None
                 };
+                let mut prev_hit_clip: Option<Option<u32>> = None;
+                let mut scroll_untransformed = false;
                 let scroll_clip = if name.as_str() == "ScrollView" {
                     let (mut ox, mut oy) = self.resolve_axis_pair(attrs, "offset", (0.0, 0.0));
                     let (sig_x, sig_y) = self.resolve_offset_sigs(attrs);
@@ -1474,23 +1476,40 @@ impl Interpreter {
                         *r *= clip_transform.scale[0];
                     }
                     frame.begin_clip_rounded(clip, radii);
-                    child_transform.translate[0] -= ox * inherited_transform.scale[0];
-                    child_transform.translate[1] -= oy * inherited_transform.scale[1];
-                    // Hit rects travel with the content (paint rides the
-                    // transform above; hit-testing rides this, see the
-                    // `scroll_shift` parameter docs).
-                    child_scroll_shift.0 -= ox * inherited_transform.scale[0];
-                    child_scroll_shift.1 -= oy * inherited_transform.scale[1];
                     // RFC-0021 pull-to-refresh: shift the content down by the pull
                     // region and draw the default indicator in the revealed gap.
                     let pull_elem = self.atlas.node_index(atlas_node);
                     let pull = pull_elem
                         .and_then(|e| self.pull_distance.get(&e).copied())
                         .unwrap_or(0.0);
+                    // Compose scroll offset in the ScrollView's local frame so
+                    // paint and hit-testing match under translate, scale, and rotate.
+                    let scroll_tf = byard_core::frame::Transform {
+                        translate: [-ox, -oy + pull],
+                        ..byard_core::frame::Transform::IDENTITY
+                    };
+                    child_transform = child_transform.compose(&scroll_tf);
+                    // Keep the untransformed fast path (no framed regions) when
+                    // nothing above or on the ScrollView scales, rotates, or shifts.
+                    #[allow(clippy::float_cmp)]
+                    let untransformed = child_transform.scale == [1.0, 1.0]
+                        && child_transform.rotate == 0.0
+                        && child_transform.translate[0] == scroll_shift.0 - ox
+                        && child_transform.translate[1] == scroll_shift.1 - oy + pull;
+                    scroll_untransformed = untransformed;
+                    if untransformed {
+                        child_scroll_shift.0 -= ox;
+                        child_scroll_shift.1 += -oy + pull;
+                    } else {
+                        child_scroll_shift = (0.0, 0.0);
+                    }
+                    // Hit-test clip uses `inherited_transform` (not `clip_transform`,
+                    // which strips ancestor rotation inside rotated groups).
+                    let outer_hit_clip =
+                        self.router.push_hit_clip(current_rect, inherited_transform);
+                    prev_hit_clip = Some(outer_hit_clip);
                     if pull > 0.0 {
                         let gap_px = pull * inherited_transform.scale[1];
-                        child_transform.translate[1] += gap_px;
-                        child_scroll_shift.1 += gap_px;
                         let progress = (pull / PULL_THRESHOLD).clamp(0.0, 1.0);
                         let active = pull_elem
                             .and_then(|e| self.refreshing_seen.get(&e).copied())
@@ -1525,7 +1544,7 @@ impl Interpreter {
                             self.ctx
                                 .write_signal(frac_sig, Value::Float(f64::from(frac)));
                         }
-                        header_pin = Some(oy * inherited_transform.scale[1]);
+                        header_pin = Some(oy);
                     }
                     // Record a wheel/drag scroll target for whichever of
                     // `offset.x`/`offset.y` is a writable signal (e.g.
@@ -1593,10 +1612,17 @@ impl Interpreter {
                         // A view that is itself scrolled away takes no
                         // pointer where it is not shown.
                         let rect = scrolled_hit_rect(view, (0.0, 0.0), cull_clip);
-                        self.note_wheel(rect, WheelTurns::View);
+                        let moved = crate::interp::events::normalize_frame(inherited_transform);
+                        let area = HitArea {
+                            rect: current_rect,
+                            frame: moved,
+                            clip: outer_hit_clip,
+                        };
+                        self.note_wheel(area, WheelTurns::View);
                         self.scroll_targets.push(ScrollTarget {
                             rect,
                             view,
+                            frame: moved,
                             drawn_at,
                             parent,
                             x,
@@ -1725,8 +1751,15 @@ impl Interpreter {
                         let over = frame.cursor();
                         let after = *flat_idx;
                         *flat_idx = header_start;
-                        let mut pin_tf = child_transform;
-                        pin_tf.translate[1] += pin;
+                        let pin_tf = child_transform.compose(&byard_core::frame::Transform {
+                            translate: [0.0, pin],
+                            ..byard_core::frame::Transform::IDENTITY
+                        });
+                        let pin_shift = if scroll_untransformed {
+                            (child_scroll_shift.0, child_scroll_shift.1 + pin)
+                        } else {
+                            (0.0, 0.0)
+                        };
                         let child_id = flat_ids[*flat_idx].id;
                         // Bind `scroll_fraction` in the *render* env so the header's
                         // prop expressions (`opacity: 1.0 - scroll_fraction`, …)
@@ -1752,7 +1785,7 @@ impl Interpreter {
                             // The pin undoes the vertical scroll translate, so
                             // the header's hit rects stay at the viewport top
                             // exactly like its pixels do.
-                            (child_scroll_shift.0, child_scroll_shift.1 + pin),
+                            pin_shift,
                             child_window,
                             pools,
                         );
@@ -1791,6 +1824,9 @@ impl Interpreter {
                         }
                         previous = place;
                     }
+                }
+                if let Some(prev) = prev_hit_clip {
+                    self.router.pop_hit_clip(prev);
                 }
                 if scroll_clip.is_some() {
                     frame.end_clip();
@@ -1873,7 +1909,8 @@ impl Interpreter {
                     );
                 }
                 // `route_change` and any pointer handlers on the container.
-                let hit_rect = scrolled_hit_rect(nav_rect, scroll_shift, cull_clip);
+                let hit_rect =
+                    scrolled_hit_rect(nav_rect, scroll_shift, self.hit_clip_rect(cull_clip));
                 self.register_event_attrs(
                     &p.attrs,
                     hit_rect,
@@ -2229,7 +2266,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_clip_rect(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
                     self.native_targets.push(NativeTarget {
@@ -2238,6 +2275,7 @@ impl Interpreter {
                         rect: hit_rect,
                         own: shifted_rect(view_rect, scroll_shift),
                         frame: self.router.current_frame(),
+                        clip: self.router.current_clip(),
                         drawn_at: self.router.handler_count(),
                     });
                     if self.access.on {
@@ -2548,7 +2586,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(canvas_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_clip_rect(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, canvas_rect, scroll_shift, cull_clip);
                     // RFC-0016: an `on hover`/`on pressed` block with no handler
@@ -2962,7 +3000,7 @@ impl Interpreter {
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
             scroll_shift,
-            cull_clip,
+            self.hit_clip_rect(cull_clip),
         );
         self.paint_platform_view(
             frame,
@@ -2978,7 +3016,7 @@ impl Interpreter {
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
             scroll_shift,
-            cull_clip,
+            self.hit_clip_rect(cull_clip),
         );
         self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
         // RFC-0069 §7: a platform view is one stop in the Tab order, at its

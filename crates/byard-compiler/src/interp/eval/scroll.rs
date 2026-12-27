@@ -67,6 +67,9 @@ pub(super) struct ScrollTarget {
     pub(super) rect: crate::interp::intrinsics::Rect,
     /// The whole viewport, wherever the views around it have put it.
     pub(super) view: crate::interp::intrinsics::Rect,
+    /// What moves it on its way to the window, if anything does: a drag is
+    /// measured before that.
+    pub(super) frame: Option<byard_core::frame::Transform>,
     /// The offsets the content was drawn at.
     pub(super) drawn_at: (f32, f32),
     /// The target of the scroll view around this one.
@@ -105,7 +108,7 @@ pub(super) struct ScrollTarget {
 /// Something a wheel may turn, where it was drawn. What is drawn over the rest
 /// comes after it, so the last one under the pointer is the one it is on.
 pub(super) struct WheelStop {
-    rect: crate::interp::intrinsics::Rect,
+    area: HitArea,
     pub(super) turns: WheelTurns,
     /// The scroll view it is, or the one around it, by its place in
     /// [`Interpreter::scroll_targets`].
@@ -125,11 +128,24 @@ pub(super) enum WheelTurns {
     Nothing,
 }
 
+/// Where something takes the pointer: a rect in the space it is laid out in,
+/// what moves that on its way to the window, and the viewports that cut it.
+#[derive(Clone, Copy)]
+pub(super) struct HitArea {
+    pub(super) rect: crate::interp::intrinsics::Rect,
+    pub(super) frame: Option<byard_core::frame::Transform>,
+    pub(super) clip: Option<u32>,
+}
+
 /// The last of `stops` under `pos`, which is the one drawn over the others.
-fn topmost(stops: &[WheelStop], (px, py): (f32, f32)) -> Option<&WheelStop> {
+fn topmost<'a>(
+    router: &crate::interp::events::EventRouter,
+    stops: &'a [WheelStop],
+    pos: (f32, f32),
+) -> Option<&'a WheelStop> {
     stops.iter().rev().find(|stop| {
-        let r = stop.rect;
-        px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h
+        let HitArea { rect, frame, clip } = stop.area;
+        router.hits_in_frame(rect, frame, clip, pos)
     })
 }
 
@@ -201,6 +217,21 @@ pub(super) fn shifted_rect(
 }
 
 impl Interpreter {
+    /// Viewport clip to pass to [`scrolled_hit_rect`] for a hit region in the
+    /// current router frame. When the region carries a non-identity transform
+    /// frame, the router's `HitClip` stack clips the pointer in the clip's own
+    /// frame instead of intersecting local coordinates with a window-space rect.
+    pub(super) fn hit_clip_rect(
+        &self,
+        cull_clip: Option<byard_core::frame::Rect>,
+    ) -> Option<byard_core::frame::Rect> {
+        if self.router.current_frame().is_some() {
+            None
+        } else {
+            cull_clip
+        }
+    }
+
     /// Tells the router where element `elem` is drawn when its hit area was
     /// grown past it (RFC-0003 E8), moved and clipped as its hit area is, so
     /// that a neighbour's grown area does not take a press on it. An element
@@ -216,8 +247,9 @@ impl Interpreter {
         if let Some(elem) = elem
             && (rect.w < HIT_MIN || rect.h < HIT_MIN)
         {
+            let clip = self.hit_clip_rect(viewport);
             self.router
-                .note_bounds(elem, scrolled_hit_rect(rect, shift, viewport));
+                .note_bounds(elem, scrolled_hit_rect(rect, shift, clip));
         }
     }
 }
@@ -259,6 +291,8 @@ pub(super) struct ScrollDragAxis {
 pub(super) struct ScrollDrag {
     /// Pointer position at the press, in logical screen px.
     pub(super) start_pos: (f32, f32),
+    /// The ancestor transform of the dragged `ScrollView`, if any.
+    pub(super) frame: Option<byard_core::frame::Transform>,
     /// Horizontal axis, present when `offset.x` is a writable `var`.
     pub(super) x: Option<ScrollDragAxis>,
     /// Vertical axis, present when `offset.y` is a writable `var`.
@@ -622,20 +656,29 @@ impl Interpreter {
         moves(t.x, dx) || moves(t.y, dy)
     }
 
-    /// Notes that a wheel over `rect` turns `turns`, over all that was noted
+    /// Where `rect` takes the pointer, being what is registered right now.
+    pub(super) fn hit_area(&self, rect: crate::interp::intrinsics::Rect) -> HitArea {
+        HitArea {
+            rect,
+            frame: self.router.current_frame(),
+            clip: self.router.current_clip(),
+        }
+    }
+
+    /// Notes that a wheel over `area` turns `turns`, over all that was noted
     /// before it. A scroll view is noted just before its target is.
-    pub(super) fn note_wheel(&mut self, rect: crate::interp::intrinsics::Rect, turns: WheelTurns) {
+    pub(super) fn note_wheel(&mut self, area: HitArea, turns: WheelTurns) {
         let view = match turns {
             WheelTurns::View => Some(self.scroll_targets.len()),
             WheelTurns::Field(_) | WheelTurns::Code(_) => self.scroll_parent,
             WheelTurns::Nothing => None,
         };
-        self.wheel_stops.push(WheelStop { rect, turns, view });
+        self.wheel_stops.push(WheelStop { area, turns, view });
     }
 
     /// What a wheel at `pos` is on.
     pub(super) fn wheel_stop_at(&self, pos: (f32, f32)) -> Option<&WheelStop> {
-        topmost(&self.wheel_stops, pos)
+        topmost(&self.router, &self.wheel_stops, pos)
     }
 
     /// The scroll view a press at `pos` is in.
@@ -666,7 +709,7 @@ impl Interpreter {
         // The text is written through the context, so the stop is not looked
         // at inside of `self` meanwhile.
         let stops = std::mem::take(&mut self.wheel_stops);
-        let stop = topmost(&stops, pos);
+        let stop = topmost(&self.router, &stops, pos);
         let turned = match stop.map(|stop| &stop.turns) {
             // Sideways with Shift held.
             Some(WheelTurns::Code(turn)) if mods.shift && dx == 0.0 => {

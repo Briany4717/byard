@@ -297,12 +297,24 @@ impl DropAccept {
 /// an optional payload (the `Change` value).
 pub type Action = Box<dyn FnMut(&mut ReactiveCtx, Option<&Value>)>;
 
+/// A viewport clip recorded in the clip's own frame so hit-testing can clip a
+/// pointer against enclosing `ScrollView` viewports regardless of ancestor
+/// transforms.
+#[derive(Clone, Copy, Debug)]
+struct HitClip {
+    rect: Rect,
+    frame: Option<Transform>,
+    parent: Option<u32>,
+}
+
 struct Handler {
     elem: u32,
     rect: Rect,
     /// The ancestors' paint transform this region is drawn under, if any
     /// (RFC-0011). See [`EventRouter::set_hit_frame`].
     frame: Option<Transform>,
+    /// Enclosing viewport clip chain (RFC-0005), tested in each clip's frame.
+    clip: Option<u32>,
     kind: EventKind,
     action: Action,
     /// Registered under an `interactive: false` element (RFC-0066 §5): the
@@ -352,6 +364,7 @@ struct Focusable {
     elem: u32,
     rect: Rect,
     frame: Option<Transform>,
+    clip: Option<u32>,
     /// See [`Handler::through`].
     through: bool,
     /// The `var` bound via `#[focused: …]`.
@@ -366,6 +379,7 @@ struct DropTarget {
     elem: u32,
     rect: Rect,
     frame: Option<Transform>,
+    clip: Option<u32>,
     accept: DropAccept,
     /// See [`Handler::through`].
     through: bool,
@@ -576,18 +590,18 @@ pub struct EventRouter {
     /// hover/press hit-testing so [`style_state`](Self::style_state) reports the
     /// pointer state a purely-declarative interactive style depends on. Rebuilt
     /// every render like the handler set.
-    hover_regions: Vec<(u32, Rect, Option<Transform>)>,
+    hover_regions: Vec<(u32, Rect, Option<Transform>, Option<u32>)>,
     /// The rect each element with a grown hit area (RFC-0003 E8) is drawn in,
     /// and the transform it is drawn under. A point on one of these belongs to
     /// its element: another target's grown area does not take it. Rebuilt
     /// every render.
-    bounds: Vec<(u32, Rect, Option<Transform>)>,
+    bounds: Vec<(u32, Rect, Option<Transform>, Option<u32>)>,
     /// The `drag_region` elements of this frame (RFC-0073 §1), with the paint
     /// order they were registered in. Rebuilt every render.
-    drag_regions: Vec<(Rect, Option<Transform>, u32)>,
+    drag_regions: Vec<(Rect, Option<Transform>, Option<u32>, u32)>,
     /// The elements that take a press this frame (RFC-0073 §1): a drag region
     /// does not steal a press from one drawn over it. Rebuilt every render.
-    press_regions: Vec<(Rect, Option<Transform>, u32)>,
+    press_regions: Vec<(Rect, Option<Transform>, Option<u32>, u32)>,
     /// The paint order of the next region registered this frame, shared by
     /// drag and press regions so the two compare.
     region_seq: u32,
@@ -595,6 +609,12 @@ pub struct EventRouter {
     /// right now (RFC-0011 hierarchical transforms). Set by the render walk
     /// per node; every region registered while it is set remembers it.
     current_frame: Option<Transform>,
+    /// Arena of enclosing viewport clips for this frame (RFC-0005). Rebuilt
+    /// every render, retaining its allocation.
+    clips: Vec<HitClip>,
+    /// Handle into [`clips`](Self::clips) for the innermost enclosing viewport
+    /// clip of whatever is being registered right now.
+    current_clip: Option<u32>,
     /// RFC-0017 modality floor: a modal `Overlay` registers a full-viewport
     /// scrim and raises this to the scrim's handler index, so every handler
     /// registered *before* it (the main tree, and any lower overlay) is
@@ -746,6 +766,7 @@ struct CursorRegion {
     elem: Option<u32>,
     rect: Rect,
     frame: Option<Transform>,
+    clip: Option<u32>,
     icon: byard_core::CursorIcon,
 }
 
@@ -794,6 +815,8 @@ impl EventRouter {
         self.press_regions.clear();
         self.region_seq = 0;
         self.current_frame = None;
+        self.clips.clear();
+        self.current_clip = None;
         self.last_modal_floor = self.modal_floor;
         self.modal_floor = 0;
         self.focusable_floor = 0;
@@ -856,6 +879,7 @@ impl EventRouter {
             elem,
             rect,
             frame: self.current_frame,
+            clip: self.current_clip,
             icon,
         });
     }
@@ -912,7 +936,7 @@ impl EventRouter {
         self.cursor_regions[self.cursor_modal_floor..]
             .iter()
             .rev()
-            .find(|r| hits(r.rect, r.frame, pos))
+            .find(|r| self.hits_clipped(r.rect, r.frame, r.clip, pos))
             .map(|r| (r.elem, r.icon))
     }
 
@@ -1200,6 +1224,7 @@ impl EventRouter {
             // A scrim covers the viewport in screen space whatever it was
             // opened from, so it is never under an ancestor's transform.
             frame: None,
+            clip: None,
             kind: EventKind::Tap,
             action: dismiss.unwrap_or_else(|| Box::new(|_, _| {})),
             key_claim: KeyClaim::All,
@@ -1318,15 +1343,74 @@ impl EventRouter {
     // near-identity as identity would be the only way this could be wrong.
     #[allow(clippy::float_cmp)]
     pub fn set_hit_frame(&mut self, frame: Transform) -> Option<Transform> {
-        let moves =
-            frame.translate != [0.0, 0.0] || frame.scale != [1.0, 1.0] || frame.rotate != 0.0;
-        let next = if moves { Some(frame) } else { None };
+        let next = normalize_frame(frame);
         std::mem::replace(&mut self.current_frame, next)
     }
 
     /// Restores a hit frame returned by [`set_hit_frame`](Self::set_hit_frame).
     pub fn restore_hit_frame(&mut self, frame: Option<Transform>) {
         self.current_frame = frame;
+    }
+
+    /// Pushes a viewport clip for regions registered next, returning the
+    /// previous handle so the caller can restore it unconditionally.
+    pub fn push_hit_clip(&mut self, rect: Rect, frame: Transform) -> Option<u32> {
+        let idx = u32::try_from(self.clips.len()).ok()?;
+        self.clips.push(HitClip {
+            rect,
+            frame: normalize_frame(frame),
+            parent: self.current_clip,
+        });
+        self.current_clip.replace(idx)
+    }
+
+    /// Restores a hit clip handle returned by [`push_hit_clip`](Self::push_hit_clip).
+    pub fn pop_hit_clip(&mut self, previous: Option<u32>) {
+        self.current_clip = previous;
+    }
+
+    /// The active hit clip handle of whatever is being registered right now.
+    #[must_use]
+    pub const fn current_clip(&self) -> Option<u32> {
+        self.current_clip
+    }
+
+    /// Whether window-space point `p` lies inside every clip in `clip`'s chain.
+    #[must_use]
+    pub fn clip_allows(&self, mut clip: Option<u32>, p: (f32, f32)) -> bool {
+        while let Some(idx) = clip {
+            let Some(c) = self.clips.get(idx as usize) else {
+                break;
+            };
+            if !hits(c.rect, c.frame, p) {
+                return false;
+            }
+            clip = c.parent;
+        }
+        true
+    }
+
+    /// Whether window-space point `p` hits `r` in `frame` and passes every clip
+    /// in `clip`'s chain.
+    #[must_use]
+    pub fn hits_in_frame(
+        &self,
+        r: Rect,
+        frame: Option<Transform>,
+        clip: Option<u32>,
+        p: (f32, f32),
+    ) -> bool {
+        self.hits_clipped(r, frame, clip, p)
+    }
+
+    fn hits_clipped(
+        &self,
+        r: Rect,
+        frame: Option<Transform>,
+        clip: Option<u32>,
+        p: (f32, f32),
+    ) -> bool {
+        hits(r, frame, p) && self.clip_allows(clip, p)
     }
 
     /// How many regions registered this render are under a non-identity
@@ -1347,7 +1431,8 @@ impl EventRouter {
         if self.inert {
             return;
         }
-        self.bounds.push((elem, rect, self.current_frame));
+        self.bounds
+            .push((elem, rect, self.current_frame, self.current_clip));
     }
 
     /// Registers `elem`'s `rect` as a hover/press hit region (RFC-0016) so an
@@ -1358,12 +1443,13 @@ impl EventRouter {
         if self.inert || self.pass_through > 0 {
             return;
         }
-        self.hover_regions.push((elem, rect, self.current_frame));
+        self.hover_regions
+            .push((elem, rect, self.current_frame, self.current_clip));
         // RFC-0073 §1: an element styled for a press state takes the press,
         // so a drag region around it does not move the window there.
         self.region_seq = self.region_seq.wrapping_add(1);
         self.press_regions
-            .push((rect, self.current_frame, self.region_seq));
+            .push((rect, self.current_frame, self.current_clip, self.region_seq));
     }
 
     /// Registers a `drag_region` element of this frame (RFC-0073 §1): a press
@@ -1375,7 +1461,7 @@ impl EventRouter {
         }
         self.region_seq = self.region_seq.wrapping_add(1);
         self.drag_regions
-            .push((rect, self.current_frame, self.region_seq));
+            .push((rect, self.current_frame, self.current_clip, self.region_seq));
     }
 
     /// Whether a press at `pos` starts a window drag (RFC-0073 §1): it is on a
@@ -1386,12 +1472,11 @@ impl EventRouter {
         self.drag_regions
             .iter()
             .rev()
-            .find(|(rect, frame, _)| hits(*rect, *frame, pos))
-            .is_some_and(|(_, _, order)| {
-                !self
-                    .press_regions
-                    .iter()
-                    .any(|(rect, frame, press)| press > order && hits(*rect, *frame, pos))
+            .find(|(rect, frame, clip, _)| self.hits_clipped(*rect, *frame, *clip, pos))
+            .is_some_and(|(_, _, _, order)| {
+                !self.press_regions.iter().any(|(rect, frame, clip, press)| {
+                    press > order && self.hits_clipped(*rect, *frame, *clip, pos)
+                })
             })
     }
 
@@ -1402,12 +1487,13 @@ impl EventRouter {
         if self.drag_regions.is_empty() {
             return;
         }
-        let region =
-            |(rect, frame, order): &(Rect, Option<Transform>, u32)| byard_core::frame::HitRegion {
+        let region = |(rect, frame, _clip, order): &(Rect, Option<Transform>, Option<u32>, u32)| {
+            byard_core::frame::HitRegion {
                 rect: byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h),
                 frame: *frame,
                 order: *order,
-            };
+            }
+        };
         for drag in &self.drag_regions {
             frame.push_drag_region(region(drag));
         }
@@ -1426,6 +1512,7 @@ impl EventRouter {
             elem,
             rect,
             frame: self.current_frame,
+            clip: self.current_clip,
             accept,
             through: self.pass_through > 0,
         });
@@ -1483,7 +1570,11 @@ impl EventRouter {
         self.drop_targets
             .iter()
             .rev()
-            .find(|t| !t.through && t.accept.intersects(kinds) && hits(t.rect, t.frame, pos))
+            .find(|t| {
+                !t.through
+                    && t.accept.intersects(kinds)
+                    && self.hits_clipped(t.rect, t.frame, t.clip, pos)
+            })
             .map(|t| t.elem)
     }
 
@@ -1548,12 +1639,13 @@ impl EventRouter {
         if kind.is_press() {
             self.region_seq = self.region_seq.wrapping_add(1);
             self.press_regions
-                .push((rect, self.current_frame, self.region_seq));
+                .push((rect, self.current_frame, self.current_clip, self.region_seq));
         }
         self.handlers.push(Handler {
             elem,
             rect,
             frame: self.current_frame,
+            clip: self.current_clip,
             kind,
             action,
             through: self.pass_through > 0,
@@ -1626,6 +1718,7 @@ impl EventRouter {
             elem,
             rect,
             frame: self.current_frame,
+            clip: self.current_clip,
             kind: EventKind::KeyDown,
             action,
             through: self.pass_through > 0,
@@ -1651,7 +1744,7 @@ impl EventRouter {
         let at = |kinds: &[EventKind]| {
             self.handlers
                 .iter()
-                .any(|h| hits(h.rect, h.frame, pos) && kinds.contains(&h.kind))
+                .any(|h| self.hits_clipped(h.rect, h.frame, h.clip, pos) && kinds.contains(&h.kind))
         };
         // What is focusable at the point counts only when it is the thing
         // that taps: a focusable that merely holds the tapping element (a
@@ -1660,7 +1753,7 @@ impl EventRouter {
         let focus_taps = self.focusable_at(None, pos).is_some_and(|f| {
             self.handlers.iter().any(|h| {
                 h.elem == f
-                    && hits(h.rect, h.frame, pos)
+                    && self.hits_clipped(h.rect, h.frame, h.clip, pos)
                     && matches!(h.kind, EventKind::Tap | EventKind::PointerDown)
             })
         });
@@ -1696,7 +1789,7 @@ impl EventRouter {
     pub fn claims_pointer_from(&self, pos: (f32, f32), from: usize) -> bool {
         self.handlers.iter().skip(from).any(|h| {
             !h.through
-                && hits(h.rect, h.frame, pos)
+                && self.hits_clipped(h.rect, h.frame, h.clip, pos)
                 && matches!(
                     h.kind,
                     EventKind::Tap
@@ -1725,6 +1818,7 @@ impl EventRouter {
             rect,
             through: self.pass_through > 0,
             frame: self.current_frame,
+            clip: self.current_clip,
             focused_sig,
             after: self.handlers.len(),
         });
@@ -2571,47 +2665,47 @@ impl EventRouter {
                 .iter()
                 .enumerate()
                 .rev()
-                .filter(|(i, h)| keep(*i, h) && hits(h.rect, h.frame, pos))
-                .map(|(i, h)| (i, h.elem, h.rect, h.frame)),
+                .filter(|(i, h)| keep(*i, h) && self.hits_clipped(h.rect, h.frame, h.clip, pos))
+                .map(|(i, h)| (i, h.elem, h.rect, h.frame, h.clip)),
         )
     }
 
     /// The first of `under`, the regions that hold `pos` topmost first (an
-    /// index, the element, its hit area and its transform), unless its area
-    /// was grown past its element and `pos` lies on another region's own rect
-    /// that does not hold that element: that region, then. See
+    /// index, the element, its hit area, its transform and its clip), unless
+    /// its area was grown past its element and `pos` lies on another region's
+    /// own rect that does not hold that element: that region, then. See
     /// [`topmost_handler`](Self::topmost_handler).
     fn topmost_region(
         &self,
         pos: (f32, f32),
-        mut under: impl Iterator<Item = (usize, u32, Rect, Option<Transform>)>,
+        mut under: impl Iterator<Item = (usize, u32, Rect, Option<Transform>, Option<u32>)>,
     ) -> Option<usize> {
-        let (top, elem, _, _) = under.next()?;
+        let (top, elem, _, _, _) = under.next()?;
         let Some(own) = self.bounds_of(elem) else {
             return Some(top);
         };
-        if hits(own.0, own.1, pos) {
+        if self.hits_clipped(own.0, own.1, own.2, pos) {
             return Some(top);
         }
         under
-            .find(|&(_, other, rect, frame)| {
+            .find(|&(_, other, rect, frame, clip)| {
                 // A region whose area was not grown is drawn in its area.
-                let (rect, frame) = self.bounds_of(other).unwrap_or((rect, frame));
+                let (rect, frame, clip) = self.bounds_of(other).unwrap_or((rect, frame, clip));
                 other != elem
-                    && hits(rect, frame, pos)
+                    && self.hits_clipped(rect, frame, clip, pos)
                     && !(frame == own.1 && encloses(rect, own.0))
             })
             .map_or(Some(top), |(i, ..)| Some(i))
     }
 
-    /// The rect `elem` is drawn in and its transform, where its hit area was
-    /// grown past it; `None` for an element drawn in its hit area.
-    fn bounds_of(&self, elem: u32) -> Option<(Rect, Option<Transform>)> {
+    /// The rect `elem` is drawn in, its transform and its clip, where its hit
+    /// area was grown past it; `None` for an element drawn in its hit area.
+    fn bounds_of(&self, elem: u32) -> Option<(Rect, Option<Transform>, Option<u32>)> {
         self.bounds
             .iter()
             .rev()
-            .find(|(e, _, _)| *e == elem)
-            .map(|(_, rect, frame)| (*rect, *frame))
+            .find(|(e, _, _, _)| *e == elem)
+            .map(|(_, rect, frame, clip)| (*rect, *frame, *clip))
     }
 
     /// The element id of the topmost handler whose hit rect contains `pos`
@@ -2634,8 +2728,8 @@ impl EventRouter {
                 self.hover_regions
                     .iter()
                     .rev()
-                    .find(|(_, rect, frame)| hits(*rect, *frame, pos))
-                    .map(|(elem, _, _)| *elem)
+                    .find(|(_, rect, frame, clip)| self.hits_clipped(*rect, *frame, *clip, pos))
+                    .map(|(elem, _, _, _)| *elem)
             })
     }
 
@@ -2663,9 +2757,9 @@ impl EventRouter {
                     *i >= self.focusable_floor
                         && !f.through
                         && !self.disabled.contains(&f.elem)
-                        && hits(f.rect, f.frame, pos)
+                        && self.hits_clipped(f.rect, f.frame, f.clip, pos)
                 })
-                .map(|(i, f)| (i, f.elem, f.rect, f.frame)),
+                .map(|(i, f)| (i, f.elem, f.rect, f.frame, f.clip)),
         )
     }
 
@@ -3124,7 +3218,7 @@ impl EventRouter {
                     )
             })
             .map(|h| bounds(h.rect, h.frame));
-        let hovers = self.hover_regions.iter().map(|(_, r, f)| bounds(*r, *f));
+        let hovers = self.hover_regions.iter().map(|(_, r, f, _)| bounds(*r, *f));
         let drops = self
             .drop_targets
             .iter()
@@ -3202,6 +3296,13 @@ fn drop_kinds_of(value: &Value) -> DropAccept {
         }
     }
     kinds
+}
+
+/// Normalizes a transform so an identity mapping is stored as `None`.
+#[allow(clippy::float_cmp)]
+pub(crate) fn normalize_frame(frame: Transform) -> Option<Transform> {
+    let moves = frame.translate != [0.0, 0.0] || frame.scale != [1.0, 1.0] || frame.rotate != 0.0;
+    moves.then_some(frame)
 }
 
 /// Whether `p` lands in `r` as it is drawn under `frame` (RFC-0011).

@@ -16,6 +16,8 @@ toml = { workspace = true }
 sys-locale = "0.3"
 # `system` for the folder picker; the `byard` command is not linked.
 byard          = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["system", "code-editor"] }
+# The mark, which is the loader too.
+byard-tools    = { path = "../byard-tools", version = "0.2.0-beta.1" }
 # The lexer, the parser and the highlighting the editor colours with, and
 # the code editor's documents (RFC-0079).
 byard-compiler = { workspace = true, features = ["code-editor"] }

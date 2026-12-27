@@ -1,7 +1,8 @@
-// Iris's mark: the forms of the home page's hero (site/aurora.js), drawn by the
-// engine, and at rest the eye of its icon. Two rounded squares that can melt into one, with lobes, lit by five
-// lights and with their glow outside. Lengths are in marks: 1 is as wide as the
-// mark, and the quad is `ROOM` of them.
+// The mark of Byard's tools: the forms of the home page's hero (site/aurora.js),
+// drawn by the engine, the eye of Iris's icon and the echoes of Estela's. Two
+// rounded squares that can melt into one, with lobes, lit by five lights and with
+// their glow outside. Lengths are in marks: 1 is as wide as the mark, and the quad
+// is `ROOM` of them.
 
 const ROOM: f32 = 2.3;
 
@@ -49,6 +50,9 @@ struct Out {
     @location(7) @interpolate(flat) look: vec4<f32>,
     // One pixel of the screen, in marks.
     @location(8) @interpolate(flat) px: f32,
+    // How far down its way each echo of the first half is, and the gap between
+    // each and the one before it. Both at 0 is none.
+    @location(9) @interpolate(flat) trail: vec3<f32>,
 };
 
 @vertex
@@ -62,6 +66,7 @@ fn vs_main(
     @location(6) lobe: vec4<f32>,
     @location(7) place: vec4<f32>,
     @location(8) look: vec4<f32>,
+    @location(9) trail: vec3<f32>,
     @location(15) depth: f32,
 ) -> Out {
     var out: Out;
@@ -74,6 +79,7 @@ fn vs_main(
     out.lobe = lobe;
     out.place = place;
     out.look = look;
+    out.trail = trail;
     out.px = ROOM / max(rect.z * viewport.z, 1.0);
     return out;
 }
@@ -130,12 +136,26 @@ fn fs_main(in: Out) -> @location(0) vec4<f32> {
     // in the pupil.
     let c = length(p - in.place.xy);
     let pupil = in.body_b.w - c;
-    let edge = select(d, max(d, pupil), in.body_b.w > 0.0);
+    var edge = select(d, max(d, pupil), in.body_b.w > 0.0);
+
+    // The echoes: the same body further down its way, each less the one before it
+    // and the gap round that. `whole` is all of them with the gaps filled.
+    var whole = d;
+    if (in.trail.y > 0.0) {
+        let down = vec2<f32>(1.0, -1.0);
+        let near_one = half_at(in.body_a, in.corner_a, in.lobe, p + down * in.trail.x);
+        let far_one = half_at(in.body_a, in.corner_a, in.lobe, p + down * in.trail.y);
+        edge = min(edge, max(near_one, in.trail.z - d));
+        edge = min(edge, max(far_one, in.trail.z - min(d, near_one)));
+        whole = min(d, min(near_one, far_one));
+    }
+    // A gap shows the ground, with none of the glow.
+    let clear = 1.0 - clamp(-whole / in.px, 0.0, 1.0) * step(0.0001, in.trail.y);
 
     let x = max(edge, 0.0);
     let near = exp(-x * 118.0 / (4.0 + 5.0 * glow));
     let away = exp(-x * 118.0 / (10.0 + 24.0 * glow));
-    if (d > in.px && away * glow < 0.004) {
+    if (min(d, edge) > in.px && away * glow < 0.004) {
         discard;
     }
 
@@ -177,7 +197,7 @@ fn fs_main(in: Out) -> @location(0) vec4<f32> {
     // On a dark ground the glow is added light, on a light one a tint.
     let added = vec4<f32>(lit, min(max(lit.r, max(lit.g, lit.b)), 1.0));
     let tint = vec4<f32>(min(lit / max(veil * 1.35, 0.001), vec3<f32>(1.0)) * veil, veil);
-    let halo = mix(tint, added, in.look.w);
+    let halo = mix(tint, added, in.look.w) * clear;
 
     var skin = mix(core, vec3<f32>(1.0), around * 0.18 * exp(min(edge, 0.0) * 45.0));
     skin = mix(skin, vec3<f32>(1.0), smoothstep(1.7, 0.3, abs(edge / in.px + 0.85)) * 0.22);

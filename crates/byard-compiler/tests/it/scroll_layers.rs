@@ -289,3 +289,35 @@ fn a_number_past_the_end_goes_to_the_end() {
     assert!(app.lines(0.0, 100.0).contains(&"row 39"));
     assert!((app.at("y") - 700.0).abs() < 0.6, "{}", app.at("y"));
 }
+
+#[test]
+fn in_a_box_that_is_moved_the_wheel_is_where_the_view_shows() {
+    let mut app = App::new(
+        r"
+View Main() {
+    var page = 0.0
+    var list = 0.0
+    ZStack #[width: 400, height: 300, alignment: top_start] {
+        ScrollView #[width: 400, height: 300, offset: (0, page)] {
+            Column { Box #[width: 400, height: 900] }
+        }
+        Box #[width: 100, height: 100, translate: (200, 40), scale: 2, origin: (0, 0)] {
+            ScrollView #[width: 100, height: 100, offset: (0, list)] {
+                Column { Box #[width: 100, height: 400, bg: 0x404040] }
+            }
+        }
+    }
+}
+",
+    );
+    // Where it was laid out, which is not where it shows.
+    app.wheel((50.0, 50.0), -1.0);
+    assert!((app.at("page") - 40.0).abs() < 0.5, "{}", app.at("page"));
+    assert!(app.at("list").abs() < 0.5, "{}", app.at("list"));
+    // Its last corner in the window, twice as far from the first as laid out.
+    app.wheel((390.0, 230.0), -1.0);
+    assert!((app.at("list") - 40.0).abs() < 0.5, "{}", app.at("list"));
+    assert!((app.at("page") - 40.0).abs() < 0.5, "{}", app.at("page"));
+    app.wheel((390.0, 250.0), -1.0);
+    assert!((app.at("page") - 80.0).abs() < 0.5, "{}", app.at("page"));
+}

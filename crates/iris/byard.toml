@@ -200,10 +200,11 @@ focused = "bool"
 focusable = "bool"
 
 # Iris's eye, which closes and goes through Byard's forms while it works, drawn
-# by a shader of Iris's own
-# (crates/iris/src/aurora.rs).
+# by a shader of its own
+# (crates/byard-tools/src/aurora.rs).
 [native_views.Aurora]
 working = "bool"
 rest = "float"
 dark = "bool"
 calm = "bool"
+home = "str"

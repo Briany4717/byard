@@ -1,0 +1,149 @@
+// The start screen: something to start from, and what was drawn before.
+
+View Welcome() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Estela as estela
+
+    let launch = desk.launch
+
+    Row #[grow: 1, bg: t.ground] {
+        // What Estela is. There is no bar here, so a press on this half moves the
+        // window.
+        Column #[
+            drag_region: true,
+            width: 340,
+            shrink: 0,
+            align: start,
+            justify: center,
+            p: (left: 48, right: 28, bottom: 24),
+        ] {
+            Mark(size: 96, working: desk.working, rest: 0.62, label: "Estela") #[
+                m: (left: 6, bottom: 34),
+            ]
+            Text("Estela") #[typo: t.display, color: t.ink]
+            Text("Draw an icon, a picture or something that moves, and take it with you as byld.")
+                #[typo: t.lead, color: t.ink2, mt: 6, mb: 26]
+            Action(
+                label: "Open a file",
+                name: "folder",
+                look: "lit",
+                height: 40,
+                on_tap: { act.run("window.open") },
+            )
+        }
+        ScrollView #[
+            grow: 1,
+            basis: 0,
+            m: (top: 10, right: 10, bottom: 10),
+            radius: 14,
+            bg: t.sheet,
+        ] {
+            Column #[gap: 6, p: (horizontal: 26, vertical: 28), max_width: 820] {
+                when launch.left != "" {
+                    Row #[
+                        min_height: 48,
+                        p: (left: 16, right: 8),
+                        mb: 10,
+                        gap: 12,
+                        radius: 16,
+                        align: center,
+                        bg: t.toneIn,
+                    ] {
+                        VectorIcon(icon("info")) #[size: 18, color: t.link, a11y_hidden: true]
+                        Text("{launch.left} was not saved the last time") #[
+                            typo: t.ui,
+                            color: t.ink,
+                            grow: 1,
+                            basis: 0,
+                        ]
+                        Action(
+                            label: "Go on with it",
+                            height: 32,
+                            on_tap: { act.start("left") },
+                        )
+                    }
+                }
+                Text("Start from") #[typo: t.heading, color: t.ink, p: (bottom: 6)]
+                Grid #[columns: "1fr 1fr", gap: 10] {
+                    for s in launch.starts key s.key {
+                        StartCard(start: s)
+                    }
+                }
+                Text("Drawn before") #[typo: t.heading, color: t.ink, p: (top: 20, bottom: 2)]
+                when launch.recent.len == 0 {
+                    Text("What you save is kept here.") #[typo: t.ui, color: t.ink2]
+                }
+                for r in launch.recent.slice(0, 8) key r.path {
+                    RecentLine(file: r)
+                }
+            }
+        }
+    }
+}
+
+View StartCard(start: Start) {
+    inject Theme as t
+    inject Do as act
+
+    Row #[
+        a11y_role: button,
+        a11y_label: start.name,
+        min_height: 72,
+        p: (horizontal: 16, vertical: 12),
+        gap: 14,
+        radius: 16,
+        align: center,
+        bg: t.over.alpha(0.07),
+        cursor: pointer,
+        tap => act.start(start.key),
+    ] as card {
+        on hover { bg: t.over.alpha(0.14) }
+        Icon(name: start.icon, color: t.ink2, size: 24, lit: true)
+        Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+            Text(start.name) #[typo: t.uiStrong, color: t.ink]
+            Text(start.says) #[typo: t.note, color: t.ink2]
+        }
+    }
+}
+
+View RecentLine(file: Recent) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Estela as estela
+
+    var near = false
+    Row #[
+        a11y_role: button,
+        a11y_label: "Open {file.name}",
+        pointer_enter => near = true,
+        pointer_exit => near = false,
+        min_height: 48,
+        p: (left: 12, right: 6),
+        gap: 12,
+        radius: 14,
+        align: center,
+        cursor: pointer,
+        tap => act.openPath(file.path),
+    ] {
+        on hover { bg: t.over.alpha(0.1) }
+        VectorIcon(icon("file")) #[size: 18, color: t.ink2, a11y_hidden: true]
+        Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+            Text(file.name) #[typo: t.uiStrong, color: t.ink, max_lines: 1, overflow: ellipsis]
+            Text(file.shown) #[typo: t.note, color: t.ink3, max_lines: 1, overflow: ellipsis]
+        }
+        IconButton(
+            name: "close",
+            label: "Take {file.name} off the list",
+            size: 28,
+            glyph: 16,
+            tint: near ? none : t.ink2.alpha(0.0),
+            on_tap: {
+                estela.forgetRecent(file.path)
+                    ok left => { desk.launch = { ..desk.launch, recent: left } }
+            },
+        )
+    }
+}

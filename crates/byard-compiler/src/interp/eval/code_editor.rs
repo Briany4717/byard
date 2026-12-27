@@ -1271,7 +1271,10 @@ impl Interpreter {
             let exit = Rc::clone(&handle).over(false, exits);
             self.router.on(idx, hit_rect, EventKind::PointerExit, exit);
         }
-        self.note_wheel(hit_rect, WheelTurns::Code(handle.wheel(zoom)));
+        self.note_wheel(
+            self.hit_area(hit_rect),
+            WheelTurns::Code(handle.wheel(zoom)),
+        );
         self.router.capture_drag(idx);
         let fsig = self.focus_signal(attrs);
         self.router.focusable(idx, hit_rect, fsig);

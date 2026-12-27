@@ -7,6 +7,7 @@
 - [Install and first run](getting-started.md)
 - [The dev loop](dev-loop.md)
 - [Designing and inspecting with Iris](iris.md)
+- [Drawing with Estela](estela.md)
 
 # Learn
 

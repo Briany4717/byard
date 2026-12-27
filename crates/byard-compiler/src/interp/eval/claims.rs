@@ -60,10 +60,10 @@ impl Interpreter {
         }) || [EventKind::Wheel, EventKind::Scroll, EventKind::Swipe]
             .into_iter()
             .any(|kind| self.router.listens(at, kind))
-            || self.native_targets.iter().any(|t| {
-                let (r, (x, y)) = (t.rect, crate::interp::events::local_point(t.frame, at));
-                x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
-            })
+            || self
+                .native_targets
+                .iter()
+                .any(|t| self.router.hits_in_frame(t.rect, t.frame, t.clip, at))
     }
 
     /// Whether anything at `at` listens to a pinch.

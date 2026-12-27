@@ -26,3 +26,7 @@ editors/vscode/out/
 editors/jetbrains/build/
 # VS Code extension packages
 editors/vscode/*.vsix
+
+# Python SDK and controller caches
+__pycache__/
+*.pyc

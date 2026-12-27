@@ -6,11 +6,11 @@
 //! composition (the preedit drawn at the owning field's caret, never part of
 //! its value) and the routing of the platform's composition events.
 
-use super::paint::{dim_alpha, push_fill};
-use super::{Interpreter, editing, floor_char_boundary};
-use byard_core::text::TypeSpacing;
+use super::{Interpreter, editing};
+use byard_core::controls;
+use byard_core::frame::TextAlign;
 
-use crate::interp::edit::{FieldFont, Multi, line_of};
+use crate::interp::edit::Multi;
 use crate::interp::env::Value;
 use crate::parser::ast::{Attr, AttrKind};
 
@@ -44,23 +44,6 @@ impl Composition {
     }
 }
 
-/// How far a `TextField`'s text sits from its left edge when the field writes
-/// no padding.
-const FIELD_PAD_X: f32 = 10.0;
-
-/// A placeholder with no `placeholder_color:` is drawn in the field's `color:` at
-/// this share of its alpha.
-const PLACEHOLDER_ALPHA: f32 = 0.55;
-
-/// Where the caret's left edge sits relative to the boundary it is at, in
-/// logical pixels. A little left of it, so a caret between two letters is in
-/// the gap and not on the left side of the second one (RFC-0041 §6).
-const CARET_DX: f32 = -0.5;
-
-/// A selection is painted in the theme's `primary` at this share of its alpha
-/// when the field writes no `selection:` colour (RFC-0041 §6).
-const SELECTION_ALPHA: f32 = 0.3;
-
 /// How many lines a `TextField` is (RFC-0064).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FieldLines {
@@ -76,53 +59,6 @@ pub(super) enum FieldLines {
         max: Option<u32>,
     },
 }
-
-/// A selected line break is drawn as this much selection past the end of its
-/// line, so an empty line in a selection is not a gap in it.
-const NEWLINE_STUB: f32 = 5.0;
-
-/// The part of each line in `lo..hi`, as `(line, x0, x1)` from the line's start.
-fn spans_in(
-    text: &str,
-    lines: &[(usize, usize)],
-    lo: usize,
-    hi: usize,
-    measure: &mut dyn FnMut(&str) -> f32,
-) -> Vec<(usize, f32, f32)> {
-    let mut out = Vec::new();
-    for (i, &(start, end)) in lines.iter().enumerate() {
-        let (from, to) = (lo.max(start), hi.min(end));
-        if to > from {
-            out.push((i, measure(&text[start..from]), measure(&text[start..to])));
-        }
-    }
-    out
-}
-
-/// What a multiline field is painted from (RFC-0064).
-pub(super) struct MultiPaint<'a> {
-    pub attrs: &'a [Attr],
-    pub rect: crate::interp::intrinsics::Rect,
-    /// What is drawn: the value, or the placeholder in its place.
-    pub display_text: &'a str,
-    /// What the caret indexes into: the value, empty under a placeholder.
-    pub value: &'a str,
-    pub editing: Option<u32>,
-    pub elem_idx: Option<u32>,
-    pub is_focused: bool,
-    pub preedit: Option<(String, Option<(usize, usize)>)>,
-    pub text_rgba: [f32; 4],
-    pub value_rgba: [f32; 4],
-    pub font: &'a FieldFont,
-    pub variations: Option<byard_core::frame::Variations>,
-    pub transform: byard_core::frame::Transform,
-    pub opacity: f32,
-    /// `(left and right, top, bottom)`.
-    pub pad: (f32, f32, f32),
-}
-
-/// A multiline field's padding above and below its text when it writes none.
-const FIELD_PAD_Y: f32 = 8.0;
 
 impl Interpreter {
     /// The line count a field's attributes ask for. A field that writes none of
@@ -159,251 +95,64 @@ impl Interpreter {
         }
     }
 
-    /// Paints a multiline field's text, selection and caret (RFC-0064), and
-    /// says where its lines are for the handlers.
-    ///
-    /// The text is one wrapped run at the content width, moved up by the
-    /// scroll and clipped to the content box. The caret and the selection come
-    /// from the same wrapped lines the editing model uses, which the shared
-    /// measurer works out by shaping the value as the run is shaped.
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn paint_multiline(
+    /// Draws a field of several lines (RFC-0064), and says where they are for
+    /// its handlers. `elem` is the field when it is not the one being edited,
+    /// which keeps where the wheel scrolled it to.
+    fn paint_long_field(
         &mut self,
-        paint: &MultiPaint<'_>,
         frame: &mut byard_core::frame::RenderFrame,
+        spot: &controls::Spot,
+        field: &controls::Field<'_>,
+        [top, bottom]: [f32; 2],
+        editing: Option<u32>,
+        elem: Option<u32>,
     ) -> editing::MultiGeom {
-        let font = paint.font;
-        let (pad_x, pad_top, pad_bottom) = paint.pad;
-        let line_h = font.size * 1.2;
-        let text_x = paint.rect.x + pad_x;
-        let text_top = paint.rect.y + pad_top;
-        let view_w = (paint.rect.w - pad_x * 2.0).max(1.0);
-        let view_h = (paint.rect.h - pad_top - pad_bottom).max(line_h);
+        let font = field.font;
+        let line_h = byard_core::text::TypeSpacing::default().line_px(font.size);
+        let [x, y, w, h] = spot.rect;
+        let width = (w - field.pad * 2.0).max(1.0);
         let geom = editing::MultiGeom {
-            text_y: text_top,
+            text_y: y + top,
             line_h,
-            view_h,
+            view_h: (h - top - bottom).max(line_h),
         };
-
-        // Where the caret and the selection are, in lines and pixels.
-        let mut caret: Option<(usize, f32)> = None;
-        // `(line, x0, x1)` per selected line.
-        let mut selection: Vec<(usize, f32, f32)> = Vec::new();
-        let mut scroll_y = 0.0_f32;
-        // The text with an input method's preedit in it, at the caret, so the
-        // text after the caret wraps and moves out of its way (RFC-0040 §1).
-        let mut composed: Option<String> = None;
-        // `(line, x0, x1, thickness)` of the preedit's underlines.
-        let mut marks: Vec<(usize, f32, f32, f32)> = Vec::new();
-        if let Some(idx) = paint.editing {
-            let store = std::rc::Rc::clone(&self.edit);
-            let measurer = std::rc::Rc::clone(&self.text_measurer);
-            let seq = self.frame_seq;
-            let mut measure = |t: &str| self.measure_in(t, font);
-            let mut lines_of = |t: &str| {
-                measurer
-                    .borrow_mut()
-                    .get_or_insert_with(byard_core::text::TextMeasurer::new)
-                    .wrap_lines(t, font.size, view_w, font.face, font.family.as_deref())
-            };
-            let mut ctx = Multi {
-                font,
-                width: view_w,
-                line_h,
-                view_h,
-                lines_of: &mut lines_of,
-                measure: &mut measure,
-            };
-            let mut store = store.borrow_mut();
-            let state = store.state(idx);
-            state.multiline = true;
-            state.sync_and_select(paint.value);
-            state.seen = seq;
-            let (lines, line, along, value_len) = if let Some((ptext, cursor)) = &paint.preedit {
-                let at = state.caret.min(paint.value.len());
-                let text = format!("{}{}{}", &paint.value[..at], ptext, &paint.value[at..]);
-                let lines = (ctx.lines_of)(&text);
-                // The IME's cursor inside the preedit, else its end.
-                let (cb, ce) = cursor.map_or((ptext.len(), ptext.len()), |(b, e)| {
-                    (floor_char_boundary(ptext, b), floor_char_boundary(ptext, e))
-                });
-                let spans = |lo: usize, hi: usize, ctx: &mut Multi<'_>| {
-                    spans_in(&text, &lines, at + lo, at + hi, &mut *ctx.measure)
-                };
-                for (i, x0, x1) in spans(0, ptext.len(), &mut ctx) {
-                    marks.push((i, x0, x1, 1.0));
-                }
-                if ce > cb {
-                    for (i, x0, x1) in spans(cb, ce, &mut ctx) {
-                        marks.push((i, x0, x1, 2.0));
-                    }
-                }
-                let end = at + ce;
-                let line = line_of(&lines, end);
-                let along = (ctx.measure)(&text[lines[line].0..end]);
-                let len = text.len();
-                composed = Some(text);
-                (lines, line, along, len)
-            } else {
-                let lines = state.lines(paint.value, &mut ctx).to_vec();
-                let (line, along) = state.caret_line(paint.value, &mut ctx);
-                (lines, line, along, paint.value.len())
-            };
-            caret = Some((line, along));
-            if state.has_selection() && paint.preedit.is_none() {
-                let (lo, hi) = state.range();
-                for (i, &(start, end)) in lines.iter().enumerate() {
-                    let (a, b) = (lo.max(start), hi.min(end));
-                    let breaks = lines.get(i + 1).is_some_and(|n| n.0 > end);
-                    let stub = if breaks && lo <= end && hi > end {
-                        NEWLINE_STUB
-                    } else {
-                        0.0
-                    };
-                    if b <= a && stub == 0.0 {
-                        continue;
-                    }
-                    let x0 = if b > a {
-                        (ctx.measure)(&paint.value[start..a])
-                    } else {
-                        (ctx.measure)(&paint.value[start..end])
-                    };
-                    let x1 = if b > a {
-                        (ctx.measure)(&paint.value[start..b])
-                    } else {
-                        x0
-                    };
-                    selection.push((i, x0, x1 + stub));
-                }
-            }
-            state.follow_caret_y(line, lines.len(), line_h, view_h, value_len);
-            scroll_y = state.scroll_y;
-        } else if let Some(idx) = paint.elem_idx {
-            let seq = self.frame_seq;
-            let mut store = self.edit.borrow_mut();
-            if !store.is_empty() {
-                store.touch(idx, seq);
-                // A field the wheel scrolled keeps where it was scrolled to.
-                scroll_y = store.get(idx).map_or(0.0, |s| s.scroll_y);
-            }
-        }
-
-        let top = text_top - scroll_y;
-        // A pixel more than the lines, for the rounding layout does.
-        let cut = frame
-            .upright(paint.transform)
-            .bounds_of(byard_core::frame::Rect::new(
-                text_x - 2.0,
-                text_top,
-                view_w + 4.0,
-                view_h + 1.0,
-            ));
-        frame.begin_clip(cut);
-        if !selection.is_empty() {
-            let color = self.eval_color_prop(paint.attrs, "selection").map_or_else(
-                || {
-                    let c = super::intrinsics::color_to_rgba(self.theme.primary(), false);
-                    [c[0], c[1], c[2], c[3] * SELECTION_ALPHA]
-                },
-                super::intrinsics::color_rgba_auto,
-            );
-            for (line, x0, x1) in selection {
-                push_fill(
-                    frame,
-                    byard_core::BoxInstance {
-                        rect: [text_x + x0, top + line as f32 * line_h, x1 - x0, line_h],
-                        color: dim_alpha(color, paint.opacity),
-                        radii: [0.0; 4],
-                        transform: paint.transform,
-                        smooth: 0.0,
-                    },
-                );
-            }
-        }
-        let scale = paint.transform.uniform_scale();
-        let line_at = |text: &str, [x, y]: [f32; 2], color: [f32; 4]| byard_core::TextLine {
-            align: byard_core::frame::TextAlign::Start,
-            max_lines: 0,
-            ellipsis: false,
-            weight: font.face.weight,
-            family: font.family.clone(),
-            variations: paint.variations.clone(),
-            spacing: font.face.spacing,
-            x,
-            y,
-            text: text.to_string(),
-            font_size: font.size * scale,
-            color,
-            dirty: true,
+        let measurer = std::rc::Rc::clone(&self.text_measurer);
+        let mut lines_of = |text: &str| {
+            measurer
+                .borrow_mut()
+                .get_or_insert_with(byard_core::text::TextMeasurer::new)
+                .wrap_lines(text, font.size, width, font.face, font.family.as_deref())
         };
-        let shown = composed.as_deref().unwrap_or(paint.display_text);
-        if !shown.is_empty() {
-            frame.push_text_wrapped(
-                line_at(
-                    shown,
-                    paint.transform.apply_point([text_x, top]),
-                    dim_alpha(paint.text_rgba, paint.opacity),
-                ),
-                Some(view_w * scale),
-            );
+        let mut within = Multi {
+            font,
+            width,
+            line_h,
+            view_h: geom.view_h,
+            lines_of: &mut lines_of,
+            measure: &mut |text| self.measure_in(text, font),
+        };
+        let mut store = self.edit.borrow_mut();
+        let mut scrolled = 0.0;
+        if let Some(elem) = elem.filter(|_| editing.is_none() && !store.is_empty()) {
+            store.touch(elem, self.frame_seq);
+            scrolled = store.get(elem).map_or(0.0, |state| state.scroll_y);
         }
-        if paint.is_focused {
-            let (line, along) = caret.unwrap_or((0, 0.0));
-            let line_top = top + line as f32 * line_h;
-            let caret_x = text_x + along + CARET_DX;
-            // §5: the whole preedit thinly underlined, the IME's cursor range
-            // thickly.
-            let color = dim_alpha(paint.text_rgba, paint.opacity);
-            for &(line, x0, x1, thick) in &marks {
-                frame.push_instance(byard_core::BoxInstance {
-                    rect: [
-                        text_x + x0,
-                        top + line as f32 * line_h + font.size + 1.0,
-                        x1 - x0,
-                        thick,
-                    ],
-                    color,
-                    radii: [0.0; 4],
-                    transform: paint.transform,
-                    smooth: 0.0,
-                });
-            }
-            let caret_visible = paint.preedit.as_ref().is_none_or(|(_, c)| c.is_some());
-            if let Some(idx) = paint.editing {
-                self.start_blink(idx);
-            }
-            if caret_visible && self.caret_shown() {
-                frame.push_instance(byard_core::BoxInstance {
-                    rect: [caret_x, line_top, 1.5, font.size],
-                    color: dim_alpha(paint.value_rgba, paint.opacity),
-                    radii: [0.0; 4],
-                    transform: paint.transform,
-                    smooth: 0.0,
-                });
-            }
-            let from = paint.transform.apply_point([caret_x, line_top]);
-            let to = paint
-                .transform
-                .apply_point([caret_x + 1.5, line_top + font.size]);
-            frame.set_text_input(byard_core::frame::TextInputState {
-                caret: byard_core::frame::Rect::new(
-                    from[0].min(to[0]),
-                    from[1].min(to[1]),
-                    (to[0] - from[0]).abs(),
-                    (to[1] - from[1]).abs(),
-                ),
-            });
-        }
-        frame.end_clip();
+        let state = editing.map(|elem| {
+            let state = store.state(elem);
+            state.seen = self.frame_seq;
+            state
+        });
+        let text = [x + field.pad, geom.text_y];
+        controls::long_field(frame, spot, field, text, scrolled, state, &mut within);
         geom
     }
 
     /// `size:` first, then the `typo:` token's size, as a `Text` does.
     pub(super) fn field_font_size(&mut self, attrs: &[Attr]) -> f32 {
         let typo_size = self.eval_typo_size(attrs);
-        self.eval_int_prop(attrs, "size")
-            .or(typo_size)
-            .unwrap_or(16) as f32
+        self.eval_px_prop(attrs, "size")
+            .or(typo_size.map(|size| size as f32))
+            .unwrap_or(16.0)
     }
 
     /// The height of one line of a field's text: 1.2 times its size, as a
@@ -432,19 +181,19 @@ impl Interpreter {
         ]);
         let style = any.then(|| self.eval_container_style("Box", attrs).padding);
         let x = if writes(&["p", "padding", "pl", "padding_left", "padding-left"]) {
-            style.map_or(FIELD_PAD_X, |p| p.left)
+            style.map_or(controls::PAD, |p| p.left)
         } else {
-            FIELD_PAD_X
+            controls::PAD
         };
         let top = if writes(&["p", "padding", "pt", "padding_top", "padding-top"]) {
-            style.map_or(FIELD_PAD_Y, |p| p.top)
+            style.map_or(controls::PAD_Y, |p| p.top)
         } else {
-            FIELD_PAD_Y
+            controls::PAD_Y
         };
         let bottom = if writes(&["p", "padding", "pb", "padding_bottom", "padding-bottom"]) {
-            style.map_or(FIELD_PAD_Y, |p| p.bottom)
+            style.map_or(controls::PAD_Y, |p| p.bottom)
         } else {
-            FIELD_PAD_Y
+            controls::PAD_Y
         };
         (x, top, bottom)
     }
@@ -508,7 +257,7 @@ impl Interpreter {
             if let Some(own) = self.eval_color_prop(attrs, "placeholder_color") {
                 text_rgba = super::intrinsics::color_rgba_auto(own);
             } else {
-                text_rgba[3] *= PLACEHOLDER_ALPHA;
+                text_rgba[3] *= controls::PLACEHOLDER_ALPHA;
             }
         }
         // `size:` first, then the `typo:` token's size, as a `Text` does.
@@ -525,18 +274,14 @@ impl Interpreter {
             AttrKind::Prop { value } if a.name.as_str() == "indicator" => Self::enum_token(value),
             _ => None,
         });
+        let spot = controls::Spot {
+            rect: [rect.x, rect.y, rect.w, rect.h],
+            transform,
+            opacity,
+        };
         if is_focused && indicator != Some("none") {
-            let bar_h = 2.0_f32;
-            frame.push_instance(byard_core::BoxInstance {
-                rect: [rect.x, rect.y + rect.h - bar_h, rect.w, bar_h],
-                color: dim_alpha(
-                    super::intrinsics::color_to_rgba(self.theme.primary(), false),
-                    opacity,
-                ),
-                radii: [0.0; 4],
-                transform,
-                smooth: 0.0,
-            });
+            let accent = super::intrinsics::color_to_rgba(self.theme.primary(), false);
+            controls::indicator(frame, &spot, accent);
         }
 
         // The text starts at the field's left padding when it writes one.
@@ -549,19 +294,11 @@ impl Interpreter {
         let pad_x = if pads {
             self.eval_container_style("Box", attrs).padding.left
         } else {
-            FIELD_PAD_X
+            controls::PAD
         };
         let text_x = rect.x + pad_x;
-        // The caret and the selection are as tall as the letters' size; the line
-        // the letters stand in is taller. Both are centred in the field.
-        let text_y = rect.y + (rect.h - font_size) / 2.0;
-        let line_y = rect.y + (rect.h - TypeSpacing::default().line_px(font_size)) / 2.0;
         // The content box the text lives in; a longer text scrolls inside it.
         let view_w = (rect.w - pad_x * 2.0).max(1.0);
-        // Glyphs carry no transform of their own (RFC-0011), so the field's text
-        // and its clip are put where the transform takes them, as a `Text` is:
-        // it follows a scroll, an anchored overlay and a scale with its box.
-        let glyphs = font_size * transform.uniform_scale();
         // The field's own type properties, which it accepts from the
         // intrinsic catalogue and, until now, ignored: a field set in a
         // declared family rendered in the system font, which is the shape of
@@ -575,256 +312,73 @@ impl Interpreter {
             family: family.clone(),
         };
 
-        // RFC-0064: a field of several lines is drawn by its own pass. The
-        // single line below is the field it always was, untouched.
-        let multiline = self.field_lines(attrs) != FieldLines::Single;
-        // RFC-0067: how far `text_align` moves the text of a one-line field
-        // from the start of its content box. Worked out below, once the width
-        // of what is drawn is known, and `0` for `start`, which is nearly
-        // every field.
-        let mut align_dx = 0.0_f32;
-        let multi_geom = if multiline {
-            let (pad_x, pad_top, pad_bottom) = self.field_pads(attrs);
-            Some(self.paint_multiline(
-                &MultiPaint {
-                    attrs,
-                    rect,
-                    display_text: &display_text,
-                    value,
-                    editing,
-                    elem_idx,
-                    is_focused,
-                    preedit: preedit.clone(),
-                    text_rgba,
-                    value_rgba,
-                    font: &font,
-                    variations: variations.clone(),
-                    transform,
-                    opacity,
-                    pad: (pad_x, pad_top, pad_bottom),
-                },
-                frame,
-            ))
-        } else {
-            None
-        };
-        if !multiline {
-            // RFC-0041: where the caret and the selection are, in pixels from the
-            // start of the text, and how far the text has scrolled to keep the
-            // caret in view. Measured through the shared measurer, whose cache
-            // makes a prefix that was measured last frame free this frame.
-            let mut caret_rel = 0.0_f32;
-            let mut value_w = 0.0_f32;
-            let mut selection: Option<(f32, f32)> = None;
-            let mut scroll = 0.0_f32;
-            // The preedit's width, and the IME's cursor inside it, as x ranges.
-            let mut preedit_w = 0.0_f32;
-            let mut preedit_cursor: Option<(f32, f32)> = None;
-            if let Some(idx) = editing {
-                let store = std::rc::Rc::clone(&self.edit);
-                let seq = self.frame_seq;
-                let mut measure = |t: &str| self.measure_in(t, &font);
-                if let Some((text, cursor)) = &preedit {
-                    preedit_w = measure(text);
-                    preedit_cursor = cursor.map(|(b, e)| {
-                        let at = |upto: usize| measure(&text[..floor_char_boundary(text, upto)]);
-                        (at(b), at(e))
-                    });
-                }
-                let mut store = store.borrow_mut();
-                let state = store.state(idx);
-                state.sync_and_select(value);
-                state.seen = seq;
-                caret_rel = state.x_of(value, &font, state.caret, &mut measure);
-                value_w = state.x_of(value, &font, value.len(), &mut measure);
-                if state.has_selection() && preedit.is_none() {
-                    let (lo, hi) = state.range();
-                    selection = Some((
-                        state.x_of(value, &font, lo, &mut measure),
-                        state.x_of(value, &font, hi, &mut measure),
-                    ));
-                }
-                let cursor_x = caret_rel + preedit_cursor.map_or(preedit_w, |(_, e)| e);
-                state.follow_caret(cursor_x, value_w + preedit_w, view_w);
-                scroll = state.scroll;
-            } else if let Some(idx) = elem_idx {
-                // A field that is not focused keeps its state while it is on
-                // screen and loses it with its element (§1).
-                let seq = self.frame_seq;
-                let mut store = self.edit.borrow_mut();
-                if !store.is_empty() {
-                    store.touch(idx, seq);
-                }
-            }
-            if !multiline {
-                let word = Self::enum_prop(attrs, "text_align");
-                if matches!(word, Some("center" | "end")) {
-                    // What is drawn is the value, or the placeholder in its
-                    // place, and the preedit after the caret.
-                    let drawn = if editing.is_some() && !is_placeholder {
-                        value_w + preedit_w
-                    } else {
-                        self.measure_in(&display_text, &font) + preedit_w
-                    };
-                    let free = (view_w - drawn).max(0.0);
-                    align_dx = if word == Some("center") {
-                        free / 2.0
-                    } else {
-                        free
-                    };
-                }
-            }
-            let origin_x = text_x + align_dx - scroll;
-            // The text is clipped to the content box when it overflows it, which is
-            // the only time it can reach outside.
-            // A field that is not being edited does not scroll, so what it shows
-            // (its placeholder, or a value longer than it) is cut at the content
-            // box instead of drawing past the field.
-            let clipped = if editing.is_some() {
-                value_w + preedit_w > view_w
-            } else {
-                !display_text.is_empty() && self.measure_in(&display_text, &font) > view_w
-            };
-            if clipped {
-                let cut = frame
-                    .upright(transform)
-                    .bounds_of(byard_core::frame::Rect::new(text_x, rect.y, view_w, rect.h));
-                frame.begin_clip(cut);
-            }
-
-            // The selection, behind the text: the theme's `primary` at 30 %, or the
-            // field's own `selection:` colour.
-            if let Some((x0, x1)) = selection.filter(|(a, b)| b > a) {
-                let color = self.eval_color_prop(attrs, "selection").map_or_else(
-                    || {
-                        let c = super::intrinsics::color_to_rgba(self.theme.primary(), false);
-                        [c[0], c[1], c[2], c[3] * SELECTION_ALPHA]
-                    },
-                    super::intrinsics::color_rgba_auto,
-                );
-                push_fill(
-                    frame,
-                    byard_core::BoxInstance {
-                        rect: [origin_x + x0, text_y - 1.0, x1 - x0, font_size + 2.0],
-                        color: dim_alpha(color, opacity),
-                        radii: [0.0; 4],
-                        transform,
-                        smooth: 0.0,
-                    },
-                );
-            }
-
-            // The value's text. A preedit is drawn at the caret, so the part of the
-            // value after the caret moves out of its way (RFC-0040 §1).
-            let caret_at = editing
-                .and_then(|_| self.edit.borrow().get(elem_idx?).map(|s| s.caret))
-                .unwrap_or(value.len());
-            let split = preedit.is_some() && caret_at < value.len();
-            let push_value = |frame: &mut byard_core::frame::RenderFrame, x: f32, text: &str| {
-                if !text.is_empty() {
-                    let at = transform.apply_point([x, line_y]);
-                    frame.push_text(byard_core::TextLine {
-                        align: byard_core::frame::TextAlign::Start,
-                        max_lines: 0,
-                        ellipsis: false,
-                        weight: face.weight,
-                        family: family.clone(),
-                        variations: variations.clone(),
-                        spacing: face.spacing,
-                        x: at[0],
-                        y: at[1],
-                        text: text.to_string(),
-                        font_size: glyphs,
-                        color: dim_alpha(text_rgba, opacity),
-                        dirty: true,
-                    });
-                }
-            };
-            if split {
-                let (head, tail) = value.split_at(caret_at);
-                push_value(frame, origin_x, head);
-                push_value(frame, origin_x + caret_rel + preedit_w, tail);
-            } else {
-                push_value(frame, origin_x, &display_text);
-            }
-
-            // The caret, in the field's own text colour: at the caret's place in
-            // the value, or at the IME's cursor inside the preedit while composing
-            // (RFC-0040).
-            if is_focused {
-                let mut caret_x = origin_x + caret_rel + CARET_DX;
-                if let Some((text, _)) = &preedit {
-                    let color = dim_alpha(text_rgba, opacity);
-                    let start = origin_x + caret_rel;
-                    let at = transform.apply_point([start, line_y]);
-                    frame.push_text(byard_core::TextLine {
-                        align: byard_core::frame::TextAlign::Start,
-                        max_lines: 0,
-                        ellipsis: false,
-                        weight: face.weight,
-                        family: family.clone(),
-                        variations: variations.clone(),
-                        spacing: face.spacing,
-                        x: at[0],
-                        y: at[1],
-                        text: text.clone(),
-                        font_size: glyphs,
-                        color,
-                        dirty: true,
-                    });
-                    // §5: the whole preedit thinly underlined, the IME's cursor
-                    // range, the active clause on IMEs that use it, thickly.
-                    let underline_y = line_y + font_size + 1.0;
-                    let mut bar = |x: f32, w: f32, h: f32| {
-                        frame.push_instance(byard_core::BoxInstance {
-                            rect: [x, underline_y, w, h],
-                            color,
-                            radii: [0.0; 4],
-                            transform,
-                            smooth: 0.0,
-                        });
-                    };
-                    bar(start, preedit_w, 1.0);
-                    if let Some((b, e)) = preedit_cursor.filter(|(b, e)| e > b) {
-                        bar(start + b, e - b, 2.0);
-                    }
-                    caret_x = start + preedit_cursor.map_or(preedit_w, |(_, e)| e) + CARET_DX;
-                }
-                // `None` from the IME hides its cursor; the caret rectangle is
-                // still reported, since the candidate window needs a place.
-                let caret_visible = preedit.as_ref().is_none_or(|(_, c)| c.is_some());
-                // The blink (RFC-0041 §6): one timer wake per phase, started by the
-                // first frame that draws the caret and stopped when it stops being
-                // drawn.
-                if let Some(idx) = editing {
-                    self.start_blink(idx);
-                }
-                if caret_visible && self.caret_shown() {
-                    frame.push_instance(byard_core::BoxInstance {
-                        rect: [caret_x, text_y, 1.5, font_size],
-                        color: dim_alpha(value_rgba, opacity),
-                        radii: [0.0; 4],
-                        transform,
-                        smooth: 0.0,
-                    });
-                }
-                // RFC-0040 §4: where the platform puts its candidate window, in
-                // viewport space, so through the field's transform.
-                let a = transform.apply_point([caret_x, text_y]);
-                let b = transform.apply_point([caret_x + 1.5, text_y + font_size]);
-                frame.set_text_input(byard_core::frame::TextInputState {
-                    caret: byard_core::frame::Rect::new(
-                        a[0].min(b[0]),
-                        a[1].min(b[1]),
-                        (b[0] - a[0]).abs(),
-                        (b[1] - a[1]).abs(),
-                    ),
-                });
-            }
-            if clipped {
-                frame.end_clip();
-            }
+        // The blink (RFC-0041 §6): one timer wake per phase, started by the
+        // first frame that draws the caret and stopped when it stops being
+        // drawn.
+        if let Some(idx) = editing {
+            self.start_blink(idx);
         }
+        // RFC-0064: a field of several lines has a padding above and below.
+        let multiline = self.field_lines(attrs) != FieldLines::Single;
+        let (pad, pad_y) = if multiline {
+            let (x, top, bottom) = self.field_pads(attrs);
+            (x, [top, bottom])
+        } else {
+            (pad_x, [0.0; 2])
+        };
+        // The selection is the theme's `primary` at 30 %, or the field's
+        // own `selection:` colour.
+        let selection = editing.map_or([0.0; 4], |_| {
+            self.eval_color_prop(attrs, "selection").map_or_else(
+                || {
+                    let c = super::intrinsics::color_to_rgba(self.theme.primary(), false);
+                    [c[0], c[1], c[2], c[3] * controls::SELECTION_ALPHA]
+                },
+                super::intrinsics::color_rgba_auto,
+            )
+        });
+        let field = controls::Field {
+            value,
+            placeholder: if is_placeholder { &display_text } else { "" },
+            preedit: preedit.as_ref().map(|(text, cursor)| controls::Preedit {
+                text,
+                cursor: *cursor,
+            }),
+            font: &font,
+            variations,
+            ink: value_rgba,
+            hint: text_rgba,
+            selection,
+            pad,
+            align: match Self::enum_prop(attrs, "text_align") {
+                Some("center") => TextAlign::Center,
+                Some("end") => TextAlign::End,
+                _ => TextAlign::Start,
+            },
+            focused: is_focused,
+            caret: self.caret_shown(),
+        };
+        let multi_geom = multiline
+            .then(|| self.paint_long_field(frame, &spot, &field, pad_y, editing, elem_idx));
+        let align_dx = if multi_geom.is_none() {
+            let store = std::rc::Rc::clone(&self.edit);
+            let mut store = store.borrow_mut();
+            let seq = self.frame_seq;
+            // A field that is not focused keeps its state while it is on
+            // screen and loses it with its element (RFC-0041 §1).
+            if let Some(idx) = elem_idx.filter(|_| editing.is_none() && !store.is_empty()) {
+                store.touch(idx, seq);
+            }
+            let state = editing.map(|idx| {
+                let state = store.state(idx);
+                state.seen = seq;
+                state
+            });
+            let mut measure = |t: &str| self.measure_in(t, &font);
+            controls::field(frame, &spot, &field, state, &mut measure)
+        } else {
+            0.0
+        };
 
         // The field's own events. The router runs one handler per event kind
         // on the focused element, the last one registered, so the handlers
@@ -851,6 +405,7 @@ impl Interpreter {
                     text_x: text_x + align_dx,
                     view_w,
                     frame: self.router.current_frame(),
+                    scrolled: (bounds.x - rect.x, bounds.y - rect.y),
                     multi: multi_geom,
                 },
             );
@@ -898,7 +453,7 @@ impl Interpreter {
             // RFC-0064: a multiline field scrolls with the wheel and a
             // trackpad, ahead of what is around it; `dispatch_events` asks it.
             if multi_geom.is_some() {
-                self.wheel_fields.push((hit_rect, handle.clone()));
+                self.wheel_fields.push((hit_rect, handle));
             }
             // A selection that starts in the field goes on past its edge.
             self.router.capture_drag(idx);

@@ -8,7 +8,6 @@
 
 use super::Interpreter;
 use crate::interp::env::{SignalId, Value};
-use crate::interp::intrinsics::{color_rgba_auto, color_to_rgba};
 use crate::interp::reactive::ScopeId;
 use crate::parser::ast::Attr;
 use byard_core::atlas::layout::{ContainerStyle, FlexDir};
@@ -69,6 +68,10 @@ impl Interpreter {
     pub fn record_layout(&mut self, on: bool) {
         self.layout_records = on.then(Log::default);
         self.ctx.watch_changes(on);
+        // A program writes the scheme as it writes a `var`.
+        if let Some(scheme) = self.theme_scheme {
+            self.ctx.watch_store_signal(scheme);
+        }
     }
 
     /// The elements of the last layout walk in source order, each container
@@ -133,11 +136,9 @@ impl Interpreter {
             };
             (line, Some(control))
         } else {
-            let bg = self.eval_color_prop(attrs, "bg").map(color_rgba_auto);
-            let radii = self.resolve_radii(attrs, "radius");
             let (pad, mar) = (style.padding, style.margin);
             let line = format!(
-                "{name} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?} bg={bg:?} radii={radii:?}",
+                "{name} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?}",
                 style.direction == FlexDir::Row,
                 style.width,
                 style.height,
@@ -158,6 +159,12 @@ impl Interpreter {
         }
     }
 
+    pub(super) fn record_canvas(&mut self, w: f32, h: f32) {
+        if let Some(log) = &mut self.layout_records {
+            log.push(format!("Canvas w={w:?} h={h:?}"), None);
+        }
+    }
+
     /// Records a `Spacer` by the share and the size layout gave it.
     pub(super) fn record_spacer(&mut self, grow: f32, basis: f32) {
         if let Some(log) = &mut self.layout_records {
@@ -174,13 +181,11 @@ impl Interpreter {
             .ctx
             .binding_value(content)
             .map_or_else(String::new, |shown| shown.to_text());
-        let written = attrs.iter().any(|a| a.name.as_str() == "size");
         let line = format!(
-            "Text {text:?} w={:?} h={:?} size={:?} color={:?}",
+            "Text {text:?} w={:?} h={:?} size={:?}",
             self.eval_px_prop(attrs, "width"),
             self.eval_px_prop(attrs, "height"),
-            written.then_some(size),
-            self.eval_color_prop(attrs, "color").map(color_rgba_auto),
+            size,
         );
         if let Some(log) = &mut self.layout_records {
             log.push(line, None);
@@ -199,10 +204,6 @@ impl Interpreter {
             self.eval_px_prop(attrs, "width"),
             self.eval_px_prop(attrs, "height"),
         );
-        let accent = self
-            .eval_color_prop(attrs, "bg")
-            .map(|c| color_to_rgba(c, false));
-        let color = self.eval_color_prop(attrs, "color").map(color_rgba_auto);
         let on = matches!(value, Value::Bool(true));
         let mut range = (0.0, 0.0);
         let (name, line) = match name {
@@ -211,24 +212,28 @@ impl Interpreter {
                     Value::Str(text) => text.as_str(),
                     _ => "",
                 };
-                let written = attrs.iter().any(|a| a.name.as_str() == "size");
-                let size = written.then(|| self.field_font_size(attrs));
+                let size = self.field_font_size(attrs);
                 let placeholder = self.eval_str_prop(attrs, "placeholder").unwrap_or_default();
                 let line = format!(
-                    "TextField {typed:?} placeholder={placeholder:?} enabled={enabled} w={w:?} h={h:?} size={size:?} color={color:?}"
+                    "TextField {typed:?} placeholder={placeholder:?} enabled={enabled} w={w:?} h={h:?} size={size:?}"
                 );
                 ("TextField", line)
             }
             "Toggle" => (
                 "Toggle",
-                format!("Toggle on={on} enabled={enabled} w={w:?} h={h:?} bg={accent:?}"),
+                format!("Toggle on={on} enabled={enabled} w={w:?} h={h:?}"),
             ),
             "Checkbox" => {
                 let mixed = self.eval_bool_prop(attrs, "indeterminate") == Some(true);
-                let line = format!(
-                    "Checkbox on={on} mixed={mixed} enabled={enabled} w={w:?} h={h:?} bg={accent:?} color={color:?}"
-                );
+                let line =
+                    format!("Checkbox on={on} mixed={mixed} enabled={enabled} w={w:?} h={h:?}");
                 ("Checkbox", line)
+            }
+            "RadioButton" => {
+                let mine = self.eval_str_prop(attrs, "value").unwrap_or_default();
+                let on = matches!(&value, Value::Str(picked) if *picked == mine);
+                let line = format!("Radio on={on} enabled={enabled} w={w:?} h={h:?}");
+                ("RadioButton", line)
             }
             "Slider" => {
                 range = (
@@ -243,7 +248,7 @@ impl Interpreter {
                     _ => range.0,
                 };
                 let line = format!(
-                    "Slider {at:?} min={:?} max={:?} step={step:?} enabled={enabled} w={w:?} h={h:?} bg={accent:?}",
+                    "Slider {at:?} min={:?} max={:?} step={step:?} enabled={enabled} w={w:?} h={h:?}",
                     range.0, range.1,
                 );
                 ("Slider", line)
@@ -254,7 +259,8 @@ impl Interpreter {
             let control = RecordedControl {
                 name,
                 elem,
-                enabled,
+                // A sample checkbox has normal paint but no tap handler.
+                enabled: enabled && (name != "Checkbox" || bound.is_some()),
                 range,
             };
             log.push(line, Some(control));

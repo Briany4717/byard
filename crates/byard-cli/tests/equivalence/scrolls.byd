@@ -1,0 +1,90 @@
+//# wheel: 40 60 0 -1
+//# wheel: 40 60 0 -30
+//# wheel: 40 60 0 1
+//# wheel: 40 60 0 40
+//# hold: 40 60
+//# hover: 40 40
+//# hover: 40 20
+//# release: 40 20
+//# hold: 150 40
+//# hover: 150 20
+//# release: 150 20
+//# tap: One
+//# hover: 150 60
+//# wheel: 150 60 0 -2
+//# wheel: 300 60 -1 -1
+//# wheel: 300 60 0 -1
+//# wheel: 300 60 0 -9
+//# wheel: 430 60 0 -2
+//# key: Tab
+//# key: Tab
+//# key: Tab
+//# key: Tab
+//# key: Tab
+//# key: Tab
+//# key: Tab
+//# key: Tab
+//# tap: To the top
+//# tap: Shrink
+//# window: width=360 height=300
+
+// What does not fit is scrolled to: by a wheel, by a drag and by Tab.
+View Main() {
+    var down = 0.0
+    var whole = 0
+    var picks = 0
+    var rows = 12
+
+    Column #[gap: 8, p: 8] {
+        Row #[gap: 8] {
+            // A `var` keeps where it is, and shows it.
+            ScrollView #[width: 100, height: 120, offset: (0, down), bg: 0x1E1E2A, radius: 12] {
+                Column #[gap: 4, p: 6] {
+                    for i in 0..rows {
+                        Text("Row {i}") #[size: 13, color: 0xE6EDF3]
+                    }
+                }
+            }
+            // Nothing says where it is: the window keeps it. What only taps
+            // lets a press on it scroll.
+            ScrollView #[width: 100, height: 120, gap: 4] {
+                for i in 0..6 {
+                    Box #[height: 34, bg: 0x30363D, radius: 6, tap => picks += 1]
+                }
+                Button("One") #[height: 30] => picks += 10
+                Button("Two") #[height: 30] => picks += 100
+            }
+            // Both ways, one in another, and a whole number of pixels.
+            ScrollView #[axis: both, width: 110, height: 120, offset.y: whole] {
+                Row #[gap: 6] {
+                    Box #[width: 80, height: 200, bg: 0x58A6FF]
+                    ScrollView #[width: 80, height: 90, bg: 0x161B22] {
+                        Box #[width: 40, height: 160, bg: 0x3FB950, tap => picks += 1000]
+                    }
+                }
+            }
+            // One that only a value moves.
+            ScrollView #[width: 60, height: 120, offset: (x: 0, y: rows * 2)] {
+                Box #[width: 60, height: 300, bg: 0xF0883E] {
+                    Text("Held") #[size: 12]
+                }
+            }
+        }
+        Text("{down.round()} down, {whole} whole, {picks} picks")
+        // A strip as wide as its column.
+        ScrollView #[axis: horizontal, align_self: stretch] {
+            Row #[gap: 6] {
+                for i in 0..14 {
+                    Button("B{i}") => picks += i
+                }
+            }
+        }
+        Row #[gap: 6] {
+            Button("To the top") => {
+                down = 0.0
+                whole = 0
+            }
+            Button("Shrink") => rows = 3
+        }
+    }
+}

@@ -15,6 +15,12 @@ rust-version.workspace = true
 # would otherwise spend on this crate. Turn it back on with the first one.
 doctest = false
 
+[features]
+default = []
+# RFC-0080 §14: parse `[controllers]` tables from `byard.toml` only when the
+# host opts in to running out-of-process controllers.
+process-controllers = []
+
 [dependencies]
 byard-compiler.workspace = true
 byard-core.workspace = true

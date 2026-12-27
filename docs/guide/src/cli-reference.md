@@ -309,28 +309,51 @@ counter and both keyed rows. Press Tab to move to **Reset**, then Enter to reset
 the count. Shift+Tab moves backwards. Space also activates a focused button.
 
 The executable links the window host and engine. It can run from another directory
-without the compiler, manifest or Byld sources. The window opens at 480 × 360. Wheel and trackpad
+without the compiler, manifest or Byld sources. This one opens its window at 480 × 360. Wheel and trackpad
 scrolling reveal offscreen rows. Tab moves focus and scrolls the focused button into
 view. The host exposes labels and button actions through the platform's `a11y` feature.
 
-To generate an entry point for your own Cargo binary, add a dependency on the
-matching `byard-platform` crate. In a checkout you can use a path dependency on
-`crates/byard-platform`. Run the following from the workspace root, using a new
-file for the output. Shell redirection truncates an existing file.
+### Compile the view of an app with a Rust half
+
+`--aot` has the services of Byard's own in it, `Store`, `Http`, `Json` and `System`, each only
+if the view asks for it. A controller you wrote is in your own Cargo package, so the package
+compiles the view. Its build script is one call, with `byard-project` among the
+build dependencies.
+
+```rust,ignore
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    byard_project::native::build_script()
+}
+```
+
+It writes the view of the project beside the script to Cargo's output directory, and
+writes it again when the project or a package of it changes. The program depends on
+`byard-platform` and includes that file, which has `View`, `APP` and `services()`.
+
+```rust,ignore
+include!(concat!(env!("OUT_DIR"), "/window.rs"));
+
+fn main() -> Result<(), byard_core::ByardError> {
+    let mut registry = services();
+    registry.insert(std::sync::Arc::new(History { label: "Counter" }));
+    APP.run(View::with_clock(byard_platform::aot::local_now), registry)
+}
+```
+
+`APP` is the window that `byard.toml` describes: `[bundle] name` or the project's name as its
+title, `[bundle] id`, `[project] icon`, and 1280 × 720 to begin with. Start from it to change
+one of them, as in `aot::App { size: (480, 360), ..APP }`. The data of `Store` is kept under
+`[bundle] id`, or under the name of the executable without one. The window checks
+the required methods against the registered descriptors before it opens.
+
+The [counter](https://github.com/Briany4717/byard/tree/main/examples/aot_counter) is the smallest
+such app, and [Stockroom](https://github.com/Briany4717/byard/tree/main/examples/inventory) one
+that has both programs, interpreted and native. To write the same file by hand, from the
+workspace root, redirect `--emit-window` to a new one. Shell redirection truncates an existing file.
 
 ```sh
 cargo run -q -p byard-cli -- build --emit-window examples/aot_counter > window.rs
 ```
-
-For a view without controller calls, use `window.rs` as the binary's entry point.
-The counter calls `History.reset(count)` before resetting the display, so its
-[main function](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/src/main.rs)
-registers `History` and passes the registry to `byard_platform::aot::run`.
-The window checks the required methods against the registered descriptors
-before it opens. Reset prints the previous count to the terminal. The
-[example build script](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/build.rs)
-shows how to generate it directly in Cargo's output directory. Use this route for application controllers. The standalone `--aot` build
-cannot link the application's Rust code.
 
 ### Compile a view to Rust
 
@@ -386,7 +409,9 @@ and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION`
 ### Call a controller from native Byld
 
 In edition 2027, put the [controller descriptor](rust-controllers.md#controller-descriptors)
-in `controllers/<Name>.json`. A missing descriptor stops the build at `inject`.
+in `controllers/<Name>.json`. The compiler already knows the interfaces of
+`Store`, `Http`, `Json` and `System`. The host must provide the services the
+view uses. A missing application descriptor stops the build at `inject`.
 Use `ok` and `err` for a call and `each`, `done` and `err` for a stream.
 A call with no arms can outlive the row or branch that started it. A stream
 or a call marked `latest` stays tied to its scope. Repeating a `latest` call
@@ -402,16 +427,33 @@ order to `view.answer(Vec<(u64, Answer)>)`. A batch of late replies returns
 The last field gives the source range of the first failure without an error
 arm. The view settles its scopes once per batch.
 
-The current subset takes positional scalar arguments. Replies can also be
-flat records and lists of scalars or flat records. For a method returning
+The current subset takes positional arguments: scalars, flat records, and lists
+of either, also where the parameter is an `Any`. A record is checked field by
+field against the descriptor when it is compiled, and goes as it was when the
+call was made. Supply the fallback explicitly in `store.get("rows", [])`.
+Replies can also be flat records and lists of scalars or flat records.
+For a method returning
 `Any`, start the `ok` arm with a binding or assignment such as
-`let reading = raw as Reading`. The decoder accepts `Bool`, `Int`, `Str`
-and flat records of those types. A wrong shape runs `err` with kind
-`shape`. Other uses of `Any` and calls with arms in `on unmount` stop the build.
+`let reading = raw as Reading` or `rows = raw as List<Product>`, and with
+`let forecast = reply.json as Forecast` for what `Http` answers. The type may be a
+scalar, a record, a list of either, and records and lists in those at any depth.
+A wrong shape runs `err` with kind `shape` and the place it is wrong at. Other uses of `Any` and calls with arms in `on unmount` stop the build.
 
 ### Native language support
 
-Native schema 9 accepts the following constructs.
+Native schema 16 accepts the following constructs.
+
+- A sized `Canvas` with circles, arcs, lines, rectangles, polygons, cubic
+  Béziers and body paths. Paths accept `move`, `line`, `quad`, `cubic` and
+  `close` with reactive coordinates, fills, strokes, gradients, opacity,
+  winding rules, line caps and joins. A canvas can select shapes with `when`
+  or repeat them over a list or a short literal range, and so can the body of a
+  path its commands. `text` is drawn with its `typo`, and `fuse` and `morph` make
+  one of the shapes of a canvas. The host receives each `Node::Drawing` and
+  `Node::CanvasText` in order before the corresponding `Node::Canvas`.
+  SVG strings (`path(d: …)`) are not supported.
+- `Clip` with `rrect` and with a `path`, whose shape comes in a `Node::ClipMask`
+  right before its `Node::Open`.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -419,14 +461,17 @@ Native schema 9 accepts the following constructs.
   supported records. Records support literals, spread updates, field reads
   (including nested reads), equality, component parameters and bindings, and
   pure file-level helper parameters and return values. Pure file-level helpers
-  specialize once per argument signature. Arithmetic (`+ - * / %`), unary minus,
+  specialize once per argument signature, and a call may name what it gives them
+  and leave out what has a default. A `fn` written in a view is one too, and reads
+  the state of the view. A record is read as another type with `as` when it has
+  its fields. Text read as an `enum` stops the build. Arithmetic (`+ - * / %`), unary minus,
   comparisons, short-circuit logic and conditional expressions compile to Rust,
   promoting mixed `Int`/`Float` operands to `Float` as the interpreter does.
   Float division or remainder by `0.0` yields `0.0`; when either operand of a
   scalar float comparison is `NaN`, every comparison including `!=` yields
   `false`. Numeric and text conversion methods (`abs`, `round`, `floor`,
   `ceil`, `sin`, `cos`, `sqrt`, `atan2`, two-argument `min`/`max`,
-  `Int.toFloat`, `Str.toInt`, `Str.toFloat`) match the interpreter, returning
+  `Int.toFloat`, `Str.toInt`, `Str.toFloat`) and `Str.formatDate` match the interpreter, returning
   optional values where the interpreter may return nothing (`round`, `floor`,
   `ceil` on `NaN` or out-of-range floats, `Str.toInt`, `Str.toFloat`).
   Interpolated strings and `+` with a string operand build new text, formatting
@@ -479,7 +524,8 @@ Native schema 9 accepts the following constructs.
   on an unmounted or retired button returns `None`.
 - Button assignments (including whole-record assignments, record field writes,
   whole-list assignments and list element writes), float `+=` and `-=`,
-  integer increments, decrements, local bindings, conditional blocks and named
+  integer increments, decrements, local bindings, conditional blocks, `for` over a
+  list or a range, `return` and named
   actions, with or without parameters. (`++` and `--` on floats are rejected.) A
   `let` of the view that an action reads after it wrote what the `let` comes from
   has its new value, as in the interpreter; a value bound by `when let` stops the
@@ -510,7 +556,8 @@ Native schema 9 accepts the following constructs.
   static storage on mount without allocating. Keyed loops accept `Str` or `Int`
   items (`for x in xs key x`, `for i, x in xs key x`) and record `Str`/`Int`
   fields (`for item in items key item.id`, `for i, item in items key item.id`);
-  floats are not valid loop keys. Pure list operations include `.len`, index
+  floats are not valid loop keys. Without a `key`, a row goes by its place in the
+  list, as in the interpreter. Pure list operations include `.len`, index
   reads (`xs[i]`, `items[i].field`, matching the interpreter's `none`/empty
   fallback when out of range), `??` coalescing on optional results, `+`
   concatenation, `==`/`!=` (using `f64::EPSILON` tolerance for floats, matching
@@ -522,8 +569,8 @@ Native schema 9 accepts the following constructs.
   `xs[i] += n`, `items[i].field = ...`, `items[i].count += 1`) and whole-list
   assignment (including clearing with `xs = []`), setting `update.changed` only
   when state changes (comparing float bit patterns so `-0.0` updates `0.0`) and
-  preserving no-op and overflow rules. Keep keys unique and use noninteractive
-  content inside loops.
+  preserving no-op and overflow rules. The second of two items with one key is
+  not shown.
 - List methods that take a lambda: `map`, `filter`, `find`, `any`, `all`,
   `count`, `sortBy`, `flatMap` and `reduce`, over items of any supported kind
   (integers, floats, booleans, strings, enums, optional values and records),
@@ -542,50 +589,149 @@ Native schema 9 accepts the following constructs.
   action, a function given by name (`xs.map(double)`) and `groupBy`, which gives
   a map, stop the build, as does a lambda that is neither for a list method nor a
   callback.
-- Editable single-line controls `TextField`, `Toggle`, `Checkbox` and `Slider`,
-  emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
-  `Node::Slider` and driven through `View::input(Input::...)`. By default a control
+- Records with a `type` and records without one, whose fields are their type.
+  Two written with the same fields in another order are of one type. A field
+  written `none` needs a `type`.
+- A range of whole numbers, `a..b`, as the list it is.
+- Editable controls `TextField`, `Toggle`, `Checkbox`, `RadioButton`
+  and `Slider`, emitted as `Node::TextField`, `Node::Toggle`, `Node::Checkbox`,
+  `Node::Radio` and `Node::Slider` and driven through `View::input(Input::...)`. By default a control
   requires a `bind` (or `value`) pointing to writable view state, component
   state inside a keyed `for` loop or `when` branch, a record field of writable
   state, or a component's `bind` parameter; any other target fails strictly with
   `error[aot]`. Inputs for unmounted, retired or disabled controls return
   `None`. `TextField` takes a `Str` bind, `placeholder`, `disabled`, `width`,
   `height`, `size`, `color`, and `input`/`change`/`submit` handlers (with an
-  optional payload name bound to the current `Str` value); multiline attributes
-  (`lines`, `min_lines`, `max_lines`) are rejected. `Toggle` takes a `Bool`
+  optional payload name bound to the current `Str` value), `invalid`,
+  `placeholder_color`, and `lines` or `min_lines` and `max_lines` for one of
+  several lines. Its node says how many in `lines`, the fewest and the most, with 0
+  for no most. Without `bind` or `value` it shows its placeholder and takes no
+  input, and its node has `interactive: false`. `Toggle` takes a `Bool`
   bind, `disabled`, `width`, `height` and `bg`. `Checkbox` adds `indeterminate`
-  and `color`. `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
+  and `color`. Without `bind` or `value`, a checkbox displays its state without
+  accepting focus or input. Omit `change` on these display-only checkboxes.
+  A `RadioButton` takes a `Str` for its `value` and a `Str` bind. The ones that
+  bind one place have the same `group`, which a host reads to move among them
+  with the arrows, and `Input::Toggle` picks one.
+  `Slider` takes an `Int` or `Float` bind, `min`, `max`, `step`,
   `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
   to `step` (or 3 decimal places without one), matching the interpreter.
   `Toggle`, `Checkbox` and `Slider` accept `change(v)`. From edition 2027
   this lets `value:` read an expression without writing it. A controlled
   slider in a dynamic scope is rejected at build time.
 
-  `CodeEditor`, `RadioButton` and any unsupported control attribute stop the
+  `CodeEditor` and any unsupported control attribute stop the
   build with an `error[aot]` diagnostic. The native window host reuses
-  `byard_core::edit` for text field focus, typing, caret, selection, clipboard,
+  `byard_core::edit` for text field focus, typing, caret, selection by a drag or by
+  two and three presses, scrolling, clipboard,
   IME composition and commit, Backspace/Delete/arrows/Home/End, Space/click for
-  toggles and checkboxes, drag/arrow keys for sliders, and exposes matching
+  toggles, checkboxes and radio buttons, drag/arrow keys for sliders, and exposes matching
   accessibility roles, values and actions while staying idle when nothing
   changes.
-- Layout containers `Column`, `Row` and `Box`, nested to any depth and mixed
-  with `Text`, `Button`, `Spacer`, `when`, `for` and components. The generated
-  visitor streams `Node::Open`, `Node::Close`, `Node::Spacer`, `Node::Text`,
-  `Node::Button`, `Node::TextField`, `Node::Toggle`, `Node::Checkbox` and
-  `Node::Slider`; every node carries a plain-data `Props` value. Container
-  properties are `width`, `height`, `gap`, `p` and `pt`, `pr`, `pb`,
-  `pl`, `m` and `mt`, `mr`, `mb`, `ml`, `mx`, `my` (single lengths, not
-  tuples), `align` (`start`, `center`, `end`, `stretch`), `justify` (`start`,
-  `center`, `end`, `between`, `around`, `evenly`), `grow` (integer), `basis`,
-  `direction` (`row` or `column`), `bg` (an integer color) and `radius` (one
-  length). `Spacer` takes `grow` and `basis`. `Text` and `Button` take `width`,
-  `height`, `size` and `color`. Lengths and colors may read state and are
-  recomputed on every visit, so `update.changed` is unchanged by them. A written
-  property later in the list overrides an earlier one, as in the interpreter.
-  The window host places the tree with its own flex layout (labels are not
-  measured; an unsized label is sized from its character count).
-  `wrap`, `row_gap`, `opacity`, animated values, tuple lengths and every other
-  property stop the build with an `error[aot]` diagnostic.
+- A grid accepts column and row templates, including fractions, pixels, auto
+  tracks and repeated tracks. Its children can set their row and column and
+  span multiple cells. Templates and placements can change with state.
+- `ScrollView` with `axis`, `offset` (whole, or an axis on its own), `windowed` and
+  `row_height`. It comes in a `Node::Scroll`, right before its `Node::Open`, which
+  says for each axis what moves it: nothing, the host, the view, or a control the
+  host writes with `Input::Slide`. The list of a `windowed` one is a `Column` of one
+  `for` with one element in it. It asks for its rows with `Node::Rows`, where a host
+  writes the ones in view, and one that writes nothing is given all of them. `snap`,
+  `page`, `pull_refresh`, `collapse_header` and the events of scrolling stop the
+  build.
+- `Overlay` with `modal`, `dismiss_on_outside`, `scrim`, `dismiss =>`, `a11y_label` and
+  `a11y_hidden`, and `anchor` by one of its words on a container directly in it. A
+  `Node::Overlay` comes before the container that is the layer, and a `Node::Anchor`
+  before one that is put at a side of the window. The host draws the layers last, in
+  the order written, keeps what is done over a modal one from the page, gives it the
+  keyboard and gives that back. `anchor_to`, `at`, `popup` and `cursor` are refused.
+- Layout containers `Grid`, `Column`, `Row`, `Box`, `ZStack` and `ScrollView`, nested to any depth and
+  mixed with `Text`, `Button`, `Spacer`, `when`, `for` and components. The
+  generated visitor streams `Node::Open`, `Node::Close`,
+  `Node::Spacer`, `Node::Text`, `Node::Button`, `Node::TextField`,
+  `Node::Toggle`, `Node::Checkbox` and `Node::Slider`, each with a plain-data
+  `Props` value. Sizes and their least and most
+  (`width`, `min_width`, `max_height`, …), `gap`, `row_gap`, `p` and `m` with
+  their sides and tuples, `grow`, `shrink`, `basis`, `align`, `align_self`,
+  `justify`, `alignment`, `direction`, `wrap`, `bg`, `radius`, `rrect`, `smooth`,
+  `border`, `border_width`, `border_gap`, `opacity` and the lettering of a text (`size`,
+  `weight`, `typo`, `color`, `max_lines`, `overflow`, `text_align`) are laid out
+  and painted by the code the interpreter uses, so the picture is the same.
+  They may read state and are read again on every visit, so `update.changed`
+  says nothing of them. What a `let` makes of a list, by a `filter` or a `sortBy`,
+  is kept until a state it reads changes. Unsupported properties such as `blur` and `ripple` stop
+  the build with an `error[aot]` diagnostic.
+- A declared project font selected by a theme style or a literal `font`, with up to
+  six axes in `variations`, which may change with state or move `with` a curve. A
+  `wght` among them is the weight.
+  The generated module embeds the used faces in `FONTS`. Custom hosts use
+  `Props.family` as an index into that table for both layout and paint.
+- `translate`, `scale`, `rotate` and `origin`, `gradient` and `gradient_offset`,
+  `overlay`, `outline` with its width and offset, and `shadow`. They come right
+  before the element in a `Node::Effects` and a `Node::Shadows`, which an element
+  without any does not send.
+- `light` with its halo, its look and the place it gathers at, `hand_light` and
+  `aurora`, on any element with a box. They come in a `Node::Light`. The host
+  follows the hand and keeps the clock of a press and of an aurora, in the
+  colours `View::look` names.
+- `with` a curve (`anim.linear`, `anim.ease` and its kin, `anim.spring`, and a
+  curve named in the theme) on a number, a length, a colour, a corner, a side, a
+  transform, a gradient or a shadow, also between the states of a style. The view
+  keeps no clock for it: `Node::Move` hands the host the value it is going to and
+  the curve, and the host writes over it where it is now. One that writes nothing
+  shows every value at its goal.
+- `repeat`, `reverse`, `delay`, `from`, `restart` and `anim.stagger`, which go
+  with the value in `Plays`, and `anim.keyframes`, whose values are all sent in
+  a `Node::Steps`. What a state writes and the element does not goes once and at
+  once.
+- `style { … }` values with `merge` and spreads, and their `on` blocks for
+  `hover`, `pressed`, `focused`, `focus_visible`, `disabled`, `selected`,
+  `invalid`, a window size and any of these together, on a container, a `Text`
+  or a `Button`, and with `checked` and `indeterminate` on a value control.
+  `dragging` is on an element a press moves. The states `focus_within`,
+  `drop_target` and those of another element stop the build.
+- `on enter` and `on leave`, on what a `when` or its `else` shows. `Node::Enter`
+  asks the host whether the element that comes next is new, and one that writes
+  nothing has it start at its own values. What leaves is drawn between a
+  `Node::Leaving` and a `Node::Left`, with what it said last, until the host
+  tells the view that nothing of it moves with `View::leave(&[id])`; its effects
+  end as it begins to leave. An `on leave` in the rows of a `for` or in the branch
+  of a `when let`, and a list that changes or a navigation container inside what
+  leaves, stop the build.
+- The events `tap` (or `click`), `double_tap`, `long_press`, `pointer_enter`,
+  `pointer_exit`, `pointer_down`, `pointer_up`, `pointer_move`, `drag_start`,
+  `drag`, `drag_end`, `key_down`, `key_up`, `focus`, `blur`, `focus_in` and
+  `focus_out` on a container, a `Text` or a `Button`, with `disabled` and
+  `interactive`. A value control takes the ones about the pointer coming and
+  going and about focus. A pointer event hands over `x`, `y`, `width` and
+  `height`, a drag also `dx` and `dy`, and a key event the key. The wheel, the
+  trackpad gestures, `secondary`, `chord`, drops, and the `outside` and `screen`
+  of a `drag_end` stop the build.
+- `on measure` in a container, with `it.w`, `it.h`, `it.x` and `it.y`. The host
+  runs the action in `Area::measured` when the element is given another place or
+  size, and what it writes is drawn at the next frame. An animation that was
+  only waiting for the first measure starts from it.
+- The `a11y_*` attributes except `a11y_described_by`.
+  A `radio_group`, `tab_list`, `menu` or `grid` takes one Tab stop. Arrows skip
+  disabled members and wrap, but for those of a grid, which stop at its edges.
+  Moving onto a radio selects it. A tab waits for
+  activation and also accepts Home and End to move focus.
+- A named `Slot` can be forwarded and checked against `none`. Layout attributes
+  on a component call are evaluated in the caller and applied to the roots
+  the component draws. Pass a component parameter in parentheses if its name
+  is also a layout attribute.
+- What an element is besides what it draws comes right before it in a
+  `Node::Area`: its number, the action of each event, whether it takes input,
+  and its `a11y_*` values. Give an action's number to `View::tap`, or to
+  `View::act` with the `Details` its event hands over. If a state block can change the picture, tell the view what the pointer
+  and the keyboard are on with `View::touch(Touch { … })`, which says whether to
+  draw again.
+- `context` declarations and `provide`, read and written from any depth, and
+  the theme of the project: `theme.*` tokens, `t.dark`, colours by name and the
+  sizes of `typo`.
+- What the window is like, by its fields: `window.width`, `window.height`,
+  `window.focused`, `window.system_dark` and `window.reduced_motion`. A host of
+  your own tells the view with `View::window(Window { … })`.
 - Lifecycle effects (`on mount => …`, `on unmount => …`), timers (`every D => …`,
   `after D => …`) and the local clock (`now()`). Lifecycle blocks and timers
   work in the root view, in components, in `when` branches and in keyed `for`
@@ -608,7 +754,7 @@ Native schema 9 accepts the following constructs.
   sleeps until `next_wake()` (staying idle with no deadline when no timer is
   mounted). `nowUtc()`, `on key`, `on open`,
   `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
-  `on leave`, `shortcut` and every other member stop the build with an
+  `shortcut` and every other member stop the build with an
   `error[aot]` diagnostic.
 - Navigation containers `NavStack(path: …)` with `route "pattern" {|params| … }`
   and `NavHost(active: …)` with `tab "name" { … }`, including nesting inside
@@ -624,21 +770,22 @@ Native schema 9 accepts the following constructs.
   with its state, stops its timers and mounts fresh on the next visit.
   `max_depth` accepts an integer literal on `NavStack` (default `10`, `0`
   disables) and reflects the current path back when a push is refused.
-  A native view switches screens at once, so the container has to say
-  `transition: none`: left out, a `NavStack` slides and a `NavHost` fades. Layout
-  and paint container properties are supported; any other `transition`,
-  `swipe_back`, `gestures`, `deep_link`, `on open`, `route_change`, `max_depth`
+  `transition` by its name, `swipe_back` and `gestures` written as `true` or
+  `false`, and the layout and paint properties of a container are supported. A
+  `Node::Turning` comes before the container and a `Node::Screen` before each
+  screen that shows, two of them while one gives way to the other. The host keeps
+  the clock and the finger: it says it does with `View::turns(true)`, and what
+  became of the screens with `View::turn(id, Turn::…)`. Without the first, a screen
+  is there at once. `deep_link`, `on open`, `route_change`, `max_depth`
   on `NavHost`, non-literal `max_depth` and any other unsupported property fail
   with an `error[aot]` diagnostic naming what to remove. The native window host
   clears focus and any active IME preedit when a text field leaves the screen.
 
-This backend still lacks grids, scroll views, stacks, recursive and
-uninstantiated generic types, contexts, maps, sets, lists of lists (`chunk`),
+This backend still lacks overlays placed by an element, images, recursive and uninstantiated generic types, maps, sets, lists of lists (`chunk`),
 anonymous shapes (`enumerate`, `zip`),
-transitions, edge swipe, deep links, `nowUtc()`, direct async I/O and multiple surfaces.
+deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record
-elements. An `Int` kept in a list of `Float`s is multiplied and divided as a
-whole number where the checker does not know the type of the value read
+elements. An `Int` kept in a list of `Float`s is divided as a whole number where the checker does not know the type of the value read
 (`xs.max() / 2`), which only the running program can tell, so such an operation
 stops the build unless one side is surely a decimal: write `xs.max() / 2.0`, or
 name the value with its type, `let top: Float = xs.max() ?? 0`. In a list
@@ -654,7 +801,7 @@ line and column. Keep this file alongside debug symbols for diagnosing an overfl
 ## `byard bundle`
 
 ```text
-byard bundle [OPTIONS] (--bin <EXE> | --aot) [PATH]
+byard bundle [OPTIONS] (--bin <EXE> | --aot | --aot --bin <EXE>) [PATH]
 ```
 
 Packages a built app with its project, to run where its sources are not: a `.app` on macOS, a
@@ -664,7 +811,7 @@ directory elsewhere, or with `--layout linux` a prefix with a launcher entry and
 | Argument or flag | Default | |
 |------------------|---------|-|
 | `[PATH]` | the current project | The project directory or `byard.toml`. |
-| `--aot` | | Compile a native application and bundle the executable without the source project. Uses the same strict backend as `build --aot`. |
+| `--aot` | | Leave the project out of the bundle, since the view is native. Without `--bin` the application is compiled here, by the same strict backend as `build --aot`. |
 | `--bin <EXE>` | required unless using `--aot` | The app's executable, built, as by `cargo build --release`. |
 | `-o`, `--out <DIR>` | `.byard/bundle/` in the project | Where to write the bundle. |
 | `--layout <LAYOUT>` | the shape your system uses | `app`, a macOS application bundle, `dir`, a directory holding the executable and `project/` beside it, or `linux`, a freedesktop.org prefix with `bin/`, `share/`, a `.desktop` entry, icons and AppStream metainfo. |

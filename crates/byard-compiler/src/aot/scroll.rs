@@ -1,0 +1,220 @@
+//! `ScrollView`: a column whose content goes past its edge and is scrolled to.
+//! The host moves it. What the view says is where it is, or which `var` keeps
+//! that.
+
+use std::fmt::Write as _;
+
+use super::controls::{ControlCode, ControlKind, place_code};
+use super::expr::{Kind, ValType};
+use super::layout::{prop, token};
+use super::{Bindings, Failure, Lower};
+use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member};
+use crate::symbol::Symbol;
+
+/// What a view says of an axis that scrolls.
+pub(super) const ALONG: &str = "
+/// Where an element is along one axis, and what moves it.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Along {
+    /// It is where it starts, and nothing moves it.
+    Still,
+    /// The host keeps where the person left it.
+    Own,
+    /// It is here, and nothing else moves it.
+    At(f32),
+    /// It is here, and this control keeps that.
+    Kept(f32, usize),
+}
+";
+
+/// Which axes a `ScrollView` written with `attrs` scrolls along.
+pub(super) fn axes(attrs: &[&Attr]) -> Result<[bool; 2], Failure> {
+    let Some(attr) = attrs.iter().find(|attr| attr.name.as_str() == "axis") else {
+        return Ok([false, true]);
+    };
+    match token(prop(attr)?) {
+        Some("horizontal") => Ok([true, false]),
+        Some("vertical") => Ok([false, true]),
+        Some("both") => Ok([true, true]),
+        _ => Err((
+            attr.span,
+            "the `axis` of a ScrollView is one of its words in native views",
+        )),
+    }
+}
+
+/// What `offset` says of the axis `name`, the first or the second: by itself, or
+/// in the pair.
+fn offset<'a>(attrs: &[&'a Attr], at: usize, name: &str) -> Result<Option<&'a Expr>, Failure> {
+    let of = |axis: Option<&str>| {
+        attrs.iter().find(|attr| {
+            attr.name.as_str() == "offset" && attr.axis.as_ref().map(Symbol::as_str) == axis
+        })
+    };
+    if let Some(own) = of(Some(name)) {
+        return match &own.kind {
+            AttrKind::Prop { value } => Ok(Some(value)),
+            _ => Err((own.span, "expected a plain property")),
+        };
+    }
+    let Some(both) = of(None) else {
+        return Ok(None);
+    };
+    let Expr::Tuple(args, _) = prop(both)? else {
+        return prop(both).map(Some);
+    };
+    let named =
+        |arg: &&crate::parser::ast::Arg| arg.name.as_ref().is_some_and(|n| n.as_str() == name);
+    Ok(if args.iter().any(|arg| arg.name.is_some()) {
+        args.iter().find(named)
+    } else {
+        args.get(at)
+    }
+    .map(|arg| &arg.value))
+}
+
+/// What is known of the rows of a list before they are visited, when only the ones
+/// in view are.
+pub(super) struct Rows {
+    /// How tall each of them is, or none while all of them are visited.
+    tall: String,
+    /// How tall the view is, or none for what the window has room for.
+    room: String,
+}
+
+impl Rows {
+    /// Asks the host which of `count` rows are in view, into `_shown_{id}`.
+    pub(super) fn ask(&self, id: usize, count: &str) -> String {
+        let Self { tall, room } = self;
+        format!(
+            "let _rows_{id} = {count};\nlet mut _shown_{id} = 0.._rows_{id};\nsend(Node::Rows {{ tall: {tall}, room: {room}, shown: &mut _shown_{id} }});\n"
+        )
+    }
+}
+
+impl<'a> Lower<'a> {
+    /// What `el`, a `ScrollView` written with `attrs`, says of the rows of its
+    /// list, when it shows only the ones in view. What it says is taken out of
+    /// them. All of what scrolls sideways is there, and so is all of what is not
+    /// one list.
+    pub(super) fn rows(
+        &mut self,
+        el: &'a ElementNode,
+        attrs: &mut Vec<&'a Attr>,
+        env: &Bindings<'a>,
+    ) -> Result<Option<Rows>, Failure> {
+        let mut said = [None; 2];
+        attrs.retain(|attr| {
+            let at = match attr.name.as_str() {
+                "windowed" => 0,
+                "row_height" => 1,
+                _ => return true,
+            };
+            said[at] = Some(*attr);
+            false
+        });
+        let [Some(windowed), Some(tall)] = said else {
+            return Ok(None);
+        };
+        let span = windowed.span;
+        let windowed = self.compile_bool_prop(windowed, env)?;
+        let tall = self.number(prop(tall)?, env)?;
+        if axes(attrs)? != [false, true] {
+            return Ok(None);
+        }
+        let drawn = |member: &&Member| !matches!(member, Member::Measure { .. });
+        let mut inside = el.children.iter().filter(drawn);
+        let (Some(Member::Element(list)), None) = (inside.next(), inside.next()) else {
+            return Ok(None);
+        };
+        let one = match list.children.as_slice() {
+            [Member::For { body, .. }] => body
+                .iter()
+                .filter(|member| !matches!(member, Member::Let { .. } | Member::Inject { .. }))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        if !matches!(list.name.as_str(), "Column" | "Box")
+            || !matches!(one[..], [Member::Element(_)])
+        {
+            return Err((
+                span,
+                "a windowed ScrollView has a Column of one `for`, with one element in it, in native views",
+            ));
+        }
+        let given = self.given_layout(el);
+        let height = |attr: &Attr| attr.name.as_str() == "height";
+        let room = if let Some((attr, caller)) = given.iter().find(|(attr, _)| height(attr)) {
+            Some(self.number(prop(attr)?, caller)?)
+        } else if let Some(attr) = attrs.iter().find(|attr| height(attr)) {
+            Some(self.number(prop(attr)?, env)?)
+        } else {
+            None
+        };
+        Ok(Some(Rows {
+            tall: format!("{windowed}.then_some({tall})"),
+            room: room.map_or_else(|| "None".to_owned(), |room| format!("Some({room})")),
+        }))
+    }
+
+    /// The node that says how an element written with `attrs` scrolls. What it
+    /// says is taken out of them.
+    pub(super) fn scroll(
+        &mut self,
+        attrs: &mut Vec<&'a Attr>,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let scrolls = axes(attrs)?;
+        let mut along = [const { String::new() }; 2];
+        for (i, name) in ["x", "y"].into_iter().enumerate() {
+            along[i] = match offset(attrs, i, name)? {
+                Some(at) => self.along(at, env)?,
+                None if scrolls[i] => "Along::Own".to_owned(),
+                None => "Along::Still".to_owned(),
+            };
+        }
+        attrs.retain(|attr| attr.name.as_str() != "offset");
+        let id = self.motion_id();
+        Ok(format!(
+            "send(Node::Scroll {{ id: {id}, along: [{}] }});\n",
+            along.join(", ")
+        ))
+    }
+
+    /// Where one axis is: in a `var`, which is written as it moves, or where a
+    /// value says.
+    fn along(&mut self, at: &'a Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+        let place = match at {
+            Expr::Ident(name, span) => self.resolve_place(env, name, &[], *span).ok(),
+            _ => None,
+        };
+        let numeric = |ty: ValType| !ty.optional && matches!(ty.kind, Kind::Int | Kind::Float);
+        let Some((place, ty)) = place.filter(|(_, ty)| numeric(*ty)) else {
+            return Ok(format!("Along::At({})", self.number(at, env)?));
+        };
+        let target = place_code(&place, &self.expressions);
+        let (payload, differs) = if ty.kind == Kind::Int {
+            ("_raw.round() as i64", "_old != _payload")
+        } else {
+            ("_raw", "_old.to_bits() != _payload.to_bits()")
+        };
+        let mut body = String::new();
+        let _ = writeln!(
+            body,
+            "let _payload = {payload};\nlet _old = {target};\nif {differs} {{ {target} = _payload; update.changed = true; }}"
+        );
+        let id = self.model.controls.len();
+        let control = self.control_id_expr(id);
+        let along = format!("Along::Kept(({target}) as f32, {control})");
+        let (dynamic, code) = self.build_action_code(&body, env);
+        self.model.controls.push(ControlCode {
+            kind: ControlKind::Slider,
+            dynamic,
+            code,
+            submit: String::new(),
+        });
+        self.site += 1;
+        Ok(along)
+    }
+}

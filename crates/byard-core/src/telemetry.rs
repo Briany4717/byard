@@ -196,7 +196,10 @@ pub fn scope_name(id: ScopeId) -> Option<&'static str> {
 }
 
 fn index_to_u16(index: usize) -> u16 {
-    u16::try_from(index).expect("telemetry scope registry exceeded u16::MAX distinct scope names")
+    let Ok(id) = u16::try_from(index) else {
+        panic!("telemetry scope registry exceeded u16::MAX distinct scope names");
+    };
+    id
 }
 
 /// Returns the engine's telemetry epoch, established on first use.

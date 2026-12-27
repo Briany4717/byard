@@ -4,6 +4,7 @@
 mod compare;
 mod equivalence;
 mod harness;
+mod picture;
 
 use std::fs;
 use std::process::Command;
@@ -56,7 +57,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,9);
+    assert_eq!(native::SCHEMA, 16);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -69,7 +70,6 @@ fn main() {
         }
         let mut keys=Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label,row,.. } => {
                 if let Some((site,Key::Str(key)))=row {keys.push((site,key.to_owned()));}
                 println!("{label}");
@@ -78,6 +78,7 @@ fn main() {
                 assert_eq!(action,0);
                 println!("{label}");
             }
+ _ => {}
         });
         assert_eq!(keys,[(2,String::from("A")),(2,String::from("東京"))]);
     }
@@ -127,7 +128,7 @@ fn unsupported_views_fail_with_a_location_and_no_partial_module() {
     let project = Project::new("unsupported");
     let output = project.emit(
         "2026",
-        "View Main() {\n    Column { Text(\"Hello\") #[weight: bold] }\n}",
+        "View Main() {\n    Column { Text(\"Hello\") #[light: 0.5] }\n}",
     );
     assert!(!output.status.success());
     assert_eq!(output.stdout, b"");
@@ -147,7 +148,6 @@ fn rejects_duplicate_keys_and_unsupported_actions() {
             SOURCE.replace("count += 1", "count = [[1]].len"),
             "nested lists",
         ),
-        (SOURCE.replace(" key item", ""), "for item"),
     ] {
         let output = project.emit("2026", &source);
         assert!(!output.status.success());
@@ -210,20 +210,25 @@ fn window_mode_emits_an_entry_point_and_rejects_conflicting_modes() {
     );
     let source = String::from_utf8(output.stdout).unwrap();
     assert!(source.contains("fn main()"));
-    assert!(source.contains("byard_platform::aot::run("));
+    assert!(source.contains("APP.run("));
     assert!(!source.contains("byard_compiler"));
     let conflict = build(&["--emit-rust"]);
     assert!(!conflict.status.success());
     assert_eq!(conflict.stdout, b"");
-    fs::write(
-        file.as_path(),
-        "View Main() { Grid { Text(\"unsupported\") } }",
-    )
-    .unwrap();
+    fs::write(file.as_path(), "View Main() { Image(\"unsupported.png\") }").unwrap();
     let unsupported = build(&[]);
     assert!(!unsupported.status.success());
     assert_eq!(unsupported.stdout, b"");
     assert!(String::from_utf8_lossy(&unsupported.stderr).contains("error[aot]"));
+    fs::write(
+        file.as_path(),
+        r#"View Main() { Grid #[columns: "repeat(0, 1fr)"] { Text("A") } }"#,
+    )
+    .unwrap();
+    let invalid = build(&[]);
+    assert!(!invalid.status.success());
+    assert_eq!(invalid.stdout, b"");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid grid template"));
 }
 
 #[test]
@@ -271,8 +276,8 @@ fn main() {
     for turn in 0..3 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -320,8 +325,8 @@ fn main() {
     for turn in 0..4 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -383,8 +388,8 @@ fn main() {
     for turn in 0..4 {
         if turn!=0 { assert!(view.tap(0).unwrap().changed); }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -530,7 +535,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -540,7 +545,6 @@ fn main() {
         }
         let mut row_keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     row_keys.push(match key {
@@ -551,6 +555,7 @@ fn main() {
                 println!("{label}");
             }
             Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
         let expected_keys: Vec<&str> = match turn {
             0 => vec!["s:a", "s:b"],
@@ -603,7 +608,6 @@ fn main() {
         }
         let mut keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     keys.push(match key {
@@ -614,6 +618,7 @@ fn main() {
                 println!("{label}");
             }
             Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
         let expected: Vec<i64> = match turn {
             0 => vec![10, 20],
@@ -651,8 +656,8 @@ fn main() {
             assert_eq!(update.changed, turn != 2 || native::EDITION == "2026");
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -690,8 +695,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -734,15 +739,15 @@ fn main() {
     assert!(view.tap(1).unwrap().changed);
     let mut lines = Vec::new();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+ _ => {}
     });
     assert_eq!(lines[2], "a:1 hit:11");
     assert!(view.tap(0).unwrap().changed);
     lines.clear();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+ _ => {}
     });
     assert_eq!(lines[2], "hit:2 hit:11");
 }
@@ -791,8 +796,8 @@ const RECORD_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "View Main() { var p = { x: 1, y: 2 }\nColumn { Text(\"{p.x}\") } }",
-        "no matching type declaration",
+        "View Main() { var p = { x: 1, y: none }\nColumn { Text(\"{p.x}\") } }",
+        "needs a `type`",
     ),
     (
         "2027",
@@ -946,7 +951,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -954,7 +959,6 @@ fn main() {
         }
         let mut int_keys = Vec::new();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((site, Key::Int(k))) = row {
                     int_keys.push((site, k));
@@ -962,6 +966,7 @@ fn main() {
                 println!("{label}");
             }
             Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
         assert!(int_keys.iter().any(|&(_, k)| k == 10));
         assert!(int_keys.iter().any(|&(_, k)| k == 20));
@@ -1018,8 +1023,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1093,8 +1098,8 @@ fn main() {
             assert!(update.changed, "step always increments on turn {turn}");
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1208,15 +1213,15 @@ fn main() {
     assert!(view.tap(1).unwrap().changed);
     let mut lines = Vec::new();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+ _ => {}
     });
     assert_eq!(lines[2], "[1, 2] | [11, 9, 20] | [false] | [false]");
     assert!(view.tap(0).unwrap().changed);
     lines.clear();
     view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
         Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+ _ => {}
     });
     assert_eq!(lines[2], "[2, 9, 2] | [11, 9, 20] | [true] | [false]");
 }
@@ -1316,11 +1321,6 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "View Main() { var xs = [1, 2]\nvar out = 0\nvar i = 0\nColumn { Button(\"Set\") => out = xs[i] } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
         "View Main() { var xs = [1, 2]\nColumn { Button(\"Bad\") => xs = xs.insert(0, 9) } }",
         "error[",
     ),
@@ -1411,15 +1411,15 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1478,8 +1478,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1533,8 +1533,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1602,15 +1602,15 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+ _ => {}
         });
     }
 }
@@ -1817,7 +1817,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1826,7 +1826,6 @@ fn main() {
         }
         assert_eq!(view.state(), &[turn]);
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, native::Key::Int(key))) = row {
                     assert_eq!(key, 1);
@@ -1837,6 +1836,7 @@ fn main() {
                 assert_eq!(action, 0);
                 println!("{label}");
             }
+ _ => {}
         });
     }
 }
@@ -1923,7 +1923,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -1937,7 +1937,6 @@ fn main() {
         assert_eq!(view.state().len(), 3);
         actions.clear();
         view.visit(|node| match node {
- Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, row, .. } => {
                 if let Some((_, key)) = row {
                     assert!(matches!(key, native::Key::Str(_)));
@@ -1948,6 +1947,7 @@ fn main() {
                 println!("{label}");
                 actions.push(action);
             }
+ _ => {}
         });
         if turn == 0 {
             original_a = actions[3];
@@ -1974,11 +1974,6 @@ fn main() {
 fn rejects_unsupported_nested_and_conditional_forms() {
     let cases = [
         (
-            "View Main() { Column { for o in [1, 2] key o { for i in [\"a\"] { Text(\"{o}:{i}\") } } } }",
-            "error[aot]",
-            "for item",
-        ),
-        (
             "View Main() { Column { for o in [1, 2] key o { for i in [1.0, 2.0] key i { Text(\"{o}:{i}\") } } } }",
             "error[aot]",
             "loop key must be a Str or Int",
@@ -1994,7 +1989,7 @@ fn rejects_unsupported_nested_and_conditional_forms() {
             "none state requires an optional type",
         ),
         (
-            "View Main() { Column { for o in [1, 2] key o { when o == 1 { Grid { Text(\"no\") } } } } }",
+            "View Main() { Column { for o in [1, 2] key o { when o == 1 { Image(\"no.png\") } } } }",
             "error[aot]",
             "expected a native element",
         ),
@@ -2082,7 +2077,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2093,9 +2088,9 @@ fn main() {
         if turn > 0 { assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed); }
         actions.clear();
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => { println!("{label}"); actions.push(action); }
+            _ => {}
         });
         if turn == 0 { g1_orig = actions[1]; g2_orig = actions[3]; assert_ne!(g1_orig, g2_orig); }
         if turn == 3 { assert_eq!(actions[1], g2_orig); assert_eq!(actions[2], g1_orig); }
@@ -2160,12 +2155,12 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
                 actions.push(action);
             }
+            _ => {}
         });
     }
 }
@@ -2241,12 +2236,12 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
                 actions.push(action);
             }
+            _ => {}
         });
         if turn == 0 {
             else_btn = actions[2];
@@ -2332,8 +2327,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+            _ => {}
         });
     }
 }
@@ -2408,12 +2403,12 @@ fn main() {
         }
         actions.clear();
         view.visit(|node| match node {
-            Node::Open { .. } | Node::Close | Node::Spacer { .. } | Node::TextField { .. } | Node::Toggle { .. } | Node::Checkbox { .. } | Node::Slider { .. } => {}
             Node::Text { label, .. } => println!("{label}"),
             Node::Button { label, action, .. } => {
                 println!("{label}");
                 actions.push(action);
             }
+            _ => {}
         });
         if turn == 0 {
             act_a = actions[1];
@@ -2479,22 +2474,58 @@ View Main() {
 }
 
 #[test]
+fn button_paint_follows_state_and_keeps_an_explicit_zero_radius() {
+    let source = include_str!("../equivalence/button_bg.byd");
+    let host = r"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let paint = |view: &View| {
+        let mut result = None;
+        view.visit(|node| if let Node::Button { props, .. } = node {
+            result = Some((props.bg.unwrap(), props.radius));
+        });
+        result.unwrap()
+    };
+    let (green, rounded) = paint(&view);
+    assert!(green[1] > green[2]);
+    assert_eq!(rounded, [6.0; 4]);
+    view.tap(0).unwrap();
+    let (blue, square) = paint(&view);
+    assert!(blue[2] > blue[1]);
+    assert_eq!(square, [0.0; 4]);
+}
+";
+    let project = Project::new("button-paint");
+    for edition in ["2026", "2027"] {
+        let module = project.emit(edition, source);
+        assert!(
+            module.status.success(),
+            "{}",
+            String::from_utf8_lossy(&module.stderr)
+        );
+        project.run(&module.stdout, host);
+    }
+}
+
+#[test]
 fn unsupported_layout_properties_fail_strictly() {
     let project = Project::new("layout-reject");
     for (body, reason) in [
         (
-            "Row #[wrap: true] { Text(\"a\") }",
+            "Row #[blur: 4.0] { Text(\"a\") }",
             "unsupported native property",
         ),
         (
-            "Box #[p: (1, 2)] { Text(\"a\") }",
-            "unsupported native expression",
-        ),
-        ("Box #[align: sideways] { Text(\"a\") }", "start, center"),
-        (
-            "Box #[opacity: 0.5] { Text(\"a\") }",
+            "Box #[ripple: 0xFF0000] { Text(\"a\") }",
             "unsupported native property",
         ),
+        (
+            "Box #[align: sideways] { Text(\"a\") }",
+            "the words of this property",
+        ),
+        ("Box #[light: 0.5] { Text(\"a\") }", "expected a color"),
         ("Box #[bg: 1.5] { Text(\"a\") }", "color"),
         ("Box #[gap: \"x\"] { Text(\"a\") }", "numeric"),
     ] {
@@ -2618,7 +2649,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -3017,12 +3048,8 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
     for (source, reason) in [
         ("View Main() { Column { CodeEditor #[] } }", "error[aot]"),
         (
-            "View Main() { var s = \"a\"\n Column { RadioButton #[bind: s, value: \"a\"] } }",
+            "View Main() { var s = \"a\"\n Column { RadioButton #[bind: s] } }",
             "error[aot]",
-        ),
-        (
-            "View Main() { var s = \"\"\n Column { TextField #[bind: s, lines: 3] } }",
-            "multiline TextField",
         ),
         (
             "View Main() { let s = \"\"\n Column { TextField #[bind: s] } }",
@@ -3031,10 +3058,6 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
         (
             "View Main() { var xs = [\"\"]\n Column { TextField #[bind: xs[0]] } }",
             "bind target",
-        ),
-        (
-            "View Main() { Column { TextField #[] } }",
-            "requires a bind",
         ),
         (
             "View Main() { var a = \"\"\n var b = \"\"\n Column { TextField #[bind: a, value: b] } }",
@@ -3049,8 +3072,12 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
             "Int or Float",
         ),
         (
-            "View Main() { var on = false\n Column { Toggle #[bind: on, opacity: 0.5] } }",
-            "unsupported native Toggle attribute",
+            "View Main() { var on = false\n Column { Toggle #[bind: on, ripple: 0xFF0000] } }",
+            "unsupported native property",
+        ),
+        (
+            "View Main() { Text(\"a\") #[weight: bold, variations: (wght: 300)] }",
+            "both set the weight",
         ),
     ] {
         let output = project.emit("2026", source);
@@ -3147,7 +3174,7 @@ fn buttons(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     let mut view = {init};
     let _ = collect(&view);
     {script}
@@ -3433,17 +3460,16 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         // Unsupported lifecycle variants
         "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
         "View Main() {\n var x = \"\"\n on notification_click(id) => x = id\n Column { Text(\"{x}\") }\n}",
-        // on memory_pressure, on change, on measure, shortcut, style, fn, provide, route, on leave, key_down
+        // on memory_pressure, shortcut, style, fn, route, wheel
         "View Main() {\n var x = \"\"\n on memory_pressure(level) => x = \"low\"\n Column { Text(\"{x}\") }\n}",
-        "View Main() {\n var n = 0\n var c = 0\n on change(n) => c += 1\n Column { Text(\"{c}\") }\n}",
-        "View Main() {\n var w = 0.0\n Column {\n on measure => w = it.w\n Text(\"{w}\")\n }\n}",
         "View Main() {\n var n = 0\n shortcut \"mod+k\" => n += 1\n Column { Text(\"{n}\") }\n}",
         "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
-        "View Main() {\n fn double(x: Int) -> Int => x * 2\n Column { Text(\"{double(2)}\") }\n}",
-        "context Ctx {\n v: Int = 0\n}\nView Main() {\n provide Ctx(v: 1)\n Column { Text(\"hi\") }\n}",
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
-        "View Main() {\n var n = 0\n Column #[key_down(e) => n += 1] { Text(\"{n}\") }\n}",
-        "View Main() {\n var show = true\n Column {\n when show {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
+        "View Main() {\n var n = 0\n Column #[wheel(e) => n += 1] { Text(\"{n}\") }\n}",
+        // What leaves and has to be kept row by row, value by value or screen by screen
+        "View Main() {\n var xs = [1]\n Column {\n for x in xs key x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
+        "View Main() {\n var xs = [1]\n Column {\n Button(\"More\") => xs = xs.push(2)\n when xs.len > 0 {\n Box {\n on leave { opacity: 0.0 }\n for x in xs key x { Text(\"{x}\") }\n }\n }\n }\n}",
+        "View Main() {\n var x: Int? = 1\n Column {\n when let y = x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"{y}\")\n }\n }\n }\n}",
         // nowUtc()
         "View Main() {\n var t = \"\"\n on mount => t = nowUtc()\n Column { Text(\"{t}\") }\n}",
     ];
@@ -3506,7 +3532,7 @@ fn a_bound_name_hides_the_package_of_its_name() {
         "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
-    fs::write(project.0.join("kit/lib.byd"), "let gap = 77\n").unwrap();
+    fs::write(project.0.join("kit/lib.byd"), "let gap = 424242\n").unwrap();
     fs::write(
         project.0.join("byard.toml"),
         "[project]\nname = \"counter\"\nentry = \"main.byd\"\n\n[dependencies]\nkit = { path = \"kit\" }\n",
@@ -3536,7 +3562,7 @@ View Main() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     let module = String::from_utf8_lossy(&output.stdout);
-    assert!(!module.contains("77"), "{module}");
+    assert!(!module.contains("424242"), "{module}");
 }
 
 /// Prints every label of three turns, and presses the first button between
@@ -3945,6 +3971,7 @@ View Main() {
         for item in items key item.id { Text("{item.price / 2}") }
         Text("{(xs.max() ?? 0) / 2.0} {(xs.max() ?? 0) + 1} {xs.max() - 1.5} {(xs.last() ?? 0) / 2}")
         Text("{whole / 2} {found / 2} {kept / 2} {shares.join(\"-\")}")
+        Text("{xs.min() % 2} {xs.max() * n}")
         Text("{FIXED.map(x => x / 2).join(\"-\")} {FIXED.reduce(1.0, (a, x) => a / x)} {FIXED.reduce(1, (a, x) => a / x)}")
         Text("{items.map(i => i.price / 2).join(\"-\")} {items.reduce(0.0, (a, i) => a + i.price) / 2}")
         Text("{(xs.find(x => x > 0.0) ?? 0) * 0.5} {xs.map(x => x * 2 + 1).sum()} {xs.reduce(0, (a, x) => a + x)}")
@@ -3962,8 +3989,6 @@ fn whole_numbers_kept_as_decimals_divide_as_the_interpreter_divides_them() {
     for edition in ["2026", "2027"] {
         for value in [
             "xs.max() / 2",
-            "xs.min() % 2",
-            "xs.max() * n",
             "(xs.find(x => x > 0.0) ?? 0) / 2",
             "xs.reduce(0, (a, x) => a + x) / 2",
         ] {
@@ -4098,7 +4123,7 @@ fn toggles(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 9);
+    assert_eq!(native::SCHEMA, 16);
     let mut view = View::default();
     collect(&view);
     {script}
@@ -4433,36 +4458,20 @@ View Main() {
 }
 
 #[test]
-fn nav_rejects_unsupported_transitions_gestures_and_properties() {
+fn nav_rejects_unsupported_properties_and_words_that_are_not_written() {
     let project = Project::new("nav_reject");
     let cases = [
         (
-            r#"View Main() { var p = "/" NavStack(path: p) { route "/" { Text("a") } } }"#,
-            "write `transition: none`",
+            r#"View Main() { var p = "/" var soft = true NavStack(path: p) #[transition: soft ? fade : none] { route "/" { Text("a") } } }"#,
+            "a native view needs the name of the `transition`",
         ),
         (
-            r#"View Main() { var t = "a" NavHost(active: t) { tab "a" { Text("a") } } }"#,
-            "write `transition: none`",
+            r#"View Main() { var p = "/" var can = true NavStack(path: p) #[swipe_back: can] { route "/" { Text("a") } } }"#,
+            "write `true` or `false` here",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide] { route "/" { Text("a") } } }"#,
-            "transition",
-        ),
-        (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: slide_up] { route "/" { Text("a") } } }"#,
-            "transition",
-        ),
-        (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: fade] { route "/" { Text("a") } } }"#,
-            "transition",
-        ),
-        (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, swipe_back: true] { route "/" { Text("a") } } }"#,
-            "swipe_back",
-        ),
-        (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, gestures: true] { route "/" { Text("a") } } }"#,
-            "gestures",
+            r#"View Main() { var p = "/" var can = true NavStack(path: p) #[gestures: !can] { route "/" { Text("a") } } }"#,
+            "write `true` or `false` here",
         ),
         (
             r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, deep_link: true] { route "/" { Text("a") } } }"#,
@@ -4473,10 +4482,6 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
             "route_change",
         ),
         (
-            r#"View Main() { var t = "a" NavHost(active: t) #[transition: fade] { tab "a" { Text("a") } } }"#,
-            "transition",
-        ),
-        (
             r#"View Main() { var t = "a" NavHost(active: t) #[transition: none, max_depth: 5] { tab "a" { Text("a") } } }"#,
             "max_depth",
         ),
@@ -4485,7 +4490,7 @@ fn nav_rejects_unsupported_transitions_gestures_and_properties() {
             "max_depth",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, opacity: 0.5] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, blur: 4] { route "/" { Text("a") } } }"#,
             "unsupported native property",
         ),
         (
@@ -5293,13 +5298,13 @@ View Main() {
     var u: U = { name: "ann", tags: ["x"] }
     var log = "log"
     Column {
-        Bar(u: u, used: {|v| log = "{v.name}{v.tags.len} once" }, unused: { log = "never written" }, dead: { log = "never reached" })
+        Bar(u: u, used: {|v| log = "{v.name}{v.tags.len} given" }, unused: { log = "uncalled one" }, dead: { log = "uncalled two" })
         Text(log)
     }
 }
 View Bar(u: U, used: Fn(U), unused: Fn(), dead: Fn(), absent: Fn(Str) = none) {
     Column {
-        Button("go") => { used(u)  absent("never worked out") }
+        Button("go") => { used(u)  absent("uncalled three") }
         when absent != none { Button("dead") => dead() }
     }
 }
@@ -5310,8 +5315,8 @@ View Bar(u: U, used: Fn(U), unused: Fn(), dead: Fn(), absent: Fn(Str) = none) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         let module = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(module.matches(" once").count(), 1, "{module}");
-        assert!(!module.contains("never"), "{module}");
+        assert_eq!(module.matches("}{} given").count(), 1, "{module}");
+        assert!(!module.contains("uncalled"), "{module}");
         for word in ["dyn ", "Box<", "Rc<", "RefCell"] {
             assert!(!module.contains(word), "{word}: {module}");
         }
@@ -5319,6 +5324,49 @@ View Bar(u: U, used: Fn(U), unused: Fn(), dead: Fn(), absent: Fn(Str) = none) {
         let tap = module.split("fn tap(").nth(1).unwrap();
         let tap = tap.split("Some(update)").next().unwrap();
         assert!(!tap.contains("clone"), "{tap}");
+    }
+}
+
+#[test]
+fn a_list_only_the_next_let_reads_is_moved_and_the_last_is_kept() {
+    let source = |more: &str| {
+        format!(
+            r#"
+type Part = {{ name: Str, size: Int }}
+View Main() {{
+    var parts: List<Part> = [{{ name: "rod", size: 6 }}]
+    var turned = false
+    let found = parts.filter(p => p.size > 2)
+    let sorted = turned ? found.sortBy(p => p.name) : found.sortBy(p => p.size)
+    let rows = turned ? sorted.reverse() : sorted
+    {more}
+    Column {{
+        for p in rows {{ Text(p.name) }}
+        Button("turn") => turned = !turned
+        Button("one more") => parts = parts.push({{ name: "gear", size: 4 }})
+    }}
+}}
+"#
+        )
+    };
+    let project = Project::new("moved-lists");
+    for edition in ["2026", "2027"] {
+        let kept = |more: &str| {
+            let output = project.emit(edition, &source(more));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stderr}");
+            let module = String::from_utf8_lossy(&output.stdout);
+            let visit = module.split("pub fn visit(").nth(1).unwrap();
+            let visit = visit.split("pub fn ").next().unwrap();
+            let lists: Vec<_> = visit.lines().filter(|l| l.contains(".get([")).collect();
+            assert!(lists.iter().all(|l| l.contains(".mark()")), "{lists:?}");
+            // A copy of one `let` for another, and not of a name to sort by.
+            (lists.len(), lists.concat().matches("(&((*_l").count())
+        };
+        assert_eq!(kept(""), (1, 0));
+        // One that something else reads too is kept as well, and copied from.
+        let (lists, copies) = kept("Text(\"{sorted.len}\")");
+        assert!(lists == 2 && copies > 0, "{lists} {copies}");
     }
 }
 
@@ -5443,14 +5491,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
-            Node::Open { .. }
-            | Node::Close
-            | Node::Spacer { .. }
-            | Node::TextField { .. }
-            | Node::Toggle { .. }
-            | Node::Checkbox { .. }
-            | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+            _ => {}
         });
     }
 }
@@ -5510,14 +5552,8 @@ fn main() {
             assert!(view.tap(0).unwrap().changed);
         }
         view.visit(|node| match node {
-            Node::Open { .. }
-            | Node::Close
-            | Node::Spacer { .. }
-            | Node::TextField { .. }
-            | Node::Toggle { .. }
-            | Node::Checkbox { .. }
-            | Node::Slider { .. } => {}
             Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+            _ => {}
         });
     }
 }

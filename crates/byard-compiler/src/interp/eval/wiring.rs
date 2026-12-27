@@ -959,7 +959,7 @@ impl Interpreter {
         let asked = has_focus_sugar || self.resolve_focused_sig(attrs).is_some();
         // A role that implies focus is a stop only when there is something to
         // press, as for a `Button`.
-        let pressable = role.is_some_and(Self::role_takes_focus)
+        let pressable = role.is_some_and(AccessRole::takes_focus)
             && self
                 .router
                 .has_handler(idx, crate::interp::events::EventKind::Tap);
@@ -990,23 +990,8 @@ impl Interpreter {
                 .router
                 .has_handler(idx, crate::interp::events::EventKind::Tap)
         {
-            self.router.activate_on_key(idx, Self::keys_of(role));
-        }
-    }
-
-    /// Whether a role puts an element with a `tap` into the Tab order
-    /// (RFC-0052 §2).
-    fn role_takes_focus(role: AccessRole) -> bool {
-        crate::interp::intrinsics::role_implies_focus(role)
-    }
-
-    /// Which of Space and Enter press an element with this role (RFC-0052 §3).
-    fn keys_of(role: Option<AccessRole>) -> crate::interp::events::ActivationKeys {
-        use crate::interp::events::ActivationKeys;
-        match role {
-            Some(AccessRole::Link) => ActivationKeys::Enter,
-            Some(AccessRole::CheckBox | AccessRole::RadioButton) => ActivationKeys::Space,
-            _ => ActivationKeys::Both,
+            self.router
+                .activate_on_key(idx, crate::interp::events::ActivationKeys::of(role));
         }
     }
 
@@ -1410,7 +1395,7 @@ impl Interpreter {
             };
             let step = match ev.kind {
                 CoreKind::Wheel if precise => 1.0,
-                CoreKind::Wheel => super::claims::WHEEL_LINE_PX,
+                CoreKind::Wheel => byard_core::controls::scroll::WHEEL_LINE_PX,
                 CoreKind::Scroll => 1.0,
                 _ => continue,
             };
@@ -1457,13 +1442,13 @@ impl Interpreter {
                     && py < t.rect.y + t.rect.h
             };
             let (dx, dy) = (ev.delta.0 * step, ev.delta.1 * step);
-            let Some(t) = self
-                .scroll_targets
+            let targets = self.scrollable_now();
+            let Some(t) = targets
                 .iter()
                 .rev()
                 .filter(inside)
                 .find(|t| self.can_nudge(t, dx, dy))
-                .or_else(|| self.scroll_targets.iter().rev().find(inside))
+                .or_else(|| targets.iter().rev().find(inside))
                 .copied()
             else {
                 continue;
@@ -1567,7 +1552,7 @@ impl Interpreter {
                     let target = if claimed && !pending {
                         None
                     } else {
-                        self.scroll_targets
+                        self.scrollable_now()
                             .iter()
                             .rev()
                             .find(|t| {

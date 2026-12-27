@@ -1,0 +1,76 @@
+//# tap: More
+//# tap: Kept 1 from 2
+//# tap: Close
+//# tap: More
+//# tap: Close
+//# tap: Foot 2
+//# tap: Item one 0
+//# tap: Order
+//# tap: Item one 1
+//# tap: Named 0
+//# tap: Fold
+//# tap: Fold
+View Pane(open: Bool, foot: Slot = none, content) {
+    var folded = false
+    Column {
+        when open {
+            Text("open")
+            content
+        }
+        Button("Fold") => folded = !folded
+        when !folded {
+            foot
+        }
+    }
+}
+
+View Each(items: List<Str>, content) {
+    for item in items key item {
+        Column {
+            Text("{item}:")
+            content
+        }
+    }
+}
+
+View Counter(name: Str, from: Int) {
+    var n = from
+    Button("{name} {n} from {from}") => n += 1
+}
+
+View Item(name: Str) {
+    var n = 0
+    Button("Item {name} {n}") => n += 1
+}
+
+View Main() {
+    var open = true
+    var start = 0
+    var named = 0
+    var items = ["one", "two"]
+    let from = start + 1
+
+    Column {
+        Pane(open: open, foot: {
+            let label = "Foot"
+            Button("{label} {start}") => start += 1
+        }) {
+            let kept = from
+            Counter(name: "Kept", from: kept)
+            when from > 1 {
+                Counter(name: "Late", from: from)
+            }
+        }
+        Pane(open: open, foot: { Button("Named {named}") => named += 1 }) {
+            Pane(open: true) {
+                Text("a panel in a panel")
+            }
+        }
+        Each(items: items) {
+            Item(name: "one")
+        }
+        Button("More") => start += 1
+        Button("Close") => open = !open
+        Button("Order") => items = ["two", "three", "one"]
+    }
+}

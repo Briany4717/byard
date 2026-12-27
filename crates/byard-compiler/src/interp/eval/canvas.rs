@@ -167,33 +167,7 @@ pub(super) struct CachedMesh {
 /// cost being bounded is memory per drawn frame, not wall-clock.
 pub(super) const MESH_CACHE_FRAMES: u64 = 120;
 
-/// One evaluated path command, in absolute logical pixels (RFC-0037).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum PathCommand {
-    /// Start a new subpath at this point.
-    Move([f32; 2]),
-    /// A straight segment to this point.
-    Line([f32; 2]),
-    /// A quadratic Bézier: control point, end point.
-    Quad([f32; 2], [f32; 2]),
-    /// A cubic Bézier: two control points, end point.
-    Cubic([f32; 2], [f32; 2], [f32; 2]),
-    /// Close the current subpath back to its start.
-    Close,
-}
-
-impl PathCommand {
-    /// The command as it is written in byld.
-    const fn name(&self) -> &'static str {
-        match self {
-            Self::Move(_) => "move",
-            Self::Line(_) => "line",
-            Self::Quad(..) => "quad",
-            Self::Cubic(..) => "cubic",
-            Self::Close => "close",
-        }
-    }
-}
+pub(super) use byard_core::canvas::{PathCommand, flatness, path_fingerprint, tessellate_path};
 
 /// The fingerprint a mesh is cached under (RFC-0037, RFC-0032's rule).
 ///
@@ -259,213 +233,19 @@ pub(super) fn transformed_rrect_outline(
     out
 }
 
-/// How far the straight pieces of a curve may stray from it, in the path's own
-/// units, when it is drawn at `scale`.
-///
-/// A twentieth of a pixel on screen, whatever the path's size: a small corner of a
-/// wide panel is looked at as closely as one of an icon. The scale counts in powers
-/// of two, so a path that grows under an animation is cut again when it has doubled
-/// and not in every frame.
-pub(super) fn flatness(scale: f32) -> f32 {
-    const SEEN: f32 = 0.05;
-    SEEN / scale.clamp(1.0 / 16.0, 64.0).log2().ceil().exp2()
-}
-
-pub(super) fn path_fingerprint(commands: &[PathCommand], tolerance: f32, even_odd: bool) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    tolerance.to_bits().hash(&mut hasher);
-    even_odd.hash(&mut hasher);
-    for command in commands {
-        match command {
-            PathCommand::Move(p) => (0u8, p[0].to_bits(), p[1].to_bits()).hash(&mut hasher),
-            PathCommand::Line(p) => (1u8, p[0].to_bits(), p[1].to_bits()).hash(&mut hasher),
-            PathCommand::Quad(c, p) => {
-                (
-                    2u8,
-                    c[0].to_bits(),
-                    c[1].to_bits(),
-                    p[0].to_bits(),
-                    p[1].to_bits(),
-                )
-                    .hash(&mut hasher);
-            }
-            PathCommand::Cubic(a, b, p) => {
-                (
-                    3u8,
-                    a[0].to_bits(),
-                    a[1].to_bits(),
-                    b[0].to_bits(),
-                    b[1].to_bits(),
-                    p[0].to_bits(),
-                    p[1].to_bits(),
-                )
-                    .hash(&mut hasher);
-            }
-            PathCommand::Close => 4u8.hash(&mut hasher),
-        }
-    }
-    hasher.finish()
-}
-
-/// The path `commands` write, for a tessellator. A subpath that is left open is ended
-/// open, or closed back to its start with `close`.
-fn lyon_path(commands: &[PathCommand], close: bool) -> lyon_tessellation::path::Path {
-    use lyon_tessellation::geom::point;
-
-    let mut builder = lyon_tessellation::path::Path::builder();
-    let mut open = false;
-    for command in commands {
-        match command {
-            PathCommand::Move(p) => {
-                if open {
-                    builder.end(close);
-                }
-                builder.begin(point(p[0], p[1]));
-                open = true;
-            }
-            PathCommand::Line(p) if open => {
-                builder.line_to(point(p[0], p[1]));
-            }
-            PathCommand::Quad(c, p) if open => {
-                builder.quadratic_bezier_to(point(c[0], c[1]), point(p[0], p[1]));
-            }
-            PathCommand::Cubic(a, b, p) if open => {
-                builder.cubic_bezier_to(point(a[0], a[1]), point(b[0], b[1]), point(p[0], p[1]));
-            }
-            PathCommand::Close if open => {
-                builder.end(true);
-                open = false;
-            }
-            // A segment before any `move` is refused at check time
-            // (`PathMustStartWithMove`); reaching here means the body was
-            // built some other way, and dropping the segment is the only
-            // answer that cannot invent geometry.
-            _ => {}
-        }
-    }
-    if open {
-        builder.end(close);
-    }
-    builder.build()
-}
-
-/// The box a gradient along the path is measured across: the path's own, so it runs
-/// from its top to its bottom rather than from the canvas' (RFC-0035).
-fn ramp_box(commands: &[PathCommand]) -> [f32; 4] {
-    let points: Vec<[f32; 2]> = commands
-        .iter()
-        .flat_map(|command| match *command {
-            PathCommand::Move(p) | PathCommand::Line(p) => [Some(p), None, None],
-            PathCommand::Quad(c, p) => [Some(c), Some(p), None],
-            PathCommand::Cubic(a, b, p) => [Some(a), Some(b), Some(p)],
-            PathCommand::Close => [None; 3],
-        })
-        .flatten()
-        .collect();
-    byard_core::frame::box_of(&points)
-}
-
-/// Tessellates a path into the triangles the `CanvasFill` pipeline draws
-/// (RFC-0037).
-///
-/// An unclosed fill is closed back to its subpath's start rather than
-/// refused: an open filled path is almost always an oversight, and closing it
-/// produces the obviously-intended shape (the RFC's resolved question).
-///
-/// A path the tessellator could not make sense of gives an empty mesh, which draws
-/// nothing; the alternative is garbage triangles.
-pub(super) fn tessellate_path(
-    commands: &[PathCommand],
-    tolerance: f32,
-    even_odd: bool,
-) -> byard_core::frame::FillMesh {
-    use lyon_tessellation::{
-        BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
-    };
-
-    let options = FillOptions::tolerance(tolerance).with_fill_rule(if even_odd {
-        FillRule::EvenOdd
-    } else {
-        FillRule::NonZero
-    });
-    let mut buffers: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
-    let done = FillTessellator::new().tessellate_path(
-        &lyon_path(commands, true),
-        &options,
-        &mut BuffersBuilder::new(&mut buffers, |v: FillVertex<'_>| v.position().to_array()),
-    );
-    if done.is_err() {
-        return byard_core::frame::FillMesh::default();
-    }
-    byard_core::frame::FillMesh::new(&buffers.vertices, &buffers.indices, ramp_box(commands))
-}
-
-/// Tessellates a path's outline, `width` thick, into the same triangles a fill
-/// is drawn with (`CanvasFill`), so a stroked path costs one more mesh and no
-/// new pipeline.
-pub(super) fn tessellate_stroke(
-    commands: &[PathCommand],
-    tolerance: f32,
-    stroke: PathStroke,
-) -> byard_core::frame::FillMesh {
-    use lyon_tessellation::{
-        BuffersBuilder, LineCap, LineJoin, StrokeOptions, StrokeTessellator, StrokeVertex,
-        VertexBuffers,
-    };
-
-    let cap = match stroke.cap {
-        1 => LineCap::Round,
-        2 => LineCap::Square,
-        _ => LineCap::Butt,
-    };
-    let join = match stroke.join {
-        1 => LineJoin::Round,
-        2 => LineJoin::Bevel,
-        _ => LineJoin::Miter,
-    };
-    let width = stroke.width.max(0.0);
-    let options = StrokeOptions::tolerance(tolerance)
-        .with_line_width(width)
-        .with_line_cap(cap)
-        .with_line_join(join);
-    let mut buffers: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
-    let done = StrokeTessellator::new().tessellate_path(
-        &lyon_path(commands, false),
-        &options,
-        &mut BuffersBuilder::new(&mut buffers, |v: StrokeVertex<'_, '_>| {
-            v.position().to_array()
-        }),
-    );
-    if done.is_err() {
-        return byard_core::frame::FillMesh::default();
-    }
-    let mesh =
-        byard_core::frame::FillMesh::new(&buffers.vertices, &buffers.indices, ramp_box(commands));
-    byard_core::frame::FillMesh {
-        line: width,
-        ..mesh
-    }
-}
-
 /// `transform` for what is measured from the corner of `canvas`.
 pub(super) fn from_corner(
     transform: byard_core::frame::Transform,
     canvas: crate::interp::intrinsics::Rect,
 ) -> byard_core::frame::Transform {
-    let ([x, y], [ox, oy]) = (transform.translate, transform.origin);
-    byard_core::frame::Transform {
-        translate: [x + canvas.x, y + canvas.y],
-        origin: [ox - canvas.x, oy - canvas.y],
-        ..transform
-    }
+    transform.from_corner(canvas.x, canvas.y)
 }
 
 /// Mixes two linear RGBA colours in premultiplied OKLab at factor `t`, so a
 /// path morph blends its fill the way every other colour animation does
 /// (RFC-0031 §S10, RFC-0057 §2).
 fn mix_rgba_oklab(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    super::animation::mix_linear_rgba(a, b, t)
+    byard_core::color::mix_linear(a, b, t)
 }
 
 /// The two members a morph phase falls between and the blend factor, for a
@@ -909,10 +689,9 @@ impl Interpreter {
         mut group: Option<&mut ShapeGroupSink>,
         frame: &mut byard_core::frame::RenderFrame,
     ) {
+        use byard_core::canvas::Primitive;
         use byard_core::frame::{
-            CANVAS_CAP_BUTT, CANVAS_CAP_ROUND, CANVAS_CAP_SQUARE, CANVAS_SHAPE_ARC,
-            CANVAS_SHAPE_CIRCLE, CANVAS_SHAPE_LINE, CANVAS_SHAPE_NGON, CANVAS_SHAPE_RECT,
-            CanvasShape,
+            CANVAS_CAP_BUTT, CANVAS_CAP_ROUND, CANVAS_CAP_SQUARE, CANVAS_SHAPE_CIRCLE, CanvasShape,
         };
 
         /// One resolved Tier-1 shape: into the group being collected, or
@@ -1003,165 +782,48 @@ impl Interpreter {
             ..CanvasShape::default()
         };
 
-        match name {
-            "arc" | "circle" => {
-                let cx = ox + self.shape_num(el, "cx").unwrap_or(0.0);
-                let cy = oy + self.shape_num(el, "cy").unwrap_or(0.0);
-                let r = self.shape_num(el, "r").unwrap_or(0.0);
-                // Angles are authored in degrees (RFC-0020 examples:
-                // `start: -90, sweep: 270`); the GPU wants radians. An
-                // unswept `arc` defaults to a full circle, `circle` is the
-                // explicit sugar for exactly that (RFC-0020 §"Shape commands").
-                let start = self.shape_num(el, "start").unwrap_or(0.0);
-                let sweep = if name == "circle" {
-                    360.0
-                } else {
-                    self.shape_num(el, "sweep").unwrap_or(360.0)
-                };
-                let full = sweep.abs() >= 360.0;
-                emit(
-                    &mut group,
-                    frame,
-                    CanvasShape {
-                        kind: if full {
-                            CANVAS_SHAPE_CIRCLE
-                        } else {
-                            CANVAS_SHAPE_ARC
-                        },
-                        params: [
-                            cx,
-                            cy,
-                            r,
-                            start.to_radians(),
-                            sweep.to_radians(),
-                            0.0,
-                            0.0,
-                            0.0,
-                        ],
-                        ..base
+        let primitive = if name == "bezier" {
+            let Some(coords) = self.bezier_coords(el) else {
+                return;
+            };
+            Primitive::Bezier(coords)
+        } else {
+            let mut get = |key| self.shape_num(el, key).unwrap_or(0.0);
+            match name {
+                "arc" | "circle" => Primitive::Arc([
+                    get("cx"),
+                    get("cy"),
+                    get("r"),
+                    get("start"),
+                    if name == "circle" {
+                        360.0
+                    } else {
+                        self.shape_num(el, "sweep").unwrap_or(360.0)
                     },
-                );
+                ]),
+                "line" => Primitive::Line([get("x1"), get("y1"), get("x2"), get("y2")]),
+                "rect" => Primitive::Rect([
+                    get("x"),
+                    get("y"),
+                    get("w"),
+                    get("h"),
+                    get("radius"),
+                    get("smooth"),
+                ]),
+                "ngon" => Primitive::Ngon([
+                    get("cx"),
+                    get("cy"),
+                    get("r"),
+                    get("corner"),
+                    self.shape_num(el, "inner").unwrap_or(1.0),
+                    self.shape_num(el, "rotate").unwrap_or(0.0),
+                    self.shape_num(el, "n").unwrap_or(3.0),
+                    self.shape_num(el, "notch").unwrap_or(0.0),
+                ]),
+                _ => return,
             }
-            "line" => {
-                emit(
-                    &mut group,
-                    frame,
-                    CanvasShape {
-                        kind: CANVAS_SHAPE_LINE,
-                        params: [
-                            ox + self.shape_num(el, "x1").unwrap_or(0.0),
-                            oy + self.shape_num(el, "y1").unwrap_or(0.0),
-                            ox + self.shape_num(el, "x2").unwrap_or(0.0),
-                            oy + self.shape_num(el, "y2").unwrap_or(0.0),
-                            0.0,
-                            0.0,
-                            0.0,
-                            0.0,
-                        ],
-                        ..base
-                    },
-                );
-            }
-            "rect" => {
-                emit(
-                    &mut group,
-                    frame,
-                    CanvasShape {
-                        kind: CANVAS_SHAPE_RECT,
-                        params: [
-                            ox + self.shape_num(el, "x").unwrap_or(0.0),
-                            oy + self.shape_num(el, "y").unwrap_or(0.0),
-                            self.shape_num(el, "w").unwrap_or(0.0),
-                            self.shape_num(el, "h").unwrap_or(0.0),
-                            self.shape_num(el, "radius").unwrap_or(0.0),
-                            // RFC-0031 §S3: the `rect` kind's corner smoothing,
-                            // clamped like every other consumer of the property.
-                            self.shape_num(el, "smooth").unwrap_or(0.0).clamp(0.0, 1.0),
-                            0.0,
-                            0.0,
-                        ],
-                        ..base
-                    },
-                );
-            }
-            // RFC-0031 §"`ngon`": one parametric kind for the n-fold symmetric
-            // half of the expressive vocabulary.
-            "ngon" => {
-                #[allow(clippy::cast_precision_loss)]
-                let n = self.shape_num(el, "n").unwrap_or(3.0).round().max(3.0);
-                let r = self.shape_num(el, "r").unwrap_or(0.0).max(0.0);
-                emit(
-                    &mut group,
-                    frame,
-                    CanvasShape {
-                        kind: CANVAS_SHAPE_NGON,
-                        params: [
-                            ox + self.shape_num(el, "cx").unwrap_or(0.0),
-                            oy + self.shape_num(el, "cy").unwrap_or(0.0),
-                            r,
-                            // A corner larger than the circumradius has no
-                            // meaning; clamped at the one place it is read,
-                            // like `radius` on a box.
-                            self.shape_num(el, "corner").unwrap_or(0.0).clamp(0.0, r),
-                            // `1.0` is the convex regular polygon; below it the
-                            // notches pull in towards the centre.
-                            self.shape_num(el, "inner").unwrap_or(1.0).clamp(0.0, 1.0),
-                            // Already canonicalized to radians by the lexer.
-                            self.shape_num(el, "rotate").unwrap_or(0.0),
-                            n,
-                            self.shape_num(el, "notch").unwrap_or(0.0).max(0.0),
-                        ],
-                        ..base
-                    },
-                );
-            }
-            "bezier" => {
-                // Flattened CPU-side into round-capped line segments on the
-                // same Tier-1 pipeline, cheaper and *fully animatable*,
-                // unlike an MSDF re-rasterization (see the RFC-0020 notes in
-                // the design record). Round caps hide the joints; the curve
-                // has no fill.
-                if let Some(c) = self.bezier_coords(el) {
-                    let p = |t: f32| -> [f32; 2] {
-                        let u = 1.0 - t;
-                        let b0 = u * u * u;
-                        let b1 = 3.0 * u * u * t;
-                        let b2 = 3.0 * u * t * t;
-                        let b3 = t * t * t;
-                        [
-                            ox + b0 * c[0] + b1 * c[2] + b2 * c[4] + b3 * c[6],
-                            oy + b0 * c[1] + b1 * c[3] + b2 * c[5] + b3 * c[7],
-                        ]
-                    };
-                    // Segment count scales with the control polygon's length:
-                    // ~one segment per 6 logical px, clamped to [8, 48].
-                    let poly_len = ((c[2] - c[0]).hypot(c[3] - c[1])
-                        + (c[4] - c[2]).hypot(c[5] - c[3])
-                        + (c[6] - c[4]).hypot(c[7] - c[5]))
-                    .max(1.0);
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let segments = ((poly_len / 6.0) as usize).clamp(8, 48);
-                    let mut prev = p(0.0);
-                    #[allow(clippy::cast_precision_loss)]
-                    for i in 1..=segments {
-                        let next = p(i as f32 / segments as f32);
-                        emit(
-                            &mut group,
-                            frame,
-                            CanvasShape {
-                                kind: CANVAS_SHAPE_LINE,
-                                params: [prev[0], prev[1], next[0], next[1], 0.0, 0.0, 0.0, 0.0],
-                                cap: CANVAS_CAP_ROUND,
-                                fill_color: [0.0; 4],
-                                ..base.clone()
-                            },
-                        );
-                        prev = next;
-                    }
-                }
-            }
-            _ => {}
-        }
+        };
+        primitive.emit([ox, oy], base, |shape| emit(&mut group, frame, shape));
     }
 
     /// The 8 cubic-bezier coordinates, from either the terse positional form
@@ -1394,7 +1056,13 @@ impl Interpreter {
             cached.last_used = self.frame_seq;
             std::sync::Arc::clone(&cached.mesh)
         } else {
-            let mesh = std::sync::Arc::new(tessellate_stroke(&path.commands, tolerance, stroke));
+            let mesh = std::sync::Arc::new(byard_core::canvas::tessellate_stroke(
+                &path.commands,
+                tolerance,
+                stroke.width,
+                stroke.cap,
+                stroke.join,
+            ));
             self.tessellations += 1;
             self.path_meshes.insert(
                 key,

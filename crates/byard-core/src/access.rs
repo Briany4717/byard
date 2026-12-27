@@ -24,11 +24,16 @@
 //!      └────── InputEvent ◀── AccessRequest ◀┘   (press, focus, set value, …)
 //! ```
 
+mod declared;
+pub mod radios;
+pub mod walk;
+
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 
 pub use crate::frame::Rect;
 use crate::platform::{EventKind, InputEvent, InputPayload, KeyModifiers};
+pub use declared::{ActivationKeys, Declared};
 
 /// A node's identity: the element's index in the lowered tree, the same index
 /// the event router uses to address an element (RFC-0042 §4).

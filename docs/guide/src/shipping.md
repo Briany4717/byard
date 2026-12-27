@@ -104,6 +104,29 @@ At startup, an app whose build path is gone looks for its project beside its exe
 next to it, `../Resources/project/` inside a `.app`, or `../share/<name>/project/` in a Linux
 prefix.
 
+## A native app
+
+An app whose view compiles needs no copy of its project. `byard bundle --aot` compiles one that
+is all byld, and packages the executable by itself:
+
+```sh
+byard bundle --aot
+```
+
+For an app with a Rust half, [compile the view in your package](cli-reference.md#compile-the-view-of-an-app-with-a-rust-half)
+and say that the executable is native:
+
+```sh
+cargo build --release
+byard bundle --aot --bin target/release/my-app
+```
+
+It opens in an empty directory with neither the project nor Byard on the machine. Stockroom is
+11 MB this way and 18 MB with the interpreter, and takes 48 MB of memory at rest where the
+other takes 55, on macOS with an M2. Not everything compiles yet, so
+try it early: a construct that does not is an error when you build, with its place in your code, and
+`byard bundle --bin` is there for it.
+
 ## A Linux desktop
 
 A directory gives a Linux desktop nothing to see: no entry in the launcher, no icon, and no layout a

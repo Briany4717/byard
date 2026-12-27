@@ -91,6 +91,8 @@ pub(super) struct FieldGeom {
     /// The ancestors' paint transform, which the pointer is mapped back
     /// through (RFC-0011).
     pub frame: Option<byard_core::frame::Transform>,
+    /// How far what it is in has scrolled it from where it was laid out.
+    pub scrolled: (f32, f32),
     /// What a multiline field adds (RFC-0064); `None` for a single line.
     pub multi: Option<MultiGeom>,
 }
@@ -172,7 +174,9 @@ impl FieldHandle {
     /// The pointer of the event being dispatched, in the field's own space.
     fn pointer(&self) -> (f32, f32) {
         let pos = CURRENT_EVENT_POS.with(std::cell::Cell::get);
-        crate::interp::events::local_point(self.geom.frame, pos)
+        let (x, y) = crate::interp::events::local_point(self.geom.frame, pos);
+        let (dx, dy) = self.geom.scrolled;
+        (x - dx, y - dy)
     }
 
     /// Writes an edit's result to the bound `var`.

@@ -1338,37 +1338,25 @@ impl Interpreter {
         use std::collections::{HashMap, HashSet};
         let mut dirtied = false;
         // 1. Each item's key, read in the loop's scope.
-        let (key_item, mut key_fn, key_span) = {
-            let k = self.for_pools[pool]
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state");
-            (
-                k.key_item,
-                k.key_fn.take().expect("the key is not already running"),
-                k.key_span,
-            )
+        let Some(mut keyed) = self.for_pools[pool].keyed.take() else {
+            return false;
         };
+        let Some(mut key_fn) = keyed.key_fn.take() else {
+            self.for_pools[pool].keyed = Some(keyed);
+            return false;
+        };
+        let key_item = keyed.key_item;
+        let key_span = keyed.key_span;
         let mut reprs: Vec<KeyRepr> = Vec::with_capacity(items.len());
         for it in items.iter_mut() {
             self.ctx.swap_row(key_item, it);
             reprs.push(KeyRepr::of(&key_fn(&mut self.ctx)));
             self.ctx.swap_row(key_item, it);
         }
-        self.for_pools[pool]
-            .keyed
-            .as_mut()
-            .expect("a keyed for has its key state")
-            .key_fn = Some(key_fn);
+        keyed.key_fn = Some(key_fn);
         // 2. Match them with the rows there are. A second item with a key an
         // earlier one has is not drawn.
-        let old_keys = std::mem::take(
-            &mut self.for_pools[pool]
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state")
-                .keys,
-        );
+        let mut old_keys = std::mem::take(&mut keyed.keys);
         let old_by_key: HashMap<&KeyRepr, usize> =
             old_keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
         let mut seen: HashSet<&KeyRepr> = HashSet::with_capacity(items.len());
@@ -1409,13 +1397,7 @@ impl Interpreter {
             .map(Some)
             .collect();
         let old_slots = std::mem::take(&mut f.item_slots);
-        let old_index_slots = std::mem::take(
-            &mut f
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state")
-                .index_slots,
-        );
+        let old_index_slots = std::mem::take(&mut keyed.index_slots);
         let mut n_bodies = Vec::with_capacity(live.len());
         let mut n_scopes = Vec::with_capacity(live.len());
         let mut n_slots = Vec::with_capacity(live.len());
@@ -1424,23 +1406,22 @@ impl Interpreter {
         let mut moved = false;
         for (pos, &(old, j)) in live.iter().enumerate() {
             if let Some(o) = old {
+                let (Some(body), Some(scope)) = (bodies[o].take(), scopes[o].take()) else {
+                    continue;
+                };
                 moved |= o != pos;
-                n_bodies.push(bodies[o].take().expect("a row is kept once"));
-                n_scopes.push(scopes[o].take().expect("a row is kept once"));
+                n_bodies.push(body);
+                n_scopes.push(scope);
                 n_slots.push(old_slots[o]);
                 n_index.push(old_index_slots[o]);
             } else {
                 moved = true;
-                let (slot, index) = self.for_pools[pool]
-                    .keyed
-                    .as_mut()
-                    .and_then(|k| k.spare.pop())
-                    .unwrap_or_else(|| {
-                        (
-                            self.ctx.create_signal(Value::Unit),
-                            self.ctx.create_signal(Value::Int(0)),
-                        )
-                    });
+                let (slot, index) = keyed.spare.pop().unwrap_or_else(|| {
+                    (
+                        self.ctx.create_signal(Value::Unit),
+                        self.ctx.create_signal(Value::Int(0)),
+                    )
+                });
                 // Written before the body is lowered, so what a `var` starts
                 // from reads the item it is made for.
                 self.ctx.swap_row(slot, &mut items[j]);
@@ -1489,11 +1470,14 @@ impl Interpreter {
         }
         moved |= started_leaving || !dying.is_empty();
         for &o in leaving.iter().chain(dying.iter()) {
-            n_bodies.push(bodies[o].take().expect("a row is only in one place"));
-            n_scopes.push(scopes[o].take().expect("a row is only in one place"));
+            let (Some(body), Some(scope)) = (bodies[o].take(), scopes[o].take()) else {
+                continue;
+            };
+            n_bodies.push(body);
+            n_scopes.push(scope);
             n_slots.push(old_slots[o]);
             n_index.push(old_index_slots[o]);
-            n_keys.push(old_keys[o].clone());
+            n_keys.push(std::mem::replace(&mut old_keys[o], KeyRepr::Other));
         }
         let seq = self.frame_seq;
         let f = &mut self.for_pools[pool];
@@ -1505,11 +1489,9 @@ impl Interpreter {
         if started_leaving {
             f.leaving_since = seq;
         }
-        {
-            let k = f.keyed.as_mut().expect("a keyed for has its key state");
-            k.index_slots = n_index;
-            k.keys = n_keys;
-        }
+        keyed.index_slots = n_index;
+        keyed.keys = n_keys;
+        f.keyed = Some(keyed);
         // Each row is on screen by the place it has now.
         for (at, scopes) in f.slot_scopes.iter().enumerate() {
             self.ctx.shown_while(scopes, f.list, Shown::Row(at));
@@ -1527,10 +1509,10 @@ impl Interpreter {
             }
             let (slot, index) = {
                 let f = &self.for_pools[pool];
-                (
-                    f.item_slots[pos],
-                    f.keyed.as_ref().expect("keyed").index_slots[pos],
-                )
+                let Some(k) = f.keyed.as_ref() else {
+                    break;
+                };
+                (f.item_slots[pos], k.index_slots[pos])
             };
             let item = std::mem::replace(&mut items[j], Snapshot::Inline(Value::Unit));
             dirtied |= self.ctx.update_row(slot, item);
@@ -1551,10 +1533,12 @@ impl Interpreter {
         let to = self.for_pools[pool].bodies.len();
         self.drop_slot_state(pool, from, to);
         let f = &mut self.for_pools[pool];
+        let Some(k) = f.keyed.as_mut() else {
+            return;
+        };
         let bodies = f.bodies.split_off(from);
         let scopes = f.slot_scopes.split_off(from);
         let slots = f.item_slots.split_off(from);
-        let k = f.keyed.as_mut().expect("a keyed for has its key state");
         let indices = k.index_slots.split_off(from);
         k.keys.truncate(from);
         k.spare.extend(slots.into_iter().zip(indices));
@@ -1895,12 +1879,14 @@ impl Interpreter {
                 let mut temp_flat = Vec::new();
                 for screen in &p.live {
                     let mut child_flat = Vec::new();
+                    let inside = self.record_open();
                     let child_ids =
                         self.build_children(&p.entries[screen.entry].nodes, pools, &mut child_flat);
                     let style = ContainerStyle::default()
                         .with_direction(FlexDir::Column)
                         .with_grow(1.0)
                         .with_absolute(!screen.in_flow);
+                    self.record_close(inside, "Column", &[], &style, 0);
                     let screen_id = self.atlas.add_container(style, &child_ids)?;
                     self.retained.recycle_children(child_ids);
                     temp_flat.push(screen_id);
@@ -1966,6 +1952,7 @@ impl Interpreter {
                 self.env.restore(env_snapshot.as_ref());
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(0.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(0.0);
+                self.record_canvas(w, h);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
@@ -2105,6 +2092,9 @@ impl Interpreter {
                 // A `?:` between keywords is read now that the scope is back.
                 let attrs = self.pick_keywords(attrs);
                 let attrs: &[Attr] = &attrs;
+                if let Some(sig) = bound_sig.filter(|sig| self.controlled.contains_key(sig)) {
+                    self.follow_source(name.as_str(), attrs, sig, *uid);
+                }
                 // Taken before the children are built, so only the direct child
                 // of a `ZStack` sees that it is one.
                 let parent = std::mem::take(&mut self.stacked);
@@ -2427,9 +2417,12 @@ impl Interpreter {
                 let rows = self.expand_concrete(rows_raw, pools);
                 if let Some(win) = self.list_window(attrs, rows_raw, pools, rows.len()) {
                     let parent = flat_ids.len();
+                    let opened = self.record_open();
                     let list_id = self
                         .build_windowed_list(list_name, list_attrs, &rows, win, pools, flat_ids)?;
                     let style = self.eval_container_style(name.as_str(), attrs);
+                    let slot = self.atlas.next_build_slot();
+                    self.record_close(opened, name.as_str(), attrs, &style, slot);
                     let id = self.atlas.add_container(style, &[list_id])?;
                     flat_ids.insert(parent, id);
                     return Ok(id);
@@ -2514,7 +2507,7 @@ impl Interpreter {
             !b.states.is_empty()
                 && b.attrs
                     .iter()
-                    .any(|a| crate::interp::intrinsics::layout_motion(a.name.as_str()))
+                    .any(|a| crate::interp::intrinsics::is_measured(a.name.as_str()))
         });
         if !moves_layout {
             return std::borrow::Cow::Borrowed(attrs);
@@ -2549,12 +2542,9 @@ impl Interpreter {
         pools: Pools<'_>,
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
+        let opened = self.record_open();
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
-        let mut placements: Vec<(
-            byard_core::atlas::layout::AtlasNodeId,
-            byard_core::atlas::GridItemPlacement,
-        )> = Vec::new();
         let mut temp_flat = Vec::new();
         let enclosing = self.anim_slot;
         for c in concrete.iter() {
@@ -2562,9 +2552,7 @@ impl Interpreter {
             self.stacked = Stacked::InGrid;
             self.grid_place = None;
             if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {
-                if let Some(p) = self.grid_place.take() {
-                    placements.push((cid, p));
-                }
+                self.atlas.place_grid_child(cid, self.grid_place.take())?;
                 child_ids.push(cid);
             }
         }
@@ -2575,14 +2563,10 @@ impl Interpreter {
         let base = self.eval_container_style("Grid", attrs);
         let (cols, rows) = self.eval_grid_templates(attrs);
         let (col_gap, row_gap) = self.eval_grid_gaps(attrs);
+        self.record_close(opened, "Grid", attrs, &base, 0);
         let id = self
             .atlas
             .add_grid_container(base, &cols, &rows, col_gap, row_gap, &child_ids)?;
-        for (cid, p) in placements {
-            // A rejected placement (e.g. a foreign node) is non-fatal, the child
-            // simply auto-places, so it never aborts the frame.
-            let _ = self.atlas.set_grid_item(cid, p);
-        }
         flat_ids.push(id);
         flat_ids.extend(temp_flat);
         Ok(id)
@@ -2599,19 +2583,7 @@ impl Interpreter {
         let row = self.eval_int_prop(attrs, "row");
         let col_span = self.eval_int_prop(attrs, "col_span");
         let row_span = self.eval_int_prop(attrs, "row_span");
-        if col.is_none() && row.is_none() && col_span.is_none() && row_span.is_none() {
-            return None;
-        }
-        Some(byard_core::atlas::GridItemPlacement {
-            col_start: col.and_then(|n| i16::try_from(n).ok()),
-            col_span: col_span
-                .and_then(|n| u16::try_from(n.max(1)).ok())
-                .unwrap_or(1),
-            row_start: row.and_then(|n| i16::try_from(n).ok()),
-            row_span: row_span
-                .and_then(|n| u16::try_from(n.max(1)).ok())
-                .unwrap_or(1),
-        })
+        byard_core::atlas::GridItemPlacement::from_byld(col, row, col_span, row_span)
     }
 
     /// Parses a `Grid`'s `columns:`/`rows:` templates (RFC-0018). A missing or
@@ -2687,6 +2659,7 @@ impl Interpreter {
         pools: Pools<'_>,
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
+        let opened = self.record_open();
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
         let mut temp_flat = Vec::new();
@@ -2704,6 +2677,7 @@ impl Interpreter {
         let attrs: &[Attr] = &attrs;
         let base = self.eval_container_style("ZStack", attrs);
         let align = self.eval_stack_align(attrs);
+        self.record_close(opened, "ZStack", attrs, &base, 0);
         let id = self.atlas.add_stack_container(base, align, &child_ids)?;
         flat_ids.push(id);
         flat_ids.extend(temp_flat);
@@ -2765,6 +2739,7 @@ impl Interpreter {
 
         let mut child_ids = self.retained.take_children(win.end - win.start + 2);
         let parent = flat_ids.len();
+        let opened = self.record_open();
         let top = self.atlas.add_leaf(LeafSize::new(0.0, top_h))?;
         flat_ids.push(top);
         child_ids.push(top);
@@ -2781,6 +2756,8 @@ impl Interpreter {
         child_ids.push(bottom);
 
         let mut style = self.eval_container_style(list_name.as_str(), list_attrs);
+        let slot = self.atlas.next_build_slot();
+        self.record_close(opened, list_name.as_str(), list_attrs, &style, slot);
         // Rows are positioned purely by `row_height` (spacing folded in); a flex
         // gap would add phantom space around the spacers and desync the window.
         style.gap = 0.0;

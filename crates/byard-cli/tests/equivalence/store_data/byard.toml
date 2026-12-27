@@ -1,0 +1,4 @@
+[project]
+name = "store_data"
+entry = "main.byd"
+edition = "2027"

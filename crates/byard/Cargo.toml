@@ -87,6 +87,10 @@ inspect = ["dep:byard-inspect", "byard-macro/inspect"]
 external-textures = ["byard-core/external-textures", "byard-platform/external-textures"]
 # External textures placed and composited as platform views.
 platform-textures = ["external-textures", "byard-compiler/platform-textures", "byard-platform/platform-textures"]
+# RFC-0080 §14: controllers running in another process declared in `byard.toml`
+# `[controllers.Name]`. Opt-in so an app with no `[controllers]` table links
+# none of it: `byard = { version = "0.2", features = ["process-controllers"] }`.
+process-controllers = ["byard-core/process-controllers", "byard-project/process-controllers"]
 
 [dev-dependencies]
 byard-desktop.workspace = true

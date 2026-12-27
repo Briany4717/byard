@@ -28,10 +28,6 @@ byard-shared.workspace = true
 bymsdfgen-core = "0.1"
 # The path data of `Canvas path(d:)`. Already in the tree through `usvg`.
 svgtypes = "0.15"
-# RFC-0037: filled paths are tessellated on the logic thread. `lyon` is the
-# Rust ecosystem's tessellator and runs happily off the paint path, which is
-# the whole reason the RFC chose CPU tessellation over a compute shader.
-lyon_tessellation = "1"
 # RFC-0040 §7: Backspace removes a grapheme cluster, not a code point. Already
 # in the tree through the text stack, so this adds no new crate.
 unicode-segmentation = "1"

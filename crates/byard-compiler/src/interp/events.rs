@@ -185,14 +185,7 @@ impl InputEvent {
     }
 }
 
-/// Tap displacement threshold (logical px), E4.
-pub const TAP_SLOP: f32 = 8.0;
-/// Tap interval upper bound (ms), E4.
-pub const TAP_MS: u64 = 500;
-/// Long-press hold threshold (ms).
-pub const LONG_PRESS_MS: u64 = 500;
-/// Double-tap interval upper bound (ms), E4.
-pub const DOUBLE_TAP_MS: u64 = 300;
+pub use byard_core::controls::{DOUBLE_TAP_MS, LONG_PRESS_MS, TAP_MS, TAP_SLOP};
 
 thread_local! {
     /// The position of the event currently being dispatched, for use by
@@ -413,16 +406,7 @@ struct DownState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct StyleState(u16);
 
-/// Which of Space and Enter presses a focused element (RFC-0052 §3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActivationKeys {
-    /// Both: a button.
-    Both,
-    /// Space only: a checkbox, a radio button.
-    Space,
-    /// Enter only: a link.
-    Enter,
-}
+pub use byard_core::access::ActivationKeys;
 
 /// What a group's arrow keys do (RFC-0052 §3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -609,6 +593,10 @@ pub struct EventRouter {
     /// modal overlay's scope begins. `Tab` traversal is restricted to
     /// focusables at or above it, so focus cannot leave a modal overlay.
     focusable_floor: usize,
+    /// How many of the frame's hover regions, and of its scroll views, the
+    /// topmost modal scrim covers: neither takes the pointer.
+    hover_floor: usize,
+    scroll_floor: usize,
     /// Handler indices of the mounted modal scrims, in mount order (topmost
     /// last). `Escape` fires the topmost one's `dismiss` action (RFC-0017
     /// resolved-questions: accessibility). Rebuilt every render.
@@ -797,6 +785,8 @@ impl EventRouter {
         self.last_modal_floor = self.modal_floor;
         self.modal_floor = 0;
         self.focusable_floor = 0;
+        self.hover_floor = 0;
+        self.scroll_floor = 0;
         self.modal_scrims.clear();
         self.scrim_keep.clear();
         self.light_dismiss.clear();
@@ -1138,15 +1128,9 @@ impl EventRouter {
     /// Whether a key press of `key` ("Space" or "Enter", however the platform
     /// spells them) presses `elem`.
     fn activates(&self, elem: u32, key: &str) -> bool {
-        let space = key != "Enter";
-        self.activatable.iter().any(|&(e, keys)| {
-            e == elem
-                && match keys {
-                    ActivationKeys::Both => true,
-                    ActivationKeys::Space => space,
-                    ActivationKeys::Enter => !space,
-                }
-        })
+        self.activatable
+            .iter()
+            .any(|&(e, keys)| e == elem && keys.has(key))
     }
 
     /// Makes `elem` keep the drag of a press that began on it (RFC-0041 §4).
@@ -1190,6 +1174,7 @@ impl EventRouter {
         }
         self.modal_floor = self.handlers.len();
         self.focusable_floor = self.focusables.len();
+        self.hover_floor = self.hover_regions.len();
         self.cursor_modal_floor = self.cursor_regions.len();
         let idx = self.handlers.len();
         let dismissable = dismiss.is_some();
@@ -1209,6 +1194,20 @@ impl EventRouter {
         if dismissable {
             self.escapes.push(Escape::Scrim(idx));
         }
+    }
+
+    /// Puts the first `scrolls` scroll views of the frame behind the scrim that
+    /// has just been registered, where a wheel does not reach them.
+    pub fn cover_scrolls(&mut self, scrolls: usize) {
+        if !self.inert {
+            self.scroll_floor = scrolls;
+        }
+    }
+
+    /// How many of the frame's scroll views are behind a modal scrim.
+    #[must_use]
+    pub const fn covered_scrolls(&self) -> usize {
+        self.scroll_floor
     }
 
     /// Marks `rect` as the content of the most recent modal scrim: a press
@@ -2621,22 +2620,24 @@ impl EventRouter {
         _atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         pos: (f32, f32),
     ) -> Option<u32> {
-        self.topmost_handler(pos, |i, h| i >= self.modal_floor && !h.through)
-            .map(|i| self.handlers[i].elem)
+        let top = self.topmost_handler(pos, |i, h| i >= self.modal_floor && !h.through);
+        let own = |&i: &usize| !self.modal_scrims.contains(&i);
+        let elem = |i: usize| self.handlers[i].elem;
+        top.filter(own)
+            .map(elem)
             // Fall back to declarative hover/press regions (RFC-0016) for
             // elements that style interaction states but register no handler.
-            // Suppressed under a modal overlay, nothing beneath the scrim may
-            // report hover/press either.
+            // Nothing beneath the scrim of a modal overlay reports hover or
+            // press, and what is in the overlay is over the scrim.
             .or_else(|| {
-                if self.modal_floor > 0 {
-                    return None;
-                }
                 self.hover_regions
+                    .get(self.hover_floor..)?
                     .iter()
                     .rev()
                     .find(|(_, rect, frame)| hits(*rect, *frame, pos))
                     .map(|(elem, _, _)| *elem)
             })
+            .or(top.map(elem))
     }
 
     pub(crate) fn focusable_at(
@@ -2983,9 +2984,7 @@ impl EventRouter {
     /// key moved focus; one with nowhere to go is not used, so it reaches the
     /// focused cell's `key_down`.
     ///
-    /// A cell's column is counted among the cells of its row, enabled or not,
-    /// so a disabled day does not shift the days after it; a disabled cell is
-    /// never a target.
+    /// [`byard_core::controls::next_cell`] says where to.
     fn grid_key(&mut self, ctx: &mut ReactiveCtx, key: &str, focused: u32) -> bool {
         let Some(group) = self.groups.iter().find(|g| g.has(focused)) else {
             return false;
@@ -2993,68 +2992,20 @@ impl EventRouter {
         let GroupKind::Grid { columns } = group.kind else {
             return false;
         };
-        let n = group.members.len();
-        let row_of = |i: usize| -> u32 {
-            if group.row == 0 && columns > 0 {
-                u32::try_from(i / usize::from(columns)).unwrap_or(u32::MAX)
-            } else {
-                group.rows.get(i).copied().unwrap_or(0)
-            }
-        };
-        let enabled = |i: usize| !self.disabled.contains(&group.members[i].0);
         let Some(here) = group.members.iter().position(|&(m, _)| m == focused) else {
             return false;
         };
-        let row = row_of(here);
-        // Rows are contiguous runs of the members, in tree order.
-        let start = (0..=here).rev().take_while(|&i| row_of(i) == row).last();
-        let start = start.unwrap_or(here);
-        let end = (here..n).take_while(|&i| row_of(i) == row).last();
-        let end = end.unwrap_or(here);
-        let column = here - start;
-        let target = match key {
-            "ArrowRight" => (here + 1..n).find(|&i| enabled(i)),
-            "ArrowLeft" => (0..here).rev().find(|&i| enabled(i)),
-            "Home" => (start..=end).find(|&i| enabled(i)),
-            "End" => (start..=end).rev().find(|&i| enabled(i)),
-            "ArrowDown" | "ArrowUp" => {
-                let down = key == "ArrowDown";
-                // Row by row, away from this one, to the first that has an
-                // enabled cell at this column (its last, when it is shorter).
-                let mut found = None;
-                let mut at = if down { end + 1 } else { start };
-                while found.is_none() {
-                    let (lo, hi) = if down {
-                        if at >= n {
-                            break;
-                        }
-                        let r = row_of(at);
-                        let hi = (at..n).take_while(|&i| row_of(i) == r).last().unwrap_or(at);
-                        (at, hi)
-                    } else {
-                        if at == 0 {
-                            break;
-                        }
-                        let hi = at - 1;
-                        let r = row_of(hi);
-                        let lo = (0..=hi)
-                            .rev()
-                            .take_while(|&i| row_of(i) == r)
-                            .last()
-                            .unwrap_or(hi);
-                        (lo, hi)
-                    };
-                    let cell = (lo + column).min(hi);
-                    if enabled(cell) {
-                        found = Some(cell);
-                    }
-                    at = if down { hi + 1 } else { lo };
-                }
-                found
+        let row_of = |i: usize| -> usize {
+            if group.row == 0 && columns > 0 {
+                i / usize::from(columns)
+            } else {
+                group.rows.get(i).map_or(0, |&row| row as usize)
             }
-            _ => None,
         };
-        let Some(target) = target.filter(|&t| t != here) else {
+        let enabled = |i: usize| !self.disabled.contains(&group.members[i].0);
+        let count = group.members.len();
+        let Some(target) = byard_core::controls::next_cell(key, here, count, row_of, enabled)
+        else {
             return false;
         };
         let target = group.members[target].0;
@@ -3215,7 +3166,7 @@ fn hits(r: Rect, frame: Option<Transform>, p: (f32, f32)) -> bool {
     match frame {
         None => contains(r, p),
         Some(t) => {
-            let q = invert_point(&t, [p.0, p.1]);
+            let q = t.undo_point([p.0, p.1]);
             contains(r, (q[0], q[1]))
         }
     }
@@ -3231,27 +3182,10 @@ pub fn local_point(frame: Option<Transform>, p: (f32, f32)) -> (f32, f32) {
     match frame {
         None => p,
         Some(t) => {
-            let q = invert_point(&t, [p.0, p.1]);
+            let q = t.undo_point([p.0, p.1]);
             (q[0], q[1])
         }
     }
-}
-
-/// The inverse of [`Transform::apply_point`]: undo the translation, rotate
-/// back about the pivot, and divide the scale out.
-///
-/// A zero scale collapses the element to a line, which nothing can be pressed
-/// on; it maps to a point no rect contains rather than dividing by zero.
-fn invert_point(t: &Transform, p: [f32; 2]) -> [f32; 2] {
-    if t.scale[0] == 0.0 || t.scale[1] == 0.0 {
-        return [f32::NAN, f32::NAN];
-    }
-    let x = p[0] - t.translate[0] - t.origin[0];
-    let y = p[1] - t.translate[1] - t.origin[1];
-    let (sin, cos) = (-t.rotate).sin_cos();
-    let rx = x * cos - y * sin;
-    let ry = x * sin + y * cos;
-    [t.origin[0] + rx / t.scale[0], t.origin[1] + ry / t.scale[1]]
 }
 
 #[cfg(test)]

@@ -1,0 +1,1423 @@
+//! Paints a placed scene the way the interpreter paints the same one, and
+//! keeps what the runtime hit-tests.
+
+use byard_core::access::walk::{Enter, Scope, Walk};
+use byard_core::access::{
+    AccessActions, AccessFlags, AccessId, AccessNode, AccessRole, AccessSelection, AccessText,
+    AccessTree, AccessValue, ActivationKeys,
+};
+use byard_core::controls::{self, Field, Mark, Preedit, Spot};
+use byard_core::edit::{EditStore, FieldFont, access_runs};
+use byard_core::frame::{
+    BoxInstance, DecoratedBox, Gradient, LayerMark, Rect, RenderFrame, TextAlign, TextLine,
+    Transform,
+};
+use byard_core::light::{Glows, Hand, Scheme, Shine};
+use byard_core::text::{TextMeasurer, TypeSpacing};
+
+use super::area::{Event, Kept, Target, Touch};
+use super::effects::Motions;
+use super::fields::Page;
+use super::layers::Layers;
+use super::scene::{Item, Kind, Tree};
+use super::screens::{Edge, Turned};
+use super::scroll::{Along, Placed, Reachable, Scroller, Scrolling};
+use super::style::{Flow, Lettering, Style};
+use super::touch::{Group, Item as Used, Use};
+use super::{Composition, Look};
+
+/// What an element takes from the ones it is inside of.
+#[derive(Clone, Copy)]
+pub(super) struct Under {
+    pub group: Option<Group>,
+    pub transform: Transform,
+    /// Where a press on it lands: where it is drawn, but for its own size and
+    /// turn, which a pointer at its edge would go in and out of (RFC-0011).
+    pub pressed: Transform,
+    pub opacity: f32,
+    /// The box of the one it is directly inside of.
+    pub parent: [f32; 4],
+    /// Whether the pointer goes through it.
+    pub through: bool,
+    /// What of the window the ones that scroll it show, when any does.
+    pub seen: Option<Rect>,
+    /// The innermost of those a person can scroll, among the painter's.
+    pub scroller: Option<usize>,
+    /// The container of screens it is directly inside of.
+    pub turned: Option<Turned>,
+}
+
+/// Where the hand of a person is.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Reach {
+    /// Where the pointer was last seen.
+    pub pointer: Option<(f32, f32)>,
+    /// Where it was pressed, and on what, while it is held.
+    pub press: Option<((f32, f32), Target)>,
+    pub touch: Touch,
+}
+
+impl Reach {
+    /// What it does to an element.
+    fn on(&self, target: Option<Target>) -> Hand {
+        let is = |on: Option<Target>| target.is_some() && on == target;
+        Hand {
+            pointer: self.pointer,
+            held: is(self.touch.pressed),
+            from: self.press.filter(|&(_, on)| is(Some(on))).map(|(at, _)| at),
+            focus: self.touch.focus_visible && is(self.touch.focused),
+        }
+    }
+}
+
+/// Paints a placed scene and records what the runtime hit-tests.
+pub(super) struct Painter<'a> {
+    pub tree: &'a Tree,
+    pub meshes: &'a mut super::canvas::Meshes,
+    pub glows: &'a mut Glows,
+    pub reach: Reach,
+    pub measurer: &'a mut Option<TextMeasurer>,
+    pub look: Look,
+    /// Nothing is drawn without one: only what can be used is kept.
+    pub frame: Option<&'a mut RenderFrame>,
+    pub items: &'a mut Vec<Used>,
+    pub motions: &'a mut Motions,
+    pub scrolling: &'a mut Scrolling,
+    pub edges: &'a mut Vec<Edge>,
+    pub layers: &'a mut Layers,
+    /// Whether what is painted now is out of sight.
+    pub out: bool,
+    /// Whether it is on its way out, and cannot be used.
+    pub inert: bool,
+    pub edit: &'a mut EditStore,
+    pub composition: Option<&'a Composition>,
+    pub focus: Option<Target>,
+    /// Whether the window has the keyboard, and so shows the caret.
+    pub caret: bool,
+    /// What encloses what is painted, for a reader.
+    pub walk: &'a mut Walk,
+    /// The radio buttons a reader is told of: the place of each in what it is
+    /// told, and its group.
+    pub radios: &'a mut Vec<(usize, usize)>,
+    /// How many there were so far that only a reader is told of.
+    pub labels: u32,
+    pub seq: u64,
+}
+
+/// The font a field is set in, whose lines are the height its caret and its
+/// selection are drawn to.
+fn field_font(text: &Lettering, tree: &Tree) -> FieldFont {
+    let mut face = text.face();
+    face.spacing.line = TypeSpacing::default().line;
+    FieldFont {
+        size: text.size,
+        face,
+        family: tree.family(text).map(std::sync::Arc::clone),
+    }
+}
+
+/// How wide `text` is in `font`.
+pub(super) fn measure(measurer: &mut Option<TextMeasurer>, font: &FieldFont, text: &str) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let measurer = measurer.get_or_insert_with(TextMeasurer::new);
+    let family = font.family.as_deref();
+    measurer.measure(text, font.size, font.face, family).0
+}
+
+/// What an element that can be used is to a reader.
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+struct Usable {
+    enabled: bool,
+    focusable: bool,
+    focused: bool,
+    /// Whether a press on it does something.
+    taps: bool,
+    /// Whether it holds a value that can be set.
+    changes: bool,
+}
+
+impl Usable {
+    fn tell(self, node: &mut AccessNode) {
+        for (flag, is) in [
+            (AccessFlags::DISABLED, !self.enabled),
+            (AccessFlags::FOCUSED, self.focused),
+            (AccessFlags::FOCUSABLE, self.focusable),
+        ] {
+            if is {
+                node.flags.insert(flag);
+            }
+        }
+        let steps = matches!(node.role, AccessRole::Slider | AccessRole::SpinButton);
+        let holds = steps || node.role == AccessRole::TextInput;
+        for (action, can) in [
+            (AccessActions::FOCUS, self.focusable),
+            (AccessActions::PRESS, self.taps),
+            (AccessActions::SET_VALUE, self.changes && holds),
+            (AccessActions::INCREMENT, self.changes && steps),
+            (AccessActions::DECREMENT, self.changes && steps),
+        ] {
+            if can && self.enabled {
+                node.actions.insert(action);
+            }
+        }
+    }
+}
+
+/// Whether `b` is laid out over `a`, by more than rounding.
+fn laid_over(a: [f32; 4], b: [f32; 4]) -> bool {
+    let meet = |i: usize| (a[i] + a[i + 2]).min(b[i] + b[i + 2]) - a[i].max(b[i]) > 0.5;
+    meet(0) && meet(1)
+}
+
+impl Painter<'_> {
+    /// Paints what is in a window of `size`.
+    pub fn window(&mut self, size: (f32, f32)) {
+        let tree = self.tree;
+        if let Some(told) = self.told() {
+            told.nodes.clear();
+            self.walk.begin();
+            self.radios.clear();
+            self.scrolling.reachable.clear();
+        }
+        self.scrolling.scrollers.clear();
+        let under = Under::window(size);
+        self.edges.clear();
+        self.layers.begin();
+        for at in tree.siblings(0, tree.items.len()) {
+            if !tree.is_layer(at) {
+                self.node(at, &under);
+            }
+        }
+        for &at in &tree.layers {
+            self.layer(at, size);
+        }
+        let radios = std::mem::take(self.radios);
+        if let Some(told) = self.told() {
+            byard_core::access::radios::group(told, &radios);
+        }
+        *self.radios = radios;
+        let focus = self.focus.and_then(Target::access_id);
+        if let Some(told) = self.told() {
+            told.focus = focus.filter(|&id| told.nodes.iter().any(|node| node.id == id));
+        }
+    }
+
+    /// Paints what is only drawn: nobody can use it, and a reader is not told of it.
+    pub(super) fn leaving(&mut self, paint: impl FnOnce(&mut Self)) {
+        self.inert = true;
+        self.walk.hide();
+        paint(self);
+        self.walk.unhide();
+        self.inert = false;
+    }
+
+    pub(super) fn node(&mut self, at: usize, under: &Under) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        // One on its way out is drawn, and that is all.
+        if item.leaves != 0 && !self.inert {
+            return self.leaving(|this| this.node(at, under));
+        }
+        let extra = item.extra.map(|extra| &tree.extras[extra]);
+        let own = extra.map(|extra| extra.effects.transform(item.rect));
+        // A screen is where it has got to in what holds it.
+        let screen = extra.and_then(|extra| extra.screen).zip(under.turned);
+        let mut under = *under;
+        under.turned = None;
+        if let Some((arrives, turned)) = screen {
+            let [_, _, width, height] = under.parent;
+            let motion = turned.screen(arrives, width, height);
+            under.transform.translate[0] += motion.dx * under.transform.scale[0];
+            under.transform.translate[1] += motion.dy * under.transform.scale[1];
+            under.opacity *= motion.opacity;
+        }
+        let under = &under;
+        let mut pressed = under.transform;
+        if let Some(own) = own {
+            pressed = pressed.compose(&Transform {
+                translate: own.translate,
+                ..Transform::IDENTITY
+            });
+        }
+        let spot = Spot {
+            rect: item.rect,
+            transform: own.map_or(under.transform, |own| under.transform.compose(&own)),
+            opacity: under.opacity * item.style.opacity.clamp(0.0, 1.0),
+        };
+        if item.moves && !self.out {
+            self.motions.seen(item.leaves);
+        }
+        let area = item.area.map(|area| &tree.areas[area]);
+        let under = &Under {
+            through: under.through || area.is_some_and(|area| area.through),
+            pressed,
+            ..*under
+        };
+        match item.kind {
+            Kind::Spacer | Kind::Gap => {}
+            Kind::Container | Kind::Canvas => self.boxed(at, spot, under),
+            Kind::Button { .. } => {
+                let used = self.element(at, &spot, under);
+                let scope = self.tell(at, &spot, under, Some(AccessRole::Button), used, |_| {});
+                self.container(at, spot, under);
+                self.untell(scope);
+            }
+            Kind::Text => self.turned_text(at, &spot, under),
+            Kind::TextField {
+                control,
+                lines,
+                interactive,
+                enabled,
+            } => {
+                let control = interactive.then_some(control);
+                self.text_field(at, &spot, under, (control, enabled), lines);
+            }
+            Kind::Toggle {
+                control,
+                checked,
+                enabled,
+            } => {
+                self.toggle(at, &spot, under, (control, enabled), checked);
+            }
+            Kind::Checkbox {
+                control,
+                checked,
+                indeterminate,
+                enabled,
+            } => {
+                let mark = match (indeterminate, checked) {
+                    (true, _) => Mark::Mixed,
+                    (false, Some(true)) => Mark::On,
+                    (false, _) => Mark::Off,
+                };
+                self.checkbox(at, &spot, under, (control, enabled), checked, mark);
+            }
+            Kind::Radio {
+                control,
+                group,
+                picked,
+                enabled,
+            } => {
+                self.radio(at, &spot, under, (control, enabled), group, picked);
+            }
+            Kind::Slider {
+                control,
+                value,
+                min,
+                max,
+                step,
+                enabled,
+            } => {
+                let range = (min, max, step);
+                self.slider(at, &spot, under, (control, enabled), value, range);
+            }
+        }
+    }
+
+    /// A text, turned as a picture when it is turned, which its letters cannot be.
+    fn turned_text(&mut self, at: usize, spot: &Spot, under: &Under) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        self.element(at, spot, under);
+        let turned = item.extra.map(|extra| tree.extras[extra].effects.rotate);
+        let turned = turned.is_some_and(|rotate| rotate.abs() > f32::EPSILON);
+        let grouped = turned && self.group(1.0, &spot.transform);
+        self.text(item, spot, under);
+        if grouped && let Some(frame) = self.frame.as_deref_mut() {
+            frame.end_group();
+        }
+    }
+
+    /// A container or a canvas, and what is in it.
+    fn boxed(&mut self, at: usize, spot: Spot, under: &Under) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let extra = item.extra.map(|extra| &tree.extras[extra]);
+        let used = self.element(at, &spot, under);
+        let scrolls = extra.and_then(|extra| extra.scroll.as_ref());
+        let base = match (item.kind, scrolls) {
+            (_, Some(_)) => Some(AccessRole::ScrollView),
+            (Kind::Canvas, None) => None,
+            (_, None) => used
+                .is_some_and(|used| used.taps)
+                .then_some(AccessRole::Button),
+        };
+        let most = scrolls.map_or([0.0; 2], |placed| most(placed, item));
+        let scope = self.tell(at, &spot, under, base, used, |node| {
+            if let Some(placed) = scrolls
+                && node.role == AccessRole::ScrollView
+            {
+                node.value = Some(AccessValue::Scroll {
+                    x: placed.at[0],
+                    y: placed.at[1],
+                    max_x: most[0],
+                    max_y: most[1],
+                });
+            }
+        });
+        self.container(at, spot, under);
+        self.untell(scope);
+    }
+
+    fn toggle(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (usize, bool),
+        checked: bool,
+    ) {
+        let kind = (AccessRole::Switch, Use::Toggle);
+        let used = self.control(at, spot, under, (control, enabled), kind);
+        let scope = self.tell(
+            at,
+            spot,
+            under,
+            Some(AccessRole::Switch),
+            Some(used),
+            |node| {
+                node.value = Some(AccessValue::Toggled(checked));
+            },
+        );
+        self.untell(scope);
+        let accent = self.accent(&self.tree.items[at].style);
+        self.veil(at, spot);
+        if let Some(frame) = self.frame.as_deref_mut() {
+            controls::toggle(frame, spot, checked, accent);
+        }
+    }
+
+    fn slider(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (usize, bool),
+        value: f64,
+        (min, max, step): (f64, f64, Option<f64>),
+    ) {
+        let kind = Use::Slider {
+            value,
+            min,
+            max,
+            step,
+        };
+        let kind = (AccessRole::Slider, kind);
+        let used = self.control(at, spot, under, (control, enabled), kind);
+        let scope = self.tell(
+            at,
+            spot,
+            under,
+            Some(AccessRole::Slider),
+            Some(used),
+            |node| {
+                node.value = Some(AccessValue::Number {
+                    value,
+                    min,
+                    max,
+                    step,
+                });
+            },
+        );
+        self.untell(scope);
+        let accent = self.accent(&self.tree.items[at].style);
+        self.veil(at, spot);
+        if let Some(frame) = self.frame.as_deref_mut() {
+            #[allow(clippy::cast_possible_truncation)]
+            let along = controls::along(value as f32, min as f32, max as f32);
+            controls::slider(frame, spot, along, accent);
+        }
+    }
+
+    /// The colour a control is on in. It is opaque on purpose: its pieces are
+    /// composed for it, and fading a control is `opacity`'s job.
+    fn accent(&self, style: &Style) -> [f32; 4] {
+        let [r, g, b, _] = style.bg.unwrap_or(self.look.accent);
+        [r, g, b, 1.0]
+    }
+
+    /// The box of a container and what is in it. What it holds is faded with
+    /// it as one picture, so two things that cross are not each seen through
+    /// the other (RFC-0011).
+    fn container(&mut self, at: usize, spot: Spot, under: &Under) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let first = self.cursor();
+        let mut spot = spot;
+        let faded = (spot.opacity - 1.0).abs() > f32::EPSILON;
+        // One that is turned is drawn upright and turned as a picture, so its
+        // text, which cannot be, turns with it.
+        let turned = is_turned(&spot.transform);
+        // A screen is no element of the program: what is in it fades each by itself.
+        let screen = item.extra.and_then(|extra| tree.extras[extra].screen);
+        let grouped = (faded && !item.style.carries || turned)
+            && screen.is_none()
+            && item.end > at + 1
+            && self.group(spot.opacity, &spot.transform);
+        if grouped {
+            spot.opacity = 1.0;
+        }
+        self.surface(at, &spot);
+        let scrolls = item
+            .extra
+            .and_then(|extra| tree.extras[extra].scroll.as_ref());
+        let turned = item.extra.and_then(|extra| tree.extras[extra].turned);
+        // What scrolls is cut at its corners, as its background is, and a screen on
+        // its way at the edge of what holds it.
+        let cut = match (scrolls, turned) {
+            (Some(_), _) => Some(item.style.radius),
+            (_, Some(_)) => Some([0.0; 4]),
+            _ => item.style.cut,
+        };
+        self.drawings(at, &spot);
+        if let (Some(corners), Some(frame)) = (cut, self.frame.as_deref_mut()) {
+            let [x, y, w, h] = spot.rect;
+            // Where its content is stored, which is upright.
+            let stored = frame.upright(spot.transform);
+            let edge = stored.bounds_of(Rect::new(x, y, w, h));
+            frame.begin_clip_rounded(edge, corners.map(|r| r * stored.scale[0]));
+        }
+        let mask = item.extra.and_then(|extra| tree.extras[extra].clip_mask);
+        let masked = self.mask(&spot, mask);
+        let inside = self.inside(at, &spot, under);
+        // What a stack holds is over one another, and so are two whose boxes
+        // meet, by a negative margin.
+        let stacked = matches!(item.style.flow, Flow::Stack(_));
+        let start = self.cursor();
+        let mut before = None;
+        for child in tree.flow(at) {
+            let from = self.cursor();
+            if !self.scrolling.read && !self.out && self.is_out(child, &inside) {
+                // It is still there for the keyboard, and to be scrolled to.
+                let frame = self.frame.take();
+                self.out = true;
+                self.node(child, &inside);
+                self.out = false;
+                self.frame = frame;
+                continue;
+            }
+            self.node(child, &inside);
+            let place = tree.items[child].rect;
+            if from != start
+                && (stacked || before.is_some_and(|before| laid_over(before, place)))
+                && let Some(frame) = self.frame.as_deref_mut()
+            {
+                frame.layer_if_over(start, from);
+            }
+            before = Some(place);
+        }
+        if masked && let Some(frame) = self.frame.as_deref_mut() {
+            frame.end_clip();
+        }
+        if cut.is_some()
+            && let Some(frame) = self.frame.as_deref_mut()
+        {
+            frame.end_clip();
+        }
+        if let Some(frame) = self.frame.as_deref_mut() {
+            if grouped {
+                frame.end_group();
+            }
+            // One out of its place may be over anything drawn before it.
+            if inside.transform != under.transform {
+                frame.layer_if_over(LayerMark::default(), first);
+            }
+        }
+        if let (Some(Turned { turning, .. }), Some(rect)) = (turned, inside.seen)
+            && !self.inert
+        {
+            self.edges.push(Edge {
+                id: turning.id,
+                how: turning.how,
+                rect,
+                back: turning.back,
+            });
+        }
+    }
+
+    /// Cuts what is drawn next to `mask`, the shape of the clip at `spot`. Says
+    /// whether it did, which a shape with nothing inside does not.
+    fn mask(&mut self, spot: &Spot, mask: Option<(usize, usize, bool)>) -> bool {
+        let (Some((start, end, even_odd)), Some(frame)) = (mask, self.frame.as_deref_mut()) else {
+            return false;
+        };
+        let commands = &self.tree.commands[start..end];
+        let corner = [spot.rect[0], spot.rect[1]];
+        let stored = frame.upright(spot.transform);
+        let mask = self.meshes.mask(commands, corner, &stored, even_odd);
+        mask.map(|mask| frame.begin_clip_path(mask)).is_some()
+    }
+
+    /// What the canvas at `at` holds.
+    fn drawings(&mut self, at: usize, spot: &Spot) {
+        let tree = self.tree;
+        let extra = tree.items[at].extra.map(|extra| &tree.extras[extra]);
+        let (Some(extra), Some(frame)) = (extra, self.frame.as_deref_mut()) else {
+            return;
+        };
+        let start = frame.cursor();
+        let style = &tree.items[at].style;
+        let placement = (spot.transform, [spot.rect[0], spot.rect[1]]);
+        if style.group_mode != 0 {
+            let how = (u32::from(style.group_mode), style.group_param);
+            let shapes = &tree.paths[extra.paths.start..extra.paths.end];
+            super::canvas::draw_group(shapes, placement, how, spot.opacity, frame);
+            return;
+        }
+        for i in extra.paths.start..extra.paths.end {
+            let before = frame.cursor();
+            match &tree.paths[i] {
+                super::scene::CanvasItem::Path(range, paint) => {
+                    let commands = &tree.commands[range.start..range.end];
+                    self.meshes
+                        .draw(i, commands, *paint, placement, spot.opacity, frame);
+                }
+                super::scene::CanvasItem::Text(words, set) => {
+                    let measurer = self.measurer.get_or_insert_with(TextMeasurer::new);
+                    let family = set.family.and_then(|family| tree.fonts.faces().get(family));
+                    let family = family.map(|face| &face.resolved);
+                    set.draw(tree.text(*words), family, measurer, spot, frame);
+                }
+            }
+            if before != start {
+                frame.layer_if_over(start, before);
+            }
+        }
+    }
+
+    /// What the elements in the one at `at` take from it, which moves them when
+    /// it scrolls.
+    fn inside(&mut self, at: usize, spot: &Spot, under: &Under) -> Under {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let scrolls = item
+            .extra
+            .and_then(|extra| tree.extras[extra].scroll.as_ref());
+        let mut transform = spot.transform;
+        let (mut seen, mut scroller) = (under.seen, under.scroller);
+        let turned = item.extra.and_then(|extra| tree.extras[extra].turned);
+        if turned.is_some() {
+            let view = Self::bounds(spot);
+            seen = Some(seen.map_or(view, |around| view.intersect(around)));
+        }
+        if let Some(placed) = scrolls {
+            let view = Self::bounds(spot);
+            let shown = seen.map_or(view, |around| view.intersect(around));
+            seen = Some(shown);
+            for (i, at) in placed.at.into_iter().enumerate() {
+                transform.translate[i] -= at * transform.scale[i];
+            }
+            let most = most(placed, item);
+            if let Some(new) = Scroller::new(placed, most, [view, shown], scroller)
+                && !self.inert
+            {
+                scroller = Some(self.scrolling.scrollers.len());
+                self.scrolling.scrollers.push(new);
+            }
+        }
+        Under {
+            transform,
+            pressed: transform,
+            seen,
+            scroller,
+            turned,
+            opacity: spot.opacity,
+            parent: spot.rect,
+            through: under.through,
+            group: (item.area.and_then(|i| tree.areas[i].role))
+                .and_then(|role| Group::of(role, at))
+                .or(under.group),
+        }
+    }
+
+    /// Whether the item at `at` is wholly out of what shows of what it is in.
+    fn is_out(&self, at: usize, under: &Under) -> bool {
+        let Some(seen) = under.seen else {
+            return false;
+        };
+        let item = &self.tree.items[at];
+        let [left, top, width, height] = item.rect;
+        let extra = item.extra.map(|extra| &self.tree.extras[extra]);
+        let own = extra.map(|extra| extra.effects.transform(item.rect));
+        let drawn = own.map_or(under.transform, |own| under.transform.compose(&own));
+        let place = drawn.bounds_of(Rect::new(left, top, width, height));
+        place.x + place.width <= seen.x
+            || place.x >= seen.x + seen.width
+            || place.y + place.height <= seen.y
+            || place.y >= seen.y + seen.height
+    }
+
+    /// Draws all that comes until its end as one picture, faded and turned.
+    fn group(&mut self, opacity: f32, transform: &Transform) -> bool {
+        let pivot = [0, 1].map(|i| transform.origin[i] + transform.translate[i]);
+        let turn = if is_turned(transform) {
+            transform.rotate
+        } else {
+            0.0
+        };
+        let frame = self.frame.as_deref_mut();
+        frame.is_some_and(|frame| frame.begin_group_rotated(opacity, turn, pivot))
+    }
+
+    /// The box of an item, and what goes over it and under what is in it.
+    fn surface(&mut self, at: usize, spot: &Spot) {
+        if let Some(frame) = self.frame.as_deref_mut() {
+            surface(frame, spot, &self.tree.items[at], self.tree);
+        }
+        self.veil(at, spot);
+    }
+
+    /// What goes over the box of an item and under what is in it.
+    fn veil(&mut self, at: usize, spot: &Spot) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let Some(extra) = item.extra.map(|extra| &tree.extras[extra]) else {
+            return;
+        };
+        let Some(frame) = self.frame.as_deref_mut() else {
+            return;
+        };
+        let shape = shape(spot, &item.style);
+        extra.effects.draw(frame, shape, spot.opacity);
+        let Some(glow) = &extra.glow else {
+            return;
+        };
+        let area = item.area.map(|area| &tree.areas[area]);
+        let (target, enabled) = match item.kind {
+            Kind::TextField {
+                control, enabled, ..
+            }
+            | Kind::Toggle {
+                control, enabled, ..
+            }
+            | Kind::Checkbox {
+                control, enabled, ..
+            }
+            | Kind::Radio {
+                control, enabled, ..
+            }
+            | Kind::Slider {
+                control, enabled, ..
+            } => (Some(Target::Control(control)), enabled),
+            _ => (
+                area.and_then(|area| area.id).map(Target::Action),
+                area.is_none_or(|area| area.enabled),
+            ),
+        };
+        let hand = if enabled {
+            self.reach.on(target)
+        } else {
+            Hand::default()
+        };
+        let look = &self.look;
+        let scheme = Scheme {
+            dark: look.dark,
+            colors: |shine| match shine {
+                Shine::Hand => look.light,
+                Shine::Aurora => look.aurora,
+            },
+        };
+        self.glows
+            .paint(glow, shape, spot.opacity, &hand, &scheme, frame);
+    }
+
+    fn cursor(&self) -> LayerMark {
+        self.frame
+            .as_deref()
+            .map_or_else(LayerMark::default, RenderFrame::cursor)
+    }
+
+    /// Keeps an element that answers to something, or that only shows it is
+    /// under the pointer.
+    fn element(&mut self, at: usize, spot: &Spot, under: &Under) -> Option<Usable> {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let area = &tree.areas[item.area?];
+        let target = Target::Action(area.id?);
+        let on = tree.handlers.get(area.on.start..area.on.end)?;
+        let has = |what| on.iter().any(|(event, _)| *event == what);
+        let taps = has(Event::Tap);
+        // One with something to press takes the keyboard when it is a button
+        // or is called something that does.
+        let button = matches!(item.kind, Kind::Button { .. });
+        let called = button || area.role.is_some_and(AccessRole::takes_focus);
+        let asks = has(Event::Focus) || has(Event::Blur);
+        // A text is what it says, and shows no more than that.
+        let text = item.kind == Kind::Text;
+        let focusable = !text && (asks || (taps && called));
+        self.keep(
+            at,
+            spot,
+            under,
+            Used {
+                target,
+                kind: Use::Actions,
+                rect: [0.0; 4],
+                area: [0.0; 4],
+                drawn: Transform::IDENTITY,
+                enabled: area.enabled,
+                within: 0..0,
+                seen: None,
+                scroller: None,
+                on: area.on.start..area.on.end,
+                focusable,
+                tracked: !text && area.tracked,
+                through: false,
+                layer: 0,
+                group: match area.role {
+                    Some(
+                        AccessRole::RadioButton
+                        | AccessRole::Tab
+                        | AccessRole::GridCell
+                        | AccessRole::MenuItem,
+                    ) => under.group.map(|group| (group, area.chosen())),
+                    _ => None,
+                },
+                keys: if button {
+                    ActivationKeys::Both
+                } else {
+                    ActivationKeys::of(area.role)
+                },
+            },
+        );
+        Some(Usable {
+            enabled: area.enabled,
+            focusable,
+            focused: self.focus == Some(target),
+            taps,
+            changes: false,
+        })
+    }
+
+    /// Keeps what can be used, with where it is.
+    fn keep(&mut self, at: usize, spot: &Spot, under: &Under, mut item: Used) {
+        if self.inert {
+            return;
+        }
+        item.rect = spot.rect;
+        item.area = controls::hit_area(spot.rect, under.parent);
+        item.drawn = under.pressed;
+        item.within = at..self.tree.items[at].end;
+        item.through = under.through;
+        item.layer = self.layers.at;
+        (item.seen, item.scroller) = (under.seen, under.scroller);
+        self.items.push(item);
+    }
+
+    /// Keeps a value control.
+    fn control(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (usize, bool),
+        (role, kind): (AccessRole, Use),
+    ) -> Usable {
+        let target = Target::Control(control);
+        let taps = matches!(kind, Use::Toggle | Use::Radio { .. });
+        let tree = self.tree;
+        let area = tree.items[at].area.map(|area| &tree.areas[area]);
+        self.keep(
+            at,
+            spot,
+            under,
+            Used {
+                target,
+                kind,
+                rect: [0.0; 4],
+                area: [0.0; 4],
+                drawn: Transform::IDENTITY,
+                enabled,
+                within: 0..0,
+                seen: None,
+                scroller: None,
+                on: area.map_or(0..0, |area| area.on.start..area.on.end),
+                focusable: true,
+                tracked: area.is_some_and(|area| area.tracked),
+                through: false,
+                layer: 0,
+                group: None,
+                keys: ActivationKeys::of(Some(role)),
+            },
+        );
+        Usable {
+            enabled,
+            focusable: true,
+            focused: self.focus == Some(target),
+            taps,
+            changes: !taps,
+        }
+    }
+
+    /// What a reader is told, when one listens.
+    pub(super) fn told(&mut self) -> Option<&mut AccessTree> {
+        self.frame
+            .as_deref_mut()
+            .filter(|frame| frame.access_wanted())
+            .and_then(RenderFrame::access_mut)
+    }
+
+    /// Tells a reader of an element and of what is in it, until
+    /// [`untell`](Self::untell). One with no role of its own is only what is
+    /// in it.
+    fn tell(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        base: Option<AccessRole>,
+        used: Option<Usable>,
+        more: impl FnOnce(&mut AccessNode),
+    ) -> Scope {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let area = item.area.map(|area| &tree.areas[area]);
+        if self.told().is_none() || self.walk.is_hidden() {
+            return Scope::default();
+        }
+        if area.is_some_and(|area| area.hidden) {
+            return self.walk.enter_hidden();
+        }
+        let role = area.and_then(|area| area.role).or(base);
+        let node = role.map(|role| {
+            let id = match item.kind {
+                Kind::TextField { control, .. }
+                | Kind::Toggle { control, .. }
+                | Kind::Checkbox { control, .. }
+                | Kind::Radio { control, .. }
+                | Kind::Slider { control, .. } => Some(Target::Control(control)),
+                _ => area.and_then(|area| area.id).map(Target::Action),
+            };
+            let id = id.and_then(Target::access_id);
+            let id = id.unwrap_or_else(|| self.number());
+            let mut node = self
+                .walk
+                .leaf(role, id, self.name(area), Self::bounds(spot));
+            if self.layers.is_dialog(role) {
+                node.flags.insert(AccessFlags::MODAL);
+            }
+            more(&mut node);
+            if let Some(used) = used.filter(|_| node.role != AccessRole::ScrollView) {
+                used.tell(&mut node);
+            }
+            if node.role == AccessRole::SpinButton
+                && !node.actions.contains(AccessActions::SET_VALUE)
+                && node.flags.contains(AccessFlags::FOCUSABLE)
+                && area.is_some_and(|area| {
+                    tree.handlers[area.on.start..area.on.end]
+                        .iter()
+                        .any(|(event, _)| *event == Event::KeyDown)
+                })
+            {
+                node.actions.insert(AccessActions::INCREMENT);
+                node.actions.insert(AccessActions::DECREMENT);
+            }
+            if let Some(view) = under.scroller {
+                let (id, rect) = (node.id, node.bounds);
+                self.scrolling.reachable.push(Reachable { id, rect, view });
+            }
+            if let Some(area) = area {
+                let own = !matches!(item.kind, Kind::Container);
+                node.declare(area.declared(tree), own);
+            }
+            node
+        });
+        let scrolls = item.extra.and_then(|extra| tree.extras[extra].scroll);
+        let moved = |along: &Along| matches!(along, Along::Own | Along::Kept(..));
+        let how = Enter {
+            row: item.style.labels,
+            scroller: node
+                .as_ref()
+                .is_some_and(|n| n.role == AccessRole::ScrollView)
+                && scrolls.is_some_and(|placed| placed.scroll.along.iter().any(moved)),
+            apart: area.is_some_and(|area| area.apart),
+        };
+        let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
+        self.walk.enter(told, node, how)
+    }
+
+    pub(super) fn untell(&mut self, scope: Scope) {
+        let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
+        self.walk.leave(told, scope);
+    }
+
+    /// The name an author gave it.
+    pub(super) fn name(&self, area: Option<&Kept>) -> Option<String> {
+        let label = self.tree.text(area?.label?);
+        (!label.is_empty()).then(|| label.to_owned())
+    }
+
+    /// The number of what nothing else numbers.
+    pub(super) fn number(&mut self) -> AccessId {
+        let id = AccessId(self.labels);
+        self.labels = self.labels.saturating_add(1);
+        id
+    }
+
+    fn bounds(spot: &Spot) -> Rect {
+        let [x, y, w, h] = spot.rect;
+        spot.transform.bounds_of(Rect::new(x, y, w, h))
+    }
+
+    /// Tells a reader what a text says: as a word of the name of the button it
+    /// is in, or by itself.
+    fn tell_text(&mut self, item: &Item, spot: &Spot, under: &Under) {
+        let tree = self.tree;
+        let label = tree.text(item.label);
+        let area = item.area.map(|area| &tree.areas[area]);
+        if self.told().is_none()
+            || self.walk.is_hidden()
+            || label.is_empty()
+            || area.is_some_and(|area| area.hidden)
+            || self.walk.takes_text(label)
+        {
+            return;
+        }
+        let name = self.name(area).unwrap_or_else(|| label.to_owned());
+        let role = area.and_then(|area| area.role).unwrap_or(AccessRole::Label);
+        let id = self.number();
+        let mut node = self.walk.leaf(role, id, Some(name), Self::bounds(spot));
+        if let Some(area) = area {
+            node.declare(area.declared(tree), false);
+        }
+        if let Some(view) = under.scroller {
+            let rect = node.bounds;
+            self.scrolling.reachable.push(Reachable { id, rect, view });
+        }
+        let told = self.frame.as_deref_mut().and_then(RenderFrame::access_mut);
+        if let Some(told) = told {
+            self.walk.push(told, node);
+        }
+    }
+
+    fn checkbox(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (usize, bool),
+        checked: Option<bool>,
+        mark: Mark,
+    ) {
+        let used = if checked.is_some() {
+            self.control(
+                at,
+                spot,
+                under,
+                (control, enabled),
+                (AccessRole::CheckBox, Use::Toggle),
+            )
+        } else {
+            Usable {
+                enabled,
+                focusable: false,
+                focused: false,
+                taps: false,
+                changes: false,
+            }
+        };
+        let scope = self.tell(
+            at,
+            spot,
+            under,
+            Some(AccessRole::CheckBox),
+            Some(used),
+            |node| {
+                for (flag, is) in [
+                    (AccessFlags::CHECKED, checked == Some(true)),
+                    (AccessFlags::MIXED, mark == Mark::Mixed),
+                ] {
+                    if is {
+                        node.flags.insert(flag);
+                    }
+                }
+            },
+        );
+        self.untell(scope);
+        let item = &self.tree.items[at];
+        let style = &item.style;
+        let border = style.border.map(|color| (style.border_width, color));
+        let ours = self.look.on_accent.filter(|_| style.bg.is_none());
+        let ink = style.text.color.or(ours);
+        let accent = self.accent(style);
+        self.veil(at, spot);
+        if let Some(frame) = self.frame.as_deref_mut() {
+            controls::checkbox(frame, spot, mark, accent, border, ink);
+        }
+    }
+
+    fn radio(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (usize, bool),
+        group: usize,
+        picked: bool,
+    ) {
+        let kind = (AccessRole::RadioButton, Use::Radio { group, picked });
+        let used = self.control(at, spot, under, (control, enabled), kind);
+        let place = self.told().map(|tree| tree.nodes.len());
+        let scope = self.tell(
+            at,
+            spot,
+            under,
+            Some(AccessRole::RadioButton),
+            Some(used),
+            |node| {
+                if picked {
+                    node.flags.insert(AccessFlags::CHECKED);
+                }
+            },
+        );
+        self.untell(scope);
+        let told = place.filter(|&place| self.told().is_some_and(|tree| tree.nodes.len() > place));
+        if let Some(place) = told {
+            self.radios.push((place, group));
+        }
+        let accent = self.accent(&self.tree.items[at].style);
+        self.veil(at, spot);
+        if let Some(frame) = self.frame.as_deref_mut() {
+            controls::radio(frame, spot, picked, accent);
+        }
+    }
+
+    fn text(&mut self, item: &Item, spot: &Spot, under: &Under) {
+        let (style, text) = (&item.style, &item.style.text);
+        let label = self.tree.text(item.label);
+        self.tell_text(item, spot, under);
+        let Some(frame) = self.frame.as_deref_mut() else {
+            return;
+        };
+        let transform = spot.transform;
+        let [x, y, w, h] = spot.rect;
+        let [top, right, bottom, left] = style.padding.map(|side| side.max(0.0));
+        let scale = transform.uniform_scale();
+        let room = (w - left - right).max(0.0);
+        let face = text.face();
+        // A single line given a width is a cell of that width: what does not
+        // fit is cut at its edge, not drawn over its neighbour. One that is
+        // not at the start of its cell is shaped to the cell's width, as its
+        // first and only line.
+        let clipped = !text.wrap && style.width.is_some();
+        let placed = !text.wrap
+            && text.align != TextAlign::Start
+            && (clipped || {
+                let measurer = self.measurer.get_or_insert_with(TextMeasurer::new);
+                measurer
+                    .measure(
+                        label,
+                        text.size,
+                        face,
+                        self.tree.family(text).map(AsRef::as_ref),
+                    )
+                    .0
+                    + 0.5
+                    < room
+            });
+        if clipped {
+            let cut = frame.upright(transform).bounds_of(Rect::new(x, y, w, h));
+            frame.begin_clip(cut);
+        }
+        if let Some(bg) = style.bg {
+            let fill = BoxInstance {
+                rect: spot.rect,
+                color: spot.color(bg),
+                radii: style.radius,
+                transform,
+                smooth: 0.0,
+            };
+            controls::push_fill(frame, fill);
+        }
+        let [tx, ty] = transform.apply_point([x + left, y + top]);
+        let words = frame.copy_text(label);
+        frame.push_text_wrapped(
+            TextLine {
+                align: text.align,
+                max_lines: if placed { 1 } else { text.max_lines },
+                ellipsis: text.max_lines > 0 && !text.clip,
+                x: tx,
+                y: ty,
+                text: words,
+                font_size: text.size * scale,
+                weight: face.weight,
+                spacing: face.spacing,
+                family: self.tree.family(text).map(std::sync::Arc::clone),
+                variations: text.axes(),
+                color: spot.color(text.color.unwrap_or(self.look.ink)),
+                dirty: true,
+            },
+            (text.wrap || placed).then_some(room * scale),
+        );
+        let tall = (h - top - bottom).max(0.0);
+        frame.size_last_text(room * scale, tall * scale);
+        if clipped {
+            frame.end_clip();
+        }
+    }
+
+    /// Where the selection of the field `elem` begins and ends in its `value`. It has
+    /// one from the first time it is drawn with the keyboard.
+    fn selected(&mut self, elem: u32, focused: bool, value: &str) -> Option<(usize, usize)> {
+        if focused && self.frame.is_some() {
+            return Some(self.edit.state(elem).ends_in(value));
+        }
+        Some(self.edit.get(elem)?.ends_in(value))
+    }
+
+    /// Tells a reader of the field `elem` at `at`, set in `font`, whose lines are
+    /// those of `page` when it has several.
+    fn tell_field(
+        &mut self,
+        at: usize,
+        (spot, under): (&Spot, &Under),
+        used: Usable,
+        elem: Option<u32>,
+        page: Option<Page>,
+        font: &FieldFont,
+    ) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let (value, placeholder) = (tree.text(item.label), tree.text(item.placeholder));
+        let selected = elem.and_then(|elem| self.selected(elem, used.focused, value));
+        // The text a reader walks is the field's own; one the program put
+        // another value on has none to walk.
+        let walked = item.area.is_none_or(|area| !tree.areas[area].says_value());
+        let starts = match page.filter(|_| walked && self.told().is_some()) {
+            Some(page) => {
+                let lines = page.lines(self.measurer, font, value);
+                lines.into_iter().map(|(start, _)| start).collect()
+            }
+            None => vec![0],
+        };
+        let role = Some(AccessRole::TextInput);
+        let scope = self.tell(at, spot, under, role, Some(used), |node| {
+            let hint = (!placeholder.is_empty()).then(|| placeholder.to_owned());
+            if node.name.is_none() {
+                node.name = hint;
+            } else if hint != node.name {
+                node.description = hint;
+            }
+            node.value = Some(AccessValue::Text(value.to_owned()));
+            if page.is_some() {
+                node.flags.insert(AccessFlags::MULTILINE);
+            }
+            if walked {
+                node.text = Some(field_text(value, selected, &starts));
+                if elem.is_some() && used.enabled {
+                    node.actions.insert(AccessActions::SET_SELECTION);
+                }
+            }
+        });
+        self.untell(scope);
+    }
+
+    /// A field between two numbers of `lines`, which edits nothing when it has no
+    /// `control`.
+    fn text_field(
+        &mut self,
+        at: usize,
+        spot: &Spot,
+        under: &Under,
+        (control, enabled): (Option<usize>, bool),
+        lines: [u16; 2],
+    ) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        let style = &item.style;
+        let (value, placeholder) = (tree.text(item.label), tree.text(item.placeholder));
+        let font = field_font(&style.text, self.tree);
+        let [.., pad] = style.padding;
+        let used = if let Some(control) = control {
+            let kind = Use::TextField {
+                value: value.to_owned(),
+                font: field_font(&style.text, self.tree),
+                padding: style.padding,
+                multi: lines != [1, 1],
+            };
+            self.control(
+                at,
+                spot,
+                under,
+                (control, enabled),
+                (AccessRole::TextInput, kind),
+            )
+        } else {
+            Usable {
+                enabled,
+                focusable: false,
+                focused: false,
+                taps: false,
+                changes: false,
+            }
+        };
+        let key = control.and_then(|control| u32::try_from(control).ok());
+        let focused = enabled && used.focused;
+        let used = Usable { focused, ..used };
+        let page = (lines != [1, 1]).then(|| Page::of(spot.rect, style.padding, font.size));
+        self.tell_field(at, (spot, under), used, key, page, &font);
+        if let Some(elem) = key.filter(|_| !focused && !self.edit.is_empty()) {
+            self.edit.touch(elem, self.seq);
+        }
+        self.surface(at, spot);
+        let Some(frame) = self.frame.as_deref_mut() else {
+            // Its selection stays while it is on screen, drawn or not.
+            if let Some(elem) = key.filter(|_| focused) {
+                self.edit.touch(elem, self.seq);
+            }
+            return;
+        };
+        if focused && style.indicator {
+            controls::indicator(frame, spot, self.look.accent);
+        }
+        let ink = style.text.color.unwrap_or(self.look.ink);
+        let [r, g, b, a] = self.look.accent;
+        let preedit = self
+            .composition
+            .filter(|c| focused && Some(c.owner) == control)
+            .map(|c| Preedit {
+                text: &c.text,
+                cursor: c.cursor,
+            });
+        let field = Field {
+            value,
+            placeholder,
+            preedit,
+            font: &font,
+            variations: style.text.axes(),
+            ink,
+            hint: style.hint.unwrap_or([
+                ink[0],
+                ink[1],
+                ink[2],
+                ink[3] * controls::PLACEHOLDER_ALPHA,
+            ]),
+            selection: style
+                .selection
+                .unwrap_or([r, g, b, a * controls::SELECTION_ALPHA]),
+            pad,
+            align: style.text.align,
+            focused,
+            caret: self.caret,
+        };
+        // One that was scrolled keeps where it was, while it is on screen.
+        let scrolled = key.and_then(|elem| self.edit.get(elem));
+        let scrolled = scrolled.map_or(0.0, |state| state.scroll_y);
+        let state = key.filter(|_| focused).map(|elem| {
+            let state = self.edit.state(elem);
+            state.multiline = page.is_some();
+            state.seen = self.seq;
+            state
+        });
+        let measurer = &mut *self.measurer;
+        if let Some(page) = page {
+            page.read(measurer, &font, |within| {
+                controls::long_field(frame, spot, &field, page.text, scrolled, state, within);
+            });
+            return;
+        }
+        controls::field(frame, spot, &field, state, &mut |text| {
+            measure(measurer, &font, text)
+        });
+    }
+}
+
+/// What a reader walks in a field that holds `value`.
+fn field_text(value: &str, selected: Option<(usize, usize)>, starts: &[usize]) -> AccessText {
+    let mut text = AccessText {
+        runs: access_runs(value, starts),
+        selection: None,
+    };
+    text.selection = selected.map(|(anchor, caret)| AccessSelection {
+        anchor: text.point(anchor),
+        focus: text.point(caret),
+    });
+    text
+}
+
+/// How far each axis of an item that scrolls goes: by what of its content does
+/// not fit, along the ones it scrolls or that something moves.
+fn most(placed: &Placed, item: &Item) -> [f32; 2] {
+    std::array::from_fn(|i| {
+        if item.style.scrolls[i] || matches!(placed.scroll.along[i], Along::Kept(..)) {
+            (placed.content[i] - item.rect[i + 2]).max(0.0)
+        } else {
+            0.0
+        }
+    })
+}
+
+fn is_turned(transform: &Transform) -> bool {
+    transform.rotate.abs() > f32::EPSILON
+}
+
+/// The shape of the box of an item, with no colour.
+fn shape(spot: &Spot, style: &Style) -> BoxInstance {
+    BoxInstance {
+        rect: spot.rect,
+        color: [0.0; 4],
+        radii: style.radius,
+        transform: spot.transform,
+        smooth: style.smooth.clamp(0.0, 1.0),
+    }
+}
+
+/// The shadows, the fill and the border of a box, and what goes over them.
+fn surface(frame: &mut RenderFrame, spot: &Spot, item: &Item, tree: &Tree) {
+    let style = &item.style;
+    let extra = item.extra.map(|extra| &tree.extras[extra]);
+    let gradient = extra.and_then(|extra| extra.effects.gradient);
+    if style.bg.is_some() || style.border.is_some() || gradient.is_some() {
+        let base = BoxInstance {
+            color: style.bg.unwrap_or_default(),
+            ..shape(spot, style)
+        };
+        // The first of them is over the rest, so it is the last drawn.
+        let cast = extra.map(|extra| &tree.shadows[extra.shadows.start..extra.shadows.end]);
+        for shadow in cast.unwrap_or_default().iter().rev() {
+            frame.push_decorated(shadow.cast(base, spot.opacity));
+        }
+        fill(frame, base, gradient, spot.opacity, style);
+    }
+}
+
+fn fill(
+    frame: &mut RenderFrame,
+    base: BoxInstance,
+    gradient: Option<Gradient>,
+    opacity: f32,
+    style: &Style,
+) {
+    let edge = DecoratedBox {
+        base,
+        border_width: style.border.map_or(0.0, |_| style.border_width),
+        border_color: style.border.unwrap_or_default(),
+        border_gap: style.border.map_or([0.0; 2], |_| style.border_gap),
+        opacity,
+        gradient,
+        dirty: true,
+        ..Default::default()
+    };
+    let faded = (opacity - 1.0).abs() > f32::EPSILON;
+    if faded || gradient.is_some() || base.color[3] < 1.0 {
+        // One that is seen through is blended as one piece.
+        frame.push_decorated(edge);
+        return;
+    }
+    // An opaque fill goes on the solid pass, which is drawn first, so it stays
+    // behind what is in the box; its border is only the line.
+    frame.push_instance(base);
+    if style.border.is_some() {
+        frame.push_decorated(DecoratedBox {
+            base: BoxInstance {
+                color: [0.0; 4],
+                ..base
+            },
+            opacity: 1.0,
+            ..edge
+        });
+    }
+}

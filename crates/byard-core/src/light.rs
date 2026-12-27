@@ -6,6 +6,10 @@
 //! entry, and a box with no light pays for none of it. The encoder draws those
 //! entries with a pipeline of their own (`encoder/light.rs`).
 
+mod glow;
+
+pub use glow::{Colors, Glow, Glows, Hand, Scheme, Shine};
+
 /// Which way a [`Light`] sits on its piece.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u32)]

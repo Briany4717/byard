@@ -17,7 +17,7 @@ View Main() {
         }
         Button("Other") => words = words.push("c")
         Button("Many") => {
-            many = many + many.map(n => n + 1)
+            many = [0, 1]
             many = many + many.map(n => n + 2)
             many = many + many.map(n => n + 4)
             many = many + many.map(n => n + 8)

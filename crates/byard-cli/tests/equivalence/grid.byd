@@ -1,0 +1,22 @@
+//# tap: Change
+//# tap: Change
+View Main() {
+    var wide = false
+    let count = wide ? 3 : 2
+    Column {
+        Button("Change") => wide = !wide
+        Grid #[
+            columns: "repeat({count}, 1fr)",
+            rows: "32 auto",
+            width: 300,
+            height: 100,
+            p: 4,
+            col_gap: 10,
+            row_gap: 5,
+        ] {
+            Box #[col_span: wide ? 2 : 1, bg: 0x112233] { Text("A") }
+            Box #[row_span: 2, bg: 0x335577] { Text("B") }
+            Box #[col: 1, row: 2] { Text("C") }
+        }
+    }
+}

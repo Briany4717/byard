@@ -5,8 +5,8 @@ View Main() {
     Column #[p: 20, gap: 8] {
         Heading(count)
         Row #[gap: 12] {
-            Button("Add one") => count += 1
-            Button("Reset") => {
+            Button("Add one") #[bg: 0x1D4ED8, color: 0xFFFFFF, radius: 8] => count += 1
+            Button("Reset") #[bg: 0xE2E8F0, color: 0x172B4D, radius: 8] => {
                 history.reset(count)
                 count = 0
             }

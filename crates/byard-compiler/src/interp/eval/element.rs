@@ -16,7 +16,9 @@ use super::{Interpreter, RenderNode, controller, members_span};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::{Captured, Value};
 use crate::interp::intrinsics::validate_element_in;
-use crate::parser::ast::{Attr, ElementNode, Expr, LifecycleKind, Member, RemoteState, StateBlock};
+use crate::parser::ast::{
+    Attr, AttrKind, ElementNode, Expr, LifecycleKind, Member, RemoteState, StateBlock,
+};
 use crate::symbol::Symbol;
 
 impl Interpreter {
@@ -121,6 +123,27 @@ impl Interpreter {
 
     // ── element lowering (RFC-0005) ─────────────────────────────────────
 
+    /// The instance a node made of `el` is: the view's, or its own when it takes
+    /// a `with` from a style, which others may take too.
+    fn node_inst(&mut self, el: &ElementNode, attrs: &[Attr], states: &[StateBlock]) -> u32 {
+        let spreads = |attr: &Attr| matches!(attr.kind, AttrKind::Spread { .. });
+        if !el.attrs.iter().any(spreads) {
+            return self.cur_inst;
+        }
+        let mut all = attrs
+            .iter()
+            .chain(states.iter().flat_map(|block| &block.attrs));
+        let borrows = all.any(|attr| match &attr.kind {
+            AttrKind::Prop { value } => super::intrinsics::animated_anywhere(value),
+            AttrKind::Event { .. } | AttrKind::Spread { .. } => false,
+        });
+        if borrows {
+            self.instances.element(self.cur_inst, el.span)
+        } else {
+            self.cur_inst
+        }
+    }
+
     /// Lowers an element to a [`RenderNode`], validating it against the §5
     /// attribute contract first (diagnostics accumulate in [`Interpreter::errors`]).
     /// `known_views` are user `ViewDecl` names in scope.
@@ -142,6 +165,7 @@ impl Interpreter {
         // validating or lowering, so everything downstream sees ordinary
         // resolved attributes (and a spread can never leak into the checker).
         let (mut attrs, mut state_blocks) = self.expand_style_spreads(&el.attrs);
+        let inst = self.node_inst(el, &attrs, &state_blocks);
         // RFC-0062: `on field.focused` names another element; find it.
         self.resolve_remote_states(&mut state_blocks);
         self.check_element_refs(&attrs);
@@ -219,7 +243,7 @@ impl Interpreter {
                             state_blocks: label_states,
                             content,
                             env_snapshot: None,
-                            inst: self.cur_inst,
+                            inst,
                             uid: label_uid,
                         }],
                         action: el.action.clone(),
@@ -227,7 +251,7 @@ impl Interpreter {
                         env_snapshot: self.capture_env_snapshot(),
                         measure,
                         uid,
-                        inst: self.cur_inst,
+                        inst,
                         clip_path: None,
                     }
                 } else {
@@ -237,7 +261,7 @@ impl Interpreter {
                         state_blocks,
                         content,
                         env_snapshot,
-                        inst: self.cur_inst,
+                        inst,
                         uid: (el.anchor_name.is_some() || self.inspect.enabled).then_some(uid),
                     }
                 }
@@ -246,12 +270,10 @@ impl Interpreter {
             // cases, not elements, so it never takes the generic container path
             //, it compiles its route table into a pool here and lowers each
             // screen lazily, the first time navigation reaches it.
-            ("NavStack" | "NavHost", _) => self.lower_nav(el, &attrs, state_blocks, known_views),
-            ("Spacer", _) => RenderNode::Spacer {
-                attrs,
-                inst: self.cur_inst,
-                uid,
-            },
+            ("NavStack" | "NavHost", _) => {
+                self.lower_nav(el, uid, &attrs, state_blocks, known_views)
+            }
+            ("Spacer", _) => RenderNode::Spacer { attrs, inst, uid },
             // Image intrinsic → TextureSampler pipeline.
             // Syntax: Image("path.jpg") #[fit: .cover, width: 200, height: 150]
             ("Image", _) => {
@@ -266,7 +288,7 @@ impl Interpreter {
                     state_blocks,
                     src,
                     env_snapshot,
-                    inst: self.cur_inst,
+                    inst,
                     uid,
                 }
             }
@@ -283,7 +305,7 @@ impl Interpreter {
                     attrs: el.attrs.clone(),
                     src,
                     env_snapshot,
-                    inst: self.cur_inst,
+                    inst,
                     uid,
                 }
             }
@@ -304,7 +326,7 @@ impl Interpreter {
                     shapes,
                     action: el.action.clone(),
                     env_snapshot: self.capture_env_snapshot(),
-                    inst: self.cur_inst,
+                    inst,
                     uid,
                 }
             }
@@ -323,7 +345,7 @@ impl Interpreter {
                     attrs,
                     children,
                     env_snapshot: self.capture_env_snapshot(),
-                    inst: self.cur_inst,
+                    inst,
                     uid,
                 }
             }
@@ -357,7 +379,7 @@ impl Interpreter {
                     env_snapshot: self.capture_env_snapshot(),
                     measure,
                     uid,
-                    inst: self.cur_inst,
+                    inst,
                     clip_path: None,
                 }
             }
@@ -378,7 +400,7 @@ impl Interpreter {
                     env_snapshot: self.capture_env_snapshot(),
                     measure,
                     uid,
-                    inst: self.cur_inst,
+                    inst,
                     clip_path: None,
                 }
             }
@@ -422,7 +444,7 @@ impl Interpreter {
                     state_blocks,
                     env_snapshot: self.capture_env_snapshot(),
                     slot,
-                    inst: self.cur_inst,
+                    inst,
                     uid,
                 }
             }
@@ -454,7 +476,7 @@ impl Interpreter {
                     action: el.action.clone(),
                     env_snapshot: self.capture_env_snapshot(),
                     slot,
-                    inst: self.cur_inst,
+                    inst,
                     uid,
                 }
             }
@@ -531,7 +553,7 @@ impl Interpreter {
                     env_snapshot,
                     measure,
                     uid,
-                    inst: self.cur_inst,
+                    inst,
                     clip_path,
                 }
             }
@@ -543,7 +565,8 @@ impl Interpreter {
     ///
     /// The commands are measured from the `Clip`'s own top-left, the way a
     /// `Canvas`'s are from its own, so a mask is written in the same
-    /// coordinates as the content it cuts. Tessellated through the same
+    /// coordinates as the content it cuts, and is moved, scaled and turned by
+    /// `transform` as that content is. Tessellated through the same
     /// cache a filled path uses and keyed the same way, so a mask whose
     /// commands have not changed costs a lookup and not a tessellation.
     ///
@@ -554,12 +577,16 @@ impl Interpreter {
     pub(super) fn begin_clip_path_mask(
         &mut self,
         mask: &ElementNode,
-        rect: byard_core::frame::Rect,
+        corner: [f32; 2],
+        transform: &byard_core::frame::Transform,
         frame: &mut byard_core::frame::RenderFrame,
     ) -> bool {
-        let commands = self.eval_path_commands(&mask.children, [rect.x, rect.y]);
+        let mut commands = self.eval_path_commands(&mask.children, corner);
         if commands.len() < 2 {
             return false;
+        }
+        for command in &mut commands {
+            *command = command.map(|at| transform.apply_point(at));
         }
         let even_odd = Self::shape_token(mask, "winding").as_deref() == Some("even_odd");
         self.open_mask(&commands, even_odd, frame)

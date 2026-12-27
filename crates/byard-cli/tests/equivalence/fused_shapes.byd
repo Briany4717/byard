@@ -1,0 +1,32 @@
+// Shapes of a canvas that run into one another, or turn into the next.
+//# tap: Go
+//# wait: 120
+//# wait: 400
+//# hover: 60 50
+//# tap: Faint
+//# tap: Go
+//# wait: 90
+View Main() {
+    var on = false
+    var faint = false
+    Column #[p: 10, gap: 10] {
+        Canvas #[width: 200, height: 80, fuse: on ? 30 : 8, opacity: faint ? 0.5 : 1.0] {
+            circle(cx: 60, cy: 40, r: 26, fill: 0x5B8DEF)
+            circle(cx: on ? 90 : 140 with anim.linear(200ms), cy: 40, r: 20, fill: 0xE8734A)
+            rect(x: 10, y: 10, w: 30, h: 20, radius: 6, fill: 0x803FB950)
+        }
+        Canvas #[width: 120, height: 120, morph: on ? 1.0 : 0.0 with anim.linear(300ms)] {
+            ngon(cx: 60, cy: 60, r: 40, n: 6, corner: 10, fill: 0x58A6FF)
+            circle(cx: 60, cy: 60, r: 44, fill: 0xE8B54A)
+        }
+        Box #[scale: 1.5, translate: (20, 0), width: 120, height: 60] {
+            Canvas #[width: 120, height: 60, fuse: 12] {
+                circle(cx: 40, cy: 30, r: 14, fill: 0x58A6FF, stroke: 0xFFFFFF, stroke_width: 2)
+                when on { circle(cx: 60, cy: 30, r: 14, fill: 0xF85149) }
+                for x in [80, 100] { circle(cx: x, cy: 30, r: 9, fill: 0x3FB950) }
+            }
+        }
+        Button("Go") => on = !on
+        Button("Faint") => faint = !faint
+    }
+}

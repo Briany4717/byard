@@ -38,6 +38,19 @@ It cannot run under `byard dev` or draw with `byard shot`, because it has a Rust
 controller (`src/controller.rs`, which writes the CSV file). `byard check`
 works, with one warning that says so.
 
+## Ship it
+
+With its views compiled to Rust, it needs neither the interpreter nor its `.byd`
+files:
+
+```sh
+cargo build --release -p stockroom --features native --bin stockroom-native
+cargo run -p byard-cli -- bundle --aot --bin target/release/stockroom-native examples/inventory
+```
+
+It keeps its products where the other one does, so each opens what the other
+saved.
+
 ## Test it
 
 ```sh

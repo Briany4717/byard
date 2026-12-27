@@ -206,6 +206,36 @@ pub struct Manifest {
     /// The kinds of warning `[lints]` switches off (`name = "allow"`), as the
     /// diagnostics name them (`UnusedVariable`). Empty when every lint is on.
     pub allowed_lints: Vec<String>,
+    /// The `[controllers]` table: external processes that serve controller
+    /// interfaces. Empty in single-file mode and when `[controllers]` is
+    /// absent.
+    pub controllers: Vec<ProcessControllerConfig>,
+}
+
+/// When a process controller declared under `[controllers.<Name>]` starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControllerStart {
+    /// Start as soon as the app starts (the default).
+    #[default]
+    First,
+    /// Start on the first call to the controller.
+    Lazy,
+}
+
+/// One `[controllers.<Name>]` entry: an external process that serves a
+/// controller interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessControllerConfig {
+    /// The controller's name, as views address it (`Stock`).
+    pub name: String,
+    /// Command and arguments used to launch the controller process.
+    pub run: Vec<String>,
+    /// Whether the process starts with the app or on first call.
+    pub start: ControllerStart,
+    /// Directories or files to watch for live restarts in `byard dev`.
+    pub watch: Vec<PathBuf>,
+    /// 1-based line number of `[controllers.<Name>]` in `byard.toml`.
+    pub line: usize,
 }
 
 /// The `[bundle]` table: how the app is named to the operating system once
@@ -503,6 +533,7 @@ impl Manifest {
                 bundle: BundleConfig::default(),
                 edition: Edition::BASELINE,
                 allowed_lints: Vec::new(),
+                controllers: Vec::new(),
             });
         }
 
@@ -539,6 +570,7 @@ impl Manifest {
             bundle: BundleConfig::default(),
             edition: Edition::BASELINE,
             allowed_lints: Vec::new(),
+            controllers: Vec::new(),
         }
     }
 
@@ -634,6 +666,7 @@ impl Manifest {
         let bundle = parse_bundle(&table).map_err(in_manifest)?;
         let edition = parse_edition(&table).map_err(in_manifest)?;
         let allowed_lints = parse_lints(&table).map_err(in_manifest)?;
+        let controllers = parse_controllers(table, &src, path, &project_root)?;
 
         Ok(Self {
             project_root,
@@ -655,6 +688,7 @@ impl Manifest {
             bundle,
             edition,
             allowed_lints,
+            controllers,
         })
     }
 }
@@ -690,6 +724,676 @@ fn parse_lints(table: &toml::Table) -> Result<Vec<String>, String> {
         }
     }
     Ok(allowed)
+}
+
+#[cfg(feature = "process-controllers")]
+mod controllers_parser {
+    use super::{ControllerStart, Path, PathBuf, ProcessControllerConfig, ProjectError};
+
+    #[derive(Clone, Copy)]
+    enum TomlSection<'a> {
+        Root,
+        Controllers,
+        Controller(&'a str),
+        Other,
+    }
+
+    fn split_toml_key_segment(s: &str) -> Option<(&str, &str)> {
+        let s = s.trim_start();
+        let bytes = s.as_bytes();
+        let &first = bytes.first()?;
+        if first == b'"' || first == b'\'' {
+            let mut i = 1;
+            while i < bytes.len() {
+                if first == b'"' && bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == first {
+                    return Some((&s[1..i], &s[i + 1..]));
+                }
+                i += 1;
+            }
+            return None;
+        }
+        let end = s
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(s.len());
+        if end == 0 {
+            return None;
+        }
+        Some((&s[..end], &s[end..]))
+    }
+
+    fn parse_toml_key_path(mut s: &str) -> ([&str; 4], usize, &str) {
+        let mut parts = [""; 4];
+        let mut len = 0;
+        while len < parts.len() {
+            let Some((seg, rest)) = split_toml_key_segment(s) else {
+                break;
+            };
+            parts[len] = seg;
+            len += 1;
+            let trimmed = rest.trim_start();
+            if let Some(after_dot) = trimmed.strip_prefix('.') {
+                s = after_dot;
+            } else {
+                return (parts, len, trimmed);
+            }
+        }
+        (parts, len, s.trim_start())
+    }
+
+    fn skip_quoted_string(bytes: &[u8], start: usize, quote: u8) -> usize {
+        let mut i = start + 1;
+        while i < bytes.len() {
+            if quote == b'"' && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == quote {
+                return i + 1;
+            }
+            i += 1;
+        }
+        bytes.len()
+    }
+
+    fn advance_multiline_in_line(
+        bytes: &[u8],
+        mut i: usize,
+        in_multiline: &mut Option<u8>,
+    ) -> usize {
+        let Some(quote) = *in_multiline else {
+            return i;
+        };
+        let delim = [quote, quote, quote];
+        while i < bytes.len() {
+            if quote == b'"' && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(&delim) {
+                while bytes.get(i + 3) == Some(&quote) {
+                    i += 1;
+                }
+                *in_multiline = None;
+                return i + 3;
+            }
+            i += 1;
+        }
+        bytes.len()
+    }
+
+    fn advance_toml_state(line: &str, in_multiline: &mut Option<u8>, bracket_depth: &mut usize) {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if in_multiline.is_some() {
+                i = advance_multiline_in_line(bytes, i, in_multiline);
+                continue;
+            }
+            if bytes[i] == b'#' {
+                return;
+            }
+            if bytes[i..].starts_with(b"\"\"\"") {
+                *in_multiline = Some(b'"');
+                i += 3;
+            } else if bytes[i..].starts_with(b"'''") {
+                *in_multiline = Some(b'\'');
+                i += 3;
+            } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+                i = skip_quoted_string(bytes, i, bytes[i]);
+            } else if bytes[i] == b'[' || bytes[i] == b'{' {
+                *bracket_depth += 1;
+                i += 1;
+            } else if bytes[i] == b']' || bytes[i] == b'}' {
+                *bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn find_array_element_line<'a>(
+        first_rest: &'a str,
+        first_line: usize,
+        rest_lines: &mut impl Iterator<Item = (usize, &'a str)>,
+        target_idx: usize,
+    ) -> Option<usize> {
+        let mut started = false;
+        let mut nested_depth: usize = 0;
+        let mut in_multiline: Option<u8> = None;
+        let mut elem_idx: usize = 0;
+        let mut in_elem = false;
+
+        for (line_no, text) in std::iter::once((first_line, first_rest)).chain(rest_lines) {
+            let bytes = text.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if in_multiline.is_some() {
+                    i = advance_multiline_in_line(bytes, i, &mut in_multiline);
+                    continue;
+                }
+                if bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                    continue;
+                }
+                if bytes[i] == b'#' {
+                    break;
+                }
+                if !started {
+                    if bytes[i] == b'[' {
+                        started = true;
+                        i += 1;
+                        continue;
+                    }
+                    return None;
+                }
+                if nested_depth == 0 {
+                    if bytes[i] == b']' {
+                        return None;
+                    }
+                    if bytes[i] == b',' {
+                        in_elem = false;
+                        elem_idx += 1;
+                        i += 1;
+                        continue;
+                    }
+                    if !in_elem {
+                        if elem_idx == target_idx {
+                            return Some(line_no);
+                        }
+                        in_elem = true;
+                    }
+                }
+                if bytes[i..].starts_with(b"\"\"\"") {
+                    in_multiline = Some(b'"');
+                    i += 3;
+                } else if bytes[i..].starts_with(b"'''") {
+                    in_multiline = Some(b'\'');
+                    i += 3;
+                } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+                    i = skip_quoted_string(bytes, i, bytes[i]);
+                } else if bytes[i] == b'[' || bytes[i] == b'{' {
+                    nested_depth += 1;
+                    i += 1;
+                } else if bytes[i] == b']' || bytes[i] == b'}' {
+                    nested_depth = nested_depth.saturating_sub(1);
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        None
+    }
+
+    fn matches_controller_header(
+        parts: &[&str; 4],
+        len: usize,
+        controller: Option<&str>,
+        key: Option<&str>,
+    ) -> bool {
+        if len == 0 || parts[0] != "controllers" {
+            return false;
+        }
+        match (controller, key) {
+            (None, None) => len == 1,
+            (Some(ctrl), None) => len == 2 && parts[1] == ctrl,
+            (Some(ctrl), Some(k)) => len == 3 && parts[1] == ctrl && parts[2] == k,
+            (None, Some(_)) => false,
+        }
+    }
+
+    fn match_controller_key_line<'a>(
+        section: TomlSection<'a>,
+        trimmed: &'a str,
+        line_no: usize,
+        rest_lines: &mut impl Iterator<Item = (usize, &'a str)>,
+        controller: Option<&str>,
+        key: Option<&str>,
+        array_index: Option<usize>,
+    ) -> Option<usize> {
+        if matches!(section, TomlSection::Other) {
+            return None;
+        }
+        let (kparts, klen, rest) = parse_toml_key_path(trimmed);
+        if klen == 0 {
+            return None;
+        }
+        let val_rest = rest.strip_prefix('=')?;
+
+        let mut full = [""; 4];
+        let mut flen = 0;
+        match section {
+            TomlSection::Root => {}
+            TomlSection::Controllers => {
+                full[0] = "controllers";
+                flen = 1;
+            }
+            TomlSection::Controller(c) => {
+                full[0] = "controllers";
+                full[1] = c;
+                flen = 2;
+            }
+            TomlSection::Other => return None,
+        }
+        for &seg in &kparts[..klen] {
+            if flen < full.len() {
+                full[flen] = seg;
+                flen += 1;
+            }
+        }
+        if flen == 0 || full[0] != "controllers" {
+            return None;
+        }
+
+        let matched = match (controller, key) {
+            (None, None) => flen >= 1,
+            (Some(ctrl), None) => flen >= 2 && full[1] == ctrl,
+            (Some(ctrl), Some(k)) => flen >= 3 && full[1] == ctrl && full[2] == k,
+            (None, Some(_)) => false,
+        };
+        if !matched {
+            return None;
+        }
+        if let Some(target_idx) = array_index {
+            return Some(
+                find_array_element_line(val_rest, line_no, rest_lines, target_idx)
+                    .unwrap_or(line_no),
+            );
+        }
+        Some(line_no)
+    }
+
+    fn find_controller_line(
+        src: &str,
+        controller: Option<&str>,
+        key: Option<&str>,
+        array_index: Option<usize>,
+    ) -> usize {
+        let mut section = TomlSection::Root;
+        let mut in_multiline: Option<u8> = None;
+        let mut bracket_depth: usize = 0;
+        let mut lines = src.lines().enumerate().map(|(i, l)| (i + 1, l));
+
+        while let Some((line_no, line)) = lines.next() {
+            if in_multiline.is_some() || bracket_depth > 0 {
+                advance_toml_state(line, &mut in_multiline, &mut bracket_depth);
+                continue;
+            }
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(after_bracket) = trimmed.strip_prefix('[') {
+                if after_bracket.starts_with('[') {
+                    section = TomlSection::Other;
+                    continue;
+                }
+                let (parts, len, rest) = parse_toml_key_path(after_bracket);
+                if rest.starts_with(']') {
+                    section = match len {
+                        1 if parts[0] == "controllers" => TomlSection::Controllers,
+                        2 if parts[0] == "controllers" => TomlSection::Controller(parts[1]),
+                        _ => TomlSection::Other,
+                    };
+                    if matches_controller_header(&parts, len, controller, key)
+                        && array_index.is_none()
+                    {
+                        return line_no;
+                    }
+                }
+                continue;
+            }
+            if let Some(found) = match_controller_key_line(
+                section,
+                trimmed,
+                line_no,
+                &mut lines,
+                controller,
+                key,
+                array_index,
+            ) {
+                return found;
+            }
+            advance_toml_state(trimmed, &mut in_multiline, &mut bracket_depth);
+        }
+        1
+    }
+
+    fn is_pascal_ident(name: &str) -> bool {
+        let mut chars = name.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        first.is_ascii_uppercase() && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+
+    fn has_path_separator(arg: &str) -> bool {
+        arg.contains('/') || arg.contains('\\')
+    }
+
+    /// Normalizes a relative path and returns its parent directory under
+    /// `project_root` if it does not escape `project_root` via `..`.
+    fn resolve_inside_root(project_root: &Path, candidate: &str) -> Option<PathBuf> {
+        let rel = Path::new(candidate);
+        if !rel.is_relative() {
+            return None;
+        }
+        let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::Normal(part) => parts.push(part),
+                std::path::Component::ParentDir => {
+                    parts.pop()?;
+                }
+                std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+            }
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let mut parent = project_root.to_path_buf();
+        for part in &parts[..parts.len() - 1] {
+            parent.push(part);
+        }
+        Some(parent)
+    }
+
+    fn default_watch_dir(project_root: &Path, run: &[String]) -> Vec<PathBuf> {
+        let Some(program) = run.first() else {
+            return Vec::new();
+        };
+        let prog_is_rel = Path::new(program).is_relative();
+        let prog_has_sep = has_path_separator(program);
+        let prog_exists = prog_is_rel && project_root.join(program).exists();
+
+        if prog_is_rel && (prog_has_sep || prog_exists) {
+            if let Some(dir) = resolve_inside_root(project_root, program) {
+                return vec![dir];
+            }
+            return Vec::new();
+        }
+
+        if prog_is_rel && !prog_has_sep {
+            for arg in &run[1..] {
+                if arg.starts_with('-') || arg.is_empty() {
+                    continue;
+                }
+                let arg_is_rel = Path::new(arg).is_relative();
+                if arg_is_rel && (has_path_separator(arg) || project_root.join(arg).exists()) {
+                    if let Some(dir) = resolve_inside_root(project_root, arg) {
+                        return vec![dir];
+                    }
+                }
+            }
+        }
+
+        Vec::new()
+    }
+
+    pub(super) fn parse_controllers(
+        mut table: toml::Table,
+        src: &str,
+        path: &Path,
+        project_root: &Path,
+    ) -> Result<Vec<ProcessControllerConfig>, ProjectError> {
+        let Some(controllers_val) = table.remove("controllers") else {
+            return Ok(Vec::new());
+        };
+
+        let toml::Value::Table(controllers_table) = controllers_val else {
+            return Err(ProjectError::manifest_at(
+                path,
+                find_controller_line(src, None, None, None),
+                "[controllers] must be a table",
+            ));
+        };
+
+        let mut out = Vec::new();
+        for (name, entry_val) in controllers_table {
+            out.push(parse_controller_entry(
+                src,
+                path,
+                project_root,
+                name,
+                entry_val,
+            )?);
+        }
+
+        Ok(out)
+    }
+
+    fn parse_controller_entry(
+        src: &str,
+        path: &Path,
+        project_root: &Path,
+        name: String,
+        entry_val: toml::Value,
+    ) -> Result<ProcessControllerConfig, ProjectError> {
+        const KNOWN_KEYS: [&str; 3] = ["run", "start", "watch"];
+
+        let name_line = find_controller_line(src, Some(&name), None, None);
+        if !is_pascal_ident(&name) {
+            return Err(ProjectError::manifest_at(
+                path,
+                name_line,
+                format!(
+                    "[controllers.{name}]: controller name must start with an ASCII uppercase \
+                 letter and contain only ASCII letters, digits, or `_`"
+                ),
+            ));
+        }
+        if byard_core::cap::is_reserved(&name) {
+            return Err(ProjectError::manifest_at(
+                path,
+                name_line,
+                format!("[controllers.{name}]: `{name}` is a reserved built-in capability"),
+            ));
+        }
+
+        let toml::Value::Table(entry_table) = entry_val else {
+            return Err(ProjectError::manifest_at(
+                path,
+                name_line,
+                format!("[controllers.{name}] must be a table"),
+            ));
+        };
+
+        let mut run: Option<Vec<String>> = None;
+        let mut start = ControllerStart::First;
+        let mut watch: Option<Vec<PathBuf>> = None;
+
+        for (key, val) in entry_table {
+            let key_line = find_controller_line(src, Some(&name), Some(&key), None);
+            match key.as_str() {
+                "run" => {
+                    run = Some(parse_controller_run(src, path, &name, key_line, val)?);
+                }
+                "start" => {
+                    start = parse_controller_start(path, &name, key_line, val)?;
+                }
+                "watch" => {
+                    watch = Some(parse_controller_watch(
+                        src,
+                        path,
+                        project_root,
+                        &name,
+                        key_line,
+                        val,
+                    )?);
+                }
+                unknown => {
+                    let hint = match byard_compiler::util::closest_match(
+                        unknown,
+                        KNOWN_KEYS.iter().copied(),
+                    ) {
+                        Some(near) => format!("; did you mean `{near}`?"),
+                        None => String::new(),
+                    };
+                    return Err(ProjectError::manifest_at(
+                        path,
+                        key_line,
+                        format!("[controllers.{name}]: unknown key `{unknown}`{hint}"),
+                    ));
+                }
+            }
+        }
+
+        let Some(run) = run else {
+            return Err(ProjectError::manifest_at(
+                path,
+                name_line,
+                format!("[controllers.{name}]: missing required key `run`"),
+            ));
+        };
+        let watch = match watch {
+            Some(paths) => paths,
+            None => default_watch_dir(project_root, &run),
+        };
+
+        Ok(ProcessControllerConfig {
+            name,
+            run,
+            start,
+            watch,
+            line: name_line,
+        })
+    }
+
+    fn parse_controller_run(
+        src: &str,
+        path: &Path,
+        name: &str,
+        key_line: usize,
+        val: toml::Value,
+    ) -> Result<Vec<String>, ProjectError> {
+        let toml::Value::Array(items) = val else {
+            return Err(ProjectError::manifest_at(
+                path,
+                key_line,
+                format!("[controllers.{name}].run: must be a non-empty list of strings"),
+            ));
+        };
+        if items.is_empty() {
+            return Err(ProjectError::manifest_at(
+                path,
+                key_line,
+                format!("[controllers.{name}].run: must not be empty"),
+            ));
+        }
+        let mut cmd = Vec::with_capacity(items.len());
+        for (idx, item) in items.into_iter().enumerate() {
+            let toml::Value::String(text) = item else {
+                let item_line = find_controller_line(src, Some(name), Some("run"), Some(idx));
+                return Err(ProjectError::manifest_at(
+                    path,
+                    item_line,
+                    format!("[controllers.{name}].run[{idx}]: expected a string"),
+                ));
+            };
+            if idx == 0 && text.is_empty() {
+                let item_line = find_controller_line(src, Some(name), Some("run"), Some(idx));
+                return Err(ProjectError::manifest_at(
+                    path,
+                    item_line,
+                    format!("[controllers.{name}].run[0]: program name must not be empty"),
+                ));
+            }
+            cmd.push(text);
+        }
+        Ok(cmd)
+    }
+
+    fn parse_controller_start(
+        path: &Path,
+        name: &str,
+        key_line: usize,
+        val: toml::Value,
+    ) -> Result<ControllerStart, ProjectError> {
+        match val {
+            toml::Value::String(s) if s == "first" => Ok(ControllerStart::First),
+            toml::Value::String(s) if s == "lazy" => Ok(ControllerStart::Lazy),
+            _ => Err(ProjectError::manifest_at(
+                path,
+                key_line,
+                format!("[controllers.{name}].start: expected `\"first\"` or `\"lazy\"`"),
+            )),
+        }
+    }
+
+    fn parse_controller_watch(
+        src: &str,
+        path: &Path,
+        project_root: &Path,
+        name: &str,
+        key_line: usize,
+        val: toml::Value,
+    ) -> Result<Vec<PathBuf>, ProjectError> {
+        let toml::Value::Array(items) = val else {
+            return Err(ProjectError::manifest_at(
+                path,
+                key_line,
+                format!("[controllers.{name}].watch: must be a list of path strings"),
+            ));
+        };
+        let mut paths = Vec::with_capacity(items.len());
+        for (idx, item) in items.into_iter().enumerate() {
+            let toml::Value::String(text) = item else {
+                let item_line = find_controller_line(src, Some(name), Some("watch"), Some(idx));
+                return Err(ProjectError::manifest_at(
+                    path,
+                    item_line,
+                    format!("[controllers.{name}].watch[{idx}]: expected a string"),
+                ));
+            };
+            if text.is_empty() {
+                let item_line = find_controller_line(src, Some(name), Some("watch"), Some(idx));
+                return Err(ProjectError::manifest_at(
+                    path,
+                    item_line,
+                    format!("[controllers.{name}].watch[{idx}]: path must not be empty"),
+                ));
+            }
+            paths.push(project_root.join(text));
+        }
+        Ok(paths)
+    }
+}
+
+#[cfg(feature = "process-controllers")]
+use controllers_parser::parse_controllers;
+
+#[cfg(not(feature = "process-controllers"))]
+fn parse_controllers(
+    mut table: toml::Table,
+    _src: &str,
+    path: &Path,
+    _project_root: &Path,
+) -> Result<Vec<ProcessControllerConfig>, ProjectError> {
+    let Some(controllers_val) = table.remove("controllers") else {
+        return Ok(Vec::new());
+    };
+    let toml::Value::Table(entries) = controllers_val else {
+        return Err(ProjectError::manifest(
+            path,
+            "[controllers] must be a table",
+        ));
+    };
+    Ok(entries
+        .into_iter()
+        .map(|(name, _)| ProcessControllerConfig {
+            name,
+            run: Vec::new(),
+            start: ControllerStart::First,
+            watch: Vec::new(),
+            line: 1,
+        })
+        .collect())
 }
 
 /// `edition = "2027"` in `[project]` (or `[package]`): the edition the sources
@@ -780,6 +1484,7 @@ fn reject_unknown_manifest_keys(table: &toml::Table) -> Result<(), String> {
             "platform_views",
             "bundle",
             "lints",
+            "controllers",
         ],
     )?;
     for (section, keys) in [
@@ -2028,7 +2733,8 @@ fn read_shared(path: &Path) -> std::io::Result<std::sync::Arc<[u8]>> {
     let len = usize::try_from(file.metadata()?.len())
         .map_err(|_| std::io::Error::other("the file is too large"))?;
     let mut bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![0u8; len]);
-    let buffer = std::sync::Arc::get_mut(&mut bytes).expect("a new Arc has one owner");
+    let buffer = std::sync::Arc::get_mut(&mut bytes)
+        .ok_or_else(|| std::io::Error::other("shared buffer already aliased"))?;
     file.read_exact(buffer)?;
     Ok(bytes)
 }
@@ -3612,5 +4318,230 @@ mod tests {
             }
         }
         assert!(found > 20, "found only {found} manifests");
+    }
+
+    #[cfg(feature = "process-controllers")]
+    fn manifest_from_toml(tag: &str, toml_src: &str) -> (PathBuf, Result<Manifest, ProjectError>) {
+        let dir = scratch(tag);
+        std::fs::write(dir.join("main.byd"), "View Main() { Text(\"ok\") }\n").unwrap();
+        let toml_path = dir.join("byard.toml");
+        std::fs::write(&toml_path, toml_src).unwrap();
+        let result = Manifest::from_toml(&toml_path);
+        (dir, result)
+    }
+
+    #[cfg(feature = "process-controllers")]
+    fn assert_manifest_err_line(tag: &str, toml_src: &str, expected_line: usize, needle: &str) {
+        let (dir, result) = manifest_from_toml(tag, toml_src);
+        let _ = std::fs::remove_dir_all(&dir);
+        let Err(err) = result else {
+            panic!("{tag}: expected error on line {expected_line}, got Ok");
+        };
+        match err {
+            ProjectError::Manifest { line, message, .. } => {
+                assert_eq!(line, Some(expected_line), "{tag}: {message}");
+                assert!(
+                    message.contains(needle),
+                    "{tag}: expected `{needle}` in `{message}`"
+                );
+            }
+            other => panic!("{tag}: expected ProjectError::Manifest, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "process-controllers")]
+    #[test]
+    fn controllers_valid_defaults_and_watch_inference() {
+        let toml = "\
+[project]
+name = \"app\"
+
+[controllers.Stock]
+run = [\"./bin/stock\"]
+
+[controllers.Quotes]
+run = [\"python3\", \"-u\", \"controllers/quotes.py\"]
+
+[controllers.Daemon]
+run = [\"stock-daemon\", \"--port\", \"8080\"]
+";
+        let (dir, result) = manifest_from_toml("ctrl-valid-defaults", toml);
+        let manifest = match result {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                panic!("unexpected error: {e}");
+            }
+        };
+        assert_eq!(manifest.controllers.len(), 3);
+
+        let stock = &manifest.controllers[0];
+        assert_eq!(stock.name, "Stock");
+        assert_eq!(stock.run, vec!["./bin/stock"]);
+        assert_eq!(stock.start, ControllerStart::First);
+        assert_eq!(stock.watch, vec![dir.join("bin")]);
+        assert_eq!(stock.line, 4);
+
+        let quotes = &manifest.controllers[1];
+        assert_eq!(quotes.name, "Quotes");
+        assert_eq!(quotes.run, vec!["python3", "-u", "controllers/quotes.py"]);
+        assert_eq!(quotes.start, ControllerStart::First);
+        assert_eq!(quotes.watch, vec![dir.join("controllers")]);
+        assert_eq!(quotes.line, 7);
+
+        let daemon = &manifest.controllers[2];
+        assert_eq!(daemon.name, "Daemon");
+        assert_eq!(daemon.run, vec!["stock-daemon", "--port", "8080"]);
+        assert_eq!(daemon.start, ControllerStart::First);
+        assert_eq!(
+            daemon.watch,
+            [] as [std::path::PathBuf; 0],
+            "{:?}",
+            daemon.watch
+        );
+        assert_eq!(daemon.line, 10);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "process-controllers")]
+    #[test]
+    fn controllers_explicit_start_and_watch() {
+        let toml = "\
+[project]
+name = \"app\"
+
+[controllers.Stock]
+run = [\"python3\", \"controllers/stock.py\"]
+start = \"lazy\"
+watch = [\"a\", \"b\"]
+
+[controllers.NoWatch]
+run = [\"./bin/stock\"]
+watch = []
+";
+        let (dir, result) = manifest_from_toml("ctrl-explicit", toml);
+        let manifest = match result {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                panic!("unexpected error: {e}");
+            }
+        };
+        assert_eq!(manifest.controllers.len(), 2);
+
+        let stock = &manifest.controllers[0];
+        assert_eq!(stock.start, ControllerStart::Lazy);
+        assert_eq!(stock.watch, vec![dir.join("a"), dir.join("b")]);
+        assert_eq!(stock.line, 4);
+
+        let no_watch = &manifest.controllers[1];
+        assert_eq!(no_watch.start, ControllerStart::First);
+        assert_eq!(no_watch.watch, [] as [std::path::PathBuf; 0]);
+        assert_eq!(no_watch.line, 9);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "process-controllers")]
+    #[test]
+    fn controllers_errors_report_exact_lines() {
+        assert_manifest_err_line(
+            "ctrl-non-table",
+            "\ncontrollers = \"nope\"\n\n[project]\nname = \"app\"\n",
+            2,
+            "[controllers] must be a table",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-bad-name",
+            "[project]\nname = \"app\"\n\n[controllers.stock]\nrun = [\"x\"]\n",
+            4,
+            "ASCII uppercase",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-bad-name-dash",
+            "[project]\nname = \"app\"\n\n[controllers.\"Stock-1\"]\nrun = [\"x\"]\n",
+            4,
+            "ASCII uppercase",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-reserved-cap",
+            "[project]\nname = \"app\"\n\n[controllers.Http]\nrun = [\"x\"]\n",
+            4,
+            "reserved built-in capability",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-entry-non-table",
+            "[project]\nname = \"app\"\n\n[controllers]\nStock = \"bad\"\n",
+            5,
+            "[controllers.Stock] must be a table",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-unknown-key",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nrun = [\"x\"]\nstrt = \"lazy\"\n",
+            6,
+            "did you mean `start`?",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-missing-run",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nstart = \"lazy\"\n",
+            4,
+            "missing required key `run`",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-empty-run",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nrun = []\n",
+            5,
+            "must not be empty",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-run-non-string",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nrun = [\n  \"python3\",\n  42,\n]\n",
+            7,
+            "expected a string",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-run-empty-prog",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nrun = [\n  \"\",\n]\n",
+            6,
+            "program name must not be empty",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-bad-start",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nrun = [\"x\"]\nstart = \"never\"\n",
+            6,
+            "expected `\"first\"` or `\"lazy\"`",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-watch-non-array",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nrun = [\"x\"]\nwatch = \"a\"\n",
+            6,
+            "must be a list of path strings",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-watch-non-string",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nrun = [\"x\"]\nwatch = [\n  123,\n]\n",
+            7,
+            "expected a string",
+        );
+
+        assert_manifest_err_line(
+            "ctrl-watch-empty-entry",
+            "[project]\nname = \"app\"\n\n[controllers.Stock]\nrun = [\"x\"]\nwatch = [\n  \"\",\n]\n",
+            7,
+            "path must not be empty",
+        );
     }
 }

@@ -44,3 +44,34 @@ fn a_product_that_needs_attention_opens_from_the_dashboard() {
     assert!(app.shows("Out"), "{:?}", app.texts());
     assert!(app.shows("Receive") && app.shows("Ship") && app.shows("Adjust"));
 }
+
+#[test]
+fn malformed_saved_data_never_opens_a_writable_sample_catalogue() {
+    for (saved, message) in [
+        (r#"{"seeded":"yes"}"#, "Could not read the saved data"),
+        (
+            r#"{"seeded":true,"products":[{"id":1}]}"#,
+            "Could not read products",
+        ),
+        (
+            r#"{"seeded":true,"products":[],"movements":false}"#,
+            "Could not read movements",
+        ),
+        (
+            r#"{"seeded":true,"products":[],"movements":[],"minDefault":"five"}"#,
+            "Could not read settings",
+        ),
+    ] {
+        let sb = Sandbox::new();
+        std::fs::write(sb.store(), saved).unwrap();
+        let app = App::start(&sb);
+        assert!(
+            app.texts().iter().any(|line| line.contains(message)),
+            "{:?}",
+            app.texts()
+        );
+        assert!(!app.shows("Loading the stockroom"));
+        assert!(!app.shows("Stock value by category"));
+        assert_eq!(sb.saved(), saved);
+    }
+}

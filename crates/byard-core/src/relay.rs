@@ -129,6 +129,9 @@ struct Calls {
     ended: Condvar,
     /// A wait ran out of time: the next one does not wait again.
     gave_up: AtomicBool,
+    /// Hooks run after `EXIT_GRACE` finishes, before the I/O runtime drops.
+    #[cfg(feature = "process-controllers")]
+    shutdown_hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 /// One running call that the app waits for as it quits. Dropping it, which a
@@ -278,24 +281,36 @@ impl IdleGate {
 /// that had the raw sender could do the first and forget the second, and the
 /// symptom, a result that appears up to one park late, only under idle, is
 /// the kind of latency bug that gets attributed to the network instead.
-#[derive(Clone)]
-pub struct IoSender {
+struct IoSenderInner {
     tx: UnboundedSender<IoResult>,
     idle: Arc<IdleGate>,
     calls: Arc<Calls>,
     wake_hub: Arc<WakeHub>,
 }
 
+/// Sender half of the logic-thread result channel: queues an [`IoResult`] and
+/// wakes the logic thread if it is parked (RFC-0028 §7).
+#[derive(Clone)]
+pub struct IoSender(Arc<IoSenderInner>);
+
 impl IoSender {
+    /// Shares this sender handle without copying its underlying channels.
+    #[cfg(feature = "process-controllers")]
+    #[must_use]
+    pub(crate) fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+
     /// Returns the shared [`WakeHub`] associated with the owning [`Relay`].
     #[must_use]
     pub fn wake_hub(&self) -> &Arc<WakeHub> {
-        &self.wake_hub
+        &self.0.wake_hub
     }
 
     /// Only readers subscribe. Quit can drop them even while writes drain.
     pub(crate) fn on_exit(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.calls
+        self.0
+            .calls
             .reads
             .get_or_init(|| tokio::sync::watch::Sender::new(false))
             .subscribe()
@@ -304,11 +319,24 @@ impl IoSender {
     /// Counts one more call that the app has to see end before it quits.
     pub(crate) fn hold_exit(&self) -> CallGuard {
         *self
+            .0
             .calls
             .running
             .lock()
             .unwrap_or_else(PoisonError::into_inner) += 1;
-        CallGuard(Arc::clone(&self.calls))
+        CallGuard(Arc::clone(&self.0.calls))
+    }
+
+    /// Registers a hook to run at the end of [`Relay::finish_calls`], after
+    /// the grace period completes and before the I/O runtime drops.
+    #[cfg(feature = "process-controllers")]
+    pub(crate) fn on_shutdown(&self, hook: impl FnOnce() + Send + 'static) {
+        self.0
+            .calls
+            .shutdown_hooks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Box::new(hook));
     }
 
     /// Queues `result` for the logic thread and wakes it if it is parked.
@@ -321,8 +349,8 @@ impl IoSender {
         &self,
         result: IoResult,
     ) -> Result<(), tokio::sync::mpsc::error::SendError<IoResult>> {
-        self.tx.send(result)?;
-        self.idle.signal();
+        self.0.tx.send(result)?;
+        self.0.idle.signal();
         Ok(())
     }
 }
@@ -1206,12 +1234,12 @@ impl Relay {
     /// rather than the bare channel sender.
     #[must_use]
     pub fn io_result_sender(&self) -> IoSender {
-        IoSender {
+        IoSender(Arc::new(IoSenderInner {
             tx: self.io_result_tx.clone(),
             idle: Arc::clone(&self.idle),
             calls: Arc::clone(&self.calls),
             wake_hub: Arc::clone(&self.wake_hub),
-        }
+        }))
     }
 
     /// Returns the shared [`WakeHub`] for this relay.
@@ -1322,6 +1350,20 @@ impl Relay {
                 *running,
                 EXIT_GRACE.as_secs()
             );
+        }
+        drop(running);
+        #[cfg(feature = "process-controllers")]
+        {
+            let hooks = std::mem::take(
+                &mut *self
+                    .calls
+                    .shutdown_hooks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            for hook in hooks {
+                hook();
+            }
         }
     }
 
@@ -1573,7 +1615,7 @@ mod tests {
             "the scope profiled before publish must ride the same frame"
         );
         #[cfg(not(feature = "telemetry"))]
-        assert!(observed.telemetry().samples.is_empty());
+        assert_eq!(observed.telemetry().samples.len(), 0);
     }
 
     /// A text line the producer reported as changed.

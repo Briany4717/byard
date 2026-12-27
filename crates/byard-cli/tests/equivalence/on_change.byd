@@ -1,0 +1,75 @@
+//# tap: Add
+//# tap: Same
+//# tap: Both
+//# tap: Open
+//# tap: Add
+//# tap: Close
+//# tap: Add
+//# tap: Open
+//# tap: Add
+//# append: 0 x
+//# tap: b
+//# window: width=400
+type Pair = { a: Int, b: Float }
+
+View Watcher(n: Int) {
+    var seen = 0
+    var said = ""
+
+    on mount => seen = 100
+    on change(n, seen) => said = "{said}{n}/{seen} "
+
+    Text("watcher {n} seen {seen} said {said}")
+}
+
+View Item(name: Str, picked: Str) {
+    var times = 0
+
+    on change(picked == name) => times += 1
+
+    Text("{name} {times}")
+}
+
+View Main() {
+    var n = 0
+    var m = 0
+    var total = 0
+    var chain = 0
+    var text = ""
+    var lengths = 0
+    var open = false
+    var picked = "a"
+    var narrow = 0
+    var pair: Pair = { a: 1, b: 0.5 }
+    let sum = n + m
+    let none_yet: Int? = n > 1 ? n : none
+
+    on change(sum) => {
+        total += sum
+        pair = { ..pair, a: total }
+    }
+    on change(total) => chain += 1
+    on change(text, none_yet ?? -1) => lengths += 1
+    on change(pair) => chain += 10
+    on change(window.width) => narrow = window.width < 600 ? 1 : 0
+
+    Column {
+        Text("n {n} m {m} total {total} chain {chain} lengths {lengths} narrow {narrow} {pair.a}")
+        TextField #[bind: text]
+        when open { Watcher(n) }
+        for name in ["a", "b"] key name {
+            Column {
+                Item(name, picked: picked)
+                Button(name) => picked = name
+            }
+        }
+        Button("Add") => n += 1
+        Button("Same") => n = n
+        Button("Both") => {
+            n += 1
+            m -= 1
+        }
+        Button("Open") => open = true
+        Button("Close") => open = false
+    }
+}

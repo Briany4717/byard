@@ -1,0 +1,49 @@
+// Records of no declared type: what they hold is their type.
+
+//# tap: Score
+//# tap: Rename
+//# tap: Score
+//# tap: Add
+//# tap: Sort
+
+View Main() {
+    var user = { name: "Ada", score: 0 }
+    var rows = [
+        { name: "bolts", qty: 40, price: 0.5 },
+        { name: "nuts", qty: 3, price: 0.25 },
+    ]
+    let first = { name: "Ada", score: 1 }
+    let lights = [0x58A6FF, 0xF85149, 0x3FB950]
+    let heights = [10, 20]
+    let turned = [
+        { name: "Inbox", tilt: -7deg, at: { x: 1, y: 2 } },
+        { name: "Sent", tilt: 5deg, at: { x: 3, y: 4 } },
+    ]
+
+    Column #[p: 20, gap: 8] {
+        Text("{user.name} {user.score} {user == first ? "same" : "other"}")
+        for row in rows {
+            Text("{row.name}: {row.qty} at {row.price}")
+        }
+        for i, row in turned {
+            Box #[rotate: row.tilt, width: 40, height: 20, bg: 0x3FB950] {
+                Text("{row.name} {row.at.x + row.at.y}")
+            }
+        }
+        Row #[gap: 6] {
+            for i in 0..4 {
+                Box #[width: 10, height: heights[i], bg: lights[i]]
+            }
+        }
+        Row #[gap: 2] {
+            for _ in 0..user.score {
+                Box #[width: 6, height: 6, bg: 0xF85149]
+            }
+        }
+        Text("{rows.filter(r => r.qty > 5).len} of {rows.map(r => r.qty).sum()}")
+        Button("Score") => user.score += 1
+        Button("Rename") => user = { ..user, name: "Grace" }
+        Button("Add") => rows = rows.push({ name: "washers", qty: 12, price: 0.1 })
+        Button("Sort") => rows = rows.sortBy(r => r.qty)
+    }
+}

@@ -1,0 +1,22 @@
+//# tap: Toggle
+View Main() {
+    var active = false
+    let base = style { bg: 0x112233, radius: 6, p: 4 }
+    let merged = base merge style { bg: 0x445566 }
+    let dynamic = style {
+        bg: active ? 0x00AAFF : 0x223344
+        radius: active ? 12 : 4
+    }
+    Column {
+        Box #[..base, width: 40, height: 20] {
+            Text("base")
+        }
+        Box #[..merged, width: 40, height: 20] {
+            Text("merged")
+        }
+        Row #[..merged, ..dynamic, radius: 8, width: 50, height: 24] {
+            Text("inline {active}")
+        }
+        Button("Toggle") => active = !active
+    }
+}

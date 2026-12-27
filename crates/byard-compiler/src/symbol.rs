@@ -41,7 +41,9 @@ impl Symbol {
     pub fn intern(s: &str) -> Self {
         // Fast path: the text is almost always already interned.
         {
-            let read = INTERNER.read().expect("symbol interner poisoned");
+            let read = INTERNER
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(arc) = read.get(s) {
                 return Self(Arc::clone(arc));
             }
@@ -49,7 +51,9 @@ impl Symbol {
 
         // Slow path: insert under the write lock, re-checking in case another
         // thread inserted the same text between the two locks.
-        let mut write = INTERNER.write().expect("symbol interner poisoned");
+        let mut write = INTERNER
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(arc) = write.get(s) {
             Self(Arc::clone(arc))
         } else {

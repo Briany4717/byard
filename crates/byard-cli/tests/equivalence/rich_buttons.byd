@@ -1,0 +1,25 @@
+// Buttons that hold more than their text.
+//# hover: 30 30
+//# hold: 30 30
+//# release: 30 30
+//# key: Tab
+//# key: Enter
+//# key: Tab
+//# key: Space
+//# tap: Lock
+//# hover: 30 30
+View Main() {
+    var n = 0
+    var locked = false
+    Column #[p: 10, gap: 6] {
+        Button #[bg: 0x3B82F6, radius: 8, p: 6, disabled: locked] {
+            Row #[gap: 4, align: center] {
+                Box #[width: 10, height: 10, bg: 0xFFFFFF]
+                Text("Save {n}") #[color: 0xFFFFFF]
+            }
+        } => n += 1
+        Button #[a11y_label: "Close", width: 40, height: 24] { Text("x") } => n = 0
+        Button("Lock") => locked = !locked
+        Text("{n}")
+    }
+}

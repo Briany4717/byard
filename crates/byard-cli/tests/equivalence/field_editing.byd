@@ -1,0 +1,44 @@
+// What the pointer, the keys and the wheel do in a field, of one line and of
+// several.
+//# hold: 60 22
+//# release: 60 22
+//# key: End
+//# key: ArrowDown
+//# key: Enter
+//# key: ArrowUp
+//# key: Home
+//# key: Backspace
+//# hold: 40 22
+//# hover: 90 60
+//# release: 90 60
+//# key: Delete
+//# wheel: 60 40 0 -2
+//# wheel: 60 40 0 -9
+//# wheel: 60 40 0 1
+//# key: PageUp
+//# key: PageDown
+//# twice: 50 40
+//# key: x
+//# hold: 60 110
+//# release: 60 110
+//# key: Home
+//# key: Delete
+//# twice: 70 110
+//# key: Backspace
+//# key: Enter
+//# key: Tab
+//# wheel: 60 40 0 5
+//# thrice: 50 40
+//# key: Backspace
+//# thrice: 60 110
+//# key: Delete
+View Main() {
+    var notes = "one two three four five six seven\neight\n\nnine ten eleven twelve"
+    var short = "plain words here"
+    var log = ""
+    Column #[p: 10, gap: 6, width: 300] {
+        TextField #[bind: notes, lines: 3, width: 160, submit(t) => log = "s{t.len}"]
+        TextField #[bind: short, width: 160, submit(t) => log = "t{t.len}"]
+        Text("{notes}|{short}|{log}") #[wrap: false]
+    }
+}

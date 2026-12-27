@@ -1,0 +1,823 @@
+//! What an element is besides what it draws: what it answers to, how it looks
+//! under the pointer, a press or the keyboard, and what a reader is told.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::sync::LazyLock;
+
+use byard_core::access::AccessRole;
+
+use super::expr::Kind;
+use super::layout::{Written, prop};
+use super::{Bindings, Failure, Lower, ScopeKind};
+use crate::parser::ast::{
+    Attr, AttrKind, Breakpoint, ElementNode, Expr, Member, StateBlock, StyleStateKind, ViewDecl,
+    ViewportAxis, ViewportCond, ViewportOp,
+};
+use crate::symbol::Symbol;
+
+/// What `on measure` calls the size.
+static IT: LazyLock<Symbol> = LazyLock::new(|| Symbol::intern("it"));
+
+pub(super) const AREA: &str = r#"/// What an element answers to.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A press let go where it began.
+    Tap,
+    /// Two of them, one right after the other.
+    DoubleTap,
+    /// A press held where it began.
+    LongPress,
+    /// The pointer came over it or over something in it.
+    Enter,
+    /// The pointer left it and all that is in it.
+    Leave,
+    /// It was given the keyboard.
+    Focus,
+    /// The keyboard went elsewhere.
+    Blur,
+    /// The keyboard came to it or to something in it.
+    FocusIn,
+    /// The keyboard left it and all that is in it.
+    FocusOut,
+    /// A press began on it.
+    Down,
+    /// A press was let go on it.
+    Up,
+    /// The pointer moved over it.
+    Move,
+    /// A press that began on it went far enough to be a drag.
+    DragStart,
+    /// The pointer moved in one.
+    Drag,
+    /// One was let go.
+    DragEnd,
+    /// A key went down while it has the keyboard.
+    KeyDown,
+    /// One came up.
+    KeyUp,
+    /// A press beside a layer, or Escape, asks it to go.
+    Dismiss,
+}
+/// What an event hands over. Lengths are logical pixels, in the space the
+/// element was laid out in.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Details<'a> {
+    /// Where the pointer is, from the top left corner of the element, or where
+    /// one that was measured is in the one it is inside of.
+    pub x: f64,
+    /// The same down.
+    pub y: f64,
+    /// How wide the element is.
+    pub width: f64,
+    /// How tall.
+    pub height: f64,
+    /// How far the pointer went since the press.
+    pub dx: f64,
+    /// The same down.
+    pub dy: f64,
+    /// The key.
+    pub key: &'a str,
+}
+/// An element, by the number the visit gives it.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// One that runs actions.
+    Action(usize),
+    /// One that holds a value.
+    Control(usize),
+}
+/// The elements the pointer and the keyboard are on.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Touch {
+    /// The one the pointer is over.
+    pub hovered: Option<Target>,
+    /// The one a press, or the key that presses it, began on.
+    pub pressed: Option<Target>,
+    /// The one that has the keyboard.
+    pub focused: Option<Target>,
+    /// Whether that one shows it.
+    pub focus_visible: bool,
+    /// Whether the press that is held is a drag.
+    pub dragging: bool,
+}
+#[allow(dead_code)]
+impl Touch {
+    /// Whether an element is hovered, pressed, focused, shows that last one,
+    /// and is dragged. One that takes no input is none of these.
+    fn on(&self, target: Target, enabled: bool) -> [bool; 5] {
+        let is = |on: Option<Target>| enabled && on == Some(target);
+        let (focused, pressed) = (is(self.focused), is(self.pressed));
+        [
+            is(self.hovered),
+            pressed,
+            focused,
+            focused && self.focus_visible,
+            pressed && self.dragging,
+        ]
+    }
+}
+/// What comes with an element, sent right before it. The words of the
+/// language stand for themselves, as in `role: Some("tab_list")`.
+#[allow(dead_code, clippy::struct_excessive_bools)]
+pub struct Area<'a> {
+    /// The element from one visit to the next, when it is more than told of.
+    pub id: Option<usize>,
+    /// What it answers to, and the action of each.
+    pub on: &'a [(Event, usize)],
+    /// The action to run when it is given another place or size.
+    pub measured: Option<usize>,
+    /// Whether it takes input.
+    pub enabled: bool,
+    /// Whether it is drawn another way under the pointer or a press.
+    pub tracked: bool,
+    /// Whether the pointer goes through it and all that is in it.
+    pub through: bool,
+    /// Whether what is in it is told on its own, though its role is one that is
+    /// named by the text inside: a screen under a tab.
+    pub apart: bool,
+    /// What a reader calls it.
+    pub role: Option<&'static str>,
+    /// Whether a reader is told nothing of it or of what is in it.
+    pub hidden: bool,
+    /// Its name.
+    pub label: Option<std::fmt::Arguments<'a>>,
+    /// More about it.
+    pub description: Option<std::fmt::Arguments<'a>>,
+    /// What it holds.
+    pub value: Option<std::fmt::Arguments<'a>>,
+    /// Whether it is on.
+    pub checked: Option<bool>,
+    /// Whether it is neither on nor off.
+    pub mixed: bool,
+    /// Whether it is the chosen one.
+    pub selected: bool,
+    /// Whether what it opens is open.
+    pub expanded: Option<bool>,
+    /// Whether a reader is told it takes no input.
+    pub disabled: bool,
+    /// How soon a change in it is told.
+    pub live: Option<&'static str>,
+    /// The least and the most it holds, and by how much it moves.
+    pub range: [Option<f64>; 3],
+}
+#[allow(dead_code)]
+impl Area<'_> {
+    const DEFAULT: Self = Self {
+        id: None,
+        on: &[],
+        measured: None,
+        enabled: true,
+        tracked: false,
+        through: false,
+        apart: false,
+        role: None,
+        hidden: false,
+        label: None,
+        description: None,
+        value: None,
+        checked: None,
+        mixed: false,
+        selected: false,
+        expanded: None,
+        disabled: false,
+        live: None,
+        range: [None; 3],
+    };
+}
+"#;
+
+/// The words `a11y_role` takes, as the generated module writes them.
+static ROLES: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
+    AccessRole::KEYWORDS
+        .into_iter()
+        .map(|word| (word, format!("{word:?}")))
+        .collect()
+});
+
+static LIVE: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
+    ["polite", "assertive", "off"]
+        .map(|word| (word, format!("{word:?}")))
+        .into()
+});
+
+/// What is written of an element for a reader.
+#[derive(Default)]
+pub(super) struct Told {
+    /// The fields of an [`Area`](AREA).
+    fields: String,
+    range: [Option<String>; 3],
+}
+
+impl Told {
+    /// Every field that is written.
+    pub(super) fn fields(self) -> String {
+        let mut fields = self.fields;
+        if self.range.iter().any(Option::is_some) {
+            let ends = self.range.map(|end| match end {
+                Some(end) => format!("Some({end})"),
+                None => "None".to_owned(),
+            });
+            let _ = write!(fields, "range: [{}], ", ends.join(", "));
+        }
+        fields
+    }
+}
+
+/// The attributes of an `on …` block, and the condition they are for.
+pub(super) struct State<'a> {
+    pub cond: String,
+    pub attrs: &'a [Attr],
+}
+
+/// An element taken apart.
+pub(super) struct Parts<'a> {
+    /// The statements that go before it.
+    pub before: String,
+    /// The attributes it is laid out and drawn by.
+    pub rest: Vec<&'a Attr>,
+    /// What those are while something is so, the last that is so winning.
+    pub states: Vec<State<'a>>,
+    /// The number of it, when it has one.
+    pub id: Option<String>,
+    /// Whether it takes input.
+    pub enabled: String,
+}
+
+/// What an event hands over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Hands {
+    Nothing,
+    /// Where the pointer is.
+    Pointer,
+    /// That, and how far it went since the press.
+    Drag,
+    Key,
+    /// Where an element is, and its size.
+    Size,
+}
+
+impl Hands {
+    /// The field of a [`Details`](AREA) that `name` reads.
+    pub(super) fn field(self, name: &str) -> Option<&'static str> {
+        Some(match (self, name) {
+            (Self::Pointer | Self::Drag | Self::Size, "x") => "x",
+            (Self::Pointer | Self::Drag | Self::Size, "y") => "y",
+            (Self::Pointer | Self::Drag, "width") | (Self::Size, "w") => "width",
+            (Self::Pointer | Self::Drag, "height") | (Self::Size, "h") => "height",
+            (Self::Drag, "dx") => "dx",
+            (Self::Drag, "dy") => "dy",
+            _ => return None,
+        })
+    }
+}
+
+/// The event an attribute names, and what it hands over.
+fn event(name: &str) -> Option<(&'static str, Hands)> {
+    Some(match name {
+        "tap" | "click" => ("Tap", Hands::Nothing),
+        "double_tap" => ("DoubleTap", Hands::Nothing),
+        "long_press" => ("LongPress", Hands::Nothing),
+        "pointer_enter" => ("Enter", Hands::Pointer),
+        "pointer_exit" | "pointer_leave" => ("Leave", Hands::Pointer),
+        "focus" => ("Focus", Hands::Nothing),
+        "blur" => ("Blur", Hands::Nothing),
+        "focus_in" => ("FocusIn", Hands::Nothing),
+        "focus_out" => ("FocusOut", Hands::Nothing),
+        "pointer_down" => ("Down", Hands::Pointer),
+        "pointer_up" => ("Up", Hands::Pointer),
+        "pointer_move" => ("Move", Hands::Pointer),
+        "drag_start" => ("DragStart", Hands::Drag),
+        "drag" => ("Drag", Hands::Drag),
+        "drag_end" => ("DragEnd", Hands::Drag),
+        "key_down" => ("KeyDown", Hands::Key),
+        "key_up" => ("KeyUp", Hands::Key),
+        "dismiss" => ("Dismiss", Hands::Nothing),
+        _ => return None,
+    })
+}
+
+/// An event an element answers to.
+struct Answer<'a> {
+    what: &'static str,
+    hands: Hands,
+    /// The name its action gives to what is handed over.
+    payload: Option<&'a Symbol>,
+    action: &'a Expr,
+}
+
+/// What a value control says of itself, as code.
+#[derive(Clone, Copy)]
+pub(super) struct Held<'h> {
+    /// Its number.
+    pub number: &'h str,
+    pub disabled: Option<&'h str>,
+    pub checked: Option<&'h str>,
+    pub mixed: Option<&'h str>,
+    /// Whether it is the one picked of its group.
+    pub picked: Option<&'h str>,
+}
+
+impl<'a> Lower<'a> {
+    /// The number of the action `id` in the scope it is written in.
+    pub(super) fn action_id_expr(&self, id: usize) -> String {
+        let cur = self.cur_scope;
+        match self.scopes[cur].kind {
+            ScopeKind::Root => format!("{id}"),
+            ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * ACTION_COUNT"),
+            ScopeKind::Branch | ScopeKind::NavCase { .. } => {
+                format!("{id} + _s{cur}.token * ACTION_COUNT")
+            }
+        }
+    }
+
+    /// Writes the field of an [`Area`](AREA) an `a11y_*` attribute is.
+    pub(super) fn told(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+        told: &mut Told,
+    ) -> Result<bool, Failure> {
+        let Some(name) = attr.name.as_str().strip_prefix("a11y_") else {
+            return Ok(false);
+        };
+        let code = match name {
+            "label" | "description" | "value" => {
+                format!("Some({})", self.compile_placeholder(attr, env)?)
+            }
+            "hidden" | "mixed" | "selected" | "disabled" => self.compile_bool_prop(attr, env)?,
+            "checked" | "expanded" => format!("Some({})", self.compile_bool_prop(attr, env)?),
+            "role" => {
+                const REASON: &str = "expected a role that native views have";
+                format!("Some({})", self.word_of(attr, &ROLES, REASON, env)?)
+            }
+            "live" => {
+                const REASON: &str = "expected `polite`, `assertive` or `off`";
+                format!("Some({})", self.word_of(attr, &LIVE, REASON, env)?)
+            }
+            "value_min" | "value_max" | "value_step" => {
+                let at = match name {
+                    "value_min" => 0,
+                    "value_max" => 1,
+                    _ => 2,
+                };
+                told.range[at] = Some(self.compile_f64_prop(attr, env)?);
+                return Ok(true);
+            }
+            _ => return Err((attr.span, "native views do not tell a reader this")),
+        };
+        let _ = write!(told.fields, "{name}: {code}, ");
+        Ok(true)
+    }
+
+    /// A word of `words`, or one of two by a `?:`.
+    fn word_of(
+        &mut self,
+        attr: &'a Attr,
+        words: &[(&'static str, String)],
+        reason: &'static str,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        self.choose(prop(attr)?, env, &mut |_, expr| {
+            let said = super::layout::token(expr);
+            let found = words.iter().find(|(word, _)| said == Some(*word));
+            let (_, meant) = found.ok_or((attr.span, reason))?;
+            Ok(meant.to_owned())
+        })
+    }
+
+    /// Whether the window is as an `on width >= …` asks.
+    fn viewport(&mut self, cond: &ViewportCond) -> Result<String, Failure> {
+        let least = match &cond.breakpoint {
+            Breakpoint::Px(px) => *px,
+            Breakpoint::Named(name, span) => self
+                .expressions
+                .theme
+                .breakpoint(name.as_str())
+                .ok_or((*span, "the theme has no breakpoint of this name"))?,
+        };
+        let (at, axis) = match cond.axis {
+            ViewportAxis::Width => (0, "width"),
+            ViewportAxis::Height => (1, "height"),
+        };
+        self.expressions.window.read(at);
+        let op = match cond.op {
+            ViewportOp::AtLeast => ">=",
+            ViewportOp::Below => "<",
+        };
+        Ok(format!("_rvars.window.{axis} {op} {least:?}f64"))
+    }
+
+    /// The code of what `answer` does.
+    fn answer(&mut self, answer: &Answer<'a>, env: &Bindings<'a>) -> Result<String, Failure> {
+        let Some(name) = answer.payload else {
+            return self.handler(answer.action, env);
+        };
+        let mut local = env.child();
+        local.writable.remove(name);
+        let (handed, before) = match answer.hands {
+            Hands::Key => (
+                self.expressions.place(Kind::Str, "_key"),
+                "let _key: Str = Str::Owned(String::from(_with.key));\n",
+            ),
+            hands => (self.expressions.place(Kind::Details(hands), "_with"), ""),
+        };
+        local.values.insert(name, handed);
+        let mut code = self.handler(answer.action, &local)?;
+        code.insert_str(0, before);
+        Ok(code)
+    }
+
+    /// Keeps an action that does `body`, and gives its number.
+    fn run_by(&mut self, body: &str, env: &Bindings<'a>) -> String {
+        let code = self.build_action_code(body, env);
+        let number = self.action_id_expr(self.model.actions.len());
+        self.model.actions.push(code);
+        number
+    }
+
+    /// The condition of a state block, or none when it is never so.
+    fn condition(
+        &mut self,
+        block: &StateBlock,
+        states: &States,
+    ) -> Result<Option<String>, Failure> {
+        if !block.remote.is_empty() {
+            return Err((
+                block.span,
+                "states of another element are not supported in native views",
+            ));
+        }
+        let mut all = Vec::with_capacity(block.states.len() + 1);
+        for state in &block.states {
+            all.push(match state {
+                StyleStateKind::Hover => format!("{}[0]", states.on),
+                StyleStateKind::Pressed => format!("{}[1]", states.on),
+                StyleStateKind::Focused => format!("{}[2]", states.on),
+                StyleStateKind::FocusVisible => format!("{}[3]", states.on),
+                StyleStateKind::Disabled => match &states.disabled {
+                    Some(code) => code.to_owned(),
+                    None => return Ok(None),
+                },
+                StyleStateKind::Selected => match &states.selected {
+                    Some(code) => code.to_owned(),
+                    None => return Ok(None),
+                },
+                StyleStateKind::Invalid => match &states.invalid {
+                    Some(code) => code.to_owned(),
+                    None => return Ok(None),
+                },
+                // Only a value control is one of these.
+                StyleStateKind::Checked => match &states.checked {
+                    Some(code) => code.to_owned(),
+                    None => return Ok(None),
+                },
+                StyleStateKind::Indeterminate => match &states.mixed {
+                    Some(code) => code.to_owned(),
+                    None => return Ok(None),
+                },
+                StyleStateKind::Dragging => format!("{}[4]", states.on),
+                StyleStateKind::Enter => match &states.enters {
+                    Some(code) => code.to_owned(),
+                    None => return Ok(None),
+                },
+                // One that is in nothing that goes does not go.
+                StyleStateKind::Leave => match self.going() {
+                    Some(code) => code,
+                    None => return Ok(None),
+                },
+                StyleStateKind::FocusWithin | StyleStateKind::DropTarget => {
+                    return Err((
+                        block.span,
+                        "this state of an element is not supported in native views",
+                    ));
+                }
+            });
+        }
+        if let Some(cond) = &block.viewport {
+            all.push(self.viewport(cond)?);
+        }
+        Ok(Some(all.join(" && ")))
+    }
+
+    /// Takes an element with no value of its own apart.
+    pub(super) fn parts(
+        &mut self,
+        el: &'a ElementNode,
+        env: &Bindings<'a>,
+    ) -> Result<Parts<'a>, Failure> {
+        self.parts_of(el, &el.attrs.iter().collect::<Vec<_>>(), None, env)
+    }
+
+    /// Takes an element apart that is written with `attrs`, or a control that
+    /// says `held` of itself.
+    pub(super) fn parts_of(
+        &mut self,
+        el: &'a ElementNode,
+        attrs: &[&'a Attr],
+        held: Option<Held<'_>>,
+        env: &Bindings<'a>,
+    ) -> Result<Parts<'a>, Failure> {
+        let mut written = Written::default();
+        written.all(attrs, env, &mut HashSet::new())?;
+        let Written { attrs, blocks } = written;
+        let button = el.name.as_str() == "Button";
+        let child_button = button && el.content.is_empty() && !el.children.is_empty();
+        let layer = el.name.as_str() == "Overlay";
+        let (mut told, mut through) = (Told::default(), None);
+        let mut on: Vec<Answer<'a>> = Vec::new();
+        let mut rest = Vec::with_capacity(attrs.len());
+        let mut states = States::default();
+        let mut control = None;
+        if let Some(held) = held {
+            control = Some(held.number);
+            states.disabled = held.disabled.map(str::to_owned);
+            states.checked = held.checked.map(str::to_owned);
+            states.mixed = held.mixed.map(str::to_owned);
+            states.selected = held.picked.map(str::to_owned);
+        }
+        for attr in attrs {
+            if self.told(attr, env, &mut told)? {
+                continue;
+            }
+            match (&attr.kind, attr.name.as_str()) {
+                (AttrKind::Event { action, payload }, name) => {
+                    let Some((what, hands)) = event(name) else {
+                        return Err((attr.span, "unsupported native event"));
+                    };
+                    if layer != (what == "Dismiss") {
+                        return Err((attr.span, "unsupported native event"));
+                    }
+                    if control.is_some()
+                        && !matches!(
+                            what,
+                            "Focus" | "Blur" | "FocusIn" | "FocusOut" | "Enter" | "Leave"
+                        )
+                    {
+                        return Err((attr.span, "a control has no such event in native views"));
+                    }
+                    if payload.is_some() && hands == Hands::Nothing {
+                        return Err((attr.span, "this event gives no value"));
+                    }
+                    on.push(Answer {
+                        what,
+                        hands,
+                        payload: payload.as_ref(),
+                        action,
+                    });
+                }
+                (_, "disabled") if control.is_some() => {
+                    return Err((
+                        attr.span,
+                        "a control is disabled by an attribute of its own in native views",
+                    ));
+                }
+                (_, "disabled") => states.disabled = Some(self.compile_bool_prop(attr, env)?),
+                (_, "selected") => states.selected = Some(self.compile_bool_prop(attr, env)?),
+                (_, "invalid") => states.invalid = Some(self.compile_bool_prop(attr, env)?),
+                (_, "interactive") => through = Some(self.compile_bool_prop(attr, env)?),
+                _ => rest.push(attr),
+            }
+        }
+        if child_button && !told.fields.contains("role:") {
+            told.fields.push_str("role: Some(\"button\"), ");
+        }
+        let mut area = told.fields();
+        // What the element itself does comes after what its attributes say.
+        on.extend(el.action.iter().map(|action| Answer {
+            what: "Tap",
+            hands: Hands::Nothing,
+            payload: None,
+            action,
+        }));
+        let mut last = HashSet::new();
+        on.reverse();
+        on.retain(|answer| last.insert(answer.what));
+        on.reverse();
+
+        let has = |wanted: &[StyleStateKind]| {
+            let mut all = blocks.iter().flat_map(|block| &block.states);
+            all.any(|state| wanted.contains(state))
+        };
+        // A text is not looked for under the pointer unless it answers to
+        // something, as it is what it says.
+        let tracked = el.name.as_str() != "Text"
+            && has(&[
+                StyleStateKind::Hover,
+                StyleStateKind::Pressed,
+                StyleStateKind::Dragging,
+            ]);
+        let touched = has(&[
+            StyleStateKind::Hover,
+            StyleStateKind::Pressed,
+            StyleStateKind::Focused,
+            StyleStateKind::FocusVisible,
+            StyleStateKind::Dragging,
+        ]);
+        // A layer is known from one frame to the next by its number.
+        let numbered = control.is_none()
+            && (button || layer || touched || !on.is_empty() || states.disabled.is_some());
+        let enabled = states
+            .disabled
+            .as_deref()
+            .map_or_else(|| "true".to_owned(), |disabled| format!("!{disabled}"));
+
+        let mut id = None;
+        let mut answers = String::new();
+        let guard = states
+            .disabled
+            .as_deref()
+            .map(|disabled| format!("if {disabled} {{ return None; }}\n"));
+        for answer in &on {
+            let mut body = self.answer(answer, env)?;
+            if let Some(guard) = &guard {
+                body.insert_str(0, guard);
+            }
+            let number = self.run_by(&body, env);
+            let _ = write!(answers, "(Event::{}, {number}), ", answer.what);
+            id.get_or_insert(number);
+        }
+        let mut measured = None;
+        for member in &el.children {
+            let Member::Measure { action, span } = member else {
+                continue;
+            };
+            if measured.is_some() {
+                return Err((*span, "an element is measured once"));
+            }
+            let answer = Answer {
+                what: "Measure",
+                hands: Hands::Size,
+                payload: Some(&IT),
+                action,
+            };
+            let body = self.answer(&answer, env)?;
+            measured = Some(self.run_by(&body, env));
+        }
+        if numbered && id.is_none() {
+            // One that runs nothing is numbered among the actions all the same.
+            id = Some(self.action_id_expr(self.model.actions.len()));
+            self.model.actions.push((false, String::new()));
+        }
+
+        let plain = button
+            && !child_button
+            && area.is_empty()
+            && !tracked
+            && through.is_none()
+            && measured.is_none()
+            && matches!(on.as_slice(), [only] if only.what == "Tap");
+        let mut before = String::new();
+        if touched {
+            let target = match (&control, &id) {
+                (Some(control), _) => format!("Target::Control({control})"),
+                (None, Some(id)) => format!("Target::Action({id})"),
+                (None, None) => return Err((el.span, "this element has no states")),
+            };
+            self.touched = true;
+            let (actions, controls) = (self.model.actions.len(), self.model.controls.len());
+            states.on = format!("_on_{actions}_{controls}");
+            let _ = writeln!(
+                before,
+                "let {} = _rvars.touch.on({target}, {enabled});",
+                states.on
+            );
+        }
+        let numbered = numbered || tracked || !on.is_empty();
+        if !plain && (numbered || !area.is_empty() || through.is_some() || measured.is_some()) {
+            // A control is known by its own number.
+            if let Some(id) = id.as_ref().filter(|_| control.is_none()) {
+                let _ = write!(area, "id: Some({id}), ");
+            }
+            if !answers.is_empty() {
+                let _ = write!(area, "on: &[{answers}], ");
+            }
+            if let Some(measured) = &measured {
+                let _ = write!(area, "measured: Some({measured}), ");
+            }
+            if states.disabled.is_some() {
+                let _ = write!(area, "enabled: {enabled}, ");
+            }
+            if tracked {
+                area.push_str("tracked: true, ");
+            }
+            if let Some(through) = through {
+                let _ = write!(area, "through: !{through}, ");
+            }
+            let _ = writeln!(
+                before,
+                "send(Node::Area(&Area {{ {area}..Area::DEFAULT }}));"
+            );
+        }
+
+        // What a canvas draws has no first frame of its own.
+        if has(&[StyleStateKind::Enter]) && el.name.as_str() != "Canvas" {
+            states.enters = Some(self.arrival(&mut before));
+        }
+        let mut ranked = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            if let Some(cond) = self.condition(block, &states)? {
+                let rank = block.states.len() + usize::from(block.viewport.is_some());
+                let attrs = block.attrs.as_slice();
+                ranked.push((rank, State { cond, attrs }));
+            }
+        }
+        // The one that asks for more goes over the one that asks for less.
+        ranked.sort_by_key(|(rank, _)| *rank);
+        Ok(Parts {
+            before,
+            rest,
+            states: ranked.into_iter().map(|(_, state)| state).collect(),
+            id,
+            enabled,
+        })
+    }
+}
+
+/// What an element is in now, each as code.
+#[derive(Default)]
+struct States {
+    /// The array of what the pointer and the keyboard say.
+    on: String,
+    disabled: Option<String>,
+    selected: Option<String>,
+    invalid: Option<String>,
+    checked: Option<String>,
+    mixed: Option<String>,
+    /// Whether it is drawn for the first time.
+    enters: Option<String>,
+}
+
+/// Whether what these attributes say is one element's and not that of the
+/// others written in the same place, as in the rows of a list: what it answers
+/// to, what state it is in and where it is on its way. `styles` are the names
+/// of the styles that say something of the kind.
+pub(super) fn is_own(attrs: &[Attr], styles: &HashSet<&Symbol>) -> bool {
+    attrs.iter().any(|attr| match &attr.kind {
+        AttrKind::Event { .. } => true,
+        AttrKind::Prop { value } => {
+            let name = attr.name.as_str();
+            name == "disabled" || super::light::is_kept(name) || moves(value)
+        }
+        AttrKind::Spread { value } => is_own_style(value, styles),
+    })
+}
+
+fn is_own_style(style: &Expr, styles: &HashSet<&Symbol>) -> bool {
+    match style {
+        Expr::StyleValue { attrs, states, .. } => !states.is_empty() || is_own(attrs, styles),
+        Expr::Merge { left, right, .. } => {
+            is_own_style(left, styles) || is_own_style(right, styles)
+        }
+        Expr::Ident(name, _) => styles.contains(name),
+        _ => false,
+    }
+}
+
+/// Whether a value, or a part of it, is on its way to another.
+fn moves(value: &Expr) -> bool {
+    match value {
+        Expr::Animated { .. } => true,
+        Expr::Tuple(args, _) => args.iter().any(|arg| moves(&arg.value)),
+        Expr::Array(items, _) => items.iter().any(moves),
+        Expr::Ternary { then, els, .. } => moves(then) || moves(els),
+        Expr::Call { .. } => super::effects::fading(value).is_some(),
+        _ => false,
+    }
+}
+
+/// The names of the styles in `views` that [`is_own`] says so of.
+pub(super) fn own_styles(views: &[ViewDecl]) -> HashSet<&Symbol> {
+    named_styles(views, is_own_style)
+}
+
+/// The names of the styles in `views` that something `is` so of. One name may be of
+/// two styles, in two views, and is here for either.
+pub(super) fn named_styles(
+    views: &[ViewDecl],
+    is: fn(&Expr, &HashSet<&Symbol>) -> bool,
+) -> HashSet<&Symbol> {
+    let mut found = HashSet::new();
+    let styles = || {
+        let members = views.iter().flat_map(|view| &view.body);
+        members.filter_map(|member| match member {
+            Member::Let { name, init, .. } => Some((name, init)),
+            _ => None,
+        })
+    };
+    // A style may be made of another that is written after it.
+    loop {
+        let more: Vec<&Symbol> = styles()
+            .filter(|(name, style)| !found.contains(name) && is(style, &found))
+            .map(|(name, _)| name)
+            .collect();
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more);
+    }
+}

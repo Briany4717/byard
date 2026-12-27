@@ -1,0 +1,19 @@
+//# edition: 2027
+// What a text shows of a colour, a length of time and an angle.
+//# tap: Turn
+//# tap: Turn
+let brand = 0x3B82F6
+let glass = 0x803B82F6
+
+View Main() {
+    var turn = 90deg
+    var wait = 200ms
+    Column {
+        Text("{brand} {glass} {0x00FF00}")
+        Text("{turn} {wait} {1.5deg}")
+        Button("Turn") => {
+            turn = turn * 1.37
+            wait = wait * 2
+        }
+    }
+}

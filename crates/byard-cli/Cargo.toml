@@ -25,8 +25,9 @@ byard-compiler.workspace = true
 # They sit behind the host the runner makes, so an app that depends on `byard`
 # and never turns its `system` feature on is not charged for this.
 byard-platform = { workspace = true, features = ["system"] }
-byard-core.workspace = true
-byard-project.workspace = true
+byard-core = { workspace = true, features = ["process-controllers"] }
+byard-project = { workspace = true, features = ["process-controllers"] }
+notify.workspace = true
 # RFC-0082: the bundle `byard build --web` writes and the page around it. The
 # host itself is only there for `wasm32`.
 byard-web.workspace = true

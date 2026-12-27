@@ -450,6 +450,8 @@ impl App {
                 desktop,
                 assets,
                 source_map,
+                #[cfg(feature = "process-controllers")]
+                process_controllers,
                 ..
             },
             previews,
@@ -467,6 +469,10 @@ impl App {
         if preview.is_none() {
             self.extend(&assets, desktop.as_deref())?;
             let mut registry = self.registry();
+            #[cfg(feature = "process-controllers")]
+            for pc in process_controllers {
+                registry.insert(pc);
+            }
             byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
             byard_core::cap::configure_system(&mut registry, &system.open_schemes);
             let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());

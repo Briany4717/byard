@@ -293,3 +293,83 @@ View Main() {
     app.tap(SCRIM);
     assert!(!app.open(), "a press on it dismisses");
 }
+
+/// A page that scrolls and a screen that goes back by its edge, under a dialog
+/// whose panel is another colour under the pointer.
+const COVERED: &str = r#"
+View Main() {
+    var open = true
+    var at = 0.0
+    var path = "/a"
+    Column #[grow: 1] {
+        ScrollView #[height: 120, offset.y: at] {
+            for i in 0..40 { Text("Row {i}") }
+        }
+        NavStack(path: path) #[height: 120, swipe_back: true, transition: none] {
+            route "/" { Text("Home") }
+            route "/a" { Text("Away") }
+        }
+        Button("Away") => path = "/a"
+        when open { Overlay #[dismiss => { open = false }] {
+            Box #[anchor: center, bg: 0x0000FF, width: 100, height: 60] {
+                on hover { bg: 0xFF0000 }
+            }
+        } }
+    }
+}
+"#;
+
+#[test]
+fn what_is_under_a_dialog_does_not_scroll_nor_go_back() {
+    let mut app = App::new(COVERED);
+    let wheel = |app: &mut App| {
+        let mut turned = ev(EventKind::Wheel, (40.0, 60.0), 0, None);
+        turned.delta = (0.0, -2.0);
+        app.interp.dispatch_events(&[turned]);
+        app.render();
+    };
+    let swipe = |app: &mut App| {
+        for (kind, x) in [
+            (EventKind::PointerDown, 4.0),
+            (EventKind::PointerMove, 300.0),
+            (EventKind::PointerMove, 560.0),
+            (EventKind::PointerUp, 560.0),
+        ] {
+            app.interp.dispatch_events(&[ev(kind, (x, 200.0), 0, None)]);
+            app.render();
+        }
+        for frame in 1..90 {
+            app.interp.set_now_ms(frame * 16);
+            app.render();
+        }
+    };
+    wheel(&mut app);
+    swipe(&mut app);
+    assert!(app.open(), "a drag is no press beside it");
+    assert_eq!(app.var("at"), Value::Float(0.0));
+    assert_eq!(app.var("path"), Value::Str("/a".to_owned()));
+
+    app.tap(SCRIM);
+    app.render();
+    wheel(&mut app);
+    assert_ne!(
+        app.var("at"),
+        Value::Float(0.0),
+        "it scrolls once that is gone"
+    );
+}
+
+#[test]
+fn what_is_in_a_dialog_is_drawn_for_the_pointer_over_it() {
+    let mut app = App::new(COVERED);
+    let red = |app: &App| {
+        let mut boxes = app.frame.instances().iter();
+        boxes.any(|b| b.color[0] > 0.9 && b.color[2] < 0.1)
+    };
+    assert!(!red(&app));
+    let over = ev(EventKind::PointerMove, (300.0, 150.0), 0, None);
+    app.interp.dispatch_events(&[over]);
+    app.render();
+    app.render();
+    assert!(red(&app), "the panel answers to the pointer over the scrim");
+}

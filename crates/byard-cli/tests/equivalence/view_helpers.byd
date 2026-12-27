@@ -1,0 +1,19 @@
+// Functions written in a view, and what a call leaves out or names.
+//# tap: More
+//# tap: More
+fn boxed(text: Str, left: Str = "[", right: Str = "]") -> Str => "{left}{text}{right}"
+fn scaled(n: Int, by: Int = 3, plus: Int = 1) -> Int => n * by + plus
+fn first<T>(xs: List<T>, or: T) -> T => xs[0] ?? or
+
+View Main() {
+    var n = 1
+    fn times(k: Int) -> Int => n * k
+    fn told(k: Int) -> Str => boxed("{times(k)}", right: ")")
+    Column {
+        Text(
+            "{times(3)} {told(4)} {scaled(n)} {scaled(n, plus: 5)} {scaled(plus: 2, by: n, n: 10)}"
+        )
+        Text("{first([n, 2], 9)} {first(["a"], "z")}")
+        Button("More") => n += times(1)
+    }
+}

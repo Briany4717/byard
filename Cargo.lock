@@ -241,7 +241,6 @@ dependencies = [
 name = "aot-counter"
 version = "0.2.0-beta.1"
 dependencies = [
- "byard-compiler",
  "byard-core",
  "byard-macro",
  "byard-platform",
@@ -650,6 +649,7 @@ dependencies = [
  "fontcull-skrifa",
  "fontcull-write-fonts",
  "image",
+ "notify",
  "pollster 0.4.0",
  "semver",
  "serde_json",
@@ -671,7 +671,6 @@ dependencies = [
  "crossbeam-channel",
  "image",
  "logos",
- "lyon_tessellation",
  "notify",
  "proptest",
  "rustc-hash 2.1.2",
@@ -701,6 +700,7 @@ dependencies = [
  "image",
  "js-sys",
  "libc",
+ "lyon_tessellation",
  "naga",
  "objc2 0.6.4",
  "objc2-core-foundation",
@@ -831,6 +831,7 @@ dependencies = [
  "objc2-user-notifications",
  "pollster 0.4.0",
  "raw-window-handle",
+ "rustc-hash 2.1.2",
  "smithay-client-toolkit",
  "tokio",
  "toml",
@@ -878,6 +879,18 @@ version = "0.2.0-beta.1"
 dependencies = [
  "byard-inspect-protocol",
  "x11rb",
+]
+
+[[package]]
+name = "byard-test-controller"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-compiler",
+ "byard-core",
+ "byard-project",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -4626,6 +4639,7 @@ dependencies = [
  "byard",
  "byard-compiler",
  "byard-core",
+ "byard-platform",
  "byard-project",
  "image",
  "toml",

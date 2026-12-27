@@ -245,6 +245,8 @@ struct Geom {
     /// Whether a small picture of the code is at the right.
     mapped: bool,
     frame: Option<Transform>,
+    /// How far what it is in has scrolled it from where it was laid out.
+    scrolled: (f32, f32),
     /// The lines kept at the top, as drawn.
     sticky: Vec<u32>,
 }
@@ -466,7 +468,9 @@ impl CodeHandle {
     /// The pointer of the event being handled, in the editor's own space.
     fn pointer(&self) -> (f32, f32) {
         let pos = CURRENT_EVENT_POS.with(std::cell::Cell::get);
-        crate::interp::events::local_point(self.geom.frame, pos)
+        let (x, y) = crate::interp::events::local_point(self.geom.frame, pos);
+        let (dx, dy) = self.geom.scrolled;
+        (x - dx, y - dy)
     }
 
     /// The place in the text under `(x, y)`, with the scroll `scroll`.
@@ -1099,6 +1103,7 @@ impl Interpreter {
             feel,
             mapped: look.minimap > 0,
             frame: self.router.current_frame(),
+            scrolled: (bounds.x - rect.x, bounds.y - rect.y),
             sticky: Vec::new(),
         };
         let shows = is_focused && (!look.blink || self.caret_shown());

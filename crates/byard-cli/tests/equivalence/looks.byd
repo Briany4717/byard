@@ -1,0 +1,56 @@
+// What an element says of its size, its edges and its text, and how each
+// follows the state it is written with.
+//# tap: Change
+//# toggle: 0
+//# tap: Change
+//# window: width=300
+
+View Main() {
+    inject Theme as t
+    var open = false
+    var fixed = false
+    let card = style { bg: 0x1F2937, radius: 12, border: 0x3B82F6, border_width: 1 }
+
+    Column #[p: (top: 8, horizontal: open ? 24 : 12), gap: 10, align: open ? center : start] {
+        Button("Change") #[disabled: fixed, bg: t.primary, color: t.onPrimary, radius: 8] => {
+            open = !open
+        }
+        Toggle #[bind: fixed, opacity: 0.8]
+        Row #[wrap: true, gap: 6, row_gap: 12, width: 220] {
+            for name in ["one", "two", "three", "four", "five"] key name {
+                Text(name) #[p: (4, 10), bg: 0x374151, radius: (8, 2, 8, 2), color: 0xFFFFFF]
+            }
+        }
+        ZStack #[..card, width: 200, height: 90, alignment: bottom_end, opacity: open ? 0.5 : 1.0] {
+            Box #[align_self: stretch, bg: 0x80111827, radius: 12, smooth: 0.6]
+            Text("under") #[color: 0xFFFFFF, m: 6]
+            Text("over") #[color: 0xFACC15, weight: bold, align_self: stretch]
+        }
+        Row #[gap: 8, align_self: stretch] {
+            Box #[basis: 300, shrink: 1, min_width: 40, height: 20, bg: 0x22C55E]
+            Box #[width: 300, shrink: open ? 0 : 3, max_width: 260, height: 20, bg: 0xEF4444]
+        }
+        Text("A title of the theme") #[
+            typo: open ? t.headlineSmall : t.titleMedium,
+            width: open ? 120 : 400,
+        ]
+        Text("A size of its own in that style") #[typo: titleLarge, size: 14, weight: 650]
+        Text("Three words and some more that go on for longer than there is room for") #[
+            width: 160,
+            max_lines: 2,
+            overflow: open ? clip : ellipsis,
+        ]
+        Text("in the middle") #[wrap: false, width: 180, align: center, opacity: 0.6]
+        Text("cut at the edge of its cell") #[wrap: false, width: 60, grow: 1]
+        Clip #[width: 120, height: 30, rrect: open ? (12, 0, 12, 0) : 4] {
+            Text("What is in a clip keeps its width") #[wrap: false, bg: 0x111827, color: 0xE5E7EB]
+        }
+        Column #[opacity: 0.4] {
+            Text("faded with nothing else in it") #[m: (0, 0, -10, 0)]
+        }
+        Column #[opacity: 0.4, bg: 0xFFFFFF] {
+            Text("faded") #[m: (0, 0, -10, 0)]
+            Text("as one picture") #[mt: 2]
+        }
+    }
+}

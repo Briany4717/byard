@@ -515,3 +515,52 @@ fn a_change_made_behind_iris_is_shown() {
     });
     glow.wait_until("the question gone", WAIT, |g| !g.shows("Keep mine"));
 }
+
+#[test]
+fn external_sibling_edit_preserves_active_buffer_and_loads_changed_sibling() {
+    let root = main_project("code-sibling-disk");
+    let main_file = root.join("src/main.byd");
+    let sibling_file = root.join("src/badge.byd");
+    std::fs::write(&sibling_file, "View Badge() { Text(\"v1\") }\n").unwrap();
+
+    let mut glow = open("code-sibling-disk", &root, "src/main.byd", "code");
+    glow.wait_until("sibling listed in tree", WAIT, |g| g.shows("badge.byd"));
+
+    // Edit the active buffer without saving yet.
+    click_on(&mut glow, "\"hello\"");
+    glow.key("end");
+    glow.type_text(" // draft");
+    glow.wait_until("draft stays in buffer", WAIT, |g| {
+        g.document_text(&main_file)
+            .is_some_and(|t| t.contains("// draft"))
+    });
+
+    // Write an external edit to the sibling file on disk while the draft is unsaved.
+    std::fs::write(
+        &sibling_file,
+        "View Badge() { Text(\"v2\") }\nView Extra() {}\n",
+    )
+    .unwrap();
+    glow.tap_control("badge.byd");
+    glow.wait_until("tree reflects sibling update", WAIT, |g| {
+        g.shows("Extra")
+            && g.document_text(&sibling_file)
+                .is_some_and(|t| t.contains("v2") && t.contains("Extra"))
+    });
+    assert!(
+        glow.document_text(&main_file)
+            .is_some_and(|t| t.contains("// draft")),
+        "active draft in main.byd must survive external sibling edit and tab switch"
+    );
+
+    // Switch back, save the active buffer, and verify neither the draft nor the sibling edit was lost.
+    glow.tap_control("main.byd");
+    glow.key("mod+s");
+    glow.wait_until("saved main keeps draft", WAIT, |_| {
+        std::fs::read_to_string(&main_file).is_ok_and(|t| t.contains("// draft"))
+    });
+    assert!(
+        std::fs::read_to_string(&sibling_file)
+            .is_ok_and(|t| t.contains("v2") && t.contains("Extra"))
+    );
+}

@@ -100,6 +100,19 @@ pub struct SourceFile {
 /// Controller descriptions supplied by a package, indexed by injection name.
 pub type Controllers = std::collections::BTreeMap<String, byard_core::bridge::contract::Interface>;
 
+/// Look up the package contract first, then the static built-in descriptors.
+/// Resolving an interface must never instantiate the service.
+pub(crate) fn controller_interface<'a>(
+    table: Option<&'a Controllers>,
+    name: &str,
+) -> Option<&'a byard_core::bridge::contract::Interface> {
+    table.and_then(|apis| apis.get(name)).or_else(|| {
+        byard_core::cap::interfaces()
+            .iter()
+            .find(|api| api.name == name)
+    })
+}
+
 /// An `inject` of a view, as [`PackageProvider::check_services`] is given it.
 #[derive(Clone, Copy, Debug)]
 pub struct Injected<'a> {

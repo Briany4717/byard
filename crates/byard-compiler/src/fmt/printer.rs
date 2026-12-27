@@ -40,7 +40,8 @@ pub(super) fn print(source: &str) -> String {
             pieces: &file.pieces,
             out: String::with_capacity(source.len() + source.len() / 8),
             eol,
-            frames: vec![Frame::ROOT],
+            root: Frame::ROOT,
+            frames: Vec::new(),
             s: State::START,
             plan: &plan,
             marks: Vec::new(),
@@ -317,6 +318,7 @@ struct Printer<'a, 's> {
     pieces: &'a [(Piece<'s>, Span)],
     out: String,
     eol: &'static str,
+    root: Frame,
     frames: Vec<Frame>,
     s: State,
     /// Breaks made to keep lines within the width.
@@ -336,13 +338,11 @@ struct Snapshot {
 
 impl<'s> Printer<'_, 's> {
     fn top(&self) -> &Frame {
-        self.frames.last().expect("the root frame is never popped")
+        self.frames.last().unwrap_or(&self.root)
     }
 
     fn top_mut(&mut self) -> &mut Frame {
-        self.frames
-            .last_mut()
-            .expect("the root frame is never popped")
+        self.frames.last_mut().unwrap_or(&mut self.root)
     }
 
     fn text(&self, span: Span) -> &'s str {
@@ -356,10 +356,19 @@ impl<'s> Printer<'_, 's> {
         match piece {
             Piece::Trivia(Trivia::Newlines(n)) => {
                 self.s.nl_seen = true;
-                // Inside an attribute list the formatter owns the breaks
-                // between attributes.
-                if self.top().mode == AttrMode::None {
-                    self.s.pending_nl = self.s.pending_nl.max((*n).min(2));
+                match self.top().mode {
+                    AttrMode::None => {
+                        self.s.pending_nl = self.s.pending_nl.max((*n).min(2));
+                    }
+                    // Inside an attribute list the formatter owns the breaks
+                    // between attributes. One before an operator is inside a
+                    // value: it may be there because the line was too long, and
+                    // a bracket after it that is open over several lines hides
+                    // that it was.
+                    AttrMode::Vertical if self.operator_follows(i) => {
+                        self.s.pending_nl = self.s.pending_nl.max(1);
+                    }
+                    AttrMode::Vertical | AttrMode::Flat => {}
                 }
                 i + 1
             }
@@ -501,7 +510,7 @@ impl<'s> Printer<'_, 's> {
                 self.open(FrameKind::Attr, vertical);
                 self.top_mut().mode = attr_mode;
             }
-            K::RParen | K::RBrack | K::RBrace if self.frames.len() > 1 => {
+            K::RParen | K::RBrack | K::RBrace if !self.frames.is_empty() => {
                 // What follows the closer belongs to the line the bracket was
                 // opened on (`] {`, `) =>`), not to the one it is closed on.
                 if let Some(closed) = self.frames.pop() {
@@ -754,6 +763,24 @@ impl<'s> Printer<'_, 's> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the next token after piece `i` is a binary operator, the `:` of
+    /// a `?` in this bracket among them.
+    fn operator_follows(&self, i: usize) -> bool {
+        let role = if self.top().ternary > 0 {
+            Role::TernaryColon
+        } else {
+            Role::Plain
+        };
+        self.next_token(i).is_some_and(|(_, token)| {
+            let role = if *token == Token::Colon {
+                role
+            } else {
+                Role::Plain
+            };
+            breaks::looseness(token, role).is_some()
+        })
     }
 
     /// The tokens after piece `i`, trivia skipped.

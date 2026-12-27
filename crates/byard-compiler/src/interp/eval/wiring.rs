@@ -1540,8 +1540,10 @@ impl Interpreter {
         // axis) so the content tracks the pointer, a pure function of the
         // press-relative travel, no accumulated drift; release ends it.
         // The press defers to interactive children via `claims_pointer`, so a
-        // button or slider inside the list still wins its own gesture.
-        for ev in events {
+        // button or slider inside the list still wins its own gesture, and to
+        // a native view that took it. Only the press: a drag that began beside
+        // the view goes on over it.
+        for (i, ev) in events.iter().enumerate() {
             match ev.kind {
                 CoreKind::PointerDown => {
                     let (px, py) = ev.pos;
@@ -1549,6 +1551,11 @@ impl Interpreter {
                     // that narrow strip is the platform's back gesture, and a
                     // scrollable or tappable child there must not steal it.
                     if self.begin_nav_swipe(ev.pos) {
+                        continue;
+                    }
+                    if consumed[i] {
+                        self.scroll_drag = None;
+                        self.pending_scroll = None;
                         continue;
                     }
                     let claimed = self.router.claims_pointer(ev.pos);

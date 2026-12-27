@@ -3518,7 +3518,7 @@ mod tests {
                 }
             }
             let status = match std::process::Command::new("cargo")
-                .args(["build", "--locked", "--bin", "byard-test-controller"])
+                .args(["build", "--locked", "-p", "byard-test-controller"])
                 .status()
             {
                 Ok(s) => s,
@@ -3526,7 +3526,7 @@ mod tests {
             };
             assert!(
                 status.success(),
-                "cargo build --locked --bin byard-test-controller failed with {status}"
+                "cargo build --locked -p byard-test-controller failed with {status}"
             );
             if let Ok(exe) = std::env::current_exe()
                 && let Some(parent) = exe.parent().and_then(Path::parent)

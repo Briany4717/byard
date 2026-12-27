@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 9;
+pub(super) const SCHEMA: u32 = 16;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -13,6 +13,94 @@ struct ByldNavShared {
     current: usize,
     replace_next: bool,
     reflected: Option<String>,
+}
+// What the navigation containers of the view share.
+#[allow(dead_code)]
+#[derive(Default)]
+struct ByldNavs {
+    shared: std::collections::HashMap<(usize, usize), ByldNavShared>,
+    // Whether one screen goes over another on its way in.
+    moves: bool,
+    // What became of the screens of one, by its number.
+    asked: Option<(usize, Turn)>,
+    // Whether the path of one was written back, and what reads it is to know.
+    again: bool,
+}
+#[allow(dead_code)]
+struct ByldNavEntry<B> {
+    path: String,
+    body: B,
+}
+// One screen that gives way to another, and whether it goes back.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct ByldTurn {
+    from: usize,
+    to: usize,
+    back: bool,
+}
+#[allow(dead_code)]
+struct ByldNav<B> {
+    entries: Vec<ByldNavEntry<B>>,
+    // The ones that are gone, until what they do as they go has run.
+    retired: Vec<ByldNavEntry<B>>,
+    current: usize,
+    last_path: Option<String>,
+    turn: Option<ByldTurn>,
+    turns: u32,
+}
+#[allow(dead_code)]
+impl<B> ByldNav<B> {
+    fn new() -> Self {
+        Self { entries: Vec::new(), retired: Vec::new(), current: 0, last_path: None, turn: None, turns: 0 }
+    }
+    // The screens that show, the one behind first.
+    fn on_screen(&self) -> std::iter::Flatten<std::array::IntoIter<Option<usize>, 2>> {
+        let (behind, over) = match self.turn {
+            None => (None, self.current),
+            Some(turn) if turn.back => (Some(turn.to), turn.from),
+            Some(turn) => (Some(turn.from), turn.to),
+        };
+        [behind, Some(over)].into_iter().flatten()
+    }
+    fn drop_from(&mut self, at: usize) {
+        let at = at.min(self.entries.len());
+        if NAV_RETIRES { self.retired.extend(self.entries.drain(at..)); } else { self.entries.truncate(at); }
+    }
+    fn arrive(&mut self) {
+        if let Some(turn) = self.turn.take() { self.settle(turn.back); }
+    }
+    // What was gone back from is no more.
+    fn settle(&mut self, back: bool) {
+        if back { self.drop_from(self.current + 1); }
+    }
+    fn go(&mut self, to: usize, back: bool, moves: bool) {
+        let from = std::mem::replace(&mut self.current, to);
+        if moves && from != to {
+            self.turns = self.turns.wrapping_add(1);
+            self.turn = Some(ByldTurn { from, to, back });
+        } else {
+            self.settle(back);
+        }
+    }
+    // Says whether its path is now another by the hand of a person.
+    fn told(&mut self, turn: Turn) -> bool {
+        match (turn, self.turn) {
+            (Turn::Arrived, _) => self.arrive(),
+            (Turn::Back, None) if self.current > 0 => self.go(self.current - 1, true, true),
+            (Turn::Keep, Some(turn)) => return turn.back,
+            (Turn::Undo, Some(turn)) => {
+                self.go(turn.from, false, true);
+            }
+            _ => {}
+        }
+        false
+    }
+    fn share(&self, shared: &mut ByldNavShared) {
+        shared.paths.clear();
+        shared.paths.extend(self.entries.iter().map(|e| String::from(e.path.as_str())));
+        shared.current = self.current;
+    }
 }
 #[allow(dead_code)]
 fn byld_match_route<'a>(path: &'a str, pattern: &[&str]) -> Option<Vec<&'a str>> {
@@ -384,12 +472,20 @@ impl OwnedKey {
 #[allow(dead_code)]
 struct WhenState<T> {
     mounted: bool,
+    // Whether it has gone and is still drawn.
+    leaving: bool,
     state: Option<T>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
     fn new() -> Self {
-        Self { mounted: false, state: None }
+        Self { mounted: false, leaving: false, state: None }
+    }
+
+    fn leave(&mut self, gone: impl Fn(&T) -> bool) {
+        self.leaving |= self.mounted;
+        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.mounted = false;
     }
 }
 #[allow(dead_code)]
@@ -408,11 +504,11 @@ impl<T> Rows<T> {
         &mut self,
         next_token: &mut usize,
         items: &[I],
-        key: impl Fn(&I) -> Key<'_>,
+        key: impl Fn(usize, &I) -> Key<'_>,
         mut init: impl FnMut(usize, &I) -> T,
     ) {
         if self.keys.len() == items.len()
-            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+            && self.keys.iter().zip(items).enumerate().all(|(at, (old, item))| old.borrowed() == key(at, item))
         {
             return;
         }
@@ -424,7 +520,7 @@ impl<T> Rows<T> {
         let mut seen = std::collections::HashSet::new();
         let mut keys = Vec::with_capacity(items.len());
         for (item_index, item) in items.iter().enumerate() {
-            let key = key(item);
+            let key = key(item_index, item);
             if seen.insert(key) {
                 let (token, state) = previous.remove(&key).unwrap_or_else(|| {
                     let token = *next_token;
@@ -463,12 +559,20 @@ impl OwnedKey {
 #[allow(dead_code)]
 struct WhenState<T> {
     mounted: bool,
+    // Whether it has gone and is still drawn.
+    leaving: bool,
     state: Option<T>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
     fn new() -> Self {
-        Self { mounted: false, state: None }
+        Self { mounted: false, leaving: false, state: None }
+    }
+
+    fn leave(&mut self, gone: impl Fn(&T) -> bool) {
+        self.leaving |= self.mounted;
+        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.mounted = false;
     }
 }
 #[allow(dead_code)]
@@ -487,11 +591,11 @@ impl<T> Rows<T> {
         &mut self,
         next_token: &mut usize,
         items: &[I],
-        key: impl Fn(&I) -> Key<'_>,
+        key: impl Fn(usize, &I) -> Key<'_>,
         mut init: impl FnMut(usize, &I, usize) -> T,
     ) {
         if self.keys.len() == items.len()
-            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+            && self.keys.iter().zip(items).enumerate().all(|(at, (old, item))| old.borrowed() == key(at, item))
         {
             return;
         }
@@ -503,7 +607,7 @@ impl<T> Rows<T> {
         let mut seen = std::collections::HashSet::new();
         let mut keys = Vec::with_capacity(items.len());
         for (item_index, item) in items.iter().enumerate() {
-            let key = key(item);
+            let key = key(item_index, item);
             if seen.insert(key) {
                 let (token, state) = previous.remove(&key).unwrap_or_else(|| {
                     let token = *next_token;
@@ -542,12 +646,20 @@ impl OwnedKey {
 #[allow(dead_code)]
 struct WhenState<T> {
     mounted: bool,
+    // Whether it has gone and is still drawn.
+    leaving: bool,
     state: Option<T>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
     fn new() -> Self {
-        Self { mounted: false, state: None }
+        Self { mounted: false, leaving: false, state: None }
+    }
+
+    fn leave(&mut self, gone: impl Fn(&T) -> bool) {
+        self.leaving |= self.mounted;
+        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.mounted = false;
     }
 }
 #[allow(dead_code)]
@@ -567,11 +679,11 @@ impl<T> Rows<T> {
         &mut self,
         next_token: &mut usize,
         items: &[I],
-        key: impl Fn(&I) -> Key<'_>,
+        key: impl Fn(usize, &I) -> Key<'_>,
         mut init: impl FnMut(usize, &I, usize) -> T,
     ) {
         if self.keys.len() == items.len()
-            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+            && self.keys.iter().zip(items).enumerate().all(|(at, (old, item))| old.borrowed() == key(at, item))
         {
             return;
         }
@@ -583,7 +695,7 @@ impl<T> Rows<T> {
         let mut seen = std::collections::HashSet::new();
         let mut keys = Vec::with_capacity(items.len());
         for (item_index, item) in items.iter().enumerate() {
-            let key = key(item);
+            let key = key(item_index, item);
             if seen.insert(key) {
                 let (token, state) = previous.remove(&key).unwrap_or_else(|| {
                     let token = *next_token;
@@ -607,16 +719,21 @@ impl<T> Rows<T> {
 }
 ";
 
-pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
+pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
     let model = &lower.model;
     let controllers = lower.calls.first.is_some();
+    let theme = lower.expressions.theme;
+    let faded = model.theme.filter(|_| super::theme::fades(theme));
+    let changes = lower.changes();
+    // What moves with the time keeps the time it was last told.
+    let timed = lower.has_effects || model.uses_clock || faded.is_some();
     let unhandled = if controllers { ", unhandled: None" } else { "" };
     let mut out = format!(
         "/// Native interface version.\npub const SCHEMA: u32 = {SCHEMA};\n/// Byld edition.\npub const EDITION: &str = {:?};\n",
         lower.edition()
     );
     out.push_str(
-        r"
+        r#"
 /// Key identifying a repeated row.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -636,6 +753,39 @@ pub enum Shape {
     Row,
     /// A general container; vertical unless its direction says otherwise.
     Box,
+    /// One child over the other.
+    ZStack,
+    /// A two-dimensional layout.
+    Grid,
+    /// A container that cuts what is in it at its edge.
+    Clip,
+    /// One that moves what goes past its edge.
+    ScrollView,
+    /// A button that holds children.
+    Button,
+}
+/// Where a stack puts what does not fill it.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// In the middle.
+    Center,
+    /// At the top left.
+    TopStart,
+    /// At the top right.
+    TopEnd,
+    /// At the bottom left.
+    BottomStart,
+    /// At the bottom right.
+    BottomEnd,
+    /// In the middle of the top.
+    Top,
+    /// In the middle of the bottom.
+    Bottom,
+    /// In the middle of the left.
+    Start,
+    /// In the middle of the right.
+    End,
 }
 /// Cross-axis alignment of a container's children.
 #[allow(dead_code)]
@@ -667,76 +817,405 @@ pub enum Justify {
     /// Even space including both ends.
     Evenly,
 }
-/// Layout and paint data of one node, as written; `None` means unwritten.
-/// Lengths are logical pixels, colors are linear RGBA.
+/// Where the lines of a text sit in its width.
 #[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    /// Where a line begins.
+    Start,
+    /// In the middle.
+    Center,
+    /// Where a line ends.
+    End,
+    /// From one edge to the other.
+    Justify,
+}
+/// Layout and paint data of one node, with what it leaves unsaid as the theme
+/// has it. Lengths are logical pixels, colors are linear RGBA, and sides go
+/// from the top round to the left.
+#[allow(dead_code, clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Props {
+pub struct Props<'a> {
     /// Container kind; meaningless on leaves.
     pub shape: Shape,
     /// Whether children flow horizontally.
     pub row: bool,
+    /// Where a stack puts its children.
+    pub place: Place,
+    /// Whether the children of a row go on to another line.
+    pub wrap: bool,
+    /// Whether what is in it goes past its edge and is scrolled to, sideways
+    /// and down.
+    pub scrolls: [bool; 2],
     /// Explicit width.
     pub width: Option<f32>,
     /// Explicit height.
     pub height: Option<f32>,
+    /// Least width.
+    pub min_width: Option<f32>,
+    /// Least height.
+    pub min_height: Option<f32>,
+    /// Most width.
+    pub max_width: Option<f32>,
+    /// Most height.
+    pub max_height: Option<f32>,
     /// Space between children.
-    pub gap: Option<f32>,
-    /// Padding as top, right, bottom, left.
-    pub padding: Option<[f32; 4]>,
-    /// Margin as top, right, bottom, left.
+    pub gap: f32,
+    /// Space between the lines of a row that wraps, when it is not the gap.
+    pub row_gap: Option<f32>,
+    /// Column tracks.
+    pub columns: &'a str,
+    /// Row tracks.
+    pub rows: &'a str,
+    /// Space between columns.
+    pub col_gap: Option<f32>,
+    /// First column of this item.
+    pub grid_col: Option<i64>,
+    /// First row of this item.
+    pub grid_row: Option<i64>,
+    /// Columns occupied.
+    pub col_span: Option<i64>,
+    /// Rows occupied.
+    pub row_span: Option<i64>,
+    /// Space inside its edges.
+    pub padding: [f32; 4],
+    /// Space around it.
     pub margin: [f32; 4],
     /// Cross-axis alignment of children.
     pub align: Align,
     /// Main-axis distribution of children.
     pub justify: Justify,
+    /// Its own cross-axis alignment, over its parent's.
+    pub align_self: Option<Align>,
     /// Share of the parent's free main-axis space.
     pub grow: f32,
     /// Size along the parent's main axis before growing.
     pub basis: Option<f32>,
-    /// Background fill of a container.
+    /// Share of what does not fit that it gives up.
+    pub shrink: Option<f32>,
+    /// Background fill, or the accent of a control.
     pub bg: Option<[f32; 4]>,
-    /// Corner radii of the background.
+    /// Corner radii, from the top left one round.
     pub radius: [f32; 4],
+    /// How far its corners are from circular to continuous.
+    pub smooth: f32,
+    /// The line along its edge.
+    pub border: Option<[f32; 4]>,
+    /// How thick that line is.
+    pub border_width: f32,
+    /// Gap in the top edge of the border (`[start, length]`).
+    pub border_gap: [f32; 2],
+    /// Canvas shape combine mode (0 none, 1 fuse, 2 morph).
+    pub group_mode: u8,
+    /// Canvas shape combine scalar (radius for fuse, phase for morph).
+    pub group_param: f32,
+    /// What the alpha of all it draws is multiplied by.
+    pub opacity: f32,
+    /// Whether it draws nothing but the one element in it.
+    pub carries: bool,
+    /// The corners of the edge what is in it is cut at, when it is.
+    pub cut: Option<[f32; 4]>,
     /// Text color.
     pub color: Option<[f32; 4]>,
     /// Font size.
-    pub size: Option<f32>,
+    pub size: f32,
+    /// Font weight, from 100 to 900, or 0 for the one its axes say.
+    pub weight: u16,
+    /// Height of a line, as a part of the font size.
+    pub line: f32,
+    /// Space after each letter, as a part of the font size.
+    pub tracking:f32,
+    /// Index into FONTS.
+    pub family:Option<usize>,
+    /// Variable typeface axes, `[0; 4]`-terminated.
+    pub variations: [([u8; 4], f32); 6],
+    /// Whether text goes on to another line where it does not fit.
+    pub text_wrap: bool,
+    /// The most lines text takes, 0 for as many as there are.
+    pub max_lines: u16,
+    /// Whether text past the last line is cut with no ellipsis.
+    pub clip: bool,
+    /// Where the lines of the text sit.
+    pub text_align: TextAlign,
+    /// Color of a field's placeholder.
+    pub hint: Option<[f32; 4]>,
+    /// Color behind what is selected in a field.
+    pub selection: Option<[f32; 4]>,
+    /// Whether a field that has the keyboard has a line under it.
+    pub indicator: bool,
 }
 #[allow(dead_code)]
-impl Props {
+impl Props<'_> {
     const DEFAULT: Self = Self {
         shape: Shape::Column,
         row: false,
+        place: Place::Center,
+        wrap: false,
+        scrolls: [false; 2],
         width: None,
         height: None,
-        gap: None,
-        padding: None,
+        min_width: None,
+        min_height: None,
+        max_width: None,
+        max_height: None,
+        gap: 0.0,
+        row_gap: None,
+        columns: "",
+        rows: "",
+        col_gap: None,
+        grid_col: None,
+        grid_row: None,
+        col_span: None,
+        row_span: None,
+        padding: [0.0; 4],
         margin: [0.0; 4],
         align: Align::Stretch,
         justify: Justify::Start,
+        align_self: None,
         grow: 0.0,
         basis: None,
+        shrink: None,
         bg: None,
         radius: [0.0; 4],
+        smooth: 0.0,
+        border: None,
+        border_width: 2.0,
+        border_gap: [0.0; 2],
+        group_mode: 0,
+        group_param: 0.0,
+        opacity: 1.0,
+        carries: false,
+        cut: None,
         color: None,
-        size: None,
+        size: 16.0,
+        weight: 400,
+        line: 1.2,
+        tracking: 0.0,
+        family:None,variations:[([0; 4], 0.0); 6],
+        text_wrap: true,
+        max_lines: 0,
+        clip: false,
+        text_align: TextAlign::Start,
+        hint: None,
+        selection: None,
+        indicator: true,
     };
+}
+/// Shape coordinates in local logical pixels.
+#[allow(dead_code)]
+#[derive(Clone,Copy)]
+pub enum Primitive {
+    /// Center, radius, start and sweep in degrees.
+    Arc([f32;5]),
+    /// Endpoints.
+    Line([f32;4]),
+    /// Position, size, radius and smoothing.
+    Rect([f32;6]),
+    /// Center, radius, corner, inner ratio, rotation, sides and notch.
+    Ngon([f32;8]),
+    /// Endpoints with their control points between them.
+    Bezier([f32;8]),
+}
+/// A segment in local logical pixels.
+#[allow(dead_code)]
+#[derive(Clone,Copy)]
+pub enum Segment {
+    /// Begin a subpath.
+    Move([f32;2]),
+    /// Straight line to a point.
+    Line([f32;2]),
+    /// Control point and end.
+    Quad([f32;2],[f32;2]),
+    /// Two control points and end.
+    Cubic([f32;2],[f32;2],[f32;2]),
+    /// Close the subpath.
+    Close,
 }
 /// One event of the compiled view tree, in source order.
 #[allow(dead_code)]
 pub enum Node<'a> {
+    /// A fixed-size drawing surface.
+    Canvas {
+        /// Size and appearance.
+        props: &'a Props<'a>
+    },
+    /// Text drawn inside the next canvas.
+    CanvasText {
+        /// Rendered text.
+        text: std::fmt::Arguments<'a>,
+        /// Horizontal anchor.
+        x: f32,
+        /// Vertical center.
+        y: f32,
+        /// Horizontal alignment (0 start, 1 center, 2 end).
+        align: u8,
+        /// Font size in logical pixels.
+        size: f32,
+        /// Font weight axis value.
+        weight: u16,
+        /// Optional font table slot.
+        family: Option<usize>,
+        /// Letter tracking.
+        tracking: f32,
+        /// Linear RGBA color.
+        color: [f32; 4],
+        /// Alpha multiplier.
+        opacity: f32,
+    },
+    /// Geometry and paint attached to the next canvas.
+    Drawing {
+        /// Built-in geometry, absent for paths.
+        primitive:Option<Primitive>,
+        /// Dash and gap.
+        dash:[f32;2],
+        /// Offset into the dash pattern.
+        dash_offset:f32,
+        /// Glow radius.
+        halo:f32,
+        /// Fill gradient.
+        gradient: Option<&'a Ramp>,
+        /// Stroke gradient.
+        outline:Option<&'a Ramp>,
+        /// Local path segments.
+        commands: &'a [Segment],
+        /// Linear fill color.
+        fill:[f32;4],
+        /// Linear outline color.
+        stroke:[f32;4],
+        /// Stroke width.
+        width:f32,
+        /// Line cap.
+        cap:u8,
+        /// Line join.
+        join:u8,
+        /// Even-odd fill rule.
+        even_odd:bool,
+        /// Alpha multiplier.
+        opacity:f32,
+    },
+    /// A clip mask attached to the next container.
+    ClipMask {
+        /// Local path segments.
+        commands: &'a [Segment],
+        /// Even-odd fill rule.
+        even_odd: bool,
+    },
+    /// What the element that comes next is besides what it draws.
+    Area(&'a Area<'a>),
+    /// What the element that comes next draws besides its box, and where.
+    Effects(&'a Effects),
+    /// The light of the element that comes next.
+    Light(&'a Glow),
+    /// How the element that comes next scrolls what is in it.
+    Scroll {
+        /// The element, from one visit to the next.
+        id: usize,
+        /// Sideways, and down.
+        along: [Along; 2],
+    },
+    /// The shadows the element that comes next casts, the first over the rest.
+    Shadows {
+        /// All of them.
+        cast: &'a [Shadow],
+        /// The number of their motion and how it goes, when they have one.
+        moves: Option<(usize, Curve)>,
+    },
+    /// The container that comes next is one of screens. There are two while one gives
+    /// way to the other, and how far it has gone is for the host to say.
+    Turning {
+        /// The container, from one visit to the next, for `View::turn`.
+        id: usize,
+        /// How a screen gives way to another.
+        how: Passage,
+        /// While one does, which time it is and whether it goes back.
+        turn: Option<(u32, bool)>,
+        /// Whether a person may go back now, from the edge and with two fingers.
+        back: [bool; 2],
+    },
+    /// The container that comes next is a screen of the one that is open.
+    Screen {
+        /// Whether it is the one that arrives, or that is there. The other is over
+        /// the same place.
+        arrives: bool,
+    },
+    /// The container that comes next is a layer over the window, which takes no place
+    /// where it is written. Its area says what `Event::Dismiss` runs.
+    Overlay {
+        /// Whether nothing under it can be used while it is there.
+        modal: bool,
+        /// Whether a press beside what is in it, or Escape, asks it to go.
+        outside: bool,
+        /// What a modal one dims the page with, when it is not the theme's scrim.
+        scrim: Option<[f32; 4]>,
+    },
+    /// Where in the window the container that comes next is put, directly in a layer.
+    Anchor(Anchor),
+    /// The element that comes next has values of its own for the first frame it is
+    /// drawn in, and is asked whether this is it.
+    Enter {
+        /// The element, from one visit to the next.
+        id: usize,
+        /// Where to put whether it is.
+        first: &'a mut bool,
+    },
+    /// What comes until the matching `Left` has gone and is on its way out: it is drawn
+    /// and nothing else.
+    Leaving {
+        /// What it is, for `View::leave`.
+        id: usize,
+    },
+    /// The end of what is on its way out.
+    Left,
+    /// The rows of the list that is open come next, and only the ones in view are
+    /// asked for.
+    Rows {
+        /// How tall each is, or none when all of them come.
+        tall: Option<f32>,
+        /// How tall the view is, or none for as much as the window has.
+        room: Option<f32>,
+        /// Which there are, and where to put which come.
+        shown: &'a mut std::ops::Range<usize>,
+    },
+    /// A value of the element that comes next goes to another.
+    Move {
+        /// The motion, from one visit to the next.
+        id: usize,
+        /// Whether it changes where things are, and not only how one is drawn.
+        laid: bool,
+        /// How it goes.
+        curve: Curve,
+        /// What more there is to it, when it does not only go once.
+        plays: Option<&'a Plays<'a>>,
+        /// Where it goes, and where to put where it is.
+        value: Moving<'a>,
+    },
+    /// A value of the element that comes next goes through several.
+    Steps {
+        /// The motion, from one visit to the next.
+        id: usize,
+        /// Whether it changes where things are, and not only how one is drawn.
+        laid: bool,
+        /// For how many milliseconds all of them go once.
+        over_ms: u32,
+        /// How many times they go, and when.
+        plays: &'a Plays<'a>,
+        /// Each of them: which part of the whole it is at, how the way to it
+        /// goes and what the value is there.
+        steps: &'a [(f32, Curve, Start<'a>)],
+        /// Where to put where it is.
+        value: Moving<'a>,
+    },
     /// Start of a container; its children follow until the matching close.
     Open {
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// End of the innermost open container.
     Close,
     /// A flexible gap.
     Spacer {
         /// Grow and basis.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A noninteractive label.
     Text {
@@ -745,7 +1224,7 @@ pub enum Node<'a> {
         /// Loop site and key for repeated rows.
         row: Option<(usize, Key<'a>)>,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A tappable label.
     Button {
@@ -753,8 +1232,10 @@ pub enum Node<'a> {
         label: std::fmt::Arguments<'a>,
         /// Identifier passed to the tap handler.
         action: usize,
+        /// Whether it takes a press.
+        enabled: bool,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A single-line editable text field.
     TextField {
@@ -762,12 +1243,16 @@ pub enum Node<'a> {
         value: &'a str,
         /// Placeholder shown while empty.
         placeholder: std::fmt::Arguments<'a>,
+        /// Line count specification: `[1, 1]` single, `[n, n]` fixed, `[min, max]` range (`0` unbounded).
+        lines: [u16; 2],
+        /// Whether the field is bound and accepts input.
+        interactive: bool,
         /// Whether the field accepts input.
         enabled: bool,
         /// Identifier passed to the input handler.
         control: usize,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A binary switch control.
     Toggle {
@@ -778,12 +1263,14 @@ pub enum Node<'a> {
         /// Identifier passed to the input handler.
         control: usize,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
     /// A checkbox control.
     Checkbox {
         /// Whether the box is checked.
         checked: bool,
+        /// Whether the box has a binding or a controlled value.
+        interactive: bool,
         /// Whether the box shows a mixed state.
         indeterminate: bool,
         /// Whether the box accepts input.
@@ -791,7 +1278,20 @@ pub enum Node<'a> {
         /// Identifier passed to the input handler.
         control: usize,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
+    },
+    /// A radio button.
+    Radio {
+        /// Whether it is the one picked.
+        picked: bool,
+        /// The same for all of its group, and for no others of the visit.
+        group: usize,
+        /// Whether it accepts input.
+        enabled: bool,
+        /// Identifier passed to the input handler, as of a toggle.
+        control: usize,
+        /// Layout and paint data.
+        props: &'a Props<'a>,
     },
     /// A numeric range slider.
     Slider {
@@ -808,7 +1308,7 @@ pub enum Node<'a> {
         /// Identifier passed to the input handler.
         control: usize,
         /// Layout and paint data.
-        props: &'a Props,
+        props: &'a Props<'a>,
     },
 }
 /// Typed input delivered to a mounted control.
@@ -846,7 +1346,7 @@ pub struct Update {
     pub changed: bool,
     /// Source byte range of an overflowing assignment.
     pub overflow: Option<std::ops::Range<u32>>,
-",
+"#,
     );
     if controllers {
         out.push_str("    /// First failed call without an error arm.\n    pub unhandled: Option<std::ops::Range<u32>>,\n");
@@ -856,6 +1356,37 @@ pub struct Update {
 /// Text that borrows literals and owns computed strings.
 #[allow(dead_code)]
 pub type Str = std::borrow::Cow<'static, str>;
+",
+    );
+    out.push_str(super::window::WINDOW);
+    out.push_str(super::area::AREA);
+    out.push_str(super::effects::EFFECTS);
+    out.push_str(super::light::GLOW);
+    out.push_str(super::scroll::ALONG);
+    out.push_str(super::nav::TURN);
+    out.push_str(super::overlay::ANCHOR);
+    out.push_str(
+        "/// What a host paints with where the program names no colour, in linear RGBA.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Behind all the view draws.
+    pub ground: [f32; 4],
+    /// Text.
+    pub ink: [f32; 4],
+    /// What is on, held or chosen.
+    pub accent: [f32; 4],
+    /// What is drawn on the accent, when the theme says so.
+    pub on_accent: Option<[f32; 4]>,
+    /// Over the page, under a layer that has to be answered.
+    pub scrim: [f32; 4],
+    /// Whether they are on a dark ground.
+    pub dark: bool,
+    /// What the light of a hand is made of.
+    pub light: [[f32; 4]; 5],
+    /// What an aurora is made of.
+    pub aurora: [[f32; 4]; 5],
+}
 ",
     );
     if model.has_dynamic() {
@@ -869,17 +1400,44 @@ pub type Str = std::borrow::Cow<'static, str>;
     }
     if lower.has_nav {
         out.push_str(NAV_HELPER);
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code)]\nconst NAV_RETIRES: bool = {};\n#[allow(dead_code)]\nconst NAV_COUNT: usize = {};",
+            lower.has_effects,
+            lower.navs.len()
+        );
     }
     if lower.has_effects {
         out.push_str(EFFECTS_HELPER);
     }
+    if changes.is_some() {
+        out.push_str(super::change::MOUNTED);
+    }
+    if lower.leaving_styles.is_some() {
+        out.push_str(super::leaving::TEXTS);
+    }
     if model.uses_clock {
         out.push_str(CLOCK_HELPER);
     }
-    if !model.actions.is_empty() {
-        let _ = writeln!(out, "const ACTION_COUNT: usize = {};", model.actions.len());
+    if lower.motions > 0 {
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code)]\nconst MOTION_COUNT: usize = {};",
+            lower.motions
+        );
     }
-    if !model.controls.is_empty() {
+    if !model.actions.is_empty() {
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code)]\nconst ACTION_COUNT: usize = {};",
+            model.actions.len()
+        );
+    }
+    if model
+        .controls
+        .iter()
+        .any(|c| c.dynamic || !matches!(c.kind, ControlKind::Display))
+    {
         let _ = writeln!(
             out,
             "const CONTROL_COUNT: usize = {};",
@@ -889,13 +1447,27 @@ pub type Str = std::borrow::Cow<'static, str>;
     if model
         .controls
         .iter()
-        .any(|c| matches!(c.kind, ControlKind::Slider))
+        .any(|c| c.code.contains("byld_slider_value("))
     {
         out.push_str(SLIDER_HELPER);
     }
-    if model.colors {
-        out.push_str(COLOR_HELPER);
+    out.push_str("/// Declared name, resolved family and font data for each used face.\n#[allow(dead_code)]\npub static FONTS: &[(&str,&str,&[u8])] = &[\n");
+    for name in &model.fonts {
+        if let Some(font) = theme.font(name) {
+            let _ = write!(out, "({name:?},{:?},", font.resolved);
+            super::app::literal(&font.bytes, &mut out);
+            out.push_str("),\n");
+        }
     }
+    out.push_str("];\n");
+    out.push_str(COLOR_HELPER);
+    if model.theme.is_some() {
+        super::theme::emit(theme, &mut out);
+    }
+    lower
+        .expressions
+        .emit_colors(model.theme.is_some(), &mut out);
+    lower.expressions.emit_text_helpers(&mut out);
     if model.repeats {
         out.push_str(REPEATS_HELPER);
     }
@@ -903,6 +1475,7 @@ pub type Str = std::borrow::Cow<'static, str>;
         out.push_str("fn byld_float_eq(a: f64, b: f64) -> bool { (a - b).abs() < f64::EPSILON }\n");
     }
     super::types::emit(&lower.expressions, &mut out);
+    lower.emit_kept(&mut out);
     lower.expressions.emit_lambda_helpers(&mut out);
     out.extend(lower.expressions.statics().iter().map(String::as_str));
     if lower.expressions.uses_float_to_int() {
@@ -960,9 +1533,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("next_token: usize,\n");
     }
     if lower.has_nav {
-        out.push_str("nav_shared: std::collections::HashMap<(usize, usize), ByldNavShared>,\n");
+        out.push_str("navs: ByldNavs,\n");
     }
-    if lower.has_effects || model.uses_clock {
+    if timed {
         out.push_str("now_ms: u64,\n");
     }
     if model.uses_clock {
@@ -970,6 +1543,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     }
     if lower.has_effects {
         out.push_str("next_effect: u64,\nnext_timer: u64,\ntimers: Vec<ByldTimer>,\n");
+        if changes.is_some() {
+            out.push_str("changes: Vec<ByldChange>,\n");
+        }
     }
     if !model.root_effects_init.is_empty() {
         let _ = writeln!(
@@ -1024,14 +1600,20 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("next_token: 1,");
         }
         if lower.has_nav {
-            out.push_str("nav_shared: std::collections::HashMap::new(),");
+            out.push_str("navs: ByldNavs::default(),");
+        }
+        if timed {
+            out.push_str("now_ms: 0,");
         }
         if lower.has_effects {
             let _ = write!(
                 out,
-                "now_ms: 0, next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
+                "next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
                 lower.scopes[0].effects.len()
             );
+            if changes.is_some() {
+                out.push_str("changes: Vec::new(),");
+            }
         }
         if !model.root_effects_init.is_empty() {
             let _ = write!(out, "effects: {},", model.root_effects_init);
@@ -1094,7 +1676,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("next_token: 1,");
         }
         if lower.has_nav {
-            out.push_str("nav_shared: std::collections::HashMap::new(),");
+            out.push_str("navs: ByldNavs::default(),");
         }
         out.push_str("now_ms: 0, clock,");
         if lower.has_effects {
@@ -1103,6 +1685,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 "next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
                 lower.scopes[0].effects.len()
             );
+            if changes.is_some() {
+                out.push_str("changes: Vec::new(),");
+            }
         }
         if !model.root_effects_init.is_empty() {
             let _ = write!(out, "effects: {},", model.root_effects_init);
@@ -1180,8 +1765,13 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     if !model.fields.is_empty() {
         out.push_str("let _rvars = &self.vars;\n");
     }
+    if let Some(id) = faded {
+        let _ = writeln!(out, "_rvars.f{id}.draw(self.now_ms);");
+    }
     out.push_str(&model.visit);
     out.push_str("}\n");
+    super::theme::methods(lower, &mut out);
+    lower.window_method(unhandled, &mut out);
     if model.has_dynamic() {
         let _ = writeln!(out, "fn sync_rows(&mut self) {{ {} }}", model.sync_root);
     }
@@ -1197,22 +1787,54 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         );
         out.push_str(&model.collect_effects_root);
         out.push_str(
-            "}\n_unmounted_buf.sort_unstable_by_key(|entry| entry.0);\n_mounted_buf.sort_unstable_by_key(|entry| entry.0);\nlet _pass_changed = !_unmounted_buf.is_empty() || !_mounted_buf.is_empty();\nfor (_, _eid, _tok, _tid) in _unmounted_buf {\nif _tid != 0 { self.timers.retain(|t| t.id != _tid); }\nself.run_unmount(_eid, _tok, update);\n}\nfor (_, _eid, _tok) in _mounted_buf {\nself.arm_effect(_eid, _tok);\nself.run_mount(_eid, _tok, update);\n}\n",
+            "}\n_unmounted_buf.sort_unstable_by_key(|entry| entry.0);\n_mounted_buf.sort_unstable_by_key(|entry| entry.0);\nlet mut _pass_changed = !_unmounted_buf.is_empty() || !_mounted_buf.is_empty();\nfor (_, _eid, _tok, _tid) in _unmounted_buf {\nif _tid != 0 { self.timers.retain(|t| t.id != _tid); }\n",
         );
-        out.push_str(&model.clear_retired_root);
-        out.push_str("if !_pass_changed || _passes >= 64 { break; }\n_passes += 1;\n}\n}\n");
-        for (fn_name, matches_kind) in
-            [("run_mount", 0u8), ("run_unmount", 1u8), ("run_timer", 2u8)]
-        {
+        if let Some(changes) = &changes {
             let _ = writeln!(
                 out,
-                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn {fn_name}(&mut self, effect: usize, _token: usize, update: &mut Update) {{"
+                "if matches!(_eid, {changes}) {{ self.changes.retain(|c| (c.effect, c.token) != (_eid, _tok)); }}"
             );
+        }
+        out.push_str("self.run_unmount(_eid, _tok, update);\n}\nfor (_, _eid, _tok) in _mounted_buf {\nself.arm_effect(_eid, _tok);\n");
+        if let Some(changes) = &changes {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {changes}) {{ self.changes.push(ByldChange {{ effect: _eid, token: _tok, fresh: true }}); }}"
+            );
+        }
+        out.push_str("self.run_mount(_eid, _tok, update);\n}\n");
+        if changes.is_some() {
+            out.push_str("for _i in 0..self.changes.len() {\nlet ByldChange { effect, token, fresh } = self.changes[_i];\nself.changes[_i].fresh = false;\n_pass_changed |= self.run_change(effect, token, fresh, update);\n}\n");
+        }
+        out.push_str(&model.clear_retired_root);
+        out.push_str("if !_pass_changed || _passes >= 64 { break; }\n_passes += 1;\n}\n}\n");
+        for (fn_name, matches_kind) in [
+            ("run_mount", 0u8),
+            ("run_unmount", 1u8),
+            ("run_timer", 2u8),
+            ("run_change", 3u8),
+        ] {
+            let watches = matches_kind == 3;
+            if watches && changes.is_none() {
+                continue;
+            }
+            let (more, answer) = if watches {
+                ("_fresh: bool, ", " -> bool")
+            } else {
+                ("", "")
+            };
+            let _ = writeln!(
+                out,
+                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn {fn_name}(&mut self, effect: usize, _token: usize, {more}update: &mut Update){answer} {{"
+            );
+            if watches {
+                out.push_str("let mut _fired = false;\n");
+            }
             if model.uses_clock {
                 out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
             }
             if lower.has_nav {
-                out.push_str("let _rns = &mut self.nav_shared;\n");
+                out.push_str("let _rns = &mut self.navs;\n");
             }
             out.push_str("match effect {\n");
             for (eid, fx) in model.effects.iter().enumerate() {
@@ -1220,6 +1842,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                     super::EffectKind::Mount => matches_kind == 0,
                     super::EffectKind::Unmount => matches_kind == 1,
                     super::EffectKind::Timer { .. } => matches_kind == 2,
+                    super::EffectKind::Change => watches,
                 };
                 if want {
                     let _ = writeln!(
@@ -1229,7 +1852,8 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                     );
                 }
             }
-            out.push_str("_ => {}\n}\n}\n");
+            out.push_str("_ => {}\n}\n");
+            out.push_str(if watches { "_fired\n}\n" } else { "}\n" });
         }
         let has_timers = model
             .effects
@@ -1311,7 +1935,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     pub fn advance(&mut self, now_ms: u64) -> Option<Update> {
 ",
         );
-        if model.uses_clock {
+        if timed {
             out.push_str("if now_ms >= self.now_ms { self.now_ms = now_ms; }\n");
         } else {
             out.push_str("let _ = now_ms;\n");
@@ -1321,23 +1945,31 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     out.push_str(
         r"
     /// Apply a button action, returning None for an unknown ID.
-    #[allow(unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
     pub fn tap(&mut self, action: usize) -> Option<Update> {
+        self.act(action, &Details::default())
+    }
+    /// Apply an action with what its event hands over.
+    #[allow(unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
+    pub fn act(&mut self, action: usize, _with: &Details<'_>) -> Option<Update> {
 ",
     );
-    if model.actions.is_empty() {
+    // One with no code is a number and no more.
+    if model.actions.iter().all(|(_, code)| code.is_empty()) {
         out.push_str("let _ = action; None\n");
     } else {
         if model.uses_clock {
             out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
         }
         if lower.has_nav {
-            out.push_str("let _rns = &mut self.nav_shared;\n");
+            out.push_str("let _rns = &mut self.navs;\n");
         }
         out.push_str("let mut update=Update { changed:false, overflow:None");
         out.push_str(unhandled);
         out.push_str(" }; match action % ACTION_COUNT {\n");
         for (id, (dynamic, code)) in model.actions.iter().enumerate() {
+            if code.is_empty() {
+                continue;
+            }
             if *dynamic {
                 let _ = writeln!(
                     out,
@@ -1356,6 +1988,15 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("Some(update)\n");
     }
     out.push_str("}\n");
+    super::nav::methods(lower, unhandled, &mut out);
+    out.push_str(
+        "    /// Keep which elements the pointer and the keyboard are on. Says whether the view is drawn by it.\n    pub fn touch(&mut self, touch: Touch) -> bool {\n",
+    );
+    out.push_str(if lower.touched {
+        "std::mem::replace(&mut self.vars.touch, touch) != touch\n}\n"
+    } else {
+        "let _ = touch; false\n}\n"
+    });
     out.push_str(
         r"
     /// Apply a typed control input, returning None for an unknown, unmounted or disabled control.
@@ -1367,14 +2008,18 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     fn apply_input(&mut self, event: Input<'_>, _exact: bool) -> Option<Update> {
 ",
     );
-    if model.controls.is_empty() {
+    if model
+        .controls
+        .iter()
+        .all(|c| matches!(c.kind, ControlKind::Display))
+    {
         out.push_str("let _ = (self, event); None\n");
     } else {
         if model.uses_clock {
             out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
         }
         if lower.has_nav {
-            out.push_str("let _rns = &mut self.nav_shared;\n");
+            out.push_str("let _rns = &mut self.navs;\n");
         }
         out.push_str("let mut update = Update { changed: false, overflow: None");
         out.push_str(unhandled);
@@ -1422,7 +2067,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("Some(update)\n");
     }
     out.push_str("}\n}\n");
-    if window {
+    if let Some(app) = app {
         out.push_str("impl byard_platform::aot::View for View {");
         if !model.controlled_sliders.is_empty() {
             out.push_str(
@@ -1432,32 +2077,59 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str(WINDOW);
         if controllers {
             lower.calls.window(&mut out);
-            out.push_str("}\n");
-        } else {
-            out.push_str("}\n\n");
-            out.push_str(MAIN);
         }
+        out.push_str("}\n\n");
+        app.emit(lower, &mut out);
     }
     out
 }
 
 const WINDOW: &str = r"
+    #[allow(clippy::too_many_lines)]
     fn draw(&self, column: &mut byard_platform::aot::Column<'_>) {
         use byard_platform::aot as host;
+        fn align(align: Align) -> host::Align {
+            match align {
+                Align::Start => host::Align::Start,
+                Align::Center => host::Align::Center,
+                Align::End => host::Align::End,
+                Align::Stretch => host::Align::Stretch,
+            }
+        }
+        fn place(place: Place) -> host::StackAlign {
+            match place {
+                Place::Center => host::StackAlign::Center,
+                Place::TopStart => host::StackAlign::TopStart,
+                Place::TopEnd => host::StackAlign::TopEnd,
+                Place::BottomStart => host::StackAlign::BottomStart,
+                Place::BottomEnd => host::StackAlign::BottomEnd,
+                Place::Top => host::StackAlign::Top,
+                Place::Bottom => host::StackAlign::Bottom,
+                Place::Start => host::StackAlign::Start,
+                Place::End => host::StackAlign::End,
+            }
+        }
         fn style(props: &Props) -> host::Style {
             host::Style {
-                row: props.row,
+                flow: match props.shape {
+                    Shape::ZStack => host::Flow::Stack(place(props.place)),
+                    _ if props.row => host::Flow::Row,
+                    _ => host::Flow::Column,
+                },
+                labels: matches!(props.shape, Shape::Row),
+                wrap: props.wrap,
+                scrolls: props.scrolls,
                 width: props.width,
                 height: props.height,
+                min: [props.min_width, props.min_height],
+                max: [props.max_width, props.max_height],
                 gap: props.gap,
+                row_gap: props.row_gap,
+                col_gap: props.col_gap,
+                grid_item: host::GridItemPlacement::from_byld(props.grid_col, props.grid_row, props.col_span, props.row_span),
                 padding: props.padding,
                 margin: props.margin,
-                align: match props.align {
-                    Align::Start => host::Align::Start,
-                    Align::Center => host::Align::Center,
-                    Align::End => host::Align::End,
-                    Align::Stretch => host::Align::Stretch,
-                },
+                align: align(props.align),
                 justify: match props.justify {
                     Justify::Start => host::Justify::Start,
                     Justify::Center => host::Justify::Center,
@@ -1466,28 +2138,265 @@ const WINDOW: &str = r"
                     Justify::Around => host::Justify::Around,
                     Justify::Evenly => host::Justify::Evenly,
                 },
+                align_self: props.align_self.map(align),
                 grow: props.grow,
                 basis: props.basis,
+                shrink: props.shrink,
                 bg: props.bg,
                 radius: props.radius,
-                color: props.color,
-                size: props.size,
+                smooth: props.smooth,
+                border: props.border,
+                border_width: props.border_width,
+                border_gap: props.border_gap,
+                group_mode: props.group_mode,
+                group_param: props.group_param,
+                opacity: props.opacity,
+                carries: props.carries,
+                cut: props.cut,
+                text: host::Lettering {
+                    size: props.size,
+                    weight: props.weight,
+                    line: props.line,
+                    tracking: props.tracking,
+                    family:props.family,variations:props.variations,
+                    color: props.color,
+                    wrap: props.text_wrap,
+                    max_lines: props.max_lines,
+                    clip: props.clip,
+                    align: match props.text_align {
+                        TextAlign::Start => host::TextAlign::Start,
+                        TextAlign::Center => host::TextAlign::Center,
+                        TextAlign::End => host::TextAlign::End,
+                        TextAlign::Justify => host::TextAlign::Justify,
+                    },
+                },
+                hint: props.hint,
+                selection: props.selection,
+                indicator: props.indicator,
             }
         }
+        fn event(event: Event) -> host::Event {
+            match event {
+                Event::Tap => host::Event::Tap,
+                Event::DoubleTap => host::Event::DoubleTap,
+                Event::LongPress => host::Event::LongPress,
+                Event::Enter => host::Event::Enter,
+                Event::Leave => host::Event::Leave,
+                Event::Focus => host::Event::Focus,
+                Event::Blur => host::Event::Blur,
+                Event::FocusIn => host::Event::FocusIn,
+                Event::FocusOut => host::Event::FocusOut,
+                Event::Down => host::Event::Down,
+                Event::Up => host::Event::Up,
+                Event::Move => host::Event::Move,
+                Event::DragStart => host::Event::DragStart,
+                Event::Drag => host::Event::Drag,
+                Event::DragEnd => host::Event::DragEnd,
+                Event::KeyDown => host::Event::KeyDown,
+                Event::KeyUp => host::Event::KeyUp,
+                Event::Dismiss => host::Event::Dismiss,
+            }
+        }
+        fn curve(curve: Curve) -> host::MotionCurve {
+            let (kind, params) = match curve {
+                Curve::Linear(ms) => (host::MotionCurve::LINEAR, [ms, 0.0, 0.0]),
+                Curve::EaseIn(ms) => (host::MotionCurve::EASE_IN, [ms, 0.0, 0.0]),
+                Curve::EaseOut(ms) => (host::MotionCurve::EASE_OUT, [ms, 0.0, 0.0]),
+                Curve::EaseInOut(ms) => (host::MotionCurve::EASE_IN_OUT, [ms, 0.0, 0.0]),
+                Curve::Spring { stiffness, damping, velocity } => {
+                    (host::MotionCurve::SPRING, [stiffness, damping, velocity])
+                }
+            };
+            host::MotionCurve { kind, params }
+        }
+        fn start(from: Start<'_>) -> host::Start<'_> {
+            match from {
+                Start::Before => host::Start::Before,
+                Start::Numbers(parts) => host::Start::Numbers(parts),
+                Start::Color(color) => host::Start::Color(color),
+            }
+        }
+        fn played<'p>(plays: &Plays<'p>) -> host::Plays<'p> {
+            let &Plays { times, back, wait, waits_again, again, from, whole } = plays;
+            host::Plays { times, back, wait, waits_again, again, from: start(from), whole }
+        }
+        fn moving(value: Moving<'_>) -> host::Moving<'_> {
+            match value {
+                Moving::Numbers(parts) => host::Moving::Numbers(parts),
+                Moving::Color(color) => host::Moving::Color(color),
+            }
+        }
+        fn shadow(shadow: &Shadow) -> host::Shadow {
+            let &Shadow { x, y, blur, spread, color } = shadow;
+            host::Shadow { dx: x, dy: y, blur, spread, color }
+        }
+        fn ramp(column: &mut host::Column<'_>, ramp: &Ramp, offset: f32) -> host::Gradient {
+            let mut gradient = host::Gradient {
+                kind: match ramp.kind {
+                    RampKind::Linear => host::GradientKind::Linear,
+                    RampKind::Radial => host::GradientKind::Radial,
+                    RampKind::Conic => host::GradientKind::Conic,
+                },
+                angle: ramp.angle,
+                center: ramp.center,
+                radius: ramp.radius,
+                stops: host::Stops::new(&ramp.stops[..ramp.count.min(ramp.stops.len())]),
+                offset,
+            };
+            if let Some((id, how)) = ramp.moves {
+                column.go(id, false, curve(how), None, host::Moving::Gradient(&mut gradient, ramp.count));
+            }
+            gradient
+        }
         self.visit(|node| match node {
+            Node::Effects(effects) => {
+                let effects = host::Effects {
+                    translate: effects.translate,
+                    scale: effects.scale,
+                    rotate: effects.rotate,
+                    origin: effects.origin,
+                    gradient: effects
+                        .gradient
+                        .as_ref()
+                        .map(|colors| ramp(column, colors, effects.gradient_offset)),
+                    overlay: effects.overlay,
+                    veil: effects.veil.as_ref().map(|colors| ramp(column, colors, 0.0)),
+                    outline: effects.outline,
+                    outline_width: effects.outline_width,
+                    outline_offset: effects.outline_offset,
+                };
+                column.effects(effects);
+            }
+            Node::Light(&Glow { color, halo, rest, clear, at, reach, hand, aurora, first }) => {
+                column.light(host::Glow { color, halo, rest, clear, at, reach, hand, aurora, first });
+            }
+            Node::Canvas {props}=>column.canvas(&style(props)),
+            Node::Drawing {primitive,dash,dash_offset,halo,commands, gradient,outline, fill, stroke, width, cap, join, even_odd, opacity} => {
+                use host::PathCommand as P;
+                let gradient=gradient.map(|r|ramp(column,r,0.0));
+                let outline=outline.map(|r|ramp(column,r,0.0));
+                let primitive=primitive.map(|p| match p {
+                    Primitive::Arc(c)=>host::Primitive::Arc(c), Primitive::Line(c)=>host::Primitive::Line(c),
+                    Primitive::Rect(c)=>host::Primitive::Rect(c), Primitive::Ngon(c)=>host::Primitive::Ngon(c),
+                    Primitive::Bezier(c)=>host::Primitive::Bezier(c),
+                });
+                column.drawing(host::CanvasPaint { primitive,dash,dash_offset,halo,gradient,outline,fill,stroke,width,cap,join,even_odd,opacity },commands.iter().map(|&c| match c {
+                    Segment::Move(p)=>P::Move(p),Segment::Line(p)=>P::Line(p),Segment::Quad(a,p)=>P::Quad(a,p),
+                    Segment::Cubic(a,b,p)=>P::Cubic(a,b,p),Segment::Close=>P::Close,
+                }));
+            }
+            Node::CanvasText { text, x, y, align, size, weight, family, tracking, color, opacity } => {
+                column.canvas_text(text, host::CanvasText { x, y, align, size, weight, family, tracking, color, opacity });
+            }
+            Node::Shadows { cast, moves } => {
+                let moves = moves.map(|(id, how)| (id, curve(how)));
+                column.shadows(moves, cast.iter().map(shadow));
+            }
+            Node::Scroll { id, along } => {
+                let along = along.map(|along| match along {
+                    Along::Still => host::Along::Still,
+                    Along::Own => host::Along::Own,
+                    Along::At(at) => host::Along::At(at),
+                    Along::Kept(at, control) => host::Along::Kept(at, control),
+                });
+                column.scroll(&host::Scroll { id, along });
+            }
+            Node::Turning { id, how, turn, back } => {
+                let how = match how {
+                    Passage::None => host::NavTransition::None,
+                    Passage::Slide => host::NavTransition::Slide,
+                    Passage::SlideUp => host::NavTransition::SlideUp,
+                    Passage::Fade => host::NavTransition::Fade,
+                };
+                column.turning(&host::Turning { id, how, turn, back });
+            }
+            Node::Screen { arrives } => column.screen(arrives),
+            Node::Overlay { modal, outside, scrim } => {
+                column.overlay(host::Overlay { modal, outside, scrim });
+            }
+            Node::Anchor(anchor) => column.anchor(match anchor {
+                Anchor::Center => host::Anchor::Center,
+                Anchor::Top => host::Anchor::Top,
+                Anchor::Bottom => host::Anchor::Bottom,
+                Anchor::Start => host::Anchor::Start,
+                Anchor::End => host::Anchor::End,
+            }),
+            Node::Enter { id, first } => *first = column.enter(id),
+            Node::Leaving { id } => column.leaving(id),
+            Node::Left => column.left(),
+            Node::Rows { tall, room, shown } => column.rows(tall, room, shown),
+            Node::Move { id, laid, curve: how, plays, value } => {
+                column.go(id, laid, curve(how), plays.map(played).as_ref(), moving(value));
+            }
+            Node::Steps { id, laid, over_ms, plays, steps, value } => {
+                let mut made = [(0.0, 0, host::Start::Before); 8];
+                for (made, &(at, how, value)) in made.iter_mut().zip(steps) {
+                    *made = (at, curve(how).kind, start(value));
+                }
+                let made = &made[..steps.len().min(8)];
+                column.steps(id, laid, over_ms, &played(plays), made, moving(value));
+            }
+            Node::Area(area) => {
+                let on = area.on.iter().map(|&(what, action)| (event(what), action));
+                let area = host::Area {
+                    id: area.id,
+                    measured: area.measured,
+                    enabled: area.enabled,
+                    tracked: area.tracked,
+                    through: area.through,
+                    apart: area.apart,
+                    role: area.role,
+                    hidden: area.hidden,
+                    label: area.label,
+                    description: area.description,
+                    value: area.value,
+                    checked: area.checked,
+                    mixed: area.mixed,
+                    selected: area.selected,
+                    expanded: area.expanded,
+                    disabled: area.disabled,
+                    live: area.live,
+                    range: area.range,
+                };
+                column.area(&area, on);
+            }
+            Node::Open { props } if props.shape == Shape::Grid => column.open_grid(&style(props), props.columns, props.rows),
             Node::Open { props } => column.open(&style(props)),
             Node::Close => column.close(),
             Node::Spacer { props } => column.spacer(&style(props)),
             Node::Text { label, props, .. } => column.text(label, &style(props)),
-            Node::Button { label, action, props } => column.button(label, action, &style(props)),
-            Node::TextField { value, placeholder, enabled, control, props } => {
-                column.text_field(value, placeholder, enabled, control, &style(props));
+            Node::Button { label, action, enabled, props } => {
+                column.button(label, enabled, action, &style(props));
+            }
+            Node::ClipMask { commands, even_odd } => {
+                let path = commands.iter().map(|&segment| match segment {
+                    Segment::Move(p) => host::PathCommand::Move(p),
+                    Segment::Line(p) => host::PathCommand::Line(p),
+                    Segment::Quad(a, p) => host::PathCommand::Quad(a, p),
+                    Segment::Cubic(a, b, p) => host::PathCommand::Cubic(a, b, p),
+                    Segment::Close => host::PathCommand::Close,
+                });
+                column.clip_mask(path, even_odd);
+            }
+            Node::TextField { value, placeholder, lines, interactive, enabled, control, props } => {
+                if interactive {
+                    column.text_field_lines(value, placeholder, lines, enabled, control, &style(props));
+                } else {
+                    column.text_field_sample_lines(placeholder, lines, enabled, control, &style(props));
+                }
             }
             Node::Toggle { checked, enabled, control, props } => {
                 column.toggle(checked, enabled, control, &style(props));
             }
-            Node::Checkbox { checked, indeterminate, enabled, control, props } => {
-                column.checkbox(checked, indeterminate, enabled, control, &style(props));
+            Node::Checkbox { checked, interactive, indeterminate, enabled, control, props } => {
+                if interactive {
+                    column.checkbox(checked, indeterminate, enabled, control, &style(props));
+                } else {
+                    column.checkbox_sample(indeterminate, enabled, control, &style(props));
+                }
+            }
+            Node::Radio { picked, group, enabled, control, props } => {
+                column.radio(picked, group, enabled, control, &style(props));
             }
             Node::Slider { value, min, max, step, enabled, control, props } => {
                 column.slider(value, min, max, step, enabled, control, &style(props));
@@ -1495,8 +2404,74 @@ const WINDOW: &str = r"
         });
     }
 
-    fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
-        self.tap(action).and_then(|update| update.overflow)
+    fn fonts(&self)->byard_platform::aot::FontTable {
+        let mut table=byard_platform::aot::FontTable::default();
+        for &(declared,resolved,bytes) in FONTS {
+            table.push(byard_platform::aot::FontFace{declared:declared.into(),resolved:resolved.into(),bytes:bytes.into()});
+        }
+        table
+    }
+    fn look(&self) -> byard_platform::aot::Look {
+        let Look { ground, ink, accent, on_accent, scrim, dark, light, aurora } = View::look(self);
+        byard_platform::aot::Look { ground, ink, accent, on_accent, scrim, dark, light, aurora }
+    }
+
+    fn animates(&self) -> bool {
+        View::animates(self)
+    }
+
+    fn touched(&mut self, touch: byard_platform::aot::Touch) -> bool {
+        fn target(target: byard_platform::aot::Target) -> Target {
+            match target {
+                byard_platform::aot::Target::Action(id) => Target::Action(id),
+                byard_platform::aot::Target::Control(id) => Target::Control(id),
+            }
+        }
+        View::touch(self, Touch {
+            hovered: touch.hovered.map(target),
+            pressed: touch.pressed.map(target),
+            focused: touch.focused.map(target),
+            focus_visible: touch.focus_visible,
+            dragging: touch.dragging,
+        })
+    }
+
+    fn window(&mut self, window: byard_platform::aot::Window) -> Option<byard_platform::aot::Update> {
+        let byard_platform::aot::Window { width, height, focused, system_dark, reduced_motion } = window;
+        let window = Window { width, height, focused, system_dark, reduced_motion };
+        View::window(self, window).map(|update| byard_platform::aot::Update {
+            changed: update.changed,
+            overflow: update.overflow,
+        })
+    }
+
+    fn turns(&mut self, moves: bool) {
+        View::turns(self, moves);
+    }
+
+    fn turn(&mut self, id: usize, turn: byard_platform::aot::Turn) -> Option<byard_platform::aot::Update> {
+        let turn = match turn {
+            byard_platform::aot::Turn::Arrived => Turn::Arrived,
+            byard_platform::aot::Turn::Back => Turn::Back,
+            byard_platform::aot::Turn::Keep => Turn::Keep,
+            byard_platform::aot::Turn::Undo => Turn::Undo,
+        };
+        View::turn(self, id, turn).map(|update| byard_platform::aot::Update {
+            changed: update.changed,
+            overflow: update.overflow,
+        })
+    }
+
+    fn leave(&mut self, gone: &[usize]) -> Option<byard_platform::aot::Update> {
+        View::leave(self, gone).map(|update| byard_platform::aot::Update {
+            changed: update.changed,
+            overflow: update.overflow,
+        })
+    }
+
+    fn activate(&mut self, action: usize, with: &byard_platform::aot::Details<'_>) -> Option<std::ops::Range<u32>> {
+        let byard_platform::aot::Details { x, y, width, height, dx, dy, key } = *with;
+        self.act(action, &Details { x, y, width, height, dx, dy, key }).and_then(|update| update.overflow)
     }
 
     fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {
@@ -1524,8 +2499,3 @@ const WINDOW: &str = r"
         })
     }
 ";
-const MAIN: &str = r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
-    byard_platform::aot::run("Byard", 480, 360, View::with_clock(byard_platform::aot::local_now), byard_platform::aot::ControllerRegistry::new())?;
-    Ok(())
-}
-"#;

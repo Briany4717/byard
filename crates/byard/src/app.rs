@@ -728,6 +728,8 @@ impl App {
             source_map,
             #[cfg(feature = "inspect")]
             place,
+            #[cfg(feature = "process-controllers")]
+            process_controllers,
         } = program;
         let executable = executable_name();
         let project = self.runs_as.as_ref().map(|project| project.name.as_str());
@@ -742,15 +744,12 @@ impl App {
             },
             None => None,
         };
-        let reloads = if self.hot_reload {
-            Some(self.follow_project()?)
-        } else {
-            self.words.as_ref().map(|_| Reloads::default())
-        };
-        if let (Some(words), Some(reloads)) = (&self.words, &reloads) {
-            self.follow_words(words, reloads)?;
-        }
+        let reloads = self.follow_changes()?;
         let mut registry = self.registry();
+        #[cfg(feature = "process-controllers")]
+        for pc in process_controllers {
+            registry.insert(pc);
+        }
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
         byard_core::cap::configure_system(&mut registry, &system.open_schemes);
         let trace = self.trace.as_deref().map(trace_to).transpose()?;
@@ -818,6 +817,19 @@ impl App {
             lock,
         };
         Ok(Some((launch, host)))
+    }
+
+    /// Project edits and language switches publish to the same reload queue.
+    fn follow_changes(&self) -> Result<Option<Reloads>, ByardError> {
+        let reloads = if self.hot_reload {
+            Some(self.follow_project()?)
+        } else {
+            self.words.as_ref().map(|_| Reloads::default())
+        };
+        if let (Some(words), Some(reloads)) = (&self.words, &reloads) {
+            self.follow_words(words, reloads)?;
+        }
+        Ok(reloads)
     }
 
     /// Starts watching the project, and returns where its re-read program
@@ -1039,6 +1051,10 @@ pub(crate) struct Program {
     /// Where the project is, for an inspect server (RFC-0077 §1).
     #[cfg(feature = "inspect")]
     pub(crate) place: crate::inspect::Place,
+    /// Process controllers started from `byard.toml` `[controllers]`
+    /// (RFC-0080 §14).
+    #[cfg(feature = "process-controllers")]
+    pub(crate) process_controllers: Vec<Arc<byard_core::bridge::process::ProcessController>>,
 }
 
 /// Prints a [`ByardError::Compile`]'s diagnostics, as `byard check` would, and
@@ -1098,9 +1114,23 @@ pub(crate) fn load_program_and_previews(
     let manifest_path = manifest.project_root.join("byard.toml");
     check_declared_views(&manifest.native_views, &manifest_path, false)?;
     check_declared_views(&manifest.platform_views, &manifest_path, true)?;
-    if let Some(provided) = provided {
-        crate::controllers::check_contracts(
+    #[cfg(feature = "process-controllers")]
+    let process_controllers = if let Some(provided) = provided {
+        prepare_controllers(
             provided,
+            std::mem::take(&mut manifest.controllers),
+            &program,
+            &manifest.project_root,
+            packages.resolved_roots(),
+        )?
+    } else {
+        Vec::new()
+    };
+    #[cfg(not(feature = "process-controllers"))]
+    if let Some(provided) = provided {
+        prepare_controllers(
+            provided,
+            std::mem::take(&mut manifest.controllers),
             &program,
             &manifest.project_root,
             packages.resolved_roots(),
@@ -1135,6 +1165,8 @@ pub(crate) fn load_program_and_previews(
     let loaded = Program {
         #[cfg(feature = "inspect")]
         place,
+        #[cfg(feature = "process-controllers")]
+        process_controllers,
         icon,
         views: program.views,
         theme: manifest.theme,
@@ -1153,6 +1185,53 @@ pub(crate) fn load_program_and_previews(
         source_map: program.source_map,
     };
     Ok((loaded, program_previews))
+}
+
+/// Validates controller conflicts and contracts and starts any configured
+/// process controllers (RFC-0080 §4, §14).
+#[cfg(feature = "process-controllers")]
+fn prepare_controllers(
+    provided: &[Arc<dyn Controller>],
+    configured: Vec<byard_project::manifest::ProcessControllerConfig>,
+    program: &byard_compiler::resolve::ResolvedProgram,
+    project_root: &Path,
+    package_roots: &std::collections::BTreeMap<String, PathBuf>,
+) -> Result<Vec<Arc<byard_core::bridge::process::ProcessController>>, ByardError> {
+    crate::controllers::check_no_conflicts(provided, &configured)?;
+    crate::controllers::check_contracts(provided, program, project_root, package_roots)?;
+    if configured.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::controllers::start_process_controllers(configured, program, project_root, package_roots)
+}
+
+/// Validates controller conflicts and contracts and rejects `[controllers]`
+/// when the `process-controllers` feature is disabled (RFC-0080 §4, §14).
+#[cfg(not(feature = "process-controllers"))]
+fn prepare_controllers(
+    provided: &[Arc<dyn Controller>],
+    configured: Vec<byard_project::manifest::ProcessControllerConfig>,
+    program: &byard_compiler::resolve::ResolvedProgram,
+    project_root: &Path,
+    package_roots: &std::collections::BTreeMap<String, PathBuf>,
+) -> Result<(), ByardError> {
+    crate::controllers::check_no_conflicts(provided, &configured)?;
+    crate::controllers::check_contracts(provided, program, project_root, package_roots)?;
+    if let Some(first) = configured.into_iter().next() {
+        let message = format!(
+            "byard.toml declares [controllers.{}], but this binary was built without \
+             the `process-controllers` feature; add \
+             `features = [\"process-controllers\"]` to `byard` in Cargo.toml",
+            first.name
+        );
+        return Err(ByardError::Registration(
+            RegistrationError::ProcessController(Box::new(byard_core::ProcessControllerError {
+                name: first.name,
+                message,
+            })),
+        ));
+    }
+    Ok(())
 }
 
 /// The URLs and files in this process's arguments: a link with a scheme, or an
@@ -2034,27 +2113,32 @@ impl Host {
             });
             let views = SharedViews::from(views);
             interp.load_views(&views);
-            let root = root_name
+            let (tree, errors_told, has_panel) = if let Some(root) = root_name
                 .as_deref()
                 .and_then(|name| views.iter().find(|v| v.name.as_str() == name))
                 .or_else(|| byard_compiler::parser::ast::root_view(&views))
-                .expect("a program with no views is rejected before this");
-            let shape = byard_compiler::surfaces::surface_shape_of(&views, root);
-            if shape.is_multi() {
-                interp.enable_surfaces();
-                interp.set_default_window_title(&title);
-                interp.set_default_namespace(&app_id);
-            }
-            let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
-            let tree = interp.lower_view(root, &known);
-            // The program resolved, and lowering can still refuse part of it
-            // (an attribute an element does not take). A shipped app has no
-            // overlay to show that in, so it says it where it will be read.
-            for error in interp.errors() {
-                eprintln!("  {}", error.headline());
-            }
-            let errors_told = interp.errors().len();
-            let has_panel = shape.has_panel;
+            {
+                let shape = byard_compiler::surfaces::surface_shape_of(&views, root);
+                if shape.is_multi() {
+                    interp.enable_surfaces();
+                    interp.set_default_window_title(&title);
+                    interp.set_default_namespace(&app_id);
+                }
+                let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+                let tree = interp.lower_view(root, &known);
+                // The program resolved, and lowering can still refuse part of it
+                // (an attribute an element does not take). A shipped app has no
+                // overlay to show that in, so it says it where it will be read.
+                for error in interp.errors() {
+                    eprintln!("  {}", error.headline());
+                }
+                let errors_told = interp.errors().len();
+                let has_panel = shape.has_panel;
+                (tree, errors_told, has_panel)
+            } else {
+                eprintln!("byard: this project has no views");
+                (Vec::new(), 0, false)
+            };
             interp.tick();
             Box::new(AppRuntime {
                 interp,

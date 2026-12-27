@@ -1,0 +1,39 @@
+// A function of a view reads the names there are where it is written, not
+// those of the place that calls it, and what a call leaves out.
+//# tap: More
+//# tap: Add
+//# tap: Loop
+//# tap: Given
+//# tap: Given
+View Main() {
+    var n = 2
+    var k = 100
+    var total = 0
+    let step = n * 10
+    fn times(by: Int) -> Int => n * by
+    fn plus(by: Int, more: Int = 3) -> Int => by * more + n
+    fn near(by: Int, more: Int = 7) -> Int => by + more + step
+    fn both(by: Int, more: Int = by * 2, last: Int? = none) -> Str => "{by}/{more}/{last ?? n}"
+    Column {
+        Text("{times(3)} {plus(1)} {plus(1, 4)} {plus(more: 2, by: 5)} {near(1)}")
+        for n in [10, 20] key n { Text("{n}: {times(1)} {plus(n)}") }
+        for step in [5] key step { Text("{near(step)}") }
+        Text("{[1, 2].map(n => times(n)).sum()} {[1, 2].map(k => plus(k)).sum()} {k}")
+        Button("More") => n = plus(n)
+        Button("Add") => {
+            let n = 1000
+            total += times(1) + n
+        }
+        Button("Given") => {
+            let a = plus(n)
+            let b = plus(total, a)
+            total = plus(a, more: b)
+            n = times(times(n))
+        }
+        Button("Loop") => {
+            for n in [7, 8] { total += plus(n) }
+        }
+        Text("{total}")
+        Text("{both(1)} {both(1, 5)} {both(1, last: 9)} {both(1, 2, none)}")
+    }
+}

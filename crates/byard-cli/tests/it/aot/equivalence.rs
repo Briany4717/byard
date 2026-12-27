@@ -144,16 +144,23 @@ fn documented(out: &mut Vec<Entry>) {
 fn fixtures(out: &mut Vec<Entry>) {
     let mut files = Vec::new();
     files_under(&suite_dir(), "byd", &mut files);
-    // Descriptor projects have their own scripted hosts below.
-    files.retain(|p| !p.with_file_name("byard.toml").is_file());
-    for path in files {
+    for mut path in files {
         let text = fs::read_to_string(&path).unwrap();
         let name = from_root(&path);
         let (steps, editions) = directives(&name, &text);
+        let source = if !path.with_file_name("byard.toml").is_file() {
+            Source::Sample(text, crate::conformance::web_view())
+        } else if !steps.is_empty() {
+            path.pop();
+            Source::Path(path)
+        } else {
+            // One with a descriptor has a scripted host of its own below.
+            continue;
+        };
         out.push(Entry {
             name,
             line: None,
-            source: Source::Sample(text, crate::conformance::web_view()),
+            source,
             editions,
             steps,
         });
@@ -258,14 +265,38 @@ fn native_byld_matches_the_interpreter_or_refuses() {
     }
     let started = std::time::Instant::now();
     let tally = run("equivalence", &entries);
-    let refused: usize = tally.refused.values().map(BTreeMap::len).sum();
+    let refused: BTreeSet<_> = tally.refused.values().flat_map(BTreeMap::keys).collect();
     println!(
-        "{} programs, compiled {:?}, {refused} refused for {} reasons, in {:.1} s",
+        "{} programs, {} refused in at least one edition, {} distinct reasons, in {:.1} s",
         entries.len(),
-        tally.compiled,
+        refused.len(),
         tally.refused.len(),
         started.elapsed().as_secs_f32()
     );
+    for edition in byard_compiler::edition::Edition::ALL {
+        let eligible = entries
+            .iter()
+            .filter(|entry| entry.editions.contains(&edition))
+            .count();
+        let compiled = tally
+            .compiled
+            .get(edition.as_str())
+            .copied()
+            .unwrap_or_default();
+        let rejected = tally
+            .refused
+            .values()
+            .flat_map(BTreeMap::values)
+            .filter(|editions| editions.contains(&edition))
+            .count();
+        println!(
+            "edition {}: {compiled}/{eligible} compiled, {rejected} refused",
+            edition.as_str()
+        );
+        if tally.problems.is_empty() {
+            assert_eq!(compiled + rejected, eligible, "missing edition outcome");
+        }
+    }
     assert!(
         tally.problems.is_empty(),
         "native Byld and the interpreter differ, or a program is neither compiled nor refused:\n\n{}\n",
@@ -295,7 +326,7 @@ fn compare_replies(name: &str, script: &str) {
     let dir = suite_dir().join(name);
     let mut manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let module = byard_compiler::aot::emit_rust(&program).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
     let mut interp = Interpreter::new();
     interp.load_views(&program.views);
     let preview = &program.previews[0];
@@ -334,7 +365,7 @@ fn main() {
     manifest.edition = byard_compiler::edition::Edition::E2026;
     let (old, _) = byard_project::deps::resolve_project(&manifest).unwrap();
     assert!(
-        byard_compiler::aot::emit_rust(&old)
+        byard_compiler::aot::emit_rust(&old, &manifest.theme)
             .unwrap_err()
             .contains("error[aot]: native controller calls require edition 2027")
     );
@@ -407,6 +438,48 @@ fn record_list_reply_keeps_action_locals_and_retires_a_complete_call_without_can
 }
 
 #[test]
+fn records_go_to_a_controller_as_they_were_when_it_was_called() {
+    compare_replies(
+        "records_sent",
+        r#"
+    let mut view = View::default();
+    let line = |name: &str, qty, price| Data::Record(vec![
+        ("name".into(), Data::Str(name.into())), ("qty".into(), Data::Int(qty)),
+        ("price".into(), Data::Float(price)),
+    ]);
+    let names = ["bolt", "nut"].map(|name| Data::Str(name.into()));
+    let lines = [line("bolt", 2, 0.5), line("nut", 4, 1.0)];
+    fn same(a: &Data, b: &Data) -> bool {
+        match (a, b) {
+            (Data::Int(a), Data::Int(b)) => a == b,
+            (Data::Float(a), Data::Float(b)) => a == b,
+            (Data::Str(a), Data::Str(b)) => a == b,
+            (Data::List(a), Data::List(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+            (Data::Record(a), Data::Record(b)) => a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && same(&a.1, &b.1)),
+            _ => false,
+        }
+    }
+    match view.take_orders().as_slice() {
+        [Order::Start{id:1,call:Call::M0{p0,p1}}, Order::Start{id:2,call:Call::M1{p0:kept}}] => {
+            assert!(same(p0, &Data::List(lines.into())));
+            assert!(same(p1, &Data::List(names.into())));
+            assert!(same(kept, &line("nut", 4, 1.0)));
+        }
+        _ => panic!("not what was called"),
+    }
+    show(&view);
+    view.advance(100);
+    assert!(view.answer(vec![(1, Answer::M0(Ok(5.0)))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(2, Answer::M1(Ok(4)))]).unwrap().changed);
+    show(&view);
+"#,
+    );
+}
+
+#[test]
 fn a_typed_failure_can_leave_a_route_and_cancel_the_other_call() {
     compare_replies(
         "route_reply",
@@ -450,11 +523,70 @@ fn a_checked_reply_runs_the_error_arm_on_the_first_wrong_field() {
 }
 
 #[test]
+fn a_reply_is_read_only_where_the_action_gets_to_reading_it() {
+    compare_replies(
+        "guarded_reply",
+        r#"
+    let mut view=View::default();
+    assert_eq!(view.take_orders().len(), 3);
+    show(&view);
+    let reply=|v|Answer::M0(Ok(Data::Record(vec![("count".into(),v)])));
+    let text=|said: &str|reply(Data::Str(said.into()));
+    view.advance(100);
+    let update=view.answer(vec![(1,reply(Data::Int(3))),(2,text("two"))]).unwrap();
+    assert!(update.changed && update.unhandled.is_none());
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(3,text("three"))]).unwrap().changed);
+    assert!(view.answer(vec![(3,text("three"))]).is_none());
+    show(&view);
+"#,
+    );
+}
+
+#[test]
+fn what_a_server_says_is_read_to_the_bottom_or_told_where_it_is_wrong() {
+    compare_replies(
+        "http_reply",
+        r#"
+    fn text(said: &str) -> Data { Data::Str(said.into()) }
+    fn record<const N: usize>(fields: [(&str, Data); N]) -> Data {
+        Data::Record(fields.into_iter().map(|(name, value)| (name.into(), value)).collect())
+    }
+    fn day(name: &str, max: Data, notes: Vec<Data>) -> Data {
+        record([("name", text(name)), ("max", max), ("notes", Data::List(notes))])
+    }
+    fn reply(body: &str, json: Data) -> Answer {
+        Answer::M0(Ok(Payload0 { f0: 200, f1: true, f2: body.into(), f3: json }))
+    }
+    fn forecast(days: Vec<Data>) -> Data {
+        record([("place", record([("city", text("Lima"))])), ("days", Data::List(days))])
+    }
+    let mut view = View::default();
+    assert_eq!(view.take_orders().len(), 3);
+    show(&view);
+    view.advance(100);
+    let days = vec![
+        day("Mon", Data::Int(21), vec![text("wind"), Data::Unit]),
+        day("Tue", Data::Float(19.5), Vec::new()),
+    ];
+    assert!(view.answer(vec![(1, reply("", forecast(days)))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    let days = vec![day("Mon", Data::Int(21), Vec::new()), day("Tue", text("hot"), Vec::new())];
+    let late = vec![(2, reply("", forecast(days))), (3, reply("plain", Data::Unit))];
+    assert!(view.answer(late).unwrap().changed);
+    show(&view);
+"#,
+    );
+}
+
+#[test]
 fn keyed_rows_cancel_only_the_removed_subscription() {
     let dir = suite_dir().join("row_reply");
     let manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let module = byard_compiler::aot::emit_rust(&program).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
     super::Project::new("row_reply").run(module.as_bytes(),r#"
 pub mod native;
 use native::*;
@@ -469,4 +601,46 @@ fn main(){
  v.visit(|node| if let Node::Text{label,..}=node {assert_eq!(format!("{label}"),"5")});
 }
 "#);
+}
+
+#[test]
+fn built_in_store_uses_its_real_contract_without_a_descriptor_file() {
+    compare_replies(
+        "store_data",
+        r#"
+    let mut view = View::default();
+    assert_eq!(CONTRACTS.len(), 1);
+    assert_eq!(CONTRACTS[0].name, "Store");
+    assert!(matches!(view.take_orders().as_slice(), [
+        Order::Start{id:1,call:Call::M0{p0:key,p1:Data::Bool(false)}},
+        Order::Start{id:2,call:Call::M1{p0:_,p1:Data::Int(5)}},
+        Order::Start{id:3,call:Call::M1{p0:_,p1:Data::List(items)}},
+        Order::Start{id:4,call:Call::M1{p0:_,p1:Data::Str(label)}},
+        Order::Start{id:5,call:Call::M1{p0:_,p1:Data::Unit}},
+        Order::Start{id:6,call:Call::M1{p0:_,p1:Data::List(rows)}},
+        Order::Start{id:7,call:Call::M0{p0:_,p1:Data::List(_)}},
+        Order::Start{id:8,call:Call::M0{p0:_,p1:Data::List(_)}},
+    ] if key == "seeded" && items.is_empty() && label == "Stockroom"
+        && matches!(rows.as_slice(), [Data::Record(fields)] if matches!(fields.as_slice(),
+            [(sku, Data::Str(s)), (qty, Data::Int(2)), (price, Data::Float(1.5)), (location, Data::Unit)]
+            if sku == "sku" && s == "B" && qty == "qty" && price == "price" && location == "location"))));
+    show(&view);
+    view.advance(100);
+    let row = |sku: &str, qty, price| Data::Record(vec![
+        ("sku".into(), Data::Str(sku.into())), ("qty".into(), qty), ("price".into(), Data::Float(price))
+    ]);
+    let list = |rows| Answer::M0(Ok(Data::List(rows)));
+    assert!(view.answer(vec![(1,Answer::M0(Ok(Data::Bool(true)))), (7,list(vec![row("A",Data::Int(1),3.5)]))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    let bad = Data::Record(vec![
+        ("sku".into(), Data::Str("Y".into())),
+        ("qty".into(), Data::Int(3)),
+        ("price".into(), Data::Float(2.0)),
+        ("location".into(), Data::Int(10)),
+    ]);
+    assert!(view.answer(vec![(8, list(vec![bad]))]).unwrap().changed);
+    show(&view);
+"#,
+    );
 }

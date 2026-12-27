@@ -1,0 +1,23 @@
+//# tap: +
+//# tap: Rename
+store Session {
+    count: Int = 0
+    label: Str = "hi"
+}
+
+View Main() {
+    inject Session as s
+    Column {
+        Text("Main {s.count} {s.label}")
+        Button("+") => s.count += 1
+        Child()
+    }
+}
+
+View Child() {
+    inject Session as s
+    Column {
+        Text("Child {s.count} {s.label}")
+        Button("Rename") => s.label = "bye"
+    }
+}

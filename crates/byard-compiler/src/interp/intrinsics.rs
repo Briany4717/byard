@@ -245,6 +245,27 @@ pub(crate) fn is_layout_attribute(name: &str) -> bool {
     name == "basis" || LAYOUT.iter().any(|(n, _)| *n == name)
 }
 
+/// Whether layout is another with another value of `name`: where an element and
+/// what is in it go, or how much room its text takes.
+pub(crate) fn is_measured(name: &str) -> bool {
+    is_layout_attribute(name)
+        || matches!(
+            name,
+            "align"
+                | "justify"
+                | "direction"
+                | "size"
+                | "typo"
+                | "weight"
+                | "font"
+                | "variations"
+                | "tracking"
+                | "line_height"
+                | "wrap"
+                | "max_lines"
+        )
+}
+
 const LAYOUT: &[(&str, PropDef)] = &[
     ("width", lay(PropType::Int)),
     ("height", lay(PropType::Int)),
@@ -647,28 +668,6 @@ fn events_from(focusable: bool, extra: &[&'static str]) -> HashSet<&'static str>
     s
 }
 
-/// Whether a role puts an element with a `tap` into the Tab order (RFC-0052
-/// §2): the roles marked "focus implied".
-#[must_use]
-pub fn role_implies_focus(role: AccessRole) -> bool {
-    matches!(
-        role,
-        AccessRole::Button
-            | AccessRole::ToggleButton
-            | AccessRole::Switch
-            | AccessRole::CheckBox
-            | AccessRole::RadioButton
-            | AccessRole::Tab
-            | AccessRole::MenuItem
-            | AccessRole::Link
-            // RFC-0067: a cell of a grid is pressed and reached as a tab is.
-            | AccessRole::GridCell
-            // A list item you can tap opens something, as a row in a settings
-            // list does; one without a `tap` stays out, like the others.
-            | AccessRole::ListItem
-    )
-}
-
 /// The words `a11y_live:` takes (RFC-0066 §4).
 const A11Y_LIVE: &[&str] = &["polite", "assertive", "off"];
 
@@ -691,7 +690,7 @@ fn role_value_may_take_focus(value: &Expr) -> bool {
     // A bare word that is no role is reported on its own; here it is just not
     // one that takes focus. A name the program binds is a value.
     word.and_then(AccessRole::from_keyword)
-        .is_some_and(role_implies_focus)
+        .is_some_and(AccessRole::takes_focus)
 }
 
 /// Whether an `a11y_role:` value can be a role with a value that has a range:
@@ -744,58 +743,7 @@ fn focus_reachable(attrs: &[Attr]) -> bool {
     tap && role_focus
 }
 
-/// Parses a `Grid` `columns:`/`rows:` template string (RFC-0018) into engine
-/// grid tracks. Accepted, whitespace-separated: `Nfr` (flexible fraction), a
-/// bare number (fixed logical px), `auto`, and `repeat(N, <track>)` (expanded to
-/// `N` copies of a single inner track). Returns `None` on any malformed token or
-/// an empty template, the caller turns that into a
-/// [`CompileError::InvalidGridTemplate`].
-///
-/// [`CompileError::InvalidGridTemplate`]: crate::diagnostics::CompileError::InvalidGridTemplate
-#[must_use]
-pub fn parse_grid_template(s: &str) -> Option<Vec<byard_core::atlas::GridTrack>> {
-    let mut out = Vec::new();
-    let mut rest = s.trim();
-    while !rest.is_empty() {
-        rest = rest.trim_start();
-        if rest.is_empty() {
-            break;
-        }
-        if let Some(after) = rest.strip_prefix("repeat(") {
-            let close = after.find(')')?;
-            let inner = &after[..close];
-            rest = &after[close + 1..];
-            let (count_s, track_s) = inner.split_once(',')?;
-            let count: usize = count_s.trim().parse().ok()?;
-            if count == 0 {
-                return None;
-            }
-            let track = parse_grid_track(track_s.trim())?;
-            for _ in 0..count {
-                out.push(track);
-            }
-        } else {
-            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            let (tok, tail) = rest.split_at(end);
-            rest = tail;
-            out.push(parse_grid_track(tok)?);
-        }
-    }
-    if out.is_empty() { None } else { Some(out) }
-}
-
-/// Parses one grid track token (`1fr`, `100`, `auto`), the leaf of
-/// [`parse_grid_template`].
-fn parse_grid_track(t: &str) -> Option<byard_core::atlas::GridTrack> {
-    use byard_core::atlas::GridTrack;
-    if t == "auto" {
-        return Some(GridTrack::Auto);
-    }
-    if let Some(fr) = t.strip_suffix("fr") {
-        return fr.trim().parse::<f32>().ok().map(GridTrack::Fr);
-    }
-    t.parse::<f32>().ok().map(GridTrack::Px)
-}
+pub use byard_core::atlas::layout::parse_grid_template;
 
 /// The type a native or platform property has in Byld.
 pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropType {
@@ -2443,7 +2391,7 @@ pub fn layout_motion(name: &str) -> bool {
 /// layout property it is prohibited outright, and a prohibition that only
 /// inspects the outermost node is one that anyone can step around by accident,
 /// `(x with anim.linear(200ms)) * 2` is as animated as `x with …`.
-fn animated_anywhere(value: &Expr) -> bool {
+pub(crate) fn animated_anywhere(value: &Expr) -> bool {
     fn args(args: &[crate::parser::ast::Arg]) -> bool {
         args.iter().any(|a| animated_anywhere(&a.value))
     }
@@ -3728,8 +3676,7 @@ impl Rect {
     }
 }
 
-/// Minimum hit-target size in logical pixels (RFC-0003 E8).
-pub const HIT_MIN: f32 = 44.0;
+pub use byard_core::controls::HIT_MIN;
 
 /// Default MSDF distance range in atlas texels for a `VectorIcon` (RFC-0009
 /// §2-E), used by the placeholder lowering until the generator bakes a
@@ -3741,12 +3688,10 @@ pub const VECTOR_DEFAULT_PX_RANGE: f32 = 4.0;
 /// on the original rect and clamped to `parent` (RFC-0003 E8).
 #[must_use]
 pub fn inflate_hit_rect(rect: Rect, parent: Rect) -> Rect {
-    let w = rect.w.max(HIT_MIN);
-    let h = rect.h.max(HIT_MIN);
-    let cx = rect.x + rect.w / 2.0;
-    let cy = rect.y + rect.h / 2.0;
-    let x = (cx - w / 2.0).clamp(parent.x, (parent.x + parent.w - w).max(parent.x));
-    let y = (cy - h / 2.0).clamp(parent.y, (parent.y + parent.h - h).max(parent.y));
+    let [x, y, w, h] = byard_core::controls::hit_area(
+        [rect.x, rect.y, rect.w, rect.h],
+        [parent.x, parent.y, parent.w, parent.h],
+    );
     Rect { x, y, w, h }
 }
 
@@ -3757,9 +3702,7 @@ pub fn inflate_hit_rect(rect: Rect, parent: Rect) -> Rect {
 /// `0xFFFFFF` is alpha-first `0xAARRGGBB`).
 #[must_use]
 pub fn color_has_alpha(hex: i64) -> bool {
-    #[allow(clippy::cast_sign_loss)]
-    let magnitude = (hex as u64) & 0xFFFF_FFFF;
-    hex & crate::lexer::COLOR_HAS_ALPHA_TAG != 0 || magnitude > 0x00FF_FFFF
+    byard_core::color::has_alpha(hex)
 }
 
 /// [`color_to_rgba`] with the alpha byte auto-detected via

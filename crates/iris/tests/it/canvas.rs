@@ -548,3 +548,43 @@ fn fixing_an_initially_invalid_manifest_starts_the_previews() {
     assert_eq!(state.problem, "");
     assert_eq!(texts(&host, &state.cells[0].id), ["main"]);
 }
+
+#[test]
+fn external_sibling_edit_redraws_the_active_preview() {
+    let root = project(
+        "canvas-sibling",
+        &[
+            (
+                "main.byd",
+                "View Main() { Badge() }\n\npreview \"plain\" #[size: (200, 60)] { Main() }\n",
+            ),
+            ("badge.byd", "View Badge() { Text(\"v1\") }\n"),
+        ],
+    );
+    let host = PreviewHost::start().unwrap();
+    host.show(show(&root, "src/main.byd"));
+    let state = wait(&host, "main preview drew", drawn);
+    let id = &state.cells.iter().find(|c| !c.dark).unwrap().id;
+    let first = host.frame_after(id, 0).unwrap();
+    assert!(first.frame.texts().iter().any(|t| t.text == "v1"));
+    std::fs::write(
+        root.join("src/badge.byd"),
+        "View Badge() { Text(\"v2\") }\n",
+    )
+    .unwrap();
+    let started = Instant::now();
+    loop {
+        if let Some(next) = host
+            .frame_after(id, first.version)
+            .filter(|next| next.frame.texts().iter().any(|t| t.text == "v2"))
+        {
+            assert!(!next.frame.texts().iter().any(|t| t.text == "v1"));
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "sibling save was not redrawn"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

@@ -1,0 +1,98 @@
+//# tap: More
+//# tap: Turn
+//# tap: Own 0
+//# tap: Hide
+//# tap: More
+//# tap: Hide
+//# tap: Own 0
+//# tap: Row b 0
+//# tap: Swap
+//# tap: Row b 1
+context Lamp {
+    level: Int = 7
+    name: Str = "nobody"
+    warm: Bool = false
+    ink: Color = #2E9BFF
+    note: Str? = none
+}
+
+context Depth {
+    at: Int = 0
+}
+
+View Light(level: Int, name: Str = "lamp", content) {
+    let twice = level * 2
+    provide Lamp(level: twice, name: "{name} {level}", warm: level > 2, note: name)
+
+    content
+}
+
+View Deeper(content) {
+    inject Depth as outer
+    provide Depth(at: outer.at + 1)
+
+    content
+}
+
+View Reads(label: Str) {
+    inject Lamp as l
+    inject Depth as d
+    Text("{label}: {l.level} {l.name} {l.warm} {l.note ?? "-"} at {d.at}") #[color: l.ink]
+}
+
+View Starts() {
+    inject Lamp as l
+    var own = l.level
+    let first = "Own"
+    Column {
+        Button("{first} {own - own}") => own += l.level
+        Text("kept {own} of {l.level}")
+    }
+}
+
+View Main() {
+    var level = 1
+    var shown = true
+    var order = ["a", "b"]
+
+    Column {
+        Reads(label: "outside")
+        Light(level: level) {
+            let caller = "slot {level}"
+            Reads(label: caller)
+            Deeper {
+                Reads(label: "deeper")
+                Light(level: level + 10, name: "inner") {
+                    Deeper {
+                        Reads(label: "deepest")
+                    }
+                }
+                Reads(label: "sibling")
+            }
+            when shown {
+                Starts()
+                Deeper {
+                    Reads(label: "in a branch of {caller}")
+                }
+            }
+            for item in order key item {
+                RowOf(item: item)
+            }
+        }
+        Reads(label: "after")
+        Button("More") => level += 1
+        Button("Turn") => level = 0 - level
+        Button("Hide") => shown = !shown
+        Button("Swap") => order = ["b", "c", "a"]
+    }
+}
+
+View RowOf(item: Str) {
+    inject Lamp as l
+    var presses = 0
+    Button("Row {item} {presses}") => {
+        presses += 1
+        presses += l.level * 0
+    }
+    Text("{item} under {l.name}")
+}

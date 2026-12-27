@@ -67,7 +67,7 @@ pub fn run_native(
     }
     let (program, _provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
     if output != Output::Atlas {
-        let view = byard_compiler::aot::compile(&program)?;
+        let view = byard_compiler::aot::compile(&program, &manifest.theme)?;
         return write_native(&manifest, &view, output, destination, source_map);
     }
 
@@ -135,12 +135,14 @@ fn write_native(
     source_map: Option<&Path>,
 ) -> Result<(), String> {
     use std::io::Write as _;
+    let icon = byard_project::native::icon(manifest).map_err(|e| e.to_string())?;
+    let app = byard_project::native::app(manifest, &icon);
     let source = if output == Output::Module {
         view.module()
     } else if output == Output::Executable {
-        view.executable()?
+        view.executable(&app)?
     } else {
-        view.window()
+        view.window(&app)
     };
     let map = source_map.map(|_| view.source_map());
     if output == Output::Executable {

@@ -12,9 +12,46 @@ use crate::parser::ast::{Arg, AssignOp, Expr, Param, Type};
 use crate::symbol::Symbol;
 use std::fmt::Write as _;
 
+#[derive(Clone, Copy)]
+enum ParamNames<'a> {
+    Symbols(&'a [Symbol]),
+    Fields(&'a [Param]),
+}
+
+impl<'a> ParamNames<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Symbols(items) => items.len(),
+            Self::Fields(items) => items.len(),
+        }
+    }
+
+    fn get(self, index: usize) -> &'a Symbol {
+        match self {
+            Self::Symbols(items) => &items[index],
+            Self::Fields(items) => &items[index].name,
+        }
+    }
+
+    /// What the one at `index` is when a call leaves it out.
+    fn default(self, index: usize) -> Option<&'a Expr> {
+        match self {
+            Self::Symbols(_) => None,
+            Self::Fields(items) => items[index].default.as_ref(),
+        }
+    }
+
+    fn position(self, name: &Symbol) -> Option<usize> {
+        match self {
+            Self::Symbols(items) => items.iter().position(|param| param == name),
+            Self::Fields(items) => items.iter().position(|param| &param.name == name),
+        }
+    }
+}
+
 /// A body to run by name.
 pub(super) struct Callback<'a> {
-    params: &'a [Symbol],
+    params: ParamNames<'a>,
     /// What each value it is given becomes before the body reads it.
     types: Vec<Option<ValType>>,
     /// The type of what it gives, for a value that does not tell its own.
@@ -86,9 +123,42 @@ impl<'a> Expressions<'a> {
             })
             .collect::<Result<_, _>>()?;
         let id = self.add_callback(Callback {
-            params,
+            params: ParamNames::Symbols(params),
             types,
             result: None,
+            body,
+        });
+        Ok(Runs::Callback(Handle {
+            id,
+            home: None,
+            named: true,
+        }))
+    }
+
+    /// `fn name(params) -> ret => body` declared inside a view.
+    pub(super) fn view_fn(
+        &mut self,
+        params: &'a [Param],
+        ret: Option<&'a Type>,
+        body: &'a Expr,
+    ) -> Result<Runs, Failure> {
+        let mut types = Vec::with_capacity(params.len());
+        for param in params {
+            if param.bind {
+                return Err((param.span, "a function of a view takes no `bind`"));
+            }
+            let ty = param.ty.as_ref().map(|ty| self.val_type_from_type(ty));
+            let mut ty = ty.transpose()?;
+            if let Some(ty) = &mut ty {
+                ty.optional |= param.optional;
+            }
+            types.push(ty);
+        }
+        let result = ret.map(|ty| self.val_type_from_type(ty)).transpose()?;
+        let id = self.add_callback(Callback {
+            params: ParamNames::Fields(params),
+            types,
+            result,
             body,
         });
         Ok(Runs::Callback(Handle {
@@ -123,12 +193,12 @@ impl<'a> Expressions<'a> {
         scope: &Scope<'_>,
     ) -> Result<Vec<Given>, Failure> {
         let Handle { id, named, .. } = callback;
-        let Callback { params, .. } = self.callbacks[id];
+        let params = self.callbacks[id].params;
         let wrong = (
             span,
             "a callback is called with one value for each of its parameters",
         );
-        if args.len() != params.len() {
+        if args.len() > params.len() {
             return Err(wrong);
         }
         let mut ordered = vec![None; params.len()];
@@ -141,26 +211,42 @@ impl<'a> Expressions<'a> {
                 ));
             }
             let at = if let Some(name) = &arg.name {
-                params.iter().position(|param| param == name).ok_or(wrong)?
+                params.position(name).ok_or(wrong)?
             } else {
                 next += 1;
                 next - 1
             };
-            ordered[at] = Some(&arg.value);
+            if ordered[at].replace(&arg.value).is_some() {
+                return Err(wrong);
+            }
         }
-        let mut given = Vec::with_capacity(params.len());
+        let mut given: Vec<Given> = Vec::with_capacity(params.len());
+        // What is left out reads the ones before it.
+        let mut before = (args.len() < params.len()).then(|| scope.child());
         for (i, arg) in ordered.into_iter().enumerate() {
-            let arg = arg.ok_or(wrong)?;
             let wanted = self.callbacks[id].types[i];
-            let value = self.compile_in(arg, scope, wanted)?;
+            if let (Some(before), Some(last)) = (&mut before, given.last()) {
+                before.insert(params.get(i - 1), last.value);
+            }
+            let (arg, among) = match (arg, params.default(i), &before) {
+                (Some(arg), ..) => (arg, scope),
+                (None, Some(default), Some(before)) => (default, before),
+                _ => return Err(wrong),
+            };
+            let value = self.compile_in(arg, among, wanted)?;
             let value = self.coerce(value, wanted);
             let fits = wanted.map_or(value.kind != Kind::None, |wanted| {
                 value.kind == wanted.kind && value.optional == wanted.optional
             });
             if !fits {
+                let missing = value.optional && wanted.is_some_and(|ty| ty.kind == value.kind);
                 return Err((
                     arg.span(),
-                    "this value is not of the type the callback takes",
+                    if missing {
+                        "this may be nothing, and the callback takes a value: say what it is then, with `??`"
+                    } else {
+                        "this value is not of the type the callback takes"
+                    },
                 ));
             }
             // A whole number given for a decimal becomes one.
@@ -207,12 +293,9 @@ impl<'a> Expressions<'a> {
         expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         let given = self.given(callback, args, span, scope)?;
-        let Callback {
-            params,
-            body,
-            result,
-            ..
-        } = self.callbacks[callback.id];
+        let params = self.callbacks[callback.id].params;
+        let body = self.callbacks[callback.id].body;
+        let result = self.callbacks[callback.id].result;
         if runs_action(body) {
             return Err((
                 span,
@@ -227,7 +310,8 @@ impl<'a> Expressions<'a> {
             .home
             .map_or_else(|| scope.child(), |home| self.names_in(home).child());
         let mut held = Vec::new();
-        for (param, given) in params.iter().zip(&given) {
+        for (i, given) in given.iter().enumerate() {
+            let param = params.get(i);
             // Nothing is written meanwhile, so what has a place is read there.
             let read = if given.literal || given.value.place {
                 given.value
@@ -315,7 +399,7 @@ impl<'a> Lower<'a> {
                     .map(|ty| self.expressions.val_type_from_type(ty))
                     .transpose()?;
                 let id = self.expressions.add_callback(Callback {
-                    params,
+                    params: ParamNames::Symbols(params),
                     types,
                     result,
                     body,
@@ -369,21 +453,22 @@ impl<'a> Lower<'a> {
 
     /// Runs `callback` for a call at `span` in `env`: `run` compiles its body
     /// among its names. Gives the code before the body, which works out what
-    /// the callback is given, and what `run` made.
-    fn inline<T>(
+    /// the callback is given, and what `run` made: code, and the value it gives.
+    fn inline(
         &mut self,
         callback: Handle,
         args: &'a [Arg],
         span: Span,
         env: &Bindings<'a>,
-        run: impl FnOnce(&mut Self, &'a Expr, &Bindings<'a>) -> Result<(String, T), Failure>,
-    ) -> Result<(String, String, T), Failure> {
+        run: impl FnOnce(&mut Self, &'a Expr, &Bindings<'a>) -> Result<(String, Option<Value>), Failure>,
+    ) -> Result<(String, String, Option<Value>), Failure> {
         let given = self.expressions.given(callback, args, span, &env.values)?;
         let mut before = String::new();
         for given in &given {
             before.push_str(&self.refresh_for(given.value, env, span)?);
         }
-        let Callback { params, body, .. } = self.expressions.callbacks[callback.id];
+        let params = self.expressions.callbacks[callback.id].params;
+        let body = self.expressions.callbacks[callback.id].body;
         let mut local = match callback.home {
             Some(home) => self.expressions.frames[home.frame].child(),
             None => env.child(),
@@ -391,7 +476,8 @@ impl<'a> Lower<'a> {
         // Every `let` in sight of the caller is one of those in sight here.
         local.lets = super::copy_ids(&env.lets);
         let mut held = Vec::new();
-        for (param, given) in params.iter().zip(&given) {
+        for (i, given) in given.iter().enumerate() {
+            let param = params.get(i);
             let value = given.value;
             let read = if given.literal {
                 value
@@ -417,7 +503,8 @@ impl<'a> Lower<'a> {
         self.expressions.running.pop();
         let (code, made) = result?;
         for (name, value, lent) in held {
-            if !mentions(&code, &name) {
+            let reads = made.is_some_and(|made| mentions(self.expressions.code(made), &name));
+            if !reads && !mentions(&code, &name) {
                 continue;
             }
             let _ = write!(before, "let {name} = ");
@@ -451,10 +538,10 @@ impl<'a> Lower<'a> {
         };
         let start = self.flow.open();
         let result = self.inline(callback, args, span, env, |s, body, local| {
-            Ok((s.action(body, local, depth + 1)?, ()))
+            Ok((s.action(body, local, depth + 1)?, None))
         });
         self.flow.close(start);
-        Some(result.map(|(before, code, ())| {
+        Some(result.map(|(before, code, _)| {
             if before.is_empty() {
                 code
             } else {
@@ -506,9 +593,11 @@ impl<'a> Lower<'a> {
             Some((Runs::Callback(callback), args, span)) => {
                 let (mut before, code, value) =
                     self.inline(callback, args, span, env, |s, body, local| {
-                        s.value_after(body, local, depth + 1, expected)
+                        let (code, value) = s.value_after(body, local, depth + 1, expected)?;
+                        Ok((code, Some(value)))
                     })?;
                 before.push_str(&code);
+                let value = value.ok_or((span, "this callback gives no value"))?;
                 Ok((before, value))
             }
             Some((Runs::Nothing, _, span)) => {

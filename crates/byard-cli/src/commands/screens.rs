@@ -406,7 +406,9 @@ impl Compositor {
             .enumerate()
             .filter(|(i, _)| only.is_none_or(|o| o == *i))
             .map(|(_, s)| s);
-        let first = it.next().expect("a screen");
+        let Some(first) = it.next() else {
+            return (0.0, 0.0, 0.0, 0.0);
+        };
         let (mut x0, mut y0, mut x1, mut y1) = (
             first.x,
             first.y,

@@ -1,0 +1,20 @@
+//# tap: On
+//# tap: On
+
+// What is asked of a text that may be nothing.
+fn stamp(at: Str) -> Str => at.formatDate("D MMM YYYY") ?? at
+
+View Main() {
+    var at = 0
+    let days = [" 2026-10-03 ", "2024-02-29"]
+    let day = days[at]
+
+    Column #[gap: 4] {
+        Text("[{day.trim()}] {day.toUpper() ?? "none"} {day.toLower()}")
+        Text("{day.startsWith("2")} {day.endsWith("9")} {day.replace("-", "/")}")
+        Text("{day.split("-").len} {day.urlEncoded()} {day.trim().formatDate("ddd")}")
+        Text(stamp(day))
+        for part in day.split("-") { Text(part) }
+        Button("On") => at += 1
+    }
+}

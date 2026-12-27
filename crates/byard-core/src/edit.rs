@@ -70,6 +70,17 @@ pub enum Outcome {
     Value(String),
 }
 
+/// The largest char boundary in `text` at or before `at`, so an IME's byte
+/// offset that lands inside a character (or past the end) still slices.
+#[must_use]
+pub fn floor_char_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 /// The font a field's text is measured in. Part of what a cached width is
 /// valid for, with the value.
 #[derive(Clone, Debug, PartialEq)]
@@ -1008,12 +1019,11 @@ impl EditState {
 
     /// The caret's line, and how far into it the caret is.
     pub fn caret_line(&mut self, value: &str, m: &mut Multi<'_>) -> (usize, f32) {
-        let lines = self.lines(value, m).to_vec();
-        let i = line_of(&lines, self.caret);
-        (
-            i,
-            (m.measure)(&value[lines[i].0..self.caret.max(lines[i].0)]),
-        )
+        let caret = self.caret;
+        let lines = self.lines(value, m);
+        let i = line_of(lines, caret);
+        let first = lines[i].0;
+        (i, (m.measure)(&value[first..caret.max(first)]))
     }
 
     /// Up or Down a line, keeping the column: the caret goes to the place on

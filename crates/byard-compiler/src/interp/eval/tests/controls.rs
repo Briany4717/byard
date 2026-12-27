@@ -508,6 +508,94 @@ fn radio_arrow_keys_move_selection_with_wrap() {
 }
 
 #[test]
+fn a_radio_tells_of_its_change_and_space_picks_it() {
+    let parsed = parse(
+        "View C() {\n var choice = \"a\"\n var told = \"\"\n var times = 0\n \
+             Column #[gap: 40] {\n \
+               RadioButton #[value: \"a\", bind: choice, width: 44, height: 44]\n \
+               RadioButton #[value: \"b\", bind: choice, width: 44, height: 44, disabled: true]\n \
+               RadioButton #[value: \"c\", bind: choice, width: 44, height: 44,\n \
+                             change(v) => { told = v  times += 1 }]\n \
+             }\n}",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    let signal = |interp: &Interpreter, name: &str| {
+        interp
+            .var_signal(&crate::symbol::Symbol::intern(name))
+            .unwrap()
+    };
+    let (choice, told, times) = (
+        signal(&interp, "choice"),
+        signal(&interp, "told"),
+        signal(&interp, "times"),
+    );
+    let send = |interp: &mut Interpreter, kind, pos, key: Option<&str>| {
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        interp.dispatch_events(&[byard_core::InputEvent {
+            kind,
+            pos,
+            payload: key.map(|key| byard_core::InputPayload::Key(key.to_owned())),
+            ..byard_core::InputEvent::default()
+        }]);
+        interp.tick();
+    };
+    let text = |text: &str| Value::Str(text.to_owned());
+
+    // The keyboard goes to the third with a press that is not let go.
+    send(
+        &mut interp,
+        byard_core::EventKind::PointerDown,
+        (20.0, 188.0),
+        None,
+    );
+    assert_eq!(interp.peek(choice), text("a"));
+    let key = byard_core::EventKind::KeyDown;
+    send(&mut interp, key, (0.0, 0.0), Some(" "));
+    assert_eq!(interp.peek(choice), text("c"), "Space picks it");
+    assert_eq!(interp.peek(told), text("c"), "and its `change` is told");
+    send(&mut interp, key, (0.0, 0.0), Some(" "));
+    assert_eq!(interp.peek(times), Value::Int(1), "not when it was picked");
+
+    // The one between them takes no input.
+    send(&mut interp, key, (0.0, 0.0), Some("ArrowUp"));
+    assert_eq!(interp.peek(choice), text("a"));
+    send(&mut interp, key, (0.0, 0.0), Some("ArrowDown"));
+    assert_eq!(interp.peek(choice), text("c"));
+    assert_eq!(interp.peek(times), Value::Int(2), "an arrow tells it too");
+}
+
+#[test]
+fn a_controlled_toggle_is_laid_out_with_what_it_is_given_now() {
+    let mut parsed = parse(
+        r"View Main() {
+        var on = true
+        Toggle #[value: on, change(v) => on = v]
+    }",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    std::sync::Arc::make_mut(&mut parsed.views[0].editions).push(0, crate::edition::Edition::E2027);
+    let mut interp = Interpreter::new();
+    interp.record_layout(true);
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    let on = interp.var_signal(&Symbol::intern("on")).unwrap();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    let mut laid_out = |app: &mut Interpreter| {
+        app.tick();
+        frame.clear();
+        app.render(&tree, &mut frame, 400.0, 300.0);
+        let records = app.take_layout_records();
+        records.iter().any(|r| r.line.starts_with("Toggle on=true"))
+    };
+    assert!(laid_out(&mut interp), "on its first frame");
+    interp.write_var(on, Value::Bool(false));
+    assert!(!laid_out(&mut interp), "on the frame after a change");
+}
+
+#[test]
 fn a_controlled_slider_tracks_the_finger_until_a_fresh_answer() {
     use byard_core::{EventKind, InputEvent, InputPayload};
     let mut parsed = parse(

@@ -17,6 +17,7 @@ pub mod extension;
 pub mod icon;
 pub mod live;
 pub mod manifest;
+pub mod native;
 pub mod solve;
 pub mod starter;
 pub mod words;

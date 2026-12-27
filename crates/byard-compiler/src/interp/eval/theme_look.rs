@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use rustc_hash::FxHashMap;
 
 use super::Interpreter;
-use super::animation::mix_hex_oklab;
 use crate::interp::collections::MapData;
 use crate::interp::env::{SignalId, Value};
 use crate::interp::theme::{parse_hex, to_camel};
@@ -54,7 +53,7 @@ impl Painted {
         // continuous across that, so a second tap never jumps.
         let t = mix.clamp(0.0, 1.0);
         let eased = t * t * (3.0 - 2.0 * t);
-        Some(mix_hex_oklab(before.unwrap_or(now), now, eased))
+        Some(byard_core::color::mix(before.unwrap_or(now), now, eased))
     }
 
     /// Whether what the program wrote is still what was taken.

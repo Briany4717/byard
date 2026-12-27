@@ -1,0 +1,65 @@
+// What a server says, read as a type: records in records and lists of them, and
+// one that is not what the type says.
+type Day = { name: Str, max: Float, notes: List<Str?> }
+type Place = { city: Str, near: Str? }
+type Forecast = { place: Place, days: List<Day> }
+
+View Main() {
+    inject Http as http
+    var place: Place = { city: "nowhere", near: none }
+    var days: List<Day> = []
+    var status = 0
+    var said = ""
+    on mount => {
+        http.get("/today") ok r => {
+            let read = r.json as Forecast
+            place = read.place
+            days = read.days
+            status = r.status
+        } err e => { said = e.message }
+        http.get("/broken") ok r => {
+            let read = r.json as Forecast
+            days = read.days
+        } err e => { said = "{said}{e.kind}: {e.message}" }
+        http.get("/text") ok r => { said = "{said} {r.body} {r.ok}" } err e => {
+            said = "{e.status ?? 0}"
+        }
+    }
+    Column {
+        Text("{place.city} {place.near ?? "alone"} {status}")
+        for day in days key day.name {
+            Text("{day.name} {day.max:.1} {day.notes.len}")
+        }
+        Text(said)
+    }
+}
+
+preview "forecast" {
+    answer Http.get("/today") after 100 => ok(
+        {
+            status: 200,
+            ok: true,
+            body: "",
+            json: {
+                place: { city: "Lima" },
+                days: [
+                    { name: "Mon", max: 21, notes: ["wind", none] },
+                    { name: "Tue", max: 19.5, notes: [] },
+                ],
+            },
+        }
+    )
+    answer Http.get("/broken") after 200 => ok(
+        {
+            status: 200,
+            ok: true,
+            body: "",
+            json: {
+                place: { city: "Lima" },
+                days: [{ name: "Mon", max: 21, notes: [] }, { name: "Tue", max: "hot", notes: [] }],
+            },
+        }
+    )
+    answer Http.get("/text") after 200 => ok({ status: 200, ok: true, body: "plain", json: none })
+    Main()
+}

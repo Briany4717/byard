@@ -406,6 +406,54 @@ fn a_leaving_element_draws_takes_nothing_and_is_then_gone() {
 }
 
 #[test]
+fn a_window_that_draws_only_when_asked_lets_what_left_go() {
+    let mut app = App::new(LEAVE);
+    app.wait(400);
+    app.tap(40.0, 15.0);
+    let mut frames = 0;
+    while app.interp.has_active_animations() {
+        app.t += 16;
+        app.send(&[]);
+        frames += 1;
+        assert!(frames < 100, "it never rests");
+    }
+    assert_eq!(card_opacity(&app), -1.0, "gone");
+}
+
+#[test]
+fn a_leaving_scroll_view_does_not_follow_the_wheel() {
+    let src = r#"
+View Main() {
+    var open = true
+    var at = 0.0
+    Column {
+        Button("Toggle") #[width: 80, height: 30] => { open = !open }
+        when open {
+            ScrollView #[width: 100, height: 60, offset.y: at, opacity: 1.0 with anim.linear(200ms)] {
+                on leave { opacity: 0.0 }
+                for i in 0..20 { Text("Row {i}") }
+            }
+        }
+        Text("at {at}")
+    }
+}
+"#;
+    let wheel = |app: &mut App| {
+        let mut turned = app.ev(EventKind::Wheel, None, (40.0, 60.0));
+        turned.delta = (0.0, -2.0);
+        app.send(&[turned]);
+        app.wait(100);
+        let at = app.frame.texts().iter().find(|t| t.text.starts_with("at "));
+        String::from(&*at.unwrap().text)
+    };
+    let mut app = App::new(src);
+    let there = wheel(&mut app);
+    assert_ne!(there, "at 0");
+    app.tap(40.0, 15.0);
+    assert_eq!(wheel(&mut app), there);
+}
+
+#[test]
 fn a_leaving_element_comes_back_when_shown_again() {
     let mut app = App::new(LEAVE);
     app.wait(400);

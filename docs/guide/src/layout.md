@@ -299,7 +299,8 @@ View Main() {
 
 `offset: (x, y)` is two-way. Dragging writes the `var`, and writing the `var`
 moves the content. `axis` is `vertical` (the default), `horizontal` or `both`.
-A strip (`axis: horizontal`) with `align_self: stretch` is as wide as its column,
+What scrolls sideways is not stretched to the width of the view, unless you write its
+`align`. A strip (`axis: horizontal`) with `align_self: stretch` is as wide as its column,
 however long its content is.
 Each axis can be written on its own, in `offset: (y: y)` or as `offset.y: y`. The pointer
 moves an axis written as a `var`, and one `axis` names that `offset` leaves out. An axis

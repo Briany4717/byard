@@ -22,7 +22,16 @@ impl<'a> Lower<'a> {
             .assign_called(expr, env, depth)
             .unwrap_or_else(|| self.written(expr, env, depth));
         self.expressions.set_in_action(was_in_action);
-        result
+        let mut code = result?;
+        if let Some((_, first)) = self.begins.take_if(|(at, _)| *at == expr.span()) {
+            code.insert_str(0, &first);
+        }
+        // A `return` stops the whole action, from whatever callback it is in.
+        if depth == 0 && code.contains(STOP) {
+            Ok(format!("'byld_act: {{\n{code}}}\n"))
+        } else {
+            Ok(code)
+        }
     }
 
     fn written(
@@ -222,6 +231,7 @@ impl<'a> Lower<'a> {
                 }
                 let read = self.refresh_for(test, env, cond.span())?;
                 let mut narrowed = None;
+                let mut narrowed_first = None;
                 if let Expr::Binary {
                     op: crate::parser::ast::BinOp::Ne,
                     lhs,
@@ -244,7 +254,27 @@ impl<'a> Lower<'a> {
                         .push_local(name, self.expressions.place(value.kind, code));
                     narrowed = Some((value, local, binding));
                 }
-                let inner = narrowed.as_ref().map_or(env, |(_, local, _)| local);
+                if narrowed.is_none()
+                    && let Some(list_name) = non_empty_list_guard(cond)
+                    && !env.writable.contains(list_name)
+                    && let Some(&value) = env.values.get(list_name)
+                    && !value.optional
+                    && let Kind::List(elem) = value.kind
+                    && !elem.optional
+                {
+                    let binding = format!("_first_{}", value.code);
+                    let mut local = env.child();
+                    local.values.push_first(
+                        list_name,
+                        self.expressions
+                            .place(elem.to_kind(), format!("(*{binding})")),
+                    );
+                    narrowed_first = Some((value, local, binding));
+                }
+                let inner = narrowed
+                    .as_ref()
+                    .or(narrowed_first.as_ref())
+                    .map_or(env, |(_, local, _)| local);
                 let (yes, no) = self.branches(
                     |s| s.action(then, inner, depth + 1),
                     |s| s.else_action(els.as_deref(), env, depth + 1),
@@ -252,6 +282,12 @@ impl<'a> Lower<'a> {
                 if let Some((value, _, binding)) = narrowed {
                     return Ok(format!(
                         "{read}if let Some({binding}) = &({}) {{ {yes} }} else {{ {no} }}\n",
+                        self.expressions.code(value)
+                    ));
+                }
+                if let Some((value, _, binding)) = narrowed_first {
+                    return Ok(format!(
+                        "{read}if let Some({binding}) = ({}).first() {{ {yes} }} else {{ {no} }}\n",
                         self.expressions.code(value)
                     ));
                 }
@@ -265,6 +301,54 @@ impl<'a> Lower<'a> {
                         "{read}if {test_code} {{ {yes} }} else {{ {no} }}\n"
                     ))
                 }
+            }
+            Expr::Return(_) => Ok(STOP.to_owned()),
+            Expr::ForEach {
+                var,
+                index,
+                iter,
+                body,
+                ..
+            } => {
+                let list = self.expressions.compile_in(iter, &env.values, None)?;
+                let Kind::List(elem) = list.kind else {
+                    return Err((iter.span(), "expected a list to loop over"));
+                };
+                if list.optional {
+                    return Err((iter.span(), "expected a present list to loop over"));
+                }
+                let tmp = self.expressions.next_code();
+                let list_code = self.expressions.owned(list).into_owned();
+                let mut local = env.child();
+                local.writable.remove(var);
+                let item_val = if elem.optional {
+                    self.expressions
+                        .place_opt(elem.to_kind(), format!("(*_item_{tmp})"))
+                } else {
+                    self.expressions
+                        .place(elem.to_kind(), format!("(*_item_{tmp})"))
+                };
+                local.values.push_local(var, item_val);
+                if let Some(idx) = index {
+                    local.writable.remove(idx);
+                    local.values.push_local(
+                        idx,
+                        self.expressions
+                            .value(Kind::Int, format!("(_idx_{tmp} as i64)")),
+                    );
+                }
+                let read = self.refresh_for(list, env, iter.span())?;
+                // Each time round reads after what the time before wrote.
+                let start = self.flow.open();
+                let ahead = self.writes_ahead(body, env);
+                let known = ahead.len();
+                self.flow.join(ahead);
+                let inner = self.action(body, &local, depth + 1)?;
+                let mut written = self.flow.other_branch(start);
+                self.flow.join(written.split_off(known));
+                Ok(format!(
+                    "{read}for (_idx_{tmp}, _item_{tmp}) in ({list_code}).iter().enumerate() {{ {inner} }}\n"
+                ))
             }
             Expr::Call { callee, args, .. } => {
                 if let Some(code) = self.try_nav_action(callee, args, env)? {
@@ -455,6 +539,17 @@ impl<'a> Lower<'a> {
         els.map_or_else(|| Ok(String::new()), |e| self.action(e, env, depth))
     }
 
+    /// The slots that `body`, which runs more than once, may write.
+    fn writes_ahead(&self, body: &Expr, env: &Bindings<'a>) -> Vec<usize> {
+        let mut names = Vec::new();
+        if written_names(body, &mut names) {
+            let slots = names.iter().filter_map(|name| env.values.get(name));
+            slots.map(|slot| slot.code).collect()
+        } else {
+            self.slots.keys().copied().collect()
+        }
+    }
+
     /// The `let`s to bring up to date before `value` is read.
     pub(super) fn refresh_for(
         &mut self,
@@ -493,6 +588,11 @@ impl<'a> Lower<'a> {
         }
         place.push_str(slot_code);
         for segment in fields {
+            if cur == ValType::plain(Kind::Theme) && *segment == "dark" {
+                place.push_str(").dark");
+                cur = ValType::plain(Kind::Bool);
+                continue;
+            }
             let ValType {
                 kind: Kind::Record(rec_id),
                 optional: false,
@@ -651,8 +751,31 @@ impl<'a> Lower<'a> {
     ) -> Result<String, Failure> {
         let span = expr.span();
         let error = (span, "expected a writable state slot of the same type");
+        if slot_kind.kind == rhs.kind
+            && rhs.optional
+            && !slot_kind.optional
+            && let Place::Slot(slot) = place
+        {
+            self.emptied = self.slots.get(&slot.code).copied();
+        }
+        let mut rhs = rhs;
         if slot_kind.kind != rhs.kind || slot_kind.optional != rhs.optional {
-            return Err(error);
+            let src_ty = ValType {
+                kind: rhs.kind,
+                optional: rhs.optional,
+            };
+            let src_code = self.expressions.code(rhs).to_owned();
+            let Some(projected) = self
+                .expressions
+                .project_compat(src_ty, slot_kind, &src_code)
+            else {
+                return Err(error);
+            };
+            rhs = if slot_kind.optional {
+                self.expressions.value_opt(slot_kind.kind, projected)
+            } else {
+                self.expressions.value(slot_kind.kind, projected)
+            };
         }
         if slot_kind.optional
             || matches!(
@@ -712,6 +835,53 @@ impl<'a> Lower<'a> {
         Ok(format!(
             "{{ let old={place}; {next} update.changed |= old!=next; {place}=next; }}\n"
         ))
+    }
+}
+
+/// What a `return` becomes: it leaves the block that holds the whole action.
+const STOP: &str = "break 'byld_act;\n";
+
+/// Adds to `out` the names `expr` writes. `false` when it does something else
+/// that may write, such as calling a callback.
+fn written_names<'e>(expr: &'e Expr, out: &mut Vec<&'e crate::symbol::Symbol>) -> bool {
+    match expr {
+        Expr::Assign { target, .. } | Expr::Postfix { target, .. } => write_target(target)
+            .is_some_and(|(root, ..)| {
+                out.push(root);
+                true
+            }),
+        Expr::Block(stmts, _) => stmts.iter().all(|stmt| written_names(stmt, out)),
+        Expr::If { then, els, .. } => {
+            written_names(then, out) && els.as_deref().is_none_or(|els| written_names(els, out))
+        }
+        Expr::Ternary { then, els, .. } => written_names(then, out) && written_names(els, out),
+        Expr::ForEach { body, .. } => written_names(body, out),
+        Expr::Let { .. } | Expr::Return(_) | Expr::Ident(..) => true,
+        _ => false,
+    }
+}
+
+/// The name `xs` of an `xs.len`.
+fn counted(expr: &Expr) -> Option<&crate::symbol::Symbol> {
+    match expr {
+        Expr::Member { base, field, .. } if field.as_str() == "len" => match base.as_ref() {
+            Expr::Ident(name, _) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The name of the list that `cond` says is not empty.
+fn non_empty_list_guard(cond: &Expr) -> Option<&crate::symbol::Symbol> {
+    use crate::parser::ast::BinOp;
+    let Expr::Binary { op, lhs, rhs, .. } = cond else {
+        return None;
+    };
+    match (op, lhs.as_ref(), rhs.as_ref()) {
+        (BinOp::Gt, l, Expr::IntLit(0, _)) | (BinOp::Ge, l, Expr::IntLit(1, _)) => counted(l),
+        (BinOp::Lt, Expr::IntLit(0, _), r) | (BinOp::Le, Expr::IntLit(1, _), r) => counted(r),
+        _ => None,
     }
 }
 

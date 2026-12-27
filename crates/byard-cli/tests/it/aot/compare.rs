@@ -4,28 +4,40 @@
 //!
 //! A program with no script of its own is explored: every control that takes
 //! input is used in the order it is written, and then the clock moves to the
-//! next timers, twice over (`Reference::explore`). What to press is read off the
-//! interpreter's own layout, and is written down for the compiled view, so
-//! both get one script and a failure can be read as one. A fixture may go
+//! next timers, twice over; then the pointer goes over all that shows it, a
+//! press is held on each and let go, and Tab goes round (`Reference::explore`). What to press is read off the
+//! interpreter's own layout, and the window of the compiled view is sent the
+//! same events, press by press and key by key. A fixture may go
 //! first with steps of its own, a line each:
 //!
 //! | Line | Step |
 //! |------|------|
 //! | `//# tap: Add` | Presses the first button labelled `Add`. |
-//! | `//# toggle: 0` | Flips the first `Toggle` or `Checkbox`. |
+//! | `//# toggle: 0` | Flips the first `Toggle` or `Checkbox`, or picks a `RadioButton`. |
 //! | `//# append: 0 text` | Types at the end of the first `TextField`. |
 //! | `//# clear: 0` | Deletes all the first `TextField` holds. |
 //! | `//# submit: 0` | Presses Enter in it. |
 //! | `//# slide: 0 0.25` | Presses the first `Slider` a quarter of the way along. |
+//! | `//# hover: 20 30` | Moves the pointer to that point. |
+//! | `//# hold: 20 30` | Presses there and does not let go. |
+//! | `//# release: 20 30` | Lets go there. |
+//! | `//# twice: 20 30` | Presses there twice, as fast as a double press is. |
+//! | `//# thrice: 20 30` | Presses there three times, as fast as that. |
+//! | `//# wheel: 20 30 0 -3` | Turns the wheel there: no lines sideways, and three down. |
+//! | `//# swipe: 20 30 0 0.4 1` | Goes back with two fingers there, that far each time. The first begins and the last lets go. |
+//! | `//# key: Tab` | Presses that key and lets it go. |
 //! | `//# wait: 300` | Lets that many milliseconds pass. |
+//! | `//# window: width=480 dark=1` | Changes the window: `width`, `height`, and with 1 or 0 `focused`, `dark` and `calm` (less motion). |
 //!
 //! # What is compared
 //!
 //! After every step: the tree in order, with every text; the style of each
 //! element, as layout read it; the value, the range and the state of each
-//! control; whether a `var` changed; where an assignment overflowed; when the
-//! next timer is due; and the integer state the module exposes. Fixtures write
-//! what runs, and in what order, to a text. The compiled view is also held to
+//! control; the picture, with who has the keyboard and what is under the
+//! pointer in it; whether another frame is asked for though nothing happens;
+//! whether a `var` changed; where an assignment overflowed; when the next timer
+//! is due; and the integer state the module exposes. Fixtures write what runs,
+//! and in what order, to a text. The compiled view is also held to
 //! what it promises alone: a control that has left the screen no longer
 //! answers, and a screen that moved was announced as a change.
 
@@ -34,8 +46,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use byard_compiler::aot::compile;
 use byard_compiler::diagnostics::{CompileError, Span};
@@ -46,8 +58,10 @@ use byard_compiler::interp::events::EventKind as Handled;
 use byard_compiler::interp::theme::Theme;
 use byard_compiler::resolve::{ResolvedProgram, SourceFile, resolve_program_in};
 
-use super::harness::{Session, finished, rustc};
+use super::harness::{Session, WINDOW, rustc};
+use super::picture::{Views, asks, described};
 use crate::guide::NoPackages;
+use byard_core::platform::{EventKind, GesturePhase, InputEvent, InputPayload};
 
 /// The time of day every program starts at.
 const CLOCK: &str = "2026-11-05T09:30:00";
@@ -55,6 +69,13 @@ const CLOCK: &str = "2026-11-05T09:30:00";
 /// How many controls an exploration uses in all, for a page that grows with
 /// every press.
 const MOST_USES: usize = 48;
+
+/// How many places the pointer goes to in an exploration.
+const MOST_SPOTS: usize = 6;
+
+/// How many elements a page may have grown to and still be gone over with the
+/// pointer: one that doubles with every press is never done.
+const MOST_ELEMENTS: usize = 200;
 
 // ── The programs ────────────────────────────────────────────────────────────
 
@@ -132,6 +153,16 @@ impl fmt::Display for Entry {
 
 // ── The script ──────────────────────────────────────────────────────────────
 
+/// What the pointer does at a point.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Pointer {
+    Hover,
+    Hold,
+    Release,
+    Twice,
+    Thrice,
+}
+
 /// A step a fixture asks for, by what a reader of it would call the control.
 #[derive(Debug)]
 pub(super) enum Step {
@@ -141,7 +172,15 @@ pub(super) enum Step {
     Clear(usize),
     Submit(usize),
     Slide(usize, f32),
+    /// The pointer does this at that point.
+    Point(Pointer, (f32, f32)),
+    /// The wheel turns by so many lines at that point.
+    Wheel([f32; 4]),
+    /// Two fingers go back at that point, as far as each of these.
+    Swipe((f32, f32), Vec<f64>),
+    Key(String),
     Wait(u64),
+    Window(Vec<(String, f32)>),
 }
 
 /// The steps and the editions a fixture's `//#` lines name.
@@ -158,7 +197,28 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
         };
         let (at, more) = rest.split_once(' ').unwrap_or((rest, ""));
         let index = || at.parse().unwrap_or_else(|_| wrong());
+        let point = |does| {
+            let at = at.parse().unwrap_or_else(|_| wrong());
+            Step::Point(does, (at, more.parse().unwrap_or_else(|_| wrong())))
+        };
         steps.push(match verb {
+            "hover" => point(Pointer::Hover),
+            "hold" => point(Pointer::Hold),
+            "release" => point(Pointer::Release),
+            "twice" => point(Pointer::Twice),
+            "thrice" => point(Pointer::Thrice),
+            "wheel" => {
+                let all: Vec<f32> = rest.split(' ').map_while(|n| n.parse().ok()).collect();
+                Step::Wheel(all.try_into().unwrap_or_else(|_| wrong()))
+            }
+            "swipe" => {
+                let all: Vec<f64> = rest.split(' ').map_while(|n| n.parse().ok()).collect();
+                let [x, y, _, .., _] = all[..] else { wrong() };
+                #[allow(clippy::cast_possible_truncation)]
+                let at = (x as f32, y as f32);
+                Step::Swipe(at, all[2..].to_vec())
+            }
+            "key" => Step::Key(rest.to_owned()),
             "tap" => Step::Tap(rest.to_owned()),
             "toggle" => Step::Toggle(index()),
             "append" => Step::Append(index(), more.to_owned()),
@@ -166,6 +226,13 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
             "submit" => Step::Submit(index()),
             "slide" => Step::Slide(index(), more.parse().unwrap_or_else(|_| wrong())),
             "wait" => Step::Wait(at.parse().unwrap_or_else(|_| wrong())),
+            "window" => {
+                let said = rest.split(' ').map(|word| {
+                    let (what, value) = word.split_once('=').unwrap_or_else(|| wrong());
+                    (what.to_owned(), value.parse().unwrap_or_else(|_| wrong()))
+                });
+                Step::Window(said.collect())
+            }
             "edition" => {
                 editions.retain(|e| e.as_str() == rest);
                 continue;
@@ -180,14 +247,21 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
 struct Expected {
     /// The step as the script has it.
     step: String,
-    /// Whether anything ran, and whether a `var` changed.
-    update: Option<bool>,
+    /// Whether a `var` changed.
+    changed: bool,
     /// The assignments that overflowed in this step.
     overflow: Vec<(u32, u32)>,
     wake: Option<u64>,
     /// The `Int` state of the scopes that are always mounted.
     state: Vec<i64>,
     lines: Vec<String>,
+    /// What the frame shows.
+    drawn: Arc<Vec<String>>,
+    /// What the program was sent, and the app clock after it.
+    events: Vec<InputEvent>,
+    now_ms: u64,
+    /// How many frames were drawn for it.
+    frames: usize,
 }
 
 /// A program in the interpreter, and what it has shown so far.
@@ -198,6 +272,9 @@ struct Reference<'a> {
     fixed: usize,
     screen: Vec<Recorded>,
     shown: Vec<Expected>,
+    /// Whether the window has the keyboard, the system is dark and the person
+    /// asked it for less motion.
+    is: [bool; 3],
 }
 
 impl<'a> Reference<'a> {
@@ -211,14 +288,14 @@ impl<'a> Reference<'a> {
             fixed,
             screen: Vec::new(),
             shown: Vec::new(),
+            is: [true, false, false],
         };
-        reference.show("mount".to_owned(), Some(()));
+        reference.show("mount".to_owned());
         reference
     }
 
-    /// Draws a frame and keeps what it shows as the outcome of `step`. `ran`
-    /// is `None` when the step reached nothing that answers.
-    fn show(&mut self, step: String, ran: Option<()>) {
+    /// Draws a frame and keeps what it shows as the outcome of `step`.
+    fn show(&mut self, step: String) {
         let mut overflow = Vec::new();
         for fault in self.session.interp.take_faults() {
             if let CompileError::IntOverflow { span, .. } = &fault
@@ -227,7 +304,18 @@ impl<'a> Reference<'a> {
                 overflow.push((span.start, span.end));
             }
         }
-        self.session.frame();
+        let frames = Self::frames(self.program);
+        let mut frame = self.session.frame();
+        for _ in 1..frames {
+            frame = self.session.frame();
+        }
+        let mut now = described(&frame);
+        now.push(asks(self.session.interp.needs_another_frame()));
+        let last = self.shown.last().map(|shown| &shown.drawn);
+        let drawn = match last.filter(|last| ***last == now) {
+            Some(same) => Arc::clone(same),
+            None => Arc::new(now),
+        };
         let interp = &mut self.session.interp;
         let changed = interp.take_state_changed();
         self.screen = interp.take_layout_records();
@@ -245,11 +333,15 @@ impl<'a> Reference<'a> {
         let wake = interp.next_virtual_timer_ms();
         self.shown.push(Expected {
             step,
-            update: ran.map(|()| changed),
+            changed,
             overflow,
             wake,
             state,
             lines,
+            drawn,
+            events: std::mem::take(&mut self.session.sent),
+            now_ms: self.session.now_ms(),
+            frames,
         });
     }
 
@@ -263,6 +355,14 @@ impl<'a> Reference<'a> {
                 let text = &file.source[at.start as usize..at.end as usize];
                 ["+=", "-=", "++", "--"].iter().any(|op| text.contains(op))
             })
+    }
+
+    /// How many frames a step is given: what an element does with its size is
+    /// only drawn at the next one.
+    fn frames(program: &ResolvedProgram) -> usize {
+        let mut files = program.source_map.entries().iter();
+        let measures = files.any(|file| file.source.contains("on measure"));
+        if measures { 3 } else { 1 }
     }
 
     /// The place on screen of each control of these kinds, in order.
@@ -301,7 +401,7 @@ impl<'a> Reference<'a> {
             .filter_map(|r| r.control.as_ref())
             .nth(at)
             .ok_or_else(|| format!("there is no control {at}"))?;
-        let (elem, enabled, range) = (control.elem, control.enabled, control.range);
+        let (elem, enabled) = (control.elem, control.enabled);
         let name = control.name;
         let kind = match name {
             "TextField" => Handled::TextInput,
@@ -309,17 +409,20 @@ impl<'a> Reference<'a> {
             _ => Handled::Tap,
         };
         let mut step = format!("{verb} {at}");
-        let mut along = 0.0;
         match (self.session.place_of(elem, kind), verb) {
             // What is typed at a disabled field goes to the one with focus.
             (Some(place), _) if !enabled => self.session.press(place),
             (Some(place), "append") => self.session.append(place, text),
             (Some(place), "clear") => self.session.clear(place),
             (Some(place), "submit") => self.session.submit(place),
-            (Some(place), "slide") => along = self.session.slide(place, ratio),
+            (Some(place), "slide") => {
+                self.session.slide(place, ratio);
+            }
             (Some(place), _) => self.session.press(place),
-            // Some controls have nothing there to press while disabled.
-            (None, _) if !enabled => {}
+            // Some controls have nothing there to press while disabled, and a
+            // button may have nothing to do (and a TextField with neither bind
+            // nor value registers no edit handlers).
+            (None, _) if !enabled || name == "Button" || name == "TextField" => {}
             (None, _) => {
                 return Err(format!("control {at}, a {name}, is nowhere to press"));
             }
@@ -329,23 +432,17 @@ impl<'a> Reference<'a> {
                 let _ = write!(step, " {text}");
             }
             "slide" => {
-                let (min, max) = range;
-                let _ = write!(step, " {:?}", min + along * (max - min));
+                let _ = write!(step, " {ratio}");
             }
             _ => {}
         }
-        self.show(step, enabled.then_some(()));
+        self.show(step);
         Ok(())
     }
 
     fn wait_until(&mut self, ms: u64) {
-        let due = self
-            .session
-            .interp
-            .next_virtual_timer_ms()
-            .is_some_and(|wake| wake <= ms);
         self.session.advance(ms);
-        self.show(format!("wait {ms}"), due.then_some(()));
+        self.show(format!("wait {ms}"));
     }
 
     fn run(&mut self, step: &Step) -> Result<(), String> {
@@ -358,13 +455,14 @@ impl<'a> Reference<'a> {
         let field = |this: &Self, n| nth(this, &["TextField"], n);
         match step {
             Step::Tap(label) => {
-                let at = self
-                    .button(label)
-                    .ok_or_else(|| format!("no button is labelled {label:?}"))?;
+                let at = self.button(label).ok_or_else(|| {
+                    let screen: Vec<&str> = self.screen.iter().map(|r| r.line.as_str()).collect();
+                    format!("no button is labelled {label:?} in\n{}", screen.join("\n"))
+                })?;
                 self.act(at, "tap", "", 0.0)
             }
             Step::Toggle(n) => {
-                let at = nth(self, &["Toggle", "Checkbox"], *n)?;
+                let at = nth(self, &["Toggle", "Checkbox", "RadioButton"], *n)?;
                 self.act(at, "toggle", "", 0.0)
             }
             Step::Append(n, text) => self.act(field(self, *n)?, "append", text, 0.0),
@@ -374,10 +472,135 @@ impl<'a> Reference<'a> {
                 let at = nth(self, &["Slider"], *n)?;
                 self.act(at, "slide", "", *ratio)
             }
+            Step::Point(does, at) => {
+                self.point(*does, *at);
+                Ok(())
+            }
+            Step::Wheel([x, y, dx, dy]) => {
+                self.session.wheel((*x, *y), (*dx, *dy));
+                self.show(format!("wheel {x} {y} {dx} {dy}"));
+                Ok(())
+            }
+            Step::Swipe(at, went) => {
+                let last = went.len() - 1;
+                for (i, &progress) in went.iter().enumerate() {
+                    let phase = match i {
+                        0 => GesturePhase::Began,
+                        i if i == last => GesturePhase::Ended,
+                        _ => GesturePhase::Changed,
+                    };
+                    self.session.swipe(*at, phase, progress);
+                    self.show(format!("swipe {at:?} {progress}"));
+                }
+                Ok(())
+            }
+            Step::Key(key) => {
+                self.key(key);
+                Ok(())
+            }
             Step::Wait(ms) => {
                 self.wait_until(self.session.now_ms() + ms);
                 Ok(())
             }
+            Step::Window(said) => {
+                let was = self.is;
+                for (what, value) in said {
+                    match what.as_str() {
+                        "width" => self.session.size.0 = *value,
+                        "height" => self.session.size.1 = *value,
+                        "focused" => self.is[0] = *value > 0.0,
+                        "dark" => self.is[1] = *value > 0.0,
+                        "calm" => self.is[2] = *value > 0.0,
+                        _ => return Err(format!("a window has no {what:?}")),
+                    }
+                }
+                self.tell_window(was);
+                Ok(())
+            }
+        }
+    }
+
+    /// Tells the program what its window is like now, and was. A system says
+    /// that it is dark as it goes dark, and no window says it again.
+    fn tell_window(&mut self, was: [bool; 3]) {
+        let [focused, dark, calm] = self.is;
+        self.session.focus_window(focused);
+        if was[1] != dark {
+            self.session.interp.set_system_dark(dark);
+        }
+        self.session.interp.set_reduced_motion(calm);
+        let (w, h) = self.session.size;
+        let said = |kind, is| InputEvent {
+            kind,
+            payload: Some(InputPayload::Bool(is)),
+            ..InputEvent::default()
+        };
+        self.session.sent.extend([
+            InputEvent {
+                kind: EventKind::SurfaceResized,
+                pos: (w, h),
+                ..InputEvent::default()
+            },
+            said(EventKind::SystemScheme, dark),
+            said(EventKind::ReducedMotion, calm),
+        ]);
+        let [focused, dark, calm] = self.is.map(u8::from);
+        self.show(format!("window {w} {h} {focused} {dark} {calm}"));
+    }
+
+    fn point(&mut self, does: Pointer, at: (f32, f32)) {
+        match does {
+            Pointer::Hover => self.session.hover(at),
+            Pointer::Hold => self.session.hold(at),
+            Pointer::Release => self.session.release(at),
+            Pointer::Twice => self.session.press_times(at, 2),
+            Pointer::Thrice => self.session.press_times(at, 3),
+        }
+        self.show(format!("{does:?} {} {}", at.0, at.1));
+    }
+
+    /// Presses a key and lets it go, with a frame while it is held.
+    fn key(&mut self, key: &str) {
+        self.session.key(key);
+        self.show(format!("key {key}"));
+        self.session.key_up(key);
+        self.show(format!("key {key} up"));
+    }
+
+    /// Goes over all that answers to the pointer or shows it is there, and
+    /// then round what takes the keyboard. Each is pressed: for a moment, and
+    /// the last one for long.
+    fn touch(&mut self) {
+        let mut at = 0;
+        while self.screen.len() < MOST_ELEMENTS {
+            let mut spots: Vec<(f32, f32)> = Vec::new();
+            for r in self.session.interp.router.pointer_rects() {
+                let spot = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                if !spots.contains(&spot) {
+                    spots.push(spot);
+                }
+            }
+            let Some(&spot) = spots.get(at).filter(|_| at < MOST_SPOTS) else {
+                break;
+            };
+            self.point(Pointer::Hover, spot);
+            self.point(Pointer::Hold, spot);
+            if at + 1 == spots.len().min(MOST_SPOTS) {
+                self.wait_until(self.session.now_ms() + 600);
+            }
+            self.point(Pointer::Release, spot);
+            at += 1;
+        }
+        if at == 0 {
+            return;
+        }
+        let (w, h) = self.session.size;
+        self.point(Pointer::Hover, (w - 1.0, h - 1.0));
+        for key in ["Tab", "Tab", " ", "Tab", "Enter"] {
+            if self.screen.len() >= MOST_ELEMENTS {
+                break;
+            }
+            self.key(key);
         }
     }
 
@@ -415,6 +638,12 @@ impl<'a> Reference<'a> {
                 self.wait_until(wake.unwrap_or(now + 1000).max(now + 1));
             }
         }
+        self.touch();
+        for (width, away) in [(480.0, true), (1280.0, false)] {
+            self.session.size.0 = width;
+            let was = std::mem::replace(&mut self.is, [!away, away, away]);
+            self.tell_window(was);
+        }
         Ok(())
     }
 
@@ -442,41 +671,19 @@ impl<'a> Reference<'a> {
 
 // ── The comparison ──────────────────────────────────────────────────────────
 
-/// What a compiled view printed after a step.
+/// What a compiled view says of itself after a step.
 #[derive(Default)]
 struct Actual<'a> {
-    step: &'a str,
-    update: Option<bool>,
-    overflow: Option<(u32, u32)>,
     wake: Option<u64>,
     state: Vec<i64>,
     lines: Vec<&'a str>,
     fault: Option<&'a str>,
 }
 
-/// Reads the steps of one entry from the lines the program printed for it.
-fn actual<'a>(printed: &[&'a str]) -> Vec<Actual<'a>> {
-    let mut steps: Vec<Actual<'a>> = Vec::new();
-    for &line in printed {
-        if let Some(step) = line.strip_prefix("@step ") {
-            steps.push(Actual {
-                step,
-                ..Actual::default()
-            });
-            continue;
-        }
-        if steps.is_empty() {
-            steps.push(Actual::default());
-        }
-        let Some(now) = steps.last_mut() else {
-            continue;
-        };
-        if let Some(rest) = line.strip_prefix("@update ") {
-            let mut words = rest.split(' ');
-            now.update = words.next().and_then(|w| w.parse().ok());
-            let mut at = words.map_while(|w| w.parse().ok());
-            now.overflow = at.next().zip(at.next());
-        } else if let Some(rest) = line.strip_prefix("@wake ") {
+fn actual(said: &[String]) -> Actual<'_> {
+    let mut now = Actual::default();
+    for line in said {
+        if let Some(rest) = line.strip_prefix("@wake ") {
             now.wake = rest.parse().ok();
         } else if let Some(rest) = line.strip_prefix("@state") {
             now.state = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
@@ -486,7 +693,7 @@ fn actual<'a>(printed: &[&'a str]) -> Vec<Actual<'a>> {
             now.lines.push(line);
         }
     }
-    steps
+    now
 }
 
 /// Whether `part` is in `whole` in the same order, perhaps with more between.
@@ -495,22 +702,26 @@ fn is_part_of(part: &[i64], whole: &[i64]) -> bool {
     part.iter().all(|n| rest.any(|m| m == n))
 }
 
-/// The first thing the two say differently, step by step.
-fn difference(expected: &[Expected], actual: &[Actual<'_>], edition: Edition) -> Option<String> {
+/// The first thing the compiled view called `named` says differently, taken
+/// through the same steps.
+fn difference(
+    expected: &[Expected],
+    views: &Views,
+    named: &str,
+    edition: Edition,
+) -> Option<String> {
     fn line(l: Option<&str>) -> &str {
         l.map_or("nothing", str::trim)
     }
     let mut told: HashSet<(u32, u32)> = HashSet::new();
+    let mut host = views.open(named, WINDOW);
     for (i, want) in expected.iter().enumerate() {
         let at = |what: String| Some(format!("step {i} (`{}`): {what}", want.step));
-        let Some(got) = actual.get(i) else {
-            return at("the compiled view stopped before it".to_owned());
-        };
-        if let Some(fault) = got.fault {
+        let drawn = host.draw(&want.events, want.now_ms, want.frames);
+        let (did, said) = host.report();
+        let got = actual(&said);
+        if let Some(fault) = did.fault.as_deref().or(got.fault) {
             return at(format!("the compiled view: {fault}"));
-        }
-        if got.step != want.step {
-            return at(format!("the compiled view ran `{}`", got.step));
         }
         for n in 0..want.lines.len().max(got.lines.len()) {
             let (w, g) = (want.lines.get(n), got.lines.get(n));
@@ -522,29 +733,26 @@ fn difference(expected: &[Expected], actual: &[Actual<'_>], edition: Edition) ->
                 ));
             }
         }
-        // The mount has no update to answer with.
-        if i > 0 && got.update != want.update {
-            let word = |u: Option<bool>| match u {
-                None => "nothing to run",
-                Some(true) => "a change",
-                Some(false) => "no change",
-            };
+        // The mount has no change to tell of, and what a window says is news to a
+        // view that reads it and to no other.
+        if i > 0 && !want.step.starts_with("window") && did.changed != want.changed {
+            let word = |changed| if changed { "a change" } else { "no change" };
             return at(format!(
                 "the interpreter saw {}, the compiled view says {}",
-                word(want.update),
-                word(got.update)
+                word(want.changed),
+                word(did.changed)
             ));
         }
         // The interpreter tells each place once, and all of a step's; an
         // update has room for one, and has it every time.
         told.extend(&want.overflow);
-        let missed = got.overflow.is_none() && !want.overflow.is_empty();
-        if missed || got.overflow.is_some_and(|place| !told.contains(&place)) {
+        let missed = did.overflow.is_none() && !want.overflow.is_empty();
+        if missed || did.overflow.is_some_and(|place| !told.contains(&place)) {
             return at(format!(
                 "in edition {} the interpreter overflowed at {:?}, the compiled view at {:?}",
                 edition.as_str(),
                 want.overflow,
-                got.overflow
+                did.overflow
             ));
         }
         if got.wake != want.wake {
@@ -559,8 +767,18 @@ fn difference(expected: &[Expected], actual: &[Actual<'_>], edition: Edition) ->
                 got.state, want.state
             ));
         }
+        for n in 0..want.drawn.len().max(drawn.len()) {
+            let (w, g) = (want.drawn.get(n), drawn.get(n));
+            if w != g {
+                return at(format!(
+                    "piece {n} of the picture\n      interpreter: {}\n      native:      {}",
+                    line(w.map(String::as_str)),
+                    line(g.map(String::as_str))
+                ));
+            }
+        }
     }
-    (actual.len() > expected.len()).then(|| "the compiled view ran more steps".to_owned())
+    None
 }
 
 // ── Running it all ──────────────────────────────────────────────────────────
@@ -640,7 +858,7 @@ fn reason(program: &ResolvedProgram, refusal: &str) -> Option<String> {
 fn outcome(entry: &Entry, edition: Edition) -> Outcome {
     let (program, theme) = entry.resolve(edition);
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        compile(&program).map(|view| view.module())
+        compile(&program, &theme).map(|view| view.module())
     }));
     let module = match made {
         Ok(Ok(module)) => module,
@@ -699,7 +917,6 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     fs::write(dir.join("host.rs"), include_str!("native_host.rs")).unwrap();
     let mut main = String::from("#[macro_use]\npub mod host;\n");
     let mut table = String::new();
-    let mut scripts = String::new();
     let mut names = Vec::with_capacity(programs.len());
     for (i, program) in programs.iter().enumerate() {
         let name = program.module_name(i);
@@ -709,40 +926,23 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
             table,
             "    host::Entry {{ name: {name:?}, edition: {name}::EDITION, schema: {name}::SCHEMA, mount: |clock| {name}::View::with_wall_clock(clock).map(|v| Box::new(v) as _) }},"
         );
-        let _ = writeln!(scripts, "= {name} {} {CLOCK}", program.edition.as_str());
-        for step in program.expected.iter().skip(1) {
-            let _ = writeln!(scripts, "{}", step.step);
-        }
         names.push(name);
     }
     let _ = writeln!(
         main,
-        "const SCHEMA: u32 = 9;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
+        "const SCHEMA: u32 = 16;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
     );
     let main_path = dir.join("main.rs");
     fs::write(&main_path, main).unwrap();
-    let script_path = dir.join("scripts.txt");
-    fs::write(&script_path, scripts).unwrap();
     let exe = dir.join(format!("host{}", std::env::consts::EXE_SUFFIX));
     if let Err(errors) = rustc(&main_path, &exe) {
         return vec![format!("rustc rejects generated code:\n{errors}")];
     }
-    let printed = finished(&exe, &[&script_path]);
-    let lines: Vec<&str> = printed.lines().collect();
-    let starts: BTreeMap<&str, usize> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(at, line)| Some((line.strip_prefix("@entry ")?, at + 1)))
-        .collect();
+    let views = Views::start(&exe);
     let mut problems = Vec::new();
     for (name, program) in names.iter().zip(programs) {
-        let from = starts.get(name.as_str()).copied().unwrap_or(lines.len());
-        let len = lines[from..]
-            .iter()
-            .take_while(|l| !l.starts_with("@entry "))
-            .count();
-        let steps = actual(&lines[from..from + len]);
-        if let Some(what) = difference(&program.expected, &steps, program.edition) {
+        let entry = format!("{name} {} {CLOCK}", program.edition.as_str());
+        if let Some(what) = difference(&program.expected, &views, &entry, program.edition) {
             problems.push(format!(
                 "{} (edition {}): {what}",
                 program.entry,

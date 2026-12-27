@@ -74,8 +74,7 @@ impl GpuTimer {
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return None;
         }
-        let count = u32::try_from(scope_names.len() * 2)
-            .expect("far fewer than u32::MAX GPU scopes are ever registered");
+        let count = u32::try_from(scope_names.len() * 2).ok()?;
         let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("ByardCore - GPU Timestamp Queries"),
             ty: wgpu::QueryType::Timestamp,
@@ -108,13 +107,15 @@ impl GpuTimer {
         let scopes = scope_names
             .iter()
             .enumerate()
-            .map(|(i, &name)| GpuScope {
-                name,
-                scope_id: scope_id_tagged(name, ScopeKind::Gpu),
-                begin_index: u32::try_from(i * 2).expect("index fits u32"),
-                end_index: u32::try_from(i * 2 + 1).expect("index fits u32"),
+            .map(|(i, &name)| {
+                Some(GpuScope {
+                    name,
+                    scope_id: scope_id_tagged(name, ScopeKind::Gpu),
+                    begin_index: u32::try_from(i * 2).ok()?,
+                    end_index: u32::try_from(i * 2 + 1).ok()?,
+                })
             })
-            .collect();
+            .collect::<Option<Vec<_>>>()?;
         Some(Self {
             query_set,
             resolve_buffer,

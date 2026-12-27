@@ -72,7 +72,6 @@ mod platform_views;
 mod popups;
 mod preview;
 mod props;
-mod radio_tree;
 mod reach;
 mod record;
 mod retire;
@@ -98,7 +97,7 @@ pub use inspect_events::AppliedReload;
 pub use record::{Recorded, RecordedControl};
 pub use stand_in::{Reader, Said, StandIn};
 
-use animation::{AnimKey, AnimSlot, Instances, LoopClock};
+use animation::{AnimKey, AnimSlot, Instances};
 use canvas::{CachedMesh, MESH_CACHE_FRAMES};
 use controller::UNBOUND_CONTROLLER;
 use instance::MAX_INSTANCE_DEPTH;
@@ -953,7 +952,7 @@ pub struct Interpreter {
     /// perceptually-uniform space, no muddy mid-points, with translucency
     /// animating alongside (RFC-0023: a tint fading in is an alpha ramp), and
     /// is interruptible like the scalar props. Keyed by the `with` node's span.
-    color_animations: rustc_hash::FxHashMap<AnimKey, [byard_core::frame::Motion; 4]>,
+    color_animations: rustc_hash::FxHashMap<AnimKey, byard_core::motion::ColorMotion>,
     /// Persisted animated-gradient state (RFC-0057): one fixed record per
     /// `with` after a whole gradient, keyed like the maps above. Empty, and so
     /// unallocated, until a program animates a gradient.
@@ -965,9 +964,9 @@ pub struct Interpreter {
     /// Loop clocks for repeating, delayed and keyframed animations (RFC-0025),
     /// keyed by the animation node's span like the two maps above. A repeating
     /// animation cannot sample against `now − start_ms` the way a one-shot does:
-    /// it needs its own timeline, which is what a [`LoopClock`] carries, plus
+    /// it needs its own timeline, which is what a [`Timeline`](byard_core::motion::Timeline) carries, plus
     /// the last-sampled stamp that implements §2's offscreen pause.
-    anim_clocks: rustc_hash::FxHashMap<AnimKey, LoopClock>,
+    anim_clocks: rustc_hash::FxHashMap<AnimKey, byard_core::motion::Timeline>,
     /// Live ripple ink reveals (RFC-0023), spawned by a press gesture over an
     /// element whose resolved `ripple_active` is true. Gesture-like state: it
     /// persists across renders (a ripple keeps fading after release) and is
@@ -976,10 +975,9 @@ pub struct Interpreter {
     /// out the same way, hot-reload safe with no extra bookkeeping.
     ripples: Vec<ActiveRipple>,
     /// The elements whose edge answers the pointer or a press right now
-    /// (`hand_light`), by element identity, which is the same in every surface.
-    hand_lights: std::collections::HashMap<u32, light::HandLight>,
-    /// The elements whose `aurora` is up or going out, by the same identity.
-    auroras: std::collections::HashMap<u32, light::Aurora>,
+    /// (`hand_light`), and those whose `aurora` is up or going out, by element
+    /// identity, which is the same in every surface.
+    glows: byard_core::light::Glows,
     /// The last press gesture `(elem, press time)` that already spawned its
     /// ripple, the rising-edge latch. A single global slot suffices because
     /// there is one pointer, hence at most one in-flight press (E4): a hold
@@ -1419,7 +1417,7 @@ pub struct Interpreter {
     /// selection to the next/previous value with wrap-around (WAI-ARIA radio
     /// group pattern). `Rc`/`RefCell` are sound here: the interpreter and its
     /// event closures are single-threaded logic-thread state (`!Send`).
-    radio_groups: std::collections::HashMap<SignalId, std::rc::Rc<std::cell::RefCell<Vec<String>>>>,
+    radio_groups: std::collections::HashMap<SignalId, controls::RadioGroup>,
     /// RFC-0032 §R4 retained-path state.
     retained: RetainedLayout,
     /// RFC-0032 §R3 step 6: the hash of every primitive this frame emitted, in
@@ -2839,6 +2837,8 @@ impl Interpreter {
         if shared.is_none() {
             self.frame_seq = self.frame_seq.wrapping_add(1);
         }
+        let clock = self.clock_set.then_some(self.now_ms);
+        self.glows.begin(self.frame_seq, clock, self.reduced_motion);
         // Runtime diagnostics are recomputed per frame, so clear them *before*
         // the passes that record them (reconcile can raise one too, RFC-0026's
         // stack-depth guard fires while navigation is being reconciled).
@@ -3553,16 +3553,6 @@ fn unset_param(param: &Param) -> Value {
         },
         _ => Value::Unit,
     }
-}
-
-/// The largest char boundary in `s` at or before `i`, so an IME's byte
-/// offset that lands inside a character (or past the end) still slices.
-fn floor_char_boundary(s: &str, i: usize) -> usize {
-    let mut i = i.min(s.len());
-    while !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
 }
 
 impl Drop for Interpreter {

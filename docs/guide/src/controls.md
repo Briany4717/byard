@@ -354,7 +354,9 @@ arrow keys move it by `step`, or by a tenth of the range when there is none.
 A group of radio buttons is one `var`. Each button names its own `value`, and all of
 them `bind` the same `var`. A button is selected when the `var` equals its `value`,
 and pressing it writes its `value`, which deselects the others by itself. The arrow
-keys move the selection through a group.
+keys move the selection through a group, past the ones that are `disabled`, and Space
+picks the one that has focus. `change(v) => …` on a button runs when it becomes the one
+picked, however that happens.
 
 ```byld
 View Main() {
@@ -388,6 +390,7 @@ What a focused control does with a key:
 | `Toggle`, `Checkbox` | Space (and Enter for a `Toggle`) | Flips it |
 | `Slider` | Arrow keys | Steps the value, up to its `min` and `max` |
 | `RadioButton` | Arrow keys | Selects the neighbour in its group |
+| `RadioButton` | Space | Selects it |
 | `TextField` | Space types a space; Enter submits | Nothing else is pressed |
 
 Focus draws nothing by itself. Style it with `on focus_visible`, as in

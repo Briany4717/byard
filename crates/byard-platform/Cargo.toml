@@ -31,6 +31,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # through the engine.
 image = { workspace = true, features = ["png", "jpeg"] }
 pollster.workspace = true
+rustc-hash.workspace = true
 wgpu.workspace = true
 # winit is a regular (non-dev) dependency of this crate by design: it is the
 # X11 (Linux), macOS and Windows window host (RFC-0001 §6). Default features

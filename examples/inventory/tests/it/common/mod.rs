@@ -79,27 +79,46 @@ impl App {
     /// Starts the app on the data in `sandbox`, and lets its first answers
     /// arrive.
     pub fn start(sandbox: &Sandbox) -> Self {
-        Self::start_with(sandbox, false)
+        Self::start_with(sandbox, false, None)
+    }
+
+    /// Starts the app with a custom `Stockroom` controller implementation.
+    pub fn start_with_controller(
+        sandbox: &Sandbox,
+        controller: Arc<dyn byard_core::bridge::Controller>,
+    ) -> Self {
+        Self::start_with(sandbox, false, Some(controller))
     }
 
     /// Starts the app as [`start`](Self::start) does, with inspection
     /// enabled before it is lowered and every frame recorded, as `byard dev`
     /// runs it with a tool attached.
     pub fn start_inspected(sandbox: &Sandbox) -> Self {
-        Self::start_with(sandbox, true)
+        Self::start_with(sandbox, true, None)
     }
 
-    fn start_with(sandbox: &Sandbox, inspected: bool) -> Self {
+    fn start_with(
+        sandbox: &Sandbox,
+        inspected: bool,
+        custom_controller: Option<Arc<dyn byard_core::bridge::Controller>>,
+    ) -> Self {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
         let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
         assert!(program.errors.is_empty(), "{:?}", program.errors);
 
         let source_dir = manifest.source_dir();
-        let relay = Relay::new().expect("relay");
+        let relay = Relay::new().unwrap_or_else(|e| panic!("relay: {e}"));
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(byard_core::cap::Store::at(sandbox.store())));
-        registry.insert(Arc::new(Stockroom::at(&sandbox.dir)));
+        match custom_controller {
+            Some(ctrl) => {
+                registry.insert(ctrl);
+            }
+            None => {
+                registry.insert(Arc::new(Stockroom::at(&sandbox.dir)));
+            }
+        }
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
 
         let mut interp = Interpreter::new();

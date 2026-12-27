@@ -690,7 +690,7 @@ impl Interpreter {
             key: ElementKey(entry.key),
             uid,
             parent: self.inspect.parent,
-            inst: node.inst(),
+            inst: self.instances.view(node.inst()),
             kind: entry.kind,
             span: entry.span,
             rect,

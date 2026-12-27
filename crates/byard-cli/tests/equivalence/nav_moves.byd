@@ -1,0 +1,116 @@
+//# window: width=420 height=360
+//# tap: Open 3
+//# wait: 80
+//# wait: 100
+//# wait: 400
+//# hold: 14 190
+//# hover: 60 190
+//# hover: 120 190
+//# release: 120 190
+//# wait: 60
+//# wait: 300
+//# hold: 14 190
+//# hover: 200 190
+//# hover: 260 190
+//# release: 260 190
+//# wait: 40
+//# wait: 200
+//# tap: Open 5
+//# wait: 100
+//# tap: Home
+//# wait: 90
+//# wait: 400
+//# tap: Open 5
+//# wait: 400
+//# tap: Instead
+//# wait: 160
+//# wait: 400
+//# tap: Back
+//# wait: 400
+//# tap: Second
+//# wait: 50
+//# wait: 100
+//# wait: 200
+//# tap: Up
+//# wait: 100
+//# wait: 400
+//# swipe: 190 240 0 0.2 0.3
+//# wait: 50
+//# wait: 300
+//# swipe: 190 300 0 0.4 0.7
+//# wait: 40
+//# tap: Up
+//# wait: 400
+//# tap: Past the end
+//# wait: 400
+//# window: width=420 height=260 calm=1
+//# tap: Second
+//# tap: Open 3
+
+// One screen that gives way to another: by the clock, and by a finger.
+View Main() {
+    var path = "/"
+    var picked = "one"
+    var sheet = "/"
+    var seen = 0
+    var gone = 0
+    let names = ["one", "two"]
+
+    Column #[gap: 6, p: 8] {
+        Row #[gap: 6] {
+            Button("Home") => path = "/"
+            Button("Instead") => { replace(path, "/item/9") }
+            Button("Back") => { back(path) }
+            Button("Second") => picked = names[1]
+            Button("Past the end") => picked = names[seen + 7]
+            Button("Up") => sheet = "/up"
+        }
+        Text("{path} {picked} {seen} {gone}")
+        when path != "/" {
+            Text("Away from home")
+        }
+        NavStack(path: path) #[height: 90, swipe_back: true, bg: 0x161B22, radius: 6] {
+            route "/" {
+                Column #[p: 6, gap: 6, bg: 0x0D1117] {
+                    for i in 3..6 {
+                        Button("Open {i}") #[height: 20] => path = "/item/{i}"
+                    }
+                }
+            }
+            route "/item/:id" {|params|
+                Item(id: params.id, on_seen: { seen += 1 }, on_gone: { gone += 1 })
+            }
+        }
+        Row #[gap: 6, height: 60] {
+            NavHost(active: picked) #[width: 150] {
+                tab "one" { Box #[width: 60, height: 40, bg: 0x58A6FF] }
+                tab "two" {
+                    Column #[opacity: 0.8] {
+                        Text("Two") #[color: 0x3FB950]
+                        Counter()
+                    }
+                }
+            }
+            NavStack(path: sheet) #[width: 120, transition: slide_up, gestures: true] {
+                route "/" { Text("Below") }
+                route "/up" { Box #[height: 50, bg: 0xF0883E] { Text("Above") } }
+            }
+        }
+    }
+}
+
+View Item(id: Str, on_seen: Fn(), on_gone: Fn()) {
+    var taps = 0
+    on mount => on_seen()
+    on unmount => on_gone()
+
+    Column #[p: 6, gap: 4, bg: 0x30363D] {
+        Text("Item {id}, {taps} taps") #[color: 0xE6EDF3]
+        Box #[width: 120, height: 30, bg: 0x238636, tap => taps += 1]
+    }
+}
+
+View Counter() {
+    var n = 0
+    Button("{n} so far") => n += 1
+}

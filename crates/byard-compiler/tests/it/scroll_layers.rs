@@ -321,3 +321,29 @@ View Main() {
     app.wheel((390.0, 250.0), -1.0);
     assert!((app.at("page") - 80.0).abs() < 0.5, "{}", app.at("page"));
 }
+
+#[test]
+fn a_translated_pass_through_list_leaves_the_wheel_to_the_page() {
+    let mut app = App::new(
+        r"
+View Main() {
+    var page = 0.0
+    var list = 0.0
+    ZStack #[width: 400, height: 300, alignment: top_start] {
+        ScrollView #[width: 400, height: 300, offset: (0, page)] {
+            Column { Box #[width: 400, height: 900] }
+        }
+        Box #[width: 100, height: 100, translate: (160, 80), interactive: false] {
+            ScrollView #[width: 100, height: 100, offset: (0, list)] {
+                Column { Box #[width: 100, height: 500] }
+            }
+        }
+    }
+}
+",
+    );
+    let pos = (200.0, 120.0);
+    app.wheel(pos, -1.0);
+    assert!((app.at("page") - 40.0).abs() < 0.5);
+    assert!(app.at("list").abs() < 0.5);
+}

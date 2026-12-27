@@ -7,11 +7,9 @@
 //! names a group writes it, with `a11y_role: radio_group` and an
 //! `a11y_label:`.
 
-use super::env::SignalId;
-use byard_core::access::{
-    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessTree,
+use super::{
+    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessTree, Rect,
 };
-use byard_core::frame::Rect;
 
 /// Marks the id of a group, which no element has.
 const GROUP_ID: u32 = 1 << 31;
@@ -24,10 +22,10 @@ struct Group {
 }
 
 /// Puts a `RadioGroup` node around the buttons of each `var` in `radios`, each
-/// the index of its node in `tree`. Buttons already written inside an element
+/// the index of its node in `tree` and what tells its `var` from the others. Buttons already written inside an element
 /// with that role are in the group the program made, and one button alone is no
 /// group.
-pub(super) fn group(tree: &mut AccessTree, radios: &[(usize, SignalId)]) {
+pub fn group<K: Copy + PartialEq>(tree: &mut AccessTree, radios: &[(usize, K)]) {
     if radios.is_empty() {
         return;
     }
@@ -42,7 +40,7 @@ pub(super) fn group(tree: &mut AccessTree, radios: &[(usize, SignalId)]) {
         line
     };
 
-    let mut by_var: Vec<(SignalId, Vec<usize>)> = Vec::new();
+    let mut by_var: Vec<(K, Vec<usize>)> = Vec::new();
     for &(node, var) in radios {
         let grouped = line(node)
             .iter()

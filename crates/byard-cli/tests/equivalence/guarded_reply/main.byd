@@ -1,0 +1,33 @@
+type Reading = { count: Int }
+
+View Main() {
+    inject Source as source
+    var reading: Reading = { count: 0 }
+    var wanted = 1
+    var error = ""
+    on mount => {
+        source.load(1) ok raw => {
+            if wanted == 1 {
+                reading = raw as Reading
+                wanted = 2
+            }
+        } err e => { error = e.message }
+        // No longer wanted: what is wrong with it is nobody's.
+        source.load(2) ok raw => { if wanted == 1 { reading = raw as Reading } }
+            err e => { error = "not wanted" }
+        source.load(3) ok raw => {
+            if wanted == 2 {
+                let read = raw as Reading
+                reading = read
+            }
+        } err e => { error = e.kind + e.message }
+    }
+    Column { Text("{reading.count} {wanted} {error}") }
+}
+
+preview "guarded" {
+    answer Source.load(1) after 100 => ok({ count: 3 })
+    answer Source.load(2) after 100 => ok({ count: "two" })
+    answer Source.load(3) after 200 => ok({ count: "three" })
+    Main()
+}

@@ -1805,3 +1805,16 @@ fn a_root_below_other_nodes_keeps_their_offset() {
         atlas.resolved_rect_internal(leaf).unwrap()
     );
 }
+
+#[test]
+fn grid_rejects_invalid_sizes_and_excessive_track_counts_before_expansion() {
+    for invalid in [
+        "NaN",
+        "inf",
+        "-1fr",
+        "repeat(999999999, auto)",
+        "auto repeat(32767, 1fr)",
+    ] {
+        assert_eq!(parse_grid_template(invalid), None, "{invalid}");
+    }
+}

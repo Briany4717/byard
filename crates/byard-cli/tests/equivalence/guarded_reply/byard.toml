@@ -1,0 +1,4 @@
+[project]
+name = "data-reply"
+entry = "main.byd"
+edition = "2027"

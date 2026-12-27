@@ -44,7 +44,7 @@ pub enum LexError {
 /// Channel extraction always truncates to `u32`, so the tag never bleeds
 /// into a colour; computed (untagged) values keep the magnitude heuristic
 /// (`> 0xFFFFFF` ⇒ alpha present).
-pub const COLOR_HAS_ALPHA_TAG: i64 = 1 << 32;
+pub const COLOR_HAS_ALPHA_TAG: i64 = byard_core::color::ALPHA_TAG;
 
 /// The value of a colour written `#RGB`, `#RRGGBB` or `#RRGGBBAA` (the
 /// digits after the `#`): what `0xRRGGBB` is, or for eight digits the

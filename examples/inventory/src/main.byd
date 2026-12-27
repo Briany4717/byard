@@ -64,21 +64,27 @@ View Main() {
     // First run: nothing is saved yet, so the sample catalogue is the data.
     on mount => {
         store.get("seeded", false)
-            ok seeded => {
+            ok raw => {
+                let seeded = raw as Bool
                 if seeded {
                     store.get("products", [])
                         ok saved => {
-                            products = saved
+                            products = saved as List<Product>
                             store.get("movements", [])
                                 ok log => {
-                                    movements = log
+                                    movements = log as List<Movement>
                                     store.get("minDefault", 5)
                                         ok m => {
-                                            minDefault = m
+                                            minDefault = m as Int
                                             loaded = true
                                         }
+                                        err e => {
+                                            problem = "Could not read settings: {e.message}"
+                                        }
                                 }
+                                err e => { problem = "Could not read movements: {e.message}" }
                         }
+                        err e => { problem = "Could not read products: {e.message}" }
                 } else {
                     products = sampleProducts()
                     movements = sampleMovements()
@@ -90,9 +96,6 @@ View Main() {
             }
             err e => {
                 problem = "Could not read the saved data: {e.message}"
-                products = sampleProducts()
-                movements = sampleMovements()
-                loaded = true
             }
     }
 
@@ -223,7 +226,7 @@ View Main() {
             },
         ) #[width: 500]
     }) {
-        when !loaded {
+        when !loaded && problem == "" {
             Text("Loading the stockroom") #[typo: t.lead, color: t.ink200]
         }
         when loaded {

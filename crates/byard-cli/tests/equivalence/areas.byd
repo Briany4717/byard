@@ -1,0 +1,78 @@
+// What answers to a press, to the pointer coming and going and to the
+// keyboard, whatever element it is, and what a reader is told of each.
+//# tap: Inner
+//# tap: Outer
+//# key: Tab
+//# key: Tab
+//# key: Enter
+//# twice: 40 60
+//# hover: 40 60
+//# hold: 40 60
+//# wait: 700
+//# release: 40 60
+View Main() {
+    var taps = 0
+    var inner = 0
+    var pairs = 0
+    var held = 0
+    var over = 0
+    var out = 0
+    var had = 0
+    var off = false
+    var log: List<Str> = []
+    Column #[gap: 8, p: 12, a11y_role: group, a11y_label: "Page {taps}"] {
+        Row #[
+            gap: 6,
+            p: 10,
+            width: 200,
+            bg: 0x203040,
+            a11y_role: list_item,
+            a11y_description: "{pairs} pairs",
+            tap => taps++,
+            double_tap => pairs++,
+            long_press => held++,
+            pointer_enter => over++,
+            pointer_exit => out++,
+        ] {
+            Text("Row")
+            Button("Inner") => inner++
+        }
+        Box #[
+            p: 6,
+            bg: 0x402030,
+            a11y_label: "Focus",
+            tap => taps++,
+            a11y_role: button,
+            focus => had++,
+            blur => log = log.push("left"),
+        ] {
+            Text("{had}")
+        }
+        Text("Text {taps}") #[a11y_role: link, tap => taps += 10]
+        Box #[p: 6, interactive: off, tap => taps += 100] { Text("Through") }
+        Box #[p: 6, disabled: off, a11y_hidden: off, tap => taps += 1000] { Text("Off") }
+        Column #[a11y_role: alert, a11y_live: polite, a11y_value: "{inner}"] {
+            Text("{taps} {inner} {pairs} {held} {over} {out} {had}")
+            for i, line in log { Text("{i} {line}") }
+        }
+        Box #[
+            a11y_role: off ? switch : checkbox,
+            a11y_checked: off,
+            a11y_mixed: !off,
+            a11y_selected: off,
+            a11y_expanded: !off,
+            a11y_disabled: off,
+            tap => off = !off,
+        ] { Text("Many") }
+        Box #[
+            a11y_role: spin_button,
+            a11y_label: "Amount",
+            a11y_value: "{taps}",
+            a11y_value_min: 0.0,
+            a11y_value_max: 10.0,
+            a11y_value_step: 0.5,
+        ] { Text("Amount") }
+        Button("Outer") #[a11y_label: "Outer {off}", long_press => held += 10] => off = !off
+        Button("Quiet")
+    }
+}

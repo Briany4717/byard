@@ -74,15 +74,15 @@ mod tests {
 
     #[test]
     fn the_dev_runner_offers_the_same_set_a_shipped_app_does() {
-        let dev: Vec<&str> = registry(
+        let dev_registry = registry(
             "demo",
             &byard_project::manifest::HttpConfig::default(),
             &byard_project::manifest::SystemConfig::default(),
             None,
-        )
-        .names()
-        .collect();
-        let shipped: Vec<&str> = byard_core::cap::default_registry("demo").names().collect();
+        );
+        let dev: Vec<&str> = dev_registry.names().collect();
+        let shipped_registry = byard_core::cap::default_registry("demo");
+        let shipped: Vec<&str> = shipped_registry.names().collect();
         assert_eq!(dev, shipped);
     }
 }

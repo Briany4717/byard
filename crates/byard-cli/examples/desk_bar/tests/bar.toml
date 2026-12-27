@@ -34,6 +34,18 @@ steps = [
 expect = "back in five"
 
 [[test]]
+name = "each say command answers with what was on the bar before"
+screens = "DP-1:1280x720"
+steps = [
+  { desktop = { Commands = { on = { say = [{ id = "1", args = ["back", "in", "five"] }] } } } },
+  { expect_calls = ['Commands.reply("1", "Good morning")'] },
+  { expect = "back in five", not = "Good morning" },
+  { desktop = { Commands = { on = { say = [{ id = "2", args = ["on", "my", "way"] }] } } } },
+  { expect_calls = ['Commands.reply("2", "back in five")'] },
+]
+expect = "on my way"
+
+[[test]]
 name = "a taller bar is kept for the next run"
 screens = "DP-1:1280x720"
 steps = [

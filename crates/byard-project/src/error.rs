@@ -102,6 +102,16 @@ impl ProjectError {
         }
     }
 
+    /// A manifest problem on a known 1-based line of `path`.
+    #[cfg(feature = "process-controllers")]
+    pub(crate) fn manifest_at(path: &Path, line: usize, message: impl Into<String>) -> Self {
+        Self::Manifest {
+            path: path.to_path_buf(),
+            line: Some(line),
+            message: format!("{}:{line}: {}", path.display(), message.into()),
+        }
+    }
+
     /// A manifest that does not parse. `src` is the text `error` was found
     /// in, which gives the line. The message leads with the file's path,
     /// because the parser's own text names a line and not a file, and an app

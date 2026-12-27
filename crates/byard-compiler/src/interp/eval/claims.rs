@@ -10,9 +10,6 @@ use crate::interp::events::EventKind;
 use super::Interpreter;
 use super::scroll::WheelTurns;
 
-/// Logical pixels a `ScrollView` scrolls per wheel line (RFC-0005).
-pub(super) const WHEEL_LINE_PX: f32 = 40.0;
-
 impl Interpreter {
     /// Whether the last key pressed was used: the focused element edits with
     /// it or handles it, it moved focus, closed something, or ran a shortcut.
@@ -51,7 +48,11 @@ impl Interpreter {
     /// handler or a native view.
     #[must_use]
     pub fn takes_wheel(&self, at: (f32, f32), delta: (f32, f32), precise: bool) -> bool {
-        let step = if precise { 1.0 } else { WHEEL_LINE_PX };
+        let step = if precise {
+            1.0
+        } else {
+            byard_core::controls::scroll::WHEEL_LINE_PX
+        };
         self.wheel_stop_at(at).is_some_and(|stop| {
             matches!(stop.turns, WheelTurns::Code(_) | WheelTurns::Field(_))
                 || self

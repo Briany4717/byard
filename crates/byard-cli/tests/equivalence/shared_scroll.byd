@@ -1,0 +1,36 @@
+//# wheel: 200 50 0 -10
+//# hover: 200 50
+//# wheel: 40 50 0 1
+//# wheel: 200 50 0 -10
+//# tap: Shrink
+//# hover: 40 50
+//# tap: Restore
+//# hover: 200 50
+
+// Both panes write the same offset. Each draws up to its own end, and
+// shrinking the longer one brings the binding back into range.
+View Main() {
+    var y = 0.0
+    var rows = 20
+
+    Column {
+        Row #[width: 400, height: 100] {
+            ScrollView #[width: 100, height: 100, offset: (0, y)] {
+                Column {
+                    Box #[width: 100, height: 100]
+                    Box #[width: 100, height: 50] { Text("Side") }
+                }
+            }
+            ScrollView #[width: 300, height: 100, offset: (0, y)] {
+                Column {
+                    for i in 0..rows {
+                        Row #[height: 20] { Text("Row {i}") }
+                    }
+                }
+            }
+        }
+        Text("{y.round()}")
+        Button("Shrink") => rows = 9
+        Button("Restore") => rows = 20
+    }
+}

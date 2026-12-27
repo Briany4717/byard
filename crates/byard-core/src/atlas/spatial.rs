@@ -61,19 +61,28 @@ pub const CELL_SIZE: f32 = 128.0;
 /// case, which dominates frame-time variance.
 const INLINE_ENTRIES: usize = 4;
 
+/// Maximum number of grid cells a single rectangle may be expanded into.
+/// Rectangles spanning more cells (such as a virtualized list container or
+/// trailing spacer spanning millions of logical pixels) are kept in a small
+/// side list with exact insertion order instead of filling the hash map.
+const MAX_CELLS_PER_ENTRY: u64 = 64;
+
 /// A single entry in the spatial grid.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GridEntry {
     rect: Rect,
     target: TargetId,
+    seq: u32,
 }
 
-/// Spatial hash grid for `O(1)` hit-testing.
+/// Spatial hash grid with a fallback scan for large rectangles.
 ///
 /// See the module documentation for design rationale.
 #[derive(Debug, Default)]
 pub struct SpatialGrid {
     cells: FxHashMap<u64, SmallVec<[GridEntry; INLINE_ENTRIES]>>,
+    large: Vec<GridEntry>,
+    next_seq: u32,
 }
 
 impl SpatialGrid {
@@ -82,6 +91,8 @@ impl SpatialGrid {
     pub fn new() -> Self {
         Self {
             cells: FxHashMap::default(),
+            large: Vec::new(),
+            next_seq: 0,
         }
     }
 
@@ -91,6 +102,8 @@ impl SpatialGrid {
     /// reused.
     pub fn clear(&mut self) {
         self.cells.clear();
+        self.large.clear();
+        self.next_seq = 0;
     }
 
     /// Rebuild from resolved rectangles in paint order. Dense cells reuse
@@ -99,6 +112,8 @@ impl SpatialGrid {
         for entries in self.cells.values_mut() {
             entries.clear();
         }
+        self.large.clear();
+        self.next_seq = 0;
         insert(self);
         self.cells.retain(|_, entries| {
             // Release exceptional peaks when the cell becomes sparse again.
@@ -117,18 +132,32 @@ impl SpatialGrid {
         self.cells.len()
     }
 
-    /// Inserts a rectangle into every cell its AABB touches.
+    /// Index a rectangle by cell, or store it once when it spans too many cells.
     ///
     /// Insertion order matters for overlapping rectangles, the later
     /// entry wins point queries. See the module-level Z-order contract.
     pub fn insert(&mut self, rect: Rect, target: TargetId) {
-        let entry = GridEntry { rect, target };
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let entry = GridEntry { rect, target, seq };
 
         let (min_col, min_row) = Self::quantize(rect.x, rect.y);
         let (max_col, max_row) = Self::quantize(
             (rect.x + rect.width).next_down(),
             (rect.y + rect.height).next_down(),
         );
+        let cols = (i64::from(max_col) - i64::from(min_col)).saturating_add(1);
+        let rows = (i64::from(max_row) - i64::from(min_row)).saturating_add(1);
+        let spans_too_many = cols <= 0
+            || rows <= 0
+            || u64::try_from(cols)
+                .ok()
+                .zip(u64::try_from(rows).ok())
+                .is_none_or(|(c, r)| c.saturating_mul(r) > MAX_CELLS_PER_ENTRY);
+        if spans_too_many {
+            self.large.push(entry);
+            return;
+        }
 
         for row in min_row..=max_row {
             for col in min_col..=max_col {
@@ -148,13 +177,20 @@ impl SpatialGrid {
         let (col, row) = Self::quantize(px, py);
         let key = Self::pack_key(row, col);
 
-        let cell = self.cells.get(&key)?;
-
-        // Iterate in reverse so the most recently inserted entry wins.
-        cell.iter()
-            .rev()
-            .find(|entry| entry.rect.contains(px, py))
-            .map(|entry| entry.target)
+        let cell_hit = self
+            .cells
+            .get(&key)
+            .and_then(|cell| cell.iter().rev().find(|entry| entry.rect.contains(px, py)));
+        // No older large entry can cover a more recently painted cell hit.
+        for entry in self.large.iter().rev() {
+            if cell_hit.is_some_and(|hit| hit.seq > entry.seq) {
+                break;
+            }
+            if entry.rect.contains(px, py) {
+                return Some(entry.target);
+            }
+        }
+        cell_hit.map(|hit| hit.target)
     }
 
     /// Maps a world-space coordinate to a cell index (col, row).
@@ -496,5 +532,61 @@ mod tests {
         grid.clear();
         assert_eq!(grid.query(50.0, 50.0), None);
         assert_eq!(grid.query(-75.0, -75.0), None);
+    }
+
+    #[test]
+    fn mixed_cell_and_large_hits_match_reverse_paint_order_after_refill() {
+        let mut grid = SpatialGrid::new();
+        for offset in [0.0, 32.0, -64.0] {
+            let entries = [
+                Rect::new(-128.0, offset, 65.0 * CELL_SIZE, CELL_SIZE),
+                Rect::new(-128.0, offset, 64.0 * CELL_SIZE, CELL_SIZE),
+                Rect::new(0.0, offset, CELL_SIZE, 100.0 * CELL_SIZE),
+                Rect::new(16.0, offset, 16.0, 16.0),
+            ];
+            grid.refill(|grid| {
+                for (id, rect) in (1..).zip(entries) {
+                    grid.insert(rect, make_target(id));
+                }
+            });
+            for x in [-129.0, -128.0, 0.0, 16.0, 32.0, 128.0, 8100.0] {
+                for y in [-64.0, 0.0, 32.0, 128.0, 160.0, 8000.0] {
+                    let expected = (1..5)
+                        .zip(entries)
+                        .rev()
+                        .find(|(_, r)| r.contains(x, y))
+                        .map(|(id, _)| make_target(id));
+                    assert_eq!(grid.query(x, y), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_rect_preserves_z_order_without_exploding_cells() {
+        let mut grid = SpatialGrid::new();
+        let bg = make_target(1);
+        let huge_list = make_target(2);
+        let row = make_target(3);
+        let overlay = make_target(4);
+
+        grid.insert(Rect::new(0.0, 0.0, 1280.0, 720.0), bg);
+        grid.insert(Rect::new(0.0, 0.0, 1280.0, 4_400_000.0), huge_list);
+        grid.insert(Rect::new(0.0, 44.0, 400.0, 44.0), row);
+        grid.insert(Rect::new(0.0, 0.0, 1280.0, 2_000_000.0), overlay);
+
+        assert_eq!(
+            grid.occupied_cells(),
+            60,
+            "bg covers 10x6 cells while huge rects stay out of cells"
+        );
+        assert_eq!(grid.large.len(), 2, "both huge rects go to the side list");
+        assert_eq!(grid.query(100.0, 60.0), Some(overlay));
+        assert_eq!(grid.query(100.0, 3_000_000.0), Some(huge_list));
+        assert_eq!(grid.query(100.0, 4_500_000.0), None);
+
+        grid.clear();
+        assert_eq!(grid.query(100.0, 60.0), None);
+        assert_eq!(grid.query(100.0, 3_000_000.0), None);
     }
 }

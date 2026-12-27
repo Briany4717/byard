@@ -1,0 +1,47 @@
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Back
+//# tap: Back
+//# tap: Back
+//# tap: Back
+//# tap: Back
+type Size = { name: Str, px: Int }
+
+context Lit {
+    own: Color = #000000
+    name: Str = "dark"
+}
+
+View Light(light: Int = 1, content) {
+    let at = light - 1
+    provide Lit(own: [0xFF0000, 0x00FF00, 0x0000FF][at], name: ["red", "green", "blue"][at])
+
+    content
+}
+
+View Shows() {
+    inject Lit as l
+    Text("lit {l.name}") #[color: l.own]
+}
+
+View Main() {
+    var n = 0
+    var step = 0.5
+    let third = n % 3
+    let few: List<Size> = [{ name: "S", px: 12 }, { name: "L", px: 24 }]
+
+    Column #[gap: [4, 8, 16][n % 2 == 0 ? 2 : 0]] {
+        Light { Shows() }
+        Light(light: 3) { Shows() }
+        Light(light: n > 1 ? 2 : 1) { Shows() }
+        Shows()
+        Text("maybe {["none", "one", "two", "three"][n] ?? "many"}")
+        Text("size {[0.5, 1.0, 1.5][2]} {[step, 2.0][n > 0 ? 1 : 0]}")
+        Text("signed {["a", "b", "c"][third] ?? "below"} {[true, false][n]}")
+        Text("record {few[n]?.name ?? "-"} {[few[0]?.px ?? 0, 7][0]}")
+        Button("Next") => n += 1
+        Button("Back") => n -= 1
+    }
+}

@@ -1,0 +1,12 @@
+// A record read as a type of the program.
+//# tap: Good
+type Point = { x: Int, y: Int }
+
+View Main() {
+    var word = "small"
+    let at = { x: 1, y: word.len } as Point
+    Column {
+        Text("{at.x} {at.y}")
+        Button("Good") => word = "large one"
+    }
+}

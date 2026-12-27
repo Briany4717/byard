@@ -12,7 +12,6 @@ byard-macro.workspace = true
 byard-platform.workspace = true
 
 [build-dependencies]
-byard-compiler.workspace = true
 byard-project.workspace = true
 
 [lints]

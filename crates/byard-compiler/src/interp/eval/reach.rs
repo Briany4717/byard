@@ -18,6 +18,7 @@ use super::layout::{Concrete, FlatNode, Pools};
 use super::{Interpreter, RenderNode};
 use crate::interp::intrinsics::Rect;
 use crate::parser::ast::{Attr, AttrKind};
+use byard_core::controls::scroll::into_view;
 use byard_core::frame::Transform;
 
 /// How many clipped children that can take focus are painted next to each
@@ -211,21 +212,10 @@ impl Interpreter {
         let mut hidden = false;
         while let Some(target) = next.and_then(|i| self.scroll_targets.get(i)).copied() {
             let view = target.view;
-            // How far a node pokes out past each edge: a positive nudge shows
-            // earlier content, so a node below the view is a negative one.
-            let shift = |lo: f32, hi: f32, view_lo: f32, view_hi: f32| {
-                if lo < view_lo || hi - lo > view_hi - view_lo {
-                    view_lo - lo
-                } else if hi > view_hi {
-                    view_hi - hi
-                } else {
-                    0.0
-                }
-            };
             if let Some(axis) = target.x {
                 // What it has scrolled since it was drawn moved the node too.
                 rect.x += target.drawn_at.0 - self.scrolled(axis);
-                let by = shift(rect.x, rect.x + rect.w, view.x, view.x + view.w);
+                let by = into_view([rect.x, rect.x + rect.w], [view.x, view.x + view.w]);
                 if by != 0.0 {
                     let before = self.scrolled(axis);
                     self.nudge_scroll(axis, by);
@@ -235,7 +225,7 @@ impl Interpreter {
             }
             if let Some(axis) = target.y {
                 rect.y += target.drawn_at.1 - self.scrolled(axis);
-                let by = shift(rect.y, rect.y + rect.h, view.y, view.y + view.h);
+                let by = into_view([rect.y, rect.y + rect.h], [view.y, view.y + view.h]);
                 if by != 0.0 {
                     let before = self.scrolled(axis);
                     self.nudge_scroll(axis, by);

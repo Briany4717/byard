@@ -1,0 +1,121 @@
+//# window: width=400 height=320
+//# key: Tab
+//# tap: Ask
+//# key: Tab
+//# key: Tab
+//# key: Tab
+//# wheel: 60 220 0 -2
+//# tap: More
+//# key: Escape
+//# hover: 200 160
+//# hold: 200 160
+//# release: 200 160
+//# hold: 20 20
+//# release: 20 20
+//# tap: Ask
+//# key: Escape
+//# wheel: 60 220 0 -2
+//# tap: Sides
+//# tap: Page
+//# hover: 200 12
+//# window: width=300 height=260 dark=1
+//# tap: Sides
+//# tap: By hand
+//# hold: 20 200
+//# release: 20 200
+//# tap: By hand
+//# key: Escape
+//# tap: Stay
+//# key: Escape
+//# hold: 5 5
+//# release: 5 5
+//# tap: Leave
+//# key: Tab
+
+// Layers over the window: one that has to be answered, one inside it, some that
+// let the page be used, and one with a scrim of its own.
+View Main() {
+    var asks = false
+    var more = false
+    var sides = false
+    var by_hand = false
+    var stays = false
+    var pressed = 0
+    var over = 0
+
+    Column #[p: 8, gap: 6, grow: 1, pointer_enter => over += 1] {
+        Text("{pressed} pressed, {over} over")
+        Row #[gap: 4] {
+            Button("Ask") => asks = true
+            when asks {
+                Asked(
+                    more: more,
+                    on_more: { more = true },
+                    on_close: { asks = false },
+                    on_less: { more = false },
+                )
+            }
+            Button("Sides") => sides = !sides
+            Button("By hand") => by_hand = true
+            Button("Stay") => stays = true
+            Button("Page") => pressed += 1
+        }
+        ScrollView #[height: 80, bg: 0x30363D] {
+            for i in 0..12 { Text("Row {i}") }
+        }
+    }
+    when sides {
+        Overlay #[modal: false] {
+            Text("Over it all")
+            Box #[anchor: top, bg: 0x1F6FEB, width: 90, height: 24] { on hover { bg: 0x58A6FF } }
+            Box #[anchor: bottom, bg: 0x238636, width: 60, height: 20] {}
+            Row #[anchor: start, bg: 0x8957E5, p: 4] { Text("Start") }
+            Box #[anchor: end, bg: 0xF0883E, width: 20, height: 60] {}
+        }
+    }
+    when by_hand {
+        Overlay #[dismiss => by_hand = false, a11y_label: "By hand"] {
+            Box #[grow: 1, bg: 0xDA3633, opacity: 0.4] {}
+            Column #[anchor: center, bg: 0x0D1117, p: 12] { Text("Mine") }
+        }
+    }
+    when stays {
+        Overlay #[scrim: 0x80102030, dismiss_on_outside: false, dismiss => stays = false] {
+            Column #[anchor: bottom, bg: 0x161B22, p: 12, gap: 4, opacity: 0.5, a11y_role: alert] {
+                Text("It has to be answered") #[color: 0xE6EDF3]
+                Button("Leave") => stays = false
+            }
+        }
+    }
+}
+
+View Asked(more: Bool, on_more: Fn(), on_less: Fn(), on_close: Fn()) {
+    var note = ""
+    Overlay #[dismiss => on_close()] {
+        Column #[
+            anchor: center,
+            width: 220,
+            p: 16,
+            gap: 8,
+            radius: 12,
+            bg: 0x21262D,
+            a11y_role: dialog,
+            a11y_label: "A question",
+        ] {
+            on hover { bg: 0x30363D }
+            Text("Sure?") #[color: 0xE6EDF3]
+            TextField #[bind: note, placeholder: "Why"]
+            Row #[gap: 6] {
+                Button("More") => on_more()
+                Button("No") => on_close()
+            }
+            when more {
+                Overlay #[modal: true, dismiss => on_less()] {
+                    Column #[anchor: top, bg: 0x0D1117, p: 8] {
+                        Button("One") => on_less()
+                    }
+                }
+            }
+        }
+    }
+}

@@ -5,14 +5,20 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 mod lambda;
+mod pick;
 
 use self::lambda::LambdaCall;
 use super::callback::{Callback, Runs};
 use super::{Bindings, Failure};
 use crate::Span;
 use crate::desugar::Desugared;
-use crate::parser::ast::{BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
+use crate::edition::Edition;
+use crate::interp::theme::Theme;
+use crate::parser::ast::{Arg, BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
 use crate::symbol::Symbol;
+
+/// The most whole numbers a range has for them to be written out.
+const MAX_FIXED_RANGE: i64 = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ScalarKind {
@@ -44,7 +50,7 @@ impl ScalarKind {
             Kind::Str => Some(Self::Str),
             Kind::Record(id) => Some(Self::Record(id)),
             Kind::Enum(id) => Some(Self::Enum(id)),
-            Kind::List(_) | Kind::None => None,
+            Kind::List(_) | Kind::Theme | Kind::Window | Kind::Details(_) | Kind::None => None,
         }
     }
 }
@@ -98,6 +104,12 @@ pub(super) enum Kind {
     Record(usize),
     Enum(usize),
     List(ElemKind),
+    /// The theme of the project, which no program can name the type of.
+    Theme,
+    /// The window the view is in, which none can either.
+    Window,
+    /// What an event hands over.
+    Details(super::area::Hands),
     None,
 }
 
@@ -135,8 +147,10 @@ impl Kind {
     pub(super) fn from_scalar_type(ty: &Type) -> Option<Self> {
         match ty {
             Type::Named { name, args, .. } if args.is_empty() => match name.as_str() {
-                "Int" => Some(Self::Int),
-                "Float" => Some(Self::Float),
+                // A colour and a length of time are the numbers they are written
+                // with, and an angle its degrees.
+                "Int" | "Color" | "Duration" => Some(Self::Int),
+                "Float" | "Angle" => Some(Self::Float),
                 "Bool" => Some(Self::Bool),
                 "Str" => Some(Self::Str),
                 _ => None,
@@ -148,7 +162,7 @@ impl Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RecordFieldInfo<'a> {
-    pub name: &'a str,
+    pub name: Cow<'a, str>,
     pub kind: Kind,
     pub optional: bool,
 }
@@ -213,6 +227,7 @@ impl Value {
 
 #[derive(Clone, Copy)]
 enum Slot {
+    Missing,
     Value(Value),
     Local(usize),
 }
@@ -224,6 +239,9 @@ pub(super) struct Scope<'a> {
     values: HashMap<&'a Symbol, Value>,
     /// The names that are run instead of read. No name is in both tables.
     callbacks: HashMap<&'a Symbol, Runs>,
+    slots: HashMap<&'a Symbol, bool>,
+    /// Narrowed first element (`xs[0]`) inside a non-empty list guard.
+    first_items: HashMap<&'a Symbol, Value>,
 }
 
 impl<'a> Scope<'a> {
@@ -233,8 +251,18 @@ impl<'a> Scope<'a> {
         Self {
             stack,
             values: self.values.iter().map(|(&k, &v)| (k, v)).collect(),
+            slots: self.slots.iter().map(|(&k, &v)| (k, v)).collect(),
             callbacks: self.callbacks.iter().map(|(&k, &v)| (k, v)).collect(),
+            first_items: self.first_items.iter().map(|(&k, &v)| (k, v)).collect(),
         }
+    }
+
+    pub fn push_first(&mut self, name: &'a Symbol, value: Value) {
+        self.first_items.insert(name, value);
+    }
+
+    pub fn first(&self, name: &Symbol) -> Option<Value> {
+        self.first_items.get(name).copied()
     }
 
     pub fn get(&self, name: &Symbol) -> Option<&Value> {
@@ -246,7 +274,9 @@ impl<'a> Scope<'a> {
     }
 
     pub fn contains_key(&self, name: &Symbol) -> bool {
-        self.values.contains_key(name) || self.callbacks.contains_key(name)
+        self.values.contains_key(name)
+            || self.callbacks.contains_key(name)
+            || self.slots.contains_key(name)
     }
 
     pub fn stack_values(&self) -> impl Iterator<Item = (&'a Symbol, Value)> + '_ {
@@ -263,10 +293,18 @@ impl<'a> Scope<'a> {
     pub fn insert(&mut self, name: &'a Symbol, value: Value) {
         self.stack.retain(|&n| n != name);
         self.callbacks.remove(name);
+        self.slots.remove(name);
         self.values.insert(name, value);
     }
 
+    pub fn insert_slot(&mut self, name: &'a Symbol, given: bool) {
+        self.values.remove(name);
+        self.callbacks.remove(name);
+        self.slots.insert(name, given);
+    }
+
     pub fn insert_callback(&mut self, name: &'a Symbol, runs: Runs) {
+        self.slots.remove(name);
         self.values.remove(name);
         self.callbacks.insert(name, runs);
     }
@@ -280,15 +318,91 @@ const HELPER_TEXT_TO_INT: u16 = 1 << 4;
 const HELPER_TEXT_TO_FLOAT: u16 = 1 << 5;
 const HELPER_FILTER: u16 = 1 << 6;
 const HELPER_SORT_BY: u16 = 1 << 7;
+const HELPER_REPLACE: u16 = 1 << 8;
+const HELPER_SPLIT: u16 = 1 << 9;
+const HELPER_URL: u16 = 1 << 10;
+const HELPER_DATES: u16 = 1 << 11;
+const HELPER_INDEX_OF: u16 = 1 << 12;
+const HELPER_GRAPHEMES: u16 = 1 << 13;
+const HELPER_SLICE: u16 = 1 << 14;
+
+const CUT: &str = r"
+#[allow(dead_code)]
+fn byld_cut<'t>(units: impl Iterator<Item = &'t str>, from: i64, to: Option<i64>) -> Str {
+    let place = |at: i64| usize::try_from(at.max(0)).unwrap_or(usize::MAX);
+    let from = place(from);
+    let count = to.map_or(usize::MAX, place).saturating_sub(from);
+    Str::Owned(units.skip(from).take(count).collect())
+}
+";
+
+/// A text cut by code points, which is what edition 2026 counts.
+const SCALARS: &str = r"
+#[allow(dead_code)]
+fn byld_scalars(text: &str) -> impl Iterator<Item = &str> {
+    text.char_indices().map(|(at, c)| &text[at..at + c.len_utf8()])
+}
+";
+
+const INDEX_OF: &str = r"
+fn byld_index_of(text: &str, needle: &str, count: impl Fn(&str) -> usize) -> i64 {
+    let at = text.find(needle);
+    at.map_or(-1, |at| i64::try_from(count(&text[..at])).unwrap_or(-1))
+}
+";
+
+/// Every occurrence, left to right. Nothing is found where nothing is looked for.
+const REPLACE: &str = r"
+fn byld_replace(text: &str, from: &str, to: &str) -> Str {
+    Str::Owned(if from.is_empty() { text.to_owned() } else { text.replace(from, to) })
+}
+";
+
+/// Every piece between two of `sep`, or each of `units` when there is none.
+const SPLIT: &str = r"
+fn byld_split<'t>(
+    text: &'t str,
+    sep: &str,
+    units: impl Iterator<Item = &'t str>,
+) -> std::borrow::Cow<'static, [Str]> {
+    std::borrow::Cow::Owned(if sep.is_empty() {
+        units.map(|unit| Str::Owned(unit.to_owned())).collect()
+    } else {
+        text.split(sep).map(|part| Str::Owned(part.to_owned())).collect()
+    })
+}
+";
+
+const URL: &str = r#"
+fn byld_url(text: &str) -> Str {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    Str::Owned(out)
+}
+"#;
 
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
+    pub(super) theme: &'a Theme,
+    /// What a refusal says when it names something of the program's.
+    pub(super) reason: Option<String>,
+    pub(super) colors: super::color::Used,
+    pub(super) window: super::window::Reads,
+    /// What is known of the integers with a name, by their code.
+    bounds: HashMap<usize, pick::Bounds>,
     desugared: &'a Desugared,
     pub(super) checked_reply: Option<(Span, Value)>,
     codes: Vec<String>,
     // A helper is specialized once for each set of argument types.
     emitted: Vec<(Kind, bool, String)>,
-    cache: HashMap<(bool, usize, Vec<ValType>), usize>,
+    cache: HashMap<(bool, usize, Vec<Option<ValType>>), usize>,
     active: HashSet<(bool, usize)>,
     records: Vec<RecordInfo<'a>>,
     record_names: HashMap<&'a str, usize>,
@@ -314,9 +428,14 @@ pub(super) struct Expressions<'a> {
 }
 
 impl<'a> Expressions<'a> {
-    pub fn new(root: &'a ViewDecl, desugared: &'a Desugared) -> Self {
+    pub fn new(root: &'a ViewDecl, desugared: &'a Desugared, theme: &'a Theme) -> Self {
         Self {
             root,
+            theme,
+            reason: None,
+            colors: super::color::Used::default(),
+            window: super::window::Reads::default(),
+            bounds: HashMap::new(),
             desugared,
             checked_reply: None,
             codes: Vec::new(),
@@ -384,6 +503,13 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    /// `value` worked out by `code`.
+    pub fn rewritten(&mut self, value: Value, code: String) -> Value {
+        let id = self.codes.len();
+        self.codes.push(code);
+        Value { code: id, ..value }
+    }
+
     pub fn value_opt(&mut self, kind: Kind, code: impl Into<String>) -> Value {
         let id = self.codes.len();
         self.codes.push(code.into());
@@ -416,6 +542,11 @@ impl<'a> Expressions<'a> {
             "false" => Some(false),
             _ => None,
         }
+    }
+
+    /// The constants of the program.
+    pub(super) fn consts(&self) -> &[crate::parser::ast::ConstDecl] {
+        &self.root.consts
     }
 
     /// The id the next code gets, for a name no other code has.
@@ -474,7 +605,13 @@ impl<'a> Expressions<'a> {
         match kind {
             Kind::Str | Kind::Record(_) | Kind::List(_) => true,
             Kind::Enum(id) => !self.enums[id].is_plain(),
-            Kind::Int | Kind::Float | Kind::Bool | Kind::None => false,
+            Kind::Int
+            | Kind::Float
+            | Kind::Bool
+            | Kind::Theme
+            | Kind::Window
+            | Kind::Details(_)
+            | Kind::None => false,
         }
     }
 
@@ -546,6 +683,12 @@ impl<'a> Expressions<'a> {
         self.helpers & HELPER_FLOAT_TO_INT != 0
     }
 
+    pub(super) fn is_exhaustive_match(&self, span: Span) -> bool {
+        self.desugared
+            .exhaustive_matches
+            .contains(&(span.start, span.end))
+    }
+
     pub fn uses_text_to_int(&self) -> bool {
         self.helpers & HELPER_TEXT_TO_INT != 0
     }
@@ -563,7 +706,13 @@ impl<'a> Expressions<'a> {
             Kind::List(elem) => self.has_float_at(elem.base.to_kind(), depth + 1),
             Kind::Record(id) => self.record_has_float_at(id, depth + 1),
             Kind::Enum(id) => self.enum_has_float_at(id, depth + 1),
-            Kind::Int | Kind::Bool | Kind::Str | Kind::None => false,
+            Kind::Int
+            | Kind::Bool
+            | Kind::Str
+            | Kind::Theme
+            | Kind::Window
+            | Kind::Details(_)
+            | Kind::None => false,
         }
     }
 
@@ -631,6 +780,9 @@ impl<'a> Expressions<'a> {
             Kind::List(elem) => {
                 format!("std::borrow::Cow<'static, [{}]>", self.rust_elem_type(elem))
             }
+            Kind::Theme => "ByldTheme".to_owned(),
+            Kind::Window => "Window".to_owned(),
+            Kind::Details(_) => "Details<'_>".to_owned(),
             Kind::None => "()".to_owned(),
         }
     }
@@ -764,7 +916,11 @@ impl<'a> Expressions<'a> {
             .ok_or((args[0].span(), "nested lists are not supported"))
     }
 
-    fn try_resolve_enum_name(&mut self, name: &str, span: Span) -> Result<Option<usize>, Failure> {
+    pub(super) fn try_resolve_enum_name(
+        &mut self,
+        name: &str,
+        span: Span,
+    ) -> Result<Option<usize>, Failure> {
         if let Some(&id) = self.enum_names.get(name) {
             return Ok(Some(id));
         }
@@ -838,6 +994,114 @@ impl<'a> Expressions<'a> {
         self.register_record_index(decl_index, span)
     }
 
+    /// Registers a non-persisted local `store` declaration as a record type
+    /// and returns `(record_id, init_literal)`.
+    pub(super) fn register_store_record(
+        &mut self,
+        decl_index: usize,
+        span: Span,
+    ) -> Result<(usize, String), Failure> {
+        if self.root.records[decl_index].persist.is_some() {
+            return Err((span, "persisted stores are not supported in native views"));
+        }
+        self.context_literal(decl_index, &[], &Scope::default(), span)
+    }
+
+    /// The record a `context` or a `store` is kept in, and one of its values:
+    /// what is `written` for its fields, read in `scope`, and the defaults of
+    /// the others, which read nothing of the view.
+    pub(super) fn context_literal(
+        &mut self,
+        decl_index: usize,
+        written: &[Arg],
+        scope: &Scope<'_>,
+        span: Span,
+    ) -> Result<(usize, String), Failure> {
+        let decl = &self.root.records[decl_index];
+        if !decl.type_params.is_empty() {
+            return Err((span, "generic store types are not supported"));
+        }
+        let name = decl.name.as_str();
+        if !self.active_records.insert(name) {
+            return Err((span, "recursive store types are not supported"));
+        }
+        let mut fields = Vec::with_capacity(decl.fields.len());
+        let mut init_parts = Vec::with_capacity(decl.fields.len());
+        let mut seen = HashSet::new();
+        let empty = Scope::default();
+        let mut error = None;
+        for field in &decl.fields {
+            if !seen.insert(field.name.as_str()) {
+                error = Some((span, "duplicate store field"));
+                break;
+            }
+            let given = written
+                .iter()
+                .find(|arg| arg.name.as_ref() == Some(&field.name));
+            let (value, names) = match (given, &field.default) {
+                (Some(arg), _) => (&arg.value, scope),
+                (None, Some(default)) => (default, &empty),
+                (None, None) => {
+                    error = Some((span, "store field requires a default value"));
+                    break;
+                }
+            };
+            let mut vt = match self.val_type_from_type(&field.ty) {
+                Ok(vt) => vt,
+                Err(err) => {
+                    error = Some(err);
+                    break;
+                }
+            };
+            if field.optional {
+                vt.optional = true;
+            }
+            let val = match self.compile_in(value, names, Some(vt)) {
+                Ok(v) => v,
+                Err(err) => {
+                    error = Some(err);
+                    break;
+                }
+            };
+            let val = self.coerce(val, Some(vt));
+            if let Err(err) = self.check_val_type(val, Some(&field.ty), field.optional) {
+                error = Some(err);
+                break;
+            }
+            init_parts.push(self.owned(val).into_owned());
+            fields.push(RecordFieldInfo {
+                name: field.name.as_str().into(),
+                kind: vt.kind,
+                optional: vt.optional,
+            });
+        }
+        self.active_records.remove(name);
+        if let Some(err) = error {
+            return Err(err);
+        }
+        let id = if let Some(&existing) = self.record_names.get(name) {
+            existing
+        } else {
+            let id = self
+                .records
+                .iter()
+                .position(|existing| existing.fields == fields)
+                .unwrap_or_else(|| {
+                    let next = self.records.len();
+                    self.records.push(RecordInfo { fields });
+                    next
+                });
+            self.record_names.insert(name, id);
+            id
+        };
+        let mut literal = format!("ByldRec{id} {{ ");
+        for (idx, part) in init_parts.iter().enumerate() {
+            let _ = write!(literal, "f{idx}: {part}, ");
+        }
+        literal.push('}');
+        Ok((id, literal))
+    }
+
     fn register_record_index(&mut self, decl_index: usize, span: Span) -> Result<usize, Failure> {
         let decl = &self.root.records[decl_index];
         let name = decl.name.as_str();
@@ -871,7 +1135,7 @@ impl<'a> Expressions<'a> {
                         vt.optional = true;
                     }
                     fields.push(RecordFieldInfo {
-                        name: field.name.as_str(),
+                        name: field.name.as_str().into(),
                         kind: vt.kind,
                         optional: vt.optional,
                     });
@@ -980,6 +1244,69 @@ impl<'a> Expressions<'a> {
         result
     }
 
+    /// Code that makes a value of `dst_ty` of `src_code`, which is one of
+    /// `src_ty`, when a record of one holds every field of the other. `None` when
+    /// they are the same or do not fit. Text is never read as an enum here: it
+    /// may be none of its cases.
+    pub(super) fn project_compat(
+        &mut self,
+        src_ty: ValType,
+        dst_ty: ValType,
+        src_code: &str,
+    ) -> Option<String> {
+        if src_ty == dst_ty || src_ty.optional != dst_ty.optional {
+            return None;
+        }
+        if src_ty.optional {
+            let inner = self.project_compat(
+                ValType::plain(src_ty.kind),
+                ValType::plain(dst_ty.kind),
+                "_opt",
+            )?;
+            return Some(format!("({src_code}).as_ref().map(|_opt| {inner})"));
+        }
+        match (src_ty.kind, dst_ty.kind) {
+            (Kind::Record(src), Kind::Record(dst)) => {
+                let dst_fields: Vec<(String, Kind, bool)> = self.records[dst]
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.as_ref().to_owned(), f.kind, f.optional))
+                    .collect();
+                let mut out = format!("{{ let _sr = &({src_code}); ByldRec{dst} {{");
+                for (di, (name, dkind, dopt)) in dst_fields.into_iter().enumerate() {
+                    let (si, sf_ty) = self.record_field(src, &name)?;
+                    let field_expr = format!("_sr.f{si}");
+                    let dst_ft = ValType {
+                        kind: dkind,
+                        optional: dopt,
+                    };
+                    let val_expr = if sf_ty == dst_ft {
+                        let tmp = if sf_ty.optional {
+                            self.place_opt(sf_ty.kind, field_expr)
+                        } else {
+                            self.place(sf_ty.kind, field_expr)
+                        };
+                        self.mark_traits();
+                        self.owned(tmp).into_owned()
+                    } else {
+                        self.project_compat(sf_ty, dst_ft, &field_expr)?
+                    };
+                    let _ = write!(out, "f{di}: {val_expr},");
+                }
+                out.push_str("} }");
+                Some(out)
+            }
+            (Kind::List(se), Kind::List(de)) => {
+                let dst_rust = self.rust_value_type(de.base.to_kind(), de.optional);
+                let item_expr = self.project_compat(se.to_val(), de.to_val(), "_it")?;
+                Some(format!(
+                    "std::borrow::Cow::<'static, [{dst_rust}]>::Owned(({src_code}).iter().map(|_it| {item_expr}).collect())"
+                ))
+            }
+            _ => None,
+        }
+    }
+
     fn compile_inner(
         &mut self,
         expr: &Expr,
@@ -1026,10 +1353,33 @@ impl<'a> Expressions<'a> {
             }
         }
         match expr {
+            Expr::Cast { value, ty, span } => {
+                let val = self.compile_in(value, scope, None)?;
+                let dst_ty = self.val_type_from_type(ty)?;
+                let src_ty = ValType {
+                    kind: val.kind,
+                    optional: val.optional,
+                };
+                if src_ty == dst_ty {
+                    return Ok(val);
+                }
+                let code = self.code(val).to_owned();
+                let Some(projected) = self.project_compat(src_ty, dst_ty, &code) else {
+                    return Err((
+                        *span,
+                        "expected a cast between records, or between lists of them",
+                    ));
+                };
+                Ok(if dst_ty.optional {
+                    self.value_opt(dst_ty.kind, projected)
+                } else {
+                    self.value(dst_ty.kind, projected)
+                })
+            }
             Expr::IntLit(n, _) | Expr::DurationLit(n, _) => {
                 Ok(self.value(Kind::Int, format!("({n}_i64)")))
             }
-            Expr::FloatLit(f, _) => Ok(self
+            Expr::FloatLit(f, _) | Expr::AngleLit(f, _) => Ok(self
                 .value(Kind::Float, float_literal(*f))
                 .with_decimal(true)),
             Expr::StrLit(parts, _) => self.text(parts, scope),
@@ -1207,9 +1557,9 @@ impl<'a> Expressions<'a> {
                     }
                     (UnOp::Neg, Kind::Float) => {
                         let negated = if value.optional {
-                            self.value_opt(Kind::Float, format!("({code}).map(|_v| -_v)"))
+                            self.value_opt(Kind::Float, format!("({code}).map(|_v| -_v + 0.0)"))
                         } else {
-                            self.value(Kind::Float, format!("(-({code}))"))
+                            self.value(Kind::Float, format!("(-({code}) + 0.0)"))
                         };
                         Ok(negated.with_decimal(value.decimal))
                     }
@@ -1354,7 +1704,80 @@ impl<'a> Expressions<'a> {
                         _ => Err(error),
                     };
                 }
-                if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
+                if name == "__color" {
+                    let [arg] = args.as_slice() else {
+                        return Err(error);
+                    };
+                    let val = self.compile_in(&arg.value, scope, None)?;
+                    if val.kind != Kind::Int {
+                        return Err(error);
+                    }
+                    let tag = crate::lexer::COLOR_HAS_ALPHA_TAG;
+                    let code = self.code(val);
+                    return Ok(if val.optional {
+                        self.value_opt(
+                            Kind::Str,
+                            format!(
+                                "({code}).map(|_c: i64| {{ let _rgb = _c & 0x00FF_FFFF; if _c & {tag}i64 != 0 {{ Str::Owned(format!(\"#{{_rgb:06X}}{{:02X}}\", (_c >> 24) & 0xFF)) }} else {{ Str::Owned(format!(\"#{{_rgb:06X}}\")) }} }})"
+                            ),
+                        )
+                    } else {
+                        self.value(
+                            Kind::Str,
+                            format!(
+                                "{{ let _c: i64 = {code}; let _rgb = _c & 0x00FF_FFFF; if _c & {tag}i64 != 0 {{ Str::Owned(format!(\"#{{_rgb:06X}}{{:02X}}\", (_c >> 24) & 0xFF)) }} else {{ Str::Owned(format!(\"#{{_rgb:06X}}\")) }} }}"
+                            ),
+                        )
+                    });
+                }
+                if name == "__duration" {
+                    let [arg] = args.as_slice() else {
+                        return Err(error);
+                    };
+                    let val = self.compile_in(&arg.value, scope, None)?;
+                    if val.kind != Kind::Int {
+                        return Err(error);
+                    }
+                    let code = self.code(val);
+                    return Ok(if val.optional {
+                        self.value_opt(
+                            Kind::Str,
+                            format!("({code}).map(|_ms| Str::Owned(format!(\"{{_ms}}ms\")))"),
+                        )
+                    } else {
+                        self.value(
+                            Kind::Str,
+                            format!("Str::Owned(format!(\"{{}}ms\", {code}))"),
+                        )
+                    });
+                }
+                if name == "__angle" {
+                    let [arg] = args.as_slice() else {
+                        return Err(error);
+                    };
+                    let val = self.compile_in(&arg.value, scope, None)?;
+                    if !val.kind.is_numeric() {
+                        return Err(error);
+                    }
+                    let val = self.widen(val, Some(Kind::Float));
+                    let code = self.code(val);
+                    return Ok(if val.optional {
+                        self.value_opt(
+                            Kind::Str,
+                            format!(
+                                "({code}).map(|_rad: f64| {{ let _deg = (_rad.to_degrees() * 100.0).round() / 100.0; Str::Owned(format!(\"{{_deg}}deg\")) }})"
+                            ),
+                        )
+                    } else {
+                        self.value(
+                            Kind::Str,
+                            format!(
+                                "{{ let _rad: f64 = {code}; let _deg = (_rad.to_degrees() * 100.0).round() / 100.0; Str::Owned(format!(\"{{_deg}}deg\")) }}"
+                            ),
+                        )
+                    });
+                }
+                if args.iter().any(|arg| arg.bind) {
                     return Err(error);
                 }
                 let index = self
@@ -1378,46 +1801,76 @@ impl<'a> Expressions<'a> {
                     }
                     return Err(error);
                 };
-                let mut values = Vec::with_capacity(args.len());
-                for (i, arg) in args.iter().enumerate() {
-                    let param = self.root.helpers[index].params.get(i);
-                    let param_expected = param
-                        .and_then(|p| p.ty.as_ref())
-                        .map(|ty| self.val_type_from_type(ty))
-                        .transpose()?
-                        .map(|mut vt| {
-                            if param.is_some_and(|p| p.optional) {
-                                vt.optional = true;
-                            }
-                            vt
-                        });
+                let param_count = self.root.helpers[index].params.len();
+                let mut ordered: Vec<Option<&crate::parser::ast::Arg>> = vec![None; param_count];
+                let mut next_pos = 0usize;
+                for arg in args {
+                    let at = if let Some(name) = &arg.name {
+                        self.root.helpers[index]
+                            .params
+                            .iter()
+                            .position(|p| &p.name == name)
+                            .ok_or(error)?
+                    } else {
+                        let at = next_pos;
+                        next_pos += 1;
+                        if at >= param_count {
+                            return Err(error);
+                        }
+                        at
+                    };
+                    if ordered[at].is_some() {
+                        return Err(error);
+                    }
+                    ordered[at] = Some(arg);
+                }
+                let mut values: Vec<Option<Value>> = Vec::with_capacity(param_count);
+                for (i, slot) in ordered.into_iter().enumerate() {
+                    let Some(arg) = slot else {
+                        if self.root.helpers[index].params[i].default.is_none() {
+                            return Err(error);
+                        }
+                        values.push(None);
+                        continue;
+                    };
+                    let param = &self.root.helpers[index].params[i];
+                    let generic = !self.root.helpers[index].type_params.is_empty();
+                    let param_expected = if generic {
+                        None
+                    } else {
+                        param
+                            .ty
+                            .as_ref()
+                            .map(|ty| self.val_type_from_type(ty))
+                            .transpose()?
+                            .map(|mut vt| {
+                                if param.optional {
+                                    vt.optional = true;
+                                }
+                                vt
+                            })
+                    };
                     let val = self.compile_in(&arg.value, scope, param_expected)?;
                     let val = self.coerce(val, param_expected);
-                    if let Some(p) = param
-                        && !p.optional
-                        && param_expected.is_none_or(|e| !e.optional)
-                        && val.optional
-                    {
-                        return Err((
-                            arg.value.span(),
-                            "optional or indexed value cannot be passed to a non-optional helper parameter",
-                        ));
-                    }
-                    values.push(val);
+                    values.push(Some(val));
                 }
                 let sig = values
                     .iter()
-                    .map(|v| ValType {
-                        kind: v.kind,
-                        optional: v.optional,
+                    .map(|opt| {
+                        opt.map(|v| ValType {
+                            kind: v.kind,
+                            optional: v.optional,
+                        })
                     })
                     .collect::<Vec<_>>();
                 let id = self.specialize(false, index, sig, expr)?;
                 let mut arg_code = String::new();
-                for (i, &val) in values.iter().enumerate() {
-                    if i > 0 {
+                let mut first = true;
+                for val in values.into_iter().flatten() {
+                    if !first {
                         arg_code.push_str(", ");
                     }
+                    first = false;
                     arg_code.push_str(&self.owned(val));
                 }
                 let text = format!("byld_scalar_{id}({arg_code})");
@@ -1480,6 +1933,37 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    /// `a..b`, which is the list of the whole numbers from `a` to before `b`.
+    fn compile_range(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        scope: &Scope<'_>,
+    ) -> Result<Value, Failure> {
+        let elem = ElemKind::INT;
+        if let (Expr::IntLit(from, _), Expr::IntLit(to, _)) = (lhs, rhs)
+            && (0..=MAX_FIXED_RANGE).contains(&to.saturating_sub(*from))
+        {
+            let numbers: Vec<String> = (*from..*to).map(|n| format!("{n}i64")).collect();
+            let list = self.add_static_list(elem, &numbers.join(", "), numbers.len());
+            let code = format!("std::borrow::Cow::<[i64]>::Borrowed(&{list})");
+            return Ok(self.value(Kind::List(elem), code));
+        }
+        let mut ends = [const { String::new() }; 2];
+        for (end, expr) in ends.iter_mut().zip([lhs, rhs]) {
+            let value = self.compile_in(expr, scope, Some(ValType::plain(Kind::Int)))?;
+            if value.optional || value.kind != Kind::Int {
+                return Err((expr.span(), "expected a whole number"));
+            }
+            self.code(value).clone_into(end);
+        }
+        let ([from, to], most) = (ends, crate::interp::MAX_RANGE);
+        let code = format!(
+            "{{ let (_from, _to): (i64, i64) = ({from}, {to}); std::borrow::Cow::<[i64]>::Owned(if i128::from(_to) - i128::from(_from) > {most} {{ Vec::new() }} else {{ (_from.._to).collect() }}) }}"
+        );
+        Ok(self.value(Kind::List(elem), code))
+    }
+
     fn compile_binary(
         &mut self,
         op: BinOp,
@@ -1490,8 +1974,11 @@ impl<'a> Expressions<'a> {
         expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         let error = (span, "unsupported native expression");
+        if op == BinOp::Range {
+            return self.compile_range(lhs, rhs, scope);
+        }
         if matches!(op, BinOp::Eq | BinOp::Ne)
-            && let Some(given) = callback_is_given(lhs, rhs, scope)
+            && let Some(given) = argument_is_given(lhs, rhs, scope)
         {
             let holds = given == (op == BinOp::Ne);
             return Ok(self.value(Kind::Bool, if holds { "true" } else { "false" }));
@@ -1635,9 +2122,9 @@ impl<'a> Expressions<'a> {
             let decimal = left.decimal || right.decimal;
             left = self.widen(left, Some(Kind::Float));
             right = self.widen(right, Some(Kind::Float));
-            // Two whole numbers kept as decimals divide as whole numbers, and
-            // have no `-0`. A sum comes out the same either way.
-            if !decimal && matches!(op, BinOp::Mul | BinOp::Div | BinOp::Rem) {
+            // Two whole numbers kept as decimals divide as whole numbers. The
+            // rest comes out the same either way, as nothing gives a `-0`.
+            if !decimal && op == BinOp::Div {
                 return Err((
                     span,
                     "whether this is whole number or decimal arithmetic is only known at run time: give one side a type with `let x: Float = …`, or write it as a decimal",
@@ -1655,10 +2142,12 @@ impl<'a> Expressions<'a> {
                     BinOp::Rem => "%",
                     _ => unreachable!(),
                 };
-                let body = if matches!(op, BinOp::Div | BinOp::Rem) {
-                    format!("if _b == 0.0 {{ 0.0 }} else {{ _a {sym} _b }}")
-                } else {
-                    format!("(_a {sym} _b)")
+                let body = match op {
+                    BinOp::Div | BinOp::Rem => {
+                        format!("if _b == 0.0 {{ 0.0 }} else {{ _a {sym} _b + 0.0 }}")
+                    }
+                    BinOp::Mul => String::from("(_a * _b + 0.0)"),
+                    _ => format!("(_a {sym} _b)"),
                 };
                 if left.optional || right.optional {
                     let (a_pre, a_post) = if left.optional {
@@ -2044,6 +2533,17 @@ impl<'a> Expressions<'a> {
         span: Span,
         scope: &Scope<'_>,
     ) -> Result<Value, Failure> {
+        if matches!(index, Expr::IntLit(0, _))
+            && let Expr::Ident(name, _) = base
+            && let Some(first) = scope.first(name)
+        {
+            return Ok(first);
+        }
+        if let Expr::Array(items, _) = base
+            && let Some(picked) = self.compile_pick(items, index, scope)?
+        {
+            return Ok(picked);
+        }
         let base_val = self.compile_in(base, scope, None)?;
         let Kind::List(elem) = base_val.kind else {
             return Err((span, "expected a list to index"));
@@ -2182,11 +2682,81 @@ impl<'a> Expressions<'a> {
                 | "get"
                 | "first"
                 | "last"
+                | "alpha"
+                | "mix"
+                | "lighten"
+                | "darken"
+                | "startsWith"
+                | "endsWith"
+                | "replace"
+                | "split"
+                | "urlEncoded"
+                | "formatDate"
         ) {
             return Ok(None);
         }
         let receiver = self.compile_in(base, scope, None)?;
         self.compile_method_value(receiver, method, args, span, scope)
+    }
+
+    /// The code that looks for `needle` in a list with what `find` makes of the
+    /// test for it. One that is nothing at times is `missing` then: a list whose
+    /// items are all something does not have it.
+    fn look_for(
+        &mut self,
+        needle: Value,
+        list: Value,
+        missing: &str,
+        find: impl FnOnce(&str) -> String,
+    ) -> String {
+        let find = find(if needle.kind == Kind::Float {
+            self.helpers |= HELPER_FLOAT_EQ;
+            "|&_x| byld_float_eq(_x, _needle)"
+        } else {
+            "|_x| _x == &_needle"
+        });
+        let bind = self.bind_borrowed_list(list);
+        let owned = self.owned(needle);
+        if needle.optional {
+            format!("match {owned} {{ None => {missing}, Some(_needle) => {{ {bind} {find} }} }}")
+        } else {
+            format!("{{ let _needle = {owned}; {bind} {find} }}")
+        }
+    }
+
+    /// A method of a text that may be nothing: it is nothing then, or what asks
+    /// about the text says no, and a list of its pieces has none.
+    fn compile_text_method(
+        &mut self,
+        base: Value,
+        method: &str,
+        args: &[crate::parser::ast::Arg],
+        span: Span,
+        scope: &Scope<'_>,
+    ) -> Result<Option<Value>, Failure> {
+        let text = self.place(Kind::Str, String::from("_s"));
+        let Some(made) = self.compile_scalar_method(text, method, args, span, scope)? else {
+            return Ok(None);
+        };
+        let (from, body) = (self.code(base), self.code(made));
+        Ok(Some(match (made.kind, made.optional) {
+            (Kind::Str, false) => {
+                let code = format!("({from}).as_ref().map(|_s| {body})");
+                self.value_opt(Kind::Str, code)
+            }
+            (Kind::Str, true) => {
+                let code = format!("({from}).as_ref().and_then(|_s| {body})");
+                self.value_opt(Kind::Str, code)
+            }
+            (Kind::Bool, _) => {
+                let code = format!("({from}).as_ref().is_some_and(|_s| {body})");
+                self.value(Kind::Bool, code)
+            }
+            (kind, _) => {
+                let code = format!("({from}).as_ref().map_or_else(Default::default, |_s| {body})");
+                self.value(kind, code)
+            }
+        }))
     }
 
     fn compile_method_value(
@@ -2197,6 +2767,21 @@ impl<'a> Expressions<'a> {
         span: Span,
         scope: &Scope<'_>,
     ) -> Result<Option<Value>, Failure> {
+        let of_text = matches!(
+            method,
+            "trim"
+                | "toUpper"
+                | "toLower"
+                | "startsWith"
+                | "endsWith"
+                | "replace"
+                | "split"
+                | "urlEncoded"
+                | "formatDate"
+        );
+        if of_text && base_val.optional && base_val.kind == Kind::Str {
+            return self.compile_text_method(base_val, method, args, span, scope);
+        }
         let is_scalar_method = matches!(
             method,
             "trim"
@@ -2212,14 +2797,25 @@ impl<'a> Expressions<'a> {
                 | "atan2"
                 | "toFloat"
                 | "toInt"
+                | "startsWith"
+                | "endsWith"
+                | "replace"
+                | "split"
+                | "urlEncoded"
+                | "formatDate"
         );
         if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
             return Err((span, "unsupported method argument"));
         }
+        if matches!(method, "alpha" | "mix" | "lighten" | "darken") {
+            return self
+                .color_method(base_val, method, args, span, scope)
+                .map(Some);
+        }
 
         if is_scalar_method
             || (matches!(method, "min" | "max") && !args.is_empty())
-            || (method == "contains" && base_val.kind == Kind::Str)
+            || (matches!(method, "contains" | "indexOf" | "slice") && base_val.kind == Kind::Str)
         {
             return self.compile_scalar_method(base_val, method, args, span, scope);
         }
@@ -2450,42 +3046,27 @@ impl<'a> Expressions<'a> {
             "contains" => {
                 let [arg] = args else { return Err(err) };
                 let needle = self.compile_in(&arg.value, scope, Some(elem.to_val()))?;
-                let needle = need_concrete(self.widen(needle, Some(elem_kind)), arg.value.span())?;
+                let needle = self.widen(needle, Some(elem_kind));
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
-                let mut text = String::from("{ let _needle = ");
-                text.push_str(&self.owned(needle));
-                let bind = self.bind_borrowed_list(base_val);
-                let pred = if elem == ElemKind::FLOAT {
-                    self.helpers |= HELPER_FLOAT_EQ;
-                    "|&_x| byld_float_eq(_x, _needle)"
-                } else {
-                    "|_x| _x == &_needle"
-                };
-                let _ = write!(text, "; {bind} _xs.iter().any({pred}) }}");
+                let text = self.look_for(needle, base_val, "false", |same| {
+                    format!("_xs.iter().any({same})")
+                });
                 self.value(Kind::Bool, text)
             }
             "indexOf" => {
                 let [arg] = args else { return Err(err) };
                 let needle = self.compile_in(&arg.value, scope, Some(elem.to_val()))?;
-                let needle = need_concrete(self.widen(needle, Some(elem_kind)), arg.value.span())?;
+                let needle = self.widen(needle, Some(elem_kind));
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
-                let mut text = String::from("{ let _needle = ");
-                text.push_str(&self.owned(needle));
-                let bind = self.bind_borrowed_list(base_val);
-                let pred = if elem == ElemKind::FLOAT {
-                    self.helpers |= HELPER_FLOAT_EQ;
-                    "|&_x| byld_float_eq(_x, _needle)"
-                } else {
-                    "|_x| _x == &_needle"
-                };
-                let _ = write!(
-                    text,
-                    "; {bind} _xs.iter().position({pred}).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1) }}"
-                );
+                let text = self.look_for(needle, base_val, "-1", |same| {
+                    format!(
+                        "_xs.iter().position({same}).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1)"
+                    )
+                });
                 self.value(Kind::Int, text)
             }
             "sum" => {
@@ -2628,6 +3209,119 @@ impl<'a> Expressions<'a> {
                 };
                 self.value(Kind::Str, format!("Str::Owned(({code}).{op})"))
             }
+            (Kind::Str, "startsWith" | "endsWith") if !base.optional => {
+                let [arg] = args else { return Err(err) };
+                let part = self.text_argument(arg, scope)?;
+                let op = if method == "startsWith" {
+                    "starts_with"
+                } else {
+                    "ends_with"
+                };
+                let text = format!(
+                    "({}).as_ref().{op}(({part}).as_ref() as &str)",
+                    self.codes[base.code]
+                );
+                self.value(Kind::Bool, text)
+            }
+            (Kind::Str, "replace") if !base.optional => {
+                let [from, to] = args else { return Err(err) };
+                let from = self.text_argument(from, scope)?;
+                let to = self.text_argument(to, scope)?;
+                self.helpers |= HELPER_REPLACE;
+                let text = format!(
+                    "byld_replace(&({}), &({from}), &({to}))",
+                    self.codes[base.code]
+                );
+                self.value(Kind::Str, text)
+            }
+            (Kind::Str, "split") if !base.optional => {
+                let [arg] = args else { return Err(err) };
+                let sep = self.text_argument(arg, scope)?;
+                let graphemes = self.root.editions.at(span) >= Edition::E2027;
+                if graphemes {
+                    self.helpers |= HELPER_GRAPHEMES;
+                }
+                self.helpers |= HELPER_SPLIT;
+                let units = if graphemes {
+                    "byld_graphemes::split(_s)"
+                } else {
+                    "byld_scalars(_s)"
+                };
+                let text = format!(
+                    "{{ let _s: &str = &({}); byld_split(_s, &({sep}), {units}) }}",
+                    self.codes[base.code]
+                );
+                self.value(Kind::List(ElemKind::STR), text)
+            }
+            (Kind::Str, "slice") if !base.optional => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(err);
+                }
+                let from =
+                    self.compile_in(&args[0].value, scope, Some(ValType::plain(Kind::Int)))?;
+                if from.kind != Kind::Int || from.optional {
+                    return Err(err);
+                }
+                let to_code = if let Some(arg) = args.get(1) {
+                    let to = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Int)))?;
+                    if to.kind != Kind::Int || to.optional {
+                        return Err(err);
+                    }
+                    format!("Some({})", self.code(to))
+                } else {
+                    String::from("None")
+                };
+                let graphemes = self.root.editions.at(span) >= Edition::E2027;
+                if graphemes {
+                    self.helpers |= HELPER_GRAPHEMES;
+                }
+                self.helpers |= HELPER_SLICE;
+                let units = if graphemes {
+                    "byld_graphemes::split"
+                } else {
+                    "byld_scalars"
+                };
+                let text = format!(
+                    "byld_cut({units}(&({})), {}, {to_code})",
+                    self.codes[base.code],
+                    self.code(from)
+                );
+                self.value(Kind::Str, text)
+            }
+            (Kind::Str, "indexOf") if !base.optional => {
+                let [arg] = args else { return Err(err) };
+                let needle = self.text_argument(arg, scope)?;
+                let graphemes = self.root.editions.at(span) >= Edition::E2027;
+                if graphemes {
+                    self.helpers |= HELPER_GRAPHEMES;
+                }
+                self.helpers |= HELPER_INDEX_OF;
+                let count = if graphemes {
+                    "byld_graphemes::count"
+                } else {
+                    "|text| text.chars().count()"
+                };
+                let text = format!(
+                    "byld_index_of(&({}), &({needle}), {count})",
+                    self.codes[base.code]
+                );
+                self.value(Kind::Int, text)
+            }
+            (Kind::Str, "urlEncoded") if args.is_empty() && !base.optional => {
+                self.helpers |= HELPER_URL;
+                let text = format!("byld_url(&({code}))");
+                self.value(Kind::Str, text)
+            }
+            (Kind::Str, "formatDate") if !base.optional => {
+                let [arg] = args else { return Err(err) };
+                let pattern = self.text_argument(arg, scope)?;
+                self.helpers |= HELPER_DATES;
+                let text = format!(
+                    "byld_dates::format_date(({}).as_ref(), ({pattern}).as_ref()).map(Str::Owned)",
+                    self.codes[base.code]
+                );
+                self.value_opt(Kind::Str, text)
+            }
             (Kind::Str, "contains") => {
                 let [arg] = args else { return Err(err) };
                 let needle = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Str)))?;
@@ -2769,6 +3463,54 @@ impl<'a> Expressions<'a> {
         Ok(Some(val))
     }
 
+    /// The code of an argument that has to be text.
+    fn text_argument(&mut self, arg: &Arg, scope: &Scope<'_>) -> Result<String, Failure> {
+        let value = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Str)))?;
+        if value.kind != Kind::Str || value.optional {
+            return Err((arg.value.span(), "expected text"));
+        }
+        Ok(self.code(value).to_owned())
+    }
+
+    /// Writes the helpers for text the view calls.
+    pub fn emit_text_helpers(&self, out: &mut String) {
+        for (mask, code) in [
+            (HELPER_REPLACE, REPLACE),
+            (HELPER_SPLIT, SPLIT),
+            (HELPER_URL, URL),
+            (HELPER_SPLIT | HELPER_SLICE, SCALARS),
+            (HELPER_INDEX_OF, INDEX_OF),
+            (HELPER_SLICE, CUT),
+        ] {
+            if self.helpers & mask != 0 {
+                out.push_str(code);
+            }
+        }
+        // The interpreter's own, which are all standard library.
+        for (mask, name, code) in [
+            (
+                HELPER_DATES,
+                "byld_dates",
+                include_str!("../interp/dates.rs"),
+            ),
+            (
+                HELPER_GRAPHEMES,
+                "byld_graphemes",
+                include_str!("../interp/graphemes.rs"),
+            ),
+        ] {
+            if self.helpers & mask != 0 {
+                let code = code
+                    .split_once("#[cfg(test)]")
+                    .map_or(code, |(code, _)| code);
+                let _ = writeln!(
+                    out,
+                    "#[allow(dead_code, clippy::pedantic)]\nmod {name} {{\n{code}}}"
+                );
+            }
+        }
+    }
+
     fn bind_borrowed_list(&self, list: Value) -> String {
         let code = self.code(list);
         if list.place {
@@ -2834,6 +3576,45 @@ impl<'a> Expressions<'a> {
                 Ok(self.value(Kind::Int, format!("(({code}).len() as i64)")))
             };
         }
+        if base.kind == Kind::Theme {
+            return self.token(base, field, span);
+        }
+        if base.kind == Kind::Window {
+            return self.window_field(base, field, span);
+        }
+        if let Kind::Details(hands) = base.kind {
+            let field = hands
+                .field(field)
+                .ok_or((span, "this event hands over no such value"))?;
+            let code = format!("{}.{field}", self.code(base));
+            return Ok(self.place(Kind::Float, code).with_decimal(true));
+        }
+        if base.kind == Kind::Str && field == "len" {
+            let graphemes = self.root.editions.at(span) >= Edition::E2027;
+            if graphemes {
+                self.helpers |= HELPER_GRAPHEMES;
+            }
+            let code = self.code(base);
+            let expr = if graphemes {
+                format!("(byld_graphemes::count(AsRef::<str>::as_ref(&({code}))) as i64)")
+            } else {
+                format!("(AsRef::<str>::as_ref(&({code})).chars().count() as i64)")
+            };
+            let opt_expr = if graphemes {
+                format!(
+                    "({code}).as_ref().map(|_v| byld_graphemes::count(AsRef::<str>::as_ref(_v)) as i64)"
+                )
+            } else {
+                format!(
+                    "({code}).as_ref().map(|_v| AsRef::<str>::as_ref(_v).chars().count() as i64)"
+                )
+            };
+            return Ok(if base.optional {
+                self.value_opt(Kind::Int, opt_expr)
+            } else {
+                self.value(Kind::Int, expr)
+            });
+        }
         let Kind::Record(rec_id) = base.kind else {
             return Err((span, "unsupported native expression"));
         };
@@ -2877,7 +3658,14 @@ impl<'a> Expressions<'a> {
         let val = self.compile_in(value_expr, scope, Some(wanted))?;
         let val = self.coerce(val, Some(wanted));
         if val.kind != wanted.kind || (val.optional && !wanted.optional) {
-            return Err((value_expr.span(), "record field type mismatch"));
+            return Err((
+                value_expr.span(),
+                if val.kind == wanted.kind {
+                    "this may be nothing, and the field takes a value: say what it is then, with `??`"
+                } else {
+                    "record field type mismatch"
+                },
+            ));
         }
         Ok(val)
     }
@@ -3046,7 +3834,11 @@ impl<'a> Expressions<'a> {
         };
         let is_const = fields.iter().all(|(_, v)| is_const_item(v));
         let (rec_id, in_order, compiled) = if let Some(rec_id) = declared {
-            if fields.len() != self.records[rec_id].fields.len() {
+            if self.records[rec_id]
+                .fields
+                .iter()
+                .any(|f| !f.optional && !seen.contains(&*f.name))
+            {
                 return Err((span, "record literal does not match expected type"));
             }
             let in_order = fields
@@ -3085,7 +3877,7 @@ impl<'a> Expressions<'a> {
         if !in_order {
             self.reordered_records.insert(rec_id);
         }
-        let mut by_slot = vec![Slot::Local(0); compiled.len()];
+        let mut by_slot = vec![Slot::Missing; self.records[rec_id].fields.len()];
         let mut bindings = String::new();
         for (step, (name, val)) in compiled.iter().enumerate() {
             let (idx, _) = self
@@ -3104,6 +3896,12 @@ impl<'a> Expressions<'a> {
                 init.push_str(", ");
             }
             match slot {
+                Slot::Missing => {
+                    if !self.records[rec_id].fields[idx].optional {
+                        return Err((span, "missing required record field"));
+                    }
+                    let _ = write!(init, "f{idx}: None");
+                }
                 Slot::Value(val) => {
                     let _ = write!(init, "f{idx}: {}", self.owned(val));
                 }
@@ -3177,15 +3975,61 @@ impl<'a> Expressions<'a> {
         }
         match unordered.as_slice() {
             [rec_id] => Ok((*rec_id, false)),
-            [] => Err((
-                span,
-                "unsupported record literal: no matching type declaration",
-            )),
+            [] => self.record_of(shape, span),
             _ => Err((span, "ambiguous record literal: add a type annotation")),
         }
     }
 
+    /// The type of a record that no declaration names, which is what it holds.
+    /// One with the same fields in another order is of the first's.
+    fn record_of(
+        &mut self,
+        shape: &[(&str, Kind, bool)],
+        span: Span,
+    ) -> Result<(usize, bool), Failure> {
+        if shape.iter().any(|(_, kind, _)| *kind == Kind::None) {
+            return Err((
+                span,
+                "a field that is none needs a `type` for its record in native views",
+            ));
+        }
+        let holds = |(name, kind, optional): &(&str, Kind, bool), field: &RecordFieldInfo<'_>| {
+            field.name == *name && field.kind == *kind && field.optional == *optional
+        };
+        for (id, record) in self.records.iter().enumerate() {
+            let fields = &record.fields;
+            if fields.len() != shape.len() {
+                continue;
+            }
+            if shape
+                .iter()
+                .zip(fields)
+                .all(|(said, field)| holds(said, field))
+            {
+                return Ok((id, true));
+            }
+            let has = |said| fields.iter().any(|field| holds(said, field));
+            if shape.iter().all(has) {
+                return Ok((id, false));
+            }
+        }
+        let field = |&(name, kind, optional): &(&str, Kind, bool)| RecordFieldInfo {
+            name: Cow::Owned(name.to_owned()),
+            kind,
+            optional,
+        };
+        Ok((
+            self.add_synthetic_record(shape.iter().map(field).collect()),
+            true,
+        ))
+    }
+
     fn constant(&mut self, name: &str, expr: &Expr) -> Result<Value, Failure> {
+        if let Some(px) = self.theme.breakpoint(name) {
+            return Ok(self
+                .value(Kind::Float, format!("({:?}_f64)", f64::from(px)))
+                .with_decimal(true));
+        }
         let index = self
             .root
             .consts
@@ -3249,7 +4093,7 @@ impl<'a> Expressions<'a> {
         let shows = match value.kind {
             Kind::Int | Kind::Float | Kind::Bool | Kind::Str | Kind::Enum(_) => true,
             Kind::Record(_) | Kind::List(_) => shows_collections,
-            Kind::None => false,
+            Kind::Theme | Kind::Window | Kind::Details(_) | Kind::None => false,
         };
         if !shows {
             out.push_str("\"\"");
@@ -3319,7 +4163,12 @@ impl<'a> Expressions<'a> {
                         "byld_format(match ({code}) {{ Some(_v) => ByldArg::Str(_v.byld_text()), None => ByldArg::None }}, {spec_code})"
                     );
                 }
-                Kind::Record(_) | Kind::List(_) | Kind::None => {
+                Kind::Record(_)
+                | Kind::List(_)
+                | Kind::Theme
+                | Kind::Window
+                | Kind::Details(_)
+                | Kind::None => {
                     let _ = write!(out, "byld_format(ByldArg::None, {spec_code})");
                 }
             }
@@ -3342,7 +4191,12 @@ impl<'a> Expressions<'a> {
             Kind::Enum(_) => {
                 let _ = write!(out, "ByldArg::Str(({code}).byld_text())");
             }
-            Kind::Record(_) | Kind::List(_) | Kind::None => {
+            Kind::Record(_)
+            | Kind::List(_)
+            | Kind::Theme
+            | Kind::Window
+            | Kind::Details(_)
+            | Kind::None => {
                 out.push_str("ByldArg::Str(\"\")");
             }
         }
@@ -3353,7 +4207,7 @@ impl<'a> Expressions<'a> {
         &mut self,
         constant: bool,
         index: usize,
-        kinds: Vec<ValType>,
+        kinds: Vec<Option<ValType>>,
         expr: &Expr,
     ) -> Result<usize, Failure> {
         let key = (constant, index, kinds);
@@ -3385,7 +4239,7 @@ impl<'a> Expressions<'a> {
         &mut self,
         constant: bool,
         index: usize,
-        kinds: &[ValType],
+        kinds: &[Option<ValType>],
         expr: &Expr,
     ) -> Result<(Kind, Value, String), Failure> {
         let error = (expr.span(), "unsupported helper signature");
@@ -3396,18 +4250,45 @@ impl<'a> Expressions<'a> {
             (&decl.init, decl.ty.as_ref())
         } else {
             let decl = &self.root.helpers[index];
+            let generic = !decl.type_params.is_empty();
             if decl.params.len() != kinds.len() {
                 return Err(error);
             }
-            for (i, (param, kind)) in decl.params.iter().zip(kinds).enumerate() {
+            for (i, (param, passed)) in decl.params.iter().zip(kinds).enumerate() {
                 if param.bind {
                     return Err(error);
                 }
-                if let Some(ty) = param.ty.as_ref()
+                let Some(kind) = passed else {
+                    let Some(default_expr) = param.default.as_ref() else {
+                        return Err(error);
+                    };
+                    let expected = if generic {
+                        None
+                    } else {
+                        param
+                            .ty
+                            .as_ref()
+                            .map(|ty| self.val_type_from_type(ty))
+                            .transpose()?
+                            .map(|mut vt| {
+                                if param.optional {
+                                    vt.optional = true;
+                                }
+                                vt
+                            })
+                    };
+                    let default_val = self.compile_in(default_expr, &scope, expected)?;
+                    let default_val = self.coerce(default_val, expected);
+                    scope.insert(&param.name, default_val);
+                    continue;
+                };
+                if !generic
+                    && let Some(ty) = param.ty.as_ref()
                     && {
                         let mut declared = self.val_type_from_type(ty)?;
                         declared.optional |= param.optional;
-                        declared != *kind
+                        // One may be given nothing where it says it is something.
+                        declared.kind != kind.kind || (declared.optional && !kind.optional)
                     }
                 {
                     return Err(error);
@@ -3424,13 +4305,13 @@ impl<'a> Expressions<'a> {
                 };
                 scope.insert(&param.name, val);
             }
-            (&decl.body, decl.ret.as_ref())
+            (&decl.body, if generic { None } else { decl.ret.as_ref() })
         };
         let expected = ret.map(|ty| self.val_type_from_type(ty)).transpose()?;
         let value = self.compile_in(body, &scope, expected)?;
         let value = self.coerce(value, expected);
         if let Some(expected_kind) = expected
-            && (expected_kind.kind != value.kind || expected_kind.optional != value.optional)
+            && (expected_kind.kind != value.kind || (expected_kind.optional && !value.optional))
         {
             return Err(error);
         }
@@ -3480,9 +4361,9 @@ pub(super) fn runs_action(expr: &Expr) -> bool {
     }
 }
 
-/// Whether the component was given the callback that `lhs == rhs` compares
+/// Whether the component was given the slot or callback that `lhs == rhs` compares
 /// with `none`, when it does that.
-fn callback_is_given(lhs: &Expr, rhs: &Expr, scope: &Scope<'_>) -> Option<bool> {
+fn argument_is_given(lhs: &Expr, rhs: &Expr, scope: &Scope<'_>) -> Option<bool> {
     let (Expr::Ident(lhs, _), Expr::Ident(rhs, _)) = (lhs, rhs) else {
         return None;
     };
@@ -3497,11 +4378,12 @@ fn callback_is_given(lhs: &Expr, rhs: &Expr, scope: &Scope<'_>) -> Option<bool> 
     scope
         .callback(callback)
         .map(|runs| !matches!(runs, Runs::Nothing))
+        .or_else(|| scope.slots.get(callback).copied())
 }
 
 pub(super) fn is_const_item(expr: &Expr) -> bool {
     match expr {
-        Expr::IntLit(..) | Expr::FloatLit(..) => true,
+        Expr::IntLit(..) | Expr::FloatLit(..) | Expr::AngleLit(..) => true,
         Expr::Ident(name, _) => matches!(name.as_str(), "true" | "false"),
         Expr::Unary {
             op: UnOp::Neg, rhs, ..
@@ -3552,7 +4434,8 @@ mod tests {
     fn boolean_and_ternary_are_typed() {
         let view = view("View Main() { let result = (on && !off) ? 1 : 2 }");
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let names = ["on", "off"].map(Symbol::intern);
         let mut scope = Scope::default();
         for name in &names {
@@ -3578,7 +4461,8 @@ mod tests {
                 "View Main() {{ let result = ({condition}) ? 1 : 2 }}"
             ));
             let desugared = Desugared::default();
-            let mut expressions = Expressions::new(&view, &desugared);
+            let theme = Theme::byard_base();
+            let mut expressions = Expressions::new(&view, &desugared, &theme);
             let on = Symbol::intern("on");
             let mut scope = Scope::default();
             let slot = expressions.place(Kind::Bool, "state");
@@ -3592,7 +4476,8 @@ mod tests {
     fn optional_method_flattens_a_fallible_result() {
         let view = view("View Main() { let result = name?.toInt() }");
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let name = Symbol::intern("name");
         let mut scope = Scope::default();
         scope.insert(&name, expressions.value_opt(Kind::Str, "input"));
@@ -3604,7 +4489,8 @@ mod tests {
     fn integer_division_handles_zero() {
         let view = view("View Main() { let result = 7 / 0 }");
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let value = expressions
             .compile(initializer(&view), &Scope::default())
             .expect("scalar");
@@ -3616,7 +4502,8 @@ mod tests {
         let view = view("View Main() { let result = count + 1 }");
         let mut scope = Scope::default();
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let slot = expressions.place(Kind::Int, "state[0]");
         let count = Symbol::intern("count");
         scope.insert(&count, slot);
@@ -3640,7 +4527,8 @@ mod tests {
                 "View Main() {{ let result = [1, 2].map({body}) }}"
             ));
             let desugared = Desugared::default();
-            let mut expressions = Expressions::new(&view, &desugared);
+            let theme = Theme::byard_base();
+            let mut expressions = Expressions::new(&view, &desugared, &theme);
             let slot = expressions.place(Kind::Int, "state[0]");
             let name = Symbol::intern("n");
             let mut scope = Scope::default();
@@ -3656,7 +4544,8 @@ mod tests {
             "fn twice(n: Int) -> Int => n * 2\nView Main() { let result = twice(1) + twice(2) }",
         );
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&view, &desugared);
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
         let value = expressions
             .compile(initializer(&view), &Scope::default())
             .expect("scalar");
@@ -3669,9 +4558,10 @@ mod tests {
 
     #[test]
     fn format_helper_is_requested_only_for_formatted_interpolations() {
+        let theme = Theme::byard_base();
         let plain = view(r#"View Main() { let result = "x={1}" }"#);
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&plain, &desugared);
+        let mut expressions = Expressions::new(&plain, &desugared, &theme);
         expressions
             .compile(initializer(&plain), &Scope::default())
             .expect("plain");
@@ -3679,7 +4569,7 @@ mod tests {
 
         let formatted = view(r#"View Main() { let result = "x={1:.2}" }"#);
         let desugared = Desugared::default();
-        let mut expressions = Expressions::new(&formatted, &desugared);
+        let mut expressions = Expressions::new(&formatted, &desugared, &theme);
         let value = expressions
             .compile(initializer(&formatted), &Scope::default())
             .expect("formatted");

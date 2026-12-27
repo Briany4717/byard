@@ -1283,12 +1283,7 @@ impl FsProvider {
 
 impl PackageProvider for FsProvider {
     fn contract_writer(&self) -> Option<byard_compiler::resolve::ContractWriter> {
-        Some(|api| {
-            (
-                crate::controllers::digest(api),
-                crate::controllers::text(api),
-            )
-        })
+        Some(crate::controllers::written)
     }
 
     fn controllers(
@@ -1681,6 +1676,7 @@ mod tests {
             bundle: crate::manifest::BundleConfig::default(),
             edition: byard_compiler::edition::Edition::BASELINE,
             allowed_lints: Vec::new(),
+            controllers: Vec::new(),
         };
         let (program, provider) = resolve_project(&manifest).unwrap();
         assert!(program.errors.is_empty(), "{:?}", program.errors);

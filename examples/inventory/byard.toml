@@ -1,6 +1,7 @@
 [project]
 name = "stockroom"
 entry = "src/main.byd"
+edition = "2027"
 # The window's icon, and the app's icon once packaged: Byard's own.
 
 [bundle]

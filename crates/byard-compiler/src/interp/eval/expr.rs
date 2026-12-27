@@ -13,12 +13,12 @@ use super::{CURRENT_PAYLOAD, IN_ARM, Interpreter, LAMBDA_ARGS, Lowered, RETURNIN
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::{AstId, Env, SignalId, Value};
 use crate::interp::events::Action;
+use crate::interp::graphemes;
 use crate::interp::reactive::{Dep, Snapshot, untrack};
 use crate::parser::ast::{
     AssignOp, BinOp, CHANGE_ITEM, Expr, NumFormat, PUT_ITEM, PostfixOp, StrPart, Type, UnOp,
 };
 use crate::symbol::Symbol;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// The value of a numeric literal, exactly as [`Interpreter::lower_expr`]
 /// would compute it, or `None` for any other expression. Literals need no
@@ -110,9 +110,6 @@ fn in_parameter_order<'a>(
     ordered
 }
 
-/// The most whole numbers `a..b` holds. A longer one is an empty list.
-const MAX_RANGE: i128 = 1_000_000;
-
 /// Evaluates one binary arithmetic operation (`+ - * /`, RFC-0020 enabler)
 /// with numeric promotion: Int∘Int → Int (division truncates), any Float
 /// operand → Float. Division by zero yields the zero of the promoted type and
@@ -142,7 +139,7 @@ pub(super) fn eval_binary_in(op: BinOp, lhs: Value, rhs: Value, saturate: bool) 
         BinOp::Range => match (lhs, rhs) {
             (Value::Int(a), Value::Int(b)) => {
                 // A list this long is not one anybody meant to make.
-                if i128::from(b) - i128::from(a) > MAX_RANGE {
+                if i128::from(b) - i128::from(a) > crate::interp::MAX_RANGE {
                     Value::List(Vec::new())
                 } else {
                     Value::List((a..b).map(Value::Int).collect())
@@ -304,6 +301,25 @@ fn target_name(target: &Expr) -> String {
     }
 }
 
+/// Resolves a data member access on an owned value, moving a record field out
+/// instead of cloning it when the base is a temporary.
+fn data_member_owned(base: Value, field: &Symbol, graphemes: bool) -> Value {
+    let f = field.as_str();
+    match base {
+        Value::List(xs) if f == "len" => Value::Int(i64::try_from(xs.len()).unwrap_or(i64::MAX)),
+        Value::Set(set) if f == "len" => Value::Int(i64::try_from(set.len()).unwrap_or(i64::MAX)),
+        Value::Map(map) if f == "len" => Value::Int(i64::try_from(map.len()).unwrap_or(i64::MAX)),
+        Value::Str(s) if f == "len" => {
+            Value::Int(i64::try_from(text_len(&s, graphemes)).unwrap_or(i64::MAX))
+        }
+        Value::Record(mut fields) => fields
+            .iter()
+            .position(|(k, _)| k.as_str() == f)
+            .map_or(Value::Unit, |idx| fields.swap_remove(idx).1),
+        _ => Value::Unit,
+    }
+}
+
 /// Resolves a data member access (RFC-0027 §4/§6): `xs.len` (list/string
 /// length → `Int`) or `r.field` (record field → its value). Anything else
 /// degrades to `Unit` (the checker reports it; no panic).
@@ -401,26 +417,29 @@ pub(super) fn index_value(base: &Value, index: &Value, graphemes: bool) -> Value
 /// The Float leg of [`eval_binary`]. `x / 0.0` yields `0.0`, not an
 /// IEEE infinity/NaN, a NaN sweep or width would poison layout and paint.
 fn eval_binary_f(op: BinOp, a: f64, b: f64) -> Value {
-    Value::Float(match op {
-        BinOp::Add => a + b,
-        BinOp::Sub => a - b,
-        BinOp::Mul => a * b,
-        BinOp::Div => {
-            if b == 0.0 {
-                0.0
-            } else {
-                a / b
+    // Added to `0.0`, a `-0.0` is the zero a person means.
+    Value::Float(
+        0.0 + match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Div => {
+                if b == 0.0 {
+                    0.0
+                } else {
+                    a / b
+                }
             }
-        }
-        BinOp::Rem => {
-            if b == 0.0 {
-                0.0
-            } else {
-                a % b
+            BinOp::Rem => {
+                if b == 0.0 {
+                    0.0
+                } else {
+                    a % b
+                }
             }
-        }
-        _ => 0.0,
-    })
+            _ => 0.0,
+        },
+    )
 }
 
 /// `value` as a decimal, where it is a whole number.
@@ -471,9 +490,9 @@ fn index_of_text(text: &str, needle: &str, graphemes: bool) -> i64 {
 /// What a text is made of, one piece for each thing `len`, `slice`, `indexOf`
 /// and `s[i]` count: a Unicode scalar value (edition 2026) or a grapheme
 /// cluster, what a reader sees as one character (edition 2027).
-fn text_units(text: &str, graphemes: bool) -> Vec<&str> {
-    if graphemes {
-        text.graphemes(true).collect()
+fn text_units(text: &str, by_character: bool) -> Vec<&str> {
+    if by_character {
+        graphemes::split(text).collect()
     } else {
         text.char_indices()
             .map(|(i, c)| &text[i..i + c.len_utf8()])
@@ -482,9 +501,9 @@ fn text_units(text: &str, graphemes: bool) -> Vec<&str> {
 }
 
 /// How many [`text_units`] a text has.
-pub(super) fn text_len(text: &str, graphemes: bool) -> usize {
-    if graphemes {
-        text.graphemes(true).count()
+pub(super) fn text_len(text: &str, by_character: bool) -> usize {
+    if by_character {
+        graphemes::count(text)
     } else {
         text.chars().count()
     }
@@ -888,7 +907,7 @@ impl Interpreter {
                     (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
                     (UnOp::Neg, Value::Int(n)) if saturate => Value::Int(n.saturating_neg()),
                     (UnOp::Neg, Value::Int(n)) => Value::Int(n.wrapping_neg()),
-                    (UnOp::Neg, Value::Float(f)) => Value::Float(-f),
+                    (UnOp::Neg, Value::Float(f)) => Value::Float(0.0 - f),
                     _ => Value::Unit,
                 })
             }
@@ -949,7 +968,7 @@ impl Interpreter {
                 let graphemes = self.counts_graphemes(expr.span());
                 Box::new(move |ctx| match base_c(ctx) {
                     Value::Unit => Value::Unit,
-                    value => data_member(&value, &field, graphemes),
+                    value => data_member_owned(value, &field, graphemes),
                 })
             }
             Expr::Call { callee, args, .. } => self.lower_call(callee, args, payload_name),
@@ -1503,7 +1522,13 @@ impl Interpreter {
                 }),
                 Source::Signal(sig) => project(ctx.read_signal_ref(*sig)),
                 Source::Memo(scope) => project(ctx.read_memo_ref(*scope)),
-                Source::Computed(run) => project(&run(ctx)),
+                Source::Computed(run) => {
+                    let value = run(ctx);
+                    if let (Value::Unit, Some(faults), Some(before)) = (&value, &faults, before) {
+                        faults.read_of_nothing(field.as_str(), at, before);
+                    }
+                    data_member_owned(value, &field, graphemes)
+                }
             }
         })
     }

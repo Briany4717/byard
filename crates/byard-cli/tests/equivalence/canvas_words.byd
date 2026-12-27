@@ -1,0 +1,24 @@
+// Words written on a canvas, among its shapes.
+//# tap: More
+//# wait: 80
+//# tap: More
+View Main() {
+    var n = 1
+    Column #[p: 10] {
+        Canvas #[width: 220, height: 120, opacity: n > 2 ? 0.5 : 1.0] {
+            rect(x: 0, y: 0, w: 220, h: 120, fill: 0x161B22)
+            text("{n}%", x: 60, y: 60, color: 0x7A7F8A, size: 18 + n, align: center)
+            text("end", x: 210, y: 20, color: 0x80FFFFFF, align: end)
+            text("", x: 0, y: 0)
+            when n > 1 { text("more", x: 10, y: 100, color: 0xF85149) }
+            for i in [1, 2] { text("row {i}", x: 100, y: 30 * i, size: 12) }
+            circle(cx: 60, cy: 60, r: 20, fill: 0x403B82F6)
+        }
+        Box #[scale: 2.0, rotate: 10deg, translate: (60, 0)] {
+            Canvas #[width: 100, height: 60] {
+                text("big", x: 50, y: 30, align: center, color: 0xE6E1E5)
+            }
+        }
+        Button("More") => n += 1
+    }
+}

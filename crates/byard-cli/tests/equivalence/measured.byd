@@ -1,0 +1,51 @@
+// An element that asks for its size is told of it when it is laid out, and
+// again when that changes, and what it does with it is drawn at the next frame.
+// What was only waiting for the first of them does not travel to it.
+
+//# tap: Wider
+//# wait: 60
+//# wait: 400
+//# tap: Show
+//# tap: Wider
+//# window: width=500
+//# window: width=900 height=700
+
+type Extent = { w: Float, h: Float }
+
+View Main() {
+    var size: Extent = { w: 0.0, h: 0.0 }
+    var wide = false
+    var shown = false
+    var place = 0.0
+    var told = 0
+    var inner = 0.0
+
+    Column #[p: 24, gap: 12, align: stretch] {
+        Box #[height: 60, bg: 0x20242C] {
+            on measure => {
+                size = { w: it.w, h: it.h }
+                told = told + 1
+            }
+            Box #[
+                width: 40,
+                height: 40,
+                bg: 0x6750A4,
+                translate: ((size.w - 40) with anim.linear(300ms), 10),
+            ]
+        }
+        Row #[gap: 10] {
+            Box #[width: wide ? 200 : 120, height: 30, bg: 0x3A3F4A]
+            Box #[width: 50, height: 30, bg: 0x4A5160] {
+                on measure => place = it.x + it.y
+            }
+        }
+        when shown {
+            Box #[height: 20, bg: 0x2E3440] {
+                on measure => inner = it.w / 2
+            }
+        }
+        Button("Wider") => wide = !wide
+        Button("Show") => shown = !shown
+        Text("{size.w.round()} by {size.h.round()}, told {told}, at {place.round()}, half {inner.round()}")
+    }
+}

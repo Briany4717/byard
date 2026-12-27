@@ -131,7 +131,8 @@ fn way(from: &Path, to: &Path) -> Option<String> {
             break;
         }
         shared += usize::from(!matches!(x, Component::RootDir | Component::Prefix(_)));
-        (a.next(), b.next());
+        a.next();
+        b.next();
     }
     // Another disk, or nothing in common but the root: it would not be found sooner by
     // going up all the way.

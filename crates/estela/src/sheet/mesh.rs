@@ -120,6 +120,7 @@ fn lyon(path: &BezPath) -> Path {
 }
 
 /// `r` as its corner and its size.
+#[must_use]
 pub fn area(r: Rect) -> [f32; 4] {
     [f(r.x0), f(r.y0), f(r.width()), f(r.height())]
 }

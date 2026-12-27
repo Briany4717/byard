@@ -683,6 +683,7 @@ impl Inner {
     }
 
     /// Whether `at` is on the picture under the board, and a hand may move that.
+    #[must_use]
     pub fn on_trace(&self, at: Point) -> bool {
         self.session.board().is_some_and(|b| {
             let free = b.trace.as_ref().is_some_and(|t| !t.locked);

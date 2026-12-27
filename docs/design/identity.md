@@ -110,11 +110,29 @@ through.
 |------|-----|
 | `assets/brand/iris-icon.svg` | The app's icon, on its dark tile, drawn by `assets/brand/draw.py` |
 | `crates/iris/assets/icon.png` | The same at 1024 px, for the bundle and the window |
-| `crates/byard-tools/src/aurora.wgsl` | The live one: at rest the mark of the tool it is in, the eye in Iris, and while it works it closes and goes through Aurora's forms |
+| `crates/byard-tools/src/aurora.wgsl` | The live one: at rest the mark of the tool it is in, the eye in Iris and the echoes in Estela, and while it works it goes through Aurora's forms |
 
 - It stands for Iris alone, at the top of its window and on the Dock. The framework is Aurora.
 - In Iris it is the loader too, and the only thing there with the five lights at rest.
 - [`reference/iris`](reference/iris) was drawn before it, so it has Aurora in its place.
+
+## Estela's mark
+
+Estela, the studio for icons and drawings, has a **drop and its echoes**: one drop at three
+instants of its way, up and to the right. Its name is the word for what a thing leaves behind
+as it goes, and the app draws shapes and then moves them.
+
+| File | Use |
+|------|-----|
+| `assets/brand/estela-icon.svg` | The app's icon, on its dark tile, drawn by `assets/brand/draw.py` |
+| `crates/estela/assets/icon.png` | The same at 1024 px, for the bundle and the window |
+
+- The drop is Iris's with one tight corner in place of two, and the five lights stand round the
+  whole of the mark, echoes and all.
+- Each echo keeps clear of the one before it by the same gap, and the gap shows the ground with
+  none of the halo.
+- It stands for Estela alone. The live one is the loader: the echoes go back into the drop when
+  work begins and come out again when it ends.
 
 ## Icons
 
@@ -339,6 +357,7 @@ sentence case for every label.
 | An app that names no icon: its window, its bundle and its web page | In the identity |
 | byld's marks and icons, and the VS Code extension's | In the identity |
 | Iris, its icon and its interface, see [`reference/iris`](reference/iris) | In the identity |
+| Estela, its icon and its interface | In the identity |
 | Byard Icons, see [`reference/icons`](reference/icons) | In Iris and on the site. The examples use none |
 | The editor extensions' pictures | Not yet |
 | `byard-base`, the engine's default theme, and `byard new`'s template | Neutral, on purpose for now |

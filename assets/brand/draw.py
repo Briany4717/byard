@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the marks of Byard, byld and Iris, with their logos and icons, from one description.
+"""Draws the marks of Byard, byld, Iris and Estela, with their logos and icons, from one description.
 
     python3 assets/brand/draw.py
 
@@ -14,11 +14,15 @@ lights. The file icons are the same drawing for 16 px, with no halo.
 Iris's mark is the second form Aurora takes, a circle with two of its corners left
 sharp, with a hole in it: an eye. It has the same lights in the same places.
 
+Estela's mark is one drop at three instants of its way: where it is, and what is
+left to see of the two it was before, each clear of the next by the same gap.
+
 The name is set in Mona Sans (weight 640, width 112) and written as outlines,
 which needs `fonttools` and `brotli`. The PNG files are drawn from the SVG by a
 browser: open `byard-icon.svg` at 1024 px, `favicon.svg` at 64 px,
 `byld-icon.svg` at 128 px, which is the VS Code extension's `icon.png`, and
-`iris-icon.svg` at 1024 px, which is `crates/iris/assets/icon.png`.
+`iris-icon.svg` and `estela-icon.svg` at 1024 px, which are the `assets/icon.png`
+of `crates/iris` and `crates/estela`.
 """
 import math
 from pathlib import Path
@@ -79,9 +83,45 @@ EYE = (
 )
 
 
-def aurora(glow=0.0, shape=SHAPE):
-    """The mark's definitions and drawing. `glow` is the strength of its halo, and
-    `shape` the outline its lights fill."""
+# The drop's middle and radius, how far down its way each echo is, and the gap.
+DROP, DROP_R, ECHOES, GAP = (154, 102), 70, (0, 35, 61), 11
+
+
+def drop(x, y, r=DROP_R):
+    """A circle with its top right corner nearly sharp."""
+    q = r * 0.16
+    return (
+        f"M{x - r:g} {y:g}A{r} {r} 0 0 1 {x:g} {y - r:g}H{x + r - q:g}Q{x + r:g} {y - r:g} {x + r:g} {y - r + q:g}"
+        f"V{y:g}A{r} {r} 0 0 1 {x - r:g} {y:g}Z"
+    )
+
+
+def echo(near, far):
+    """What shows of the drop `far` down its way behind the one at `near`: the moon
+    between its own circle and the other's, which is wider by the gap."""
+    (x, y), wide = DROP, DROP_R + GAP
+    apart = (far - near) * math.sqrt(2)
+    along = (apart**2 + wide**2 - DROP_R**2) / (2 * apart)
+    across = math.sqrt(wide**2 - along**2)
+    points = []
+    for side in (-across, across):
+        px = x - near + (side - along) / math.sqrt(2)
+        py = y + near + (side + along) / math.sqrt(2)
+        points.append(f"{px:.2f} {py:.2f}")
+    top, foot = points
+    # Its own side is more than half its circle while the points are past the middle.
+    large = int(along < apart)
+    return f"M{top}A{DROP_R} {DROP_R} 0 {large} 0 {foot}A{wide} {wide} 0 0 1 {top}Z"
+
+
+ECHO = drop(*DROP) + "".join(echo(a, b) for a, b in zip(ECHOES, ECHOES[1:]))
+# All of it with no gaps, for the ground under them: the halo stays outside.
+WAY = "".join(drop(DROP[0] - d, DROP[1] + d) for d in ECHOES)
+
+
+def aurora(glow=0.0, shape=SHAPE, under=""):
+    """The mark's definitions and drawing. `glow` is the strength of its halo,
+    `shape` the outline its lights fill, and `under` what the halo is kept out of."""
     rule = "" if shape is SHAPE else ' clip-rule="evenodd"'
     defs = (
         '<filter id="m" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="16.5"/></filter>'
@@ -92,6 +132,7 @@ def aurora(glow=0.0, shape=SHAPE):
     if glow:
         defs += '<filter id="h" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="13"/></filter>'
         halo = f'<g filter="url(#h)" opacity="{glow}"><g clip-path="url(#a)"><g filter="url(#m)">{lights()}</g></g></g>'
+        halo += f'<path fill="{NIGHT}" d="{under}"/>' if under else ""
     body = (
         f'{halo}<g clip-path="url(#a)"><g filter="url(#m)">{lights()}</g>'
         f'<path d="{shape}" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="6.5" filter="url(#e)"/></g>'
@@ -209,6 +250,9 @@ def main():
     defs, body = aurora(0.75, EYE)
     eye = f'{body}<circle cx="128" cy="128" r="16" fill="#fff"/>'
     write(BRAND / "iris-icon.svg", svg(f'<path fill="{NIGHT}" d="{tile}"/>{scaled(eye, 0.82)}', defs, label="Iris"))
+
+    defs, body = aurora(0.75, ECHO, WAY)
+    write(BRAND / "estela-icon.svg", svg(f'<path fill="{NIGHT}" d="{tile}"/>{scaled(body, 0.85)}', defs, label="Estela"))
 
 
 if __name__ == "__main__":

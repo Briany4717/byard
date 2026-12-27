@@ -12,7 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Estela, a studio for icons and drawings (RFC-0092).** `cargo run --release -p estela` opens a sheet painted by the engine itself: shapes, a pen and a pencil, joints and effects that stay editable, colours for light and dark, icons with their weights and their drop, and poses with springs between them. What you draw comes out as a byld view, an SVG or a picture, and can be written again to your project each time it is saved. The guide has a chapter for it.
+- **Estela, a studio for icons and drawings (RFC-0092).** `cargo run --release -p estela` opens a sheet painted by the engine itself: shapes, a pen and a pencil, joints and effects that stay editable, colours for light and dark, icons with their weights and their drop, and poses with springs between them. Its icon is a drop and the echoes of its way, and its loader begins and ends in it. What you draw comes out as a byld view, an SVG or a picture, and can be written again to your project each time it is saved. The guide has a chapter for it.
 
 - **`EventCtx::capture_pointer` for a native view.** A view that asks for it on a `PointerDown` gets every move of that pointer and its release, over another element or out of the window, so a drag that leaves the view is not lost.
 

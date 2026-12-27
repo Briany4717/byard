@@ -83,9 +83,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
             }
             "--to" => to = Some(PathBuf::from(next()?)),
             "--board" => {
-                let mut name = String::new();
-                name.push_str(next()?);
-                board = Some(name);
+                board = Some(String::from(next()?.as_str()));
             }
             "--scale" => how.scale = number(next()?)?,
             "--weight" => how.weight = number(next()?)?,

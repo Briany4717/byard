@@ -19,6 +19,8 @@ use estela_core::raster;
 use estela_core::svg;
 use serde::{Deserialize, Serialize};
 
+use crate::trace;
+
 /// How many files that were opened are kept in mind.
 const RECENT: usize = 24;
 
@@ -49,22 +51,51 @@ pub fn stem(path: &Path) -> String {
 /// # Errors
 /// When it can't be read, or is none of them.
 pub fn open(path: &Path, evaluator: &mut Evaluator) -> Result<Opened, String> {
-    open_bytes(path, evaluator).map(|(opened, _)| opened)
+    open_marked(path, evaluator).map(|(opened, _)| opened)
 }
 
-/// Reads the file at `path`, returning the parsed document and its raw bytes.
+/// Reads the file at `path`, and says the [`Mark`] of what it has.
 ///
 /// # Errors
 /// When it can't be read, or is none of them.
-pub fn open_bytes(path: &Path, evaluator: &mut Evaluator) -> Result<(Opened, Vec<u8>), String> {
+pub fn open_marked(path: &Path, evaluator: &mut Evaluator) -> Result<(Opened, Mark), String> {
+    let bytes = bytes_of(path)?;
+    let mark = Mark::of(&bytes);
+    let text = String::from_utf8(bytes).map_err(|_| format!("{} is not text", name(path)))?;
+    let mut opened =
+        read(&text, &stem(path), evaluator).map_err(|e| format!("{}: {e}", name(path)))?;
+    trace::resolve(&mut opened.document, path);
+    Ok((opened, mark))
+}
+
+fn bytes_of(path: &Path) -> Result<Vec<u8>, String> {
     let size = fs::metadata(path).map_err(|e| said(path, &e))?.len();
     if size > MOST {
         return Err(format!("{} is too large to be a drawing", name(path)));
     }
-    let bytes = fs::read(path).map_err(|e| said(path, &e))?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{} is not text", name(path)))?;
-    let opened = read(text, &stem(path), evaluator).map_err(|e| format!("{}: {e}", name(path)))?;
-    Ok((opened, bytes))
+    fs::read(path).map_err(|e| said(path, &e))
+}
+
+/// What tells a file from the same one with something else in it. The file itself is not
+/// kept for that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark(u64, usize);
+
+impl Mark {
+    fn of(bytes: &[u8]) -> Self {
+        use std::hash::Hasher as _;
+        let mut hasher = std::hash::DefaultHasher::new();
+        hasher.write(bytes);
+        Self(hasher.finish(), bytes.len())
+    }
+
+    /// The one of what the file at `path` has now.
+    ///
+    /// # Errors
+    /// When it can't be read.
+    pub fn at(path: &Path) -> Result<Self, String> {
+        bytes_of(path).map(|bytes| Self::of(&bytes))
+    }
 }
 
 /// Reads `text`, which is what a file called `name` has.
@@ -147,29 +178,29 @@ pub fn save(
     document: &Document,
     evaluator: &mut Evaluator,
 ) -> Result<Vec<String>, String> {
-    save_bytes(path, document, evaluator).map(|(notes, _)| notes)
+    save_marked(path, document, evaluator).map(|(notes, _)| notes)
 }
 
-/// Saves `document` to `path`, returning any notes and the exact bytes written.
+/// As [`save`], and says the [`Mark`] of what the file has then.
 ///
 /// # Errors
 /// When the disk says no.
-pub fn save_bytes(
+pub fn save_marked(
     path: &Path,
     document: &Document,
     evaluator: &mut Evaluator,
-) -> Result<(Vec<String>, Vec<u8>), String> {
+) -> Result<(Vec<String>, Mark), String> {
     let is_toml = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
     let (text, notes) = if is_toml {
         family::write(document, evaluator)
     } else {
-        (format::write(document), Vec::new())
+        let text = format::write_with(document, |picture| trace::from_file(picture, path));
+        (text, Vec::new())
     };
-    let bytes = text.into_bytes();
-    put(path, &bytes)?;
-    Ok((notes, bytes))
+    put(path, text.as_bytes())?;
+    Ok((notes, Mark::of(text.as_bytes())))
 }
 
 /// What goes out.

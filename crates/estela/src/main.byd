@@ -401,26 +401,12 @@ View Main() {
             err e => { notify(e.message, true) }
     }
 
-    let isTraceImage = (path: Str) => {
-        let lower = path.toLower()
-        lower.endsWith(".png")
-            || lower.endsWith(".jpg")
-            || lower.endsWith(".jpeg")
-            || lower.endsWith(".webp")
-    }
-
-    // Files let go of over the window: a dropped image sets the trace picture, other
-    // drawings are placed, and with none open the first one opens.
+    // Files let go of over the window: on a drawing they are placed, or a photograph
+    // goes under it to trace, and with none open the first one opens.
     let dropped = (paths: List<Str>) => {
         if desk.now.open {
-            let first = paths.first() ?? ""
-            if paths.len == 1 && isTraceImage(first) {
-                estela.setTrace(first)
-                    err e => { notify(e.message, true) }
-            } else {
-                estela.place(paths)
-                    err e => { notify(e.message, true) }
-            }
+            estela.place(paths)
+                err e => { notify(e.message, true) }
         } else {
             openPath(paths.first() ?? "")
         }

@@ -264,13 +264,6 @@ pub fn at(board: &Board, ms: f64) -> Cow<'_, Board> {
     })
 }
 
-fn copy_sub(sub: &Sub) -> Sub {
-    Sub {
-        knots: Vec::from(sub.knots.as_slice()),
-        closed: sub.closed,
-    }
-}
-
 fn copy_text(text: &Text) -> Text {
     Text {
         at: text.at,
@@ -342,7 +335,7 @@ fn copy_shape(shape: &Shape) -> Shape {
             tip: *tip,
         },
         Shape::Path { subs, winding } => Shape::Path {
-            subs: subs.iter().map(copy_sub).collect(),
+            subs: subs.iter().map(Sub::duplicate).collect(),
             winding: *winding,
         },
         Shape::Text(text) => Shape::Text(copy_text(text)),
@@ -842,7 +835,7 @@ pub fn gathered(sub: &Sub) -> Sub {
 #[must_use]
 pub fn matched(a: &Sub, b: &Sub) -> (Sub, Sub) {
     if a.closed == b.closed && a.knots.len() == b.knots.len() {
-        return (copy_sub(a), copy_sub(b));
+        return (a.duplicate(), b.duplicate());
     }
     let (a, mut b) = (baked(a), baked(b));
     if a.knots.len() < 2 || b.knots.len() < 2 {
@@ -915,7 +908,7 @@ const EVEN: u32 = 72;
 /// `sub` with its round corners as curves.
 fn baked(sub: &Sub) -> Sub {
     if sub.knots.iter().all(|k| k.round <= 0.0) {
-        return copy_sub(sub);
+        return sub.duplicate();
     }
     let mut path = BezPath::new();
     sub.draw(&mut path);

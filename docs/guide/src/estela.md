@@ -54,10 +54,11 @@ name. `Mod+K` finds anything that can be done by its name.
 An SVG file is placed on the board with **Place an SVG**, by letting go of it over the window,
 or by pasting it.
 
-To trace a picture under the sheet, open a PNG, JPEG or WebP with **Trace a picture** or drop
-it onto the sheet. The board's panel lets you move, resize, fade, hide or lock it. Its path is
-kept relative to the `.estela` file, and it is never written into an exported byld, SVG, PNG or
-APNG.
+To draw over a picture, open a PNG, JPEG or WebP with **Trace a picture**, or let go of it over
+the window. It goes under the board, which covers it less the more **Seen** says, and it is locked
+so it stays where it is while you draw. The board's panel has its place and its size, and
+unlocks it to be dragged. The `.estela` file says only where the picture is, from its own
+folder, so the two can be moved together. The picture is never in what comes out.
 
 ## Putting shapes together
 

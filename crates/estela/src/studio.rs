@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use estela_core::doc::{Board, Document, Id, Node};
+use estela_core::doc::{Board, Document, Id, Node, Trace};
 use estela_core::eval::Evaluator;
 use estela_core::letters::Letters;
 use estela_core::motion::{self, REST};
@@ -19,7 +19,9 @@ use estela_core::snap::Guide;
 use kurbo::{Affine, Point, Rect, Size, Vec2};
 use tokio::sync::watch;
 
+use crate::files::Mark;
 use crate::sheet::tools::{Drag, Tool};
+use crate::trace;
 
 /// How near is on something, in pixels of the window.
 pub const NEAR: f64 = 6.0;
@@ -149,12 +151,13 @@ pub struct Notice {
     pub wrong: bool,
 }
 
-/// A newer version of the open file waiting for the person to keep theirs or use it.
+/// What the open file has now that something else wrote it, until the person says which
+/// of the two to keep.
 pub struct PendingDisk {
-    /// The parsed document from disk.
+    /// What it has.
     pub document: Document,
-    /// The exact bytes read from disk.
-    pub bytes: Vec<u8>,
+    /// Its mark.
+    pub mark: Mark,
 }
 
 /// All there is to know of what is open.
@@ -165,14 +168,14 @@ pub struct Inner {
     pub open: bool,
     /// Its file, when it can be saved back to it.
     pub file: Option<PathBuf>,
-    /// The file on disk being watched for external changes (`.estela`, `.toml`, or `.svg`).
+    /// The file it was read from or saved to, which something else may change.
     pub watched: Option<PathBuf>,
-    /// The bytes last read from or written to [`Inner::watched`].
-    pub disk_bytes: Option<Vec<u8>>,
-    /// A newer version of [`Inner::watched`] waiting while unsaved edits are open.
+    /// The mark of what it was then.
+    pub on_disk: Option<Mark>,
+    /// What it has now, when there are changes here that it would undo.
     pub pending_disk: Option<PendingDisk>,
-    /// Last missing/unreadable trace picture message: `(resolved_path, message)`.
-    pub trace_error: Option<(String, String)>,
+    /// The picture to trace that could not be read, and why.
+    pub untraced: Option<(String, String)>,
     /// The tool in hand.
     pub tool: Tool,
     /// The tool to go back to when the space bar is let go.
@@ -228,9 +231,9 @@ impl Inner {
             open: false,
             file: None,
             watched: None,
-            disk_bytes: None,
+            on_disk: None,
             pending_disk: None,
-            trace_error: None,
+            untraced: None,
             tool: Tool::Select,
             held: None,
             camera: Camera {
@@ -267,9 +270,9 @@ impl Inner {
         self.open = true;
         self.file = file;
         self.watched = None;
-        self.disk_bytes = None;
+        self.on_disk = None;
         self.pending_disk = None;
-        self.trace_error = None;
+        self.untraced = None;
         self.tool = Tool::Select;
         self.drag = Drag::None;
         (self.hover, self.pen, self.writing) = (0, 0, 0);
@@ -431,57 +434,46 @@ impl Inner {
         };
     }
 
-    /// Sets a trace picture under the board in front, fitted to the board and stored
-    /// relative to the open document file when it has one.
+    /// Puts the picture at `path`, which is of `size`, under the board in front. It is
+    /// locked, so that a hand on the sheet draws and does not move it.
     ///
     /// # Errors
-    /// When the path is not a supported image or cannot be decoded.
-    pub fn set_trace(&mut self, path: &std::path::Path) -> Result<(), String> {
-        if !crate::trace::is_trace_image(path) {
-            return Err("Trace picture must be a PNG, JPEG, or WebP file".into());
-        }
-        let Some((board_w, board_h)) = self.session.board().map(|b| (b.width, b.height)) else {
-            return Err("There is no board to trace on".into());
+    /// When there is no board.
+    pub fn set_trace(&mut self, path: &std::path::Path, size: Size) -> Result<(), String> {
+        let Some(board) = self.session.board() else {
+            return Err("There is no board to put it under".into());
         };
-        let image = crate::trace::decode(path)?;
-        let (x, y, width, height) = crate::trace::fit_to_board(
-            f64::from(image.width()),
-            f64::from(image.height()),
-            board_w,
-            board_h,
-        );
-        let stored = crate::trace::relative_path(path, self.file.as_deref());
-        let trace = estela_core::doc::Trace {
-            path: stored,
-            x,
-            y,
-            width,
-            height,
-            opacity: 0.5,
-            hidden: false,
-            locked: false,
-        };
-        self.edit("Trace picture", "", |b, _, _| {
-            b.trace = Some(trace);
+        let place = trace::fitted(size, Size::new(board.width, board.height));
+        self.untraced = None;
+        self.edit("Trace a picture", "", |b, _, _| {
+            b.trace = Some(Trace {
+                path: path.display().to_string(),
+                x: place.x0,
+                y: place.y0,
+                width: place.width(),
+                height: place.height(),
+                opacity: 0.5,
+                hidden: false,
+                locked: true,
+            });
         });
-        self.trace_error = None;
         Ok(())
     }
 
-    /// Returns a clear user-facing message when `trace`'s file is missing or unreadable.
+    /// Why `trace` is not under the board, when its picture could not be read.
     #[must_use]
-    pub fn trace_missing(&self, trace: &estela_core::doc::Trace) -> Option<String> {
-        let resolved = crate::trace::resolve_path(&trace.path, self.file.as_deref());
-        let key = resolved.display().to_string();
-        if let Some((err_path, msg)) = &self.trace_error {
-            if err_path == &key {
-                return Some(text(msg));
-            }
+    pub fn untraced(&self, trace: &Trace) -> Option<&str> {
+        let (path, why) = self.untraced.as_ref()?;
+        (*path == trace.path).then_some(why)
+    }
+
+    /// Says once why the picture at `path` is not under the board.
+    pub fn not_traced(&mut self, path: &str, why: String) {
+        if self.untraced.as_ref().is_some_and(|(of, _)| of == path) {
+            return;
         }
-        if !resolved.exists() {
-            return Some(format!("Trace picture not found: {key}"));
-        }
-        None
+        self.untraced = Some((text(path), text(&why)));
+        self.say(why, true);
     }
 
     /// The name of what is open.
@@ -498,64 +490,17 @@ impl Inner {
 
 /// Copies a string slice into an owned `String`.
 pub(crate) fn text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    out.push_str(s);
-    out
+    String::from(s)
 }
 
 /// Copies a path slice into an owned `PathBuf`.
 pub(crate) fn path_copy(p: &std::path::Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    out.push(p);
-    out
+    PathBuf::from(p)
 }
 
 /// Copies a slice of node ids into an owned `Vec`.
 pub(crate) fn ids_copy(ids: &[Id]) -> Vec<Id> {
     Vec::from(ids)
-}
-
-/// Copies an [`Ink`].
-pub(crate) fn ink_copy(ink: &Ink) -> Ink {
-    match ink {
-        Ink::Own(c) => Ink::Own(*c),
-        Ink::Named(name, a) => Ink::Named(text(name), *a),
-    }
-}
-
-/// Copies a [`Paint`].
-pub(crate) fn paint_copy(paint: &Paint) -> Paint {
-    match paint {
-        Paint::None => Paint::None,
-        Paint::Flat(ink) => Paint::Flat(ink_copy(ink)),
-        Paint::Gradient(g) => Paint::Gradient(estela_core::paint::Gradient {
-            sweep: g.sweep,
-            angle: g.angle,
-            center: g.center,
-            radius: g.radius,
-            stops: g
-                .stops
-                .iter()
-                .map(|s| estela_core::paint::Stop {
-                    at: s.at,
-                    ink: ink_copy(&s.ink),
-                })
-                .collect(),
-        }),
-    }
-}
-
-/// Copies a [`Stroke`].
-pub(crate) fn stroke_copy(stroke: &Stroke) -> Stroke {
-    Stroke {
-        paint: paint_copy(&stroke.paint),
-        width: stroke.width,
-        cap: stroke.cap,
-        join: stroke.join,
-        side: stroke.side,
-        dash: stroke.dash,
-        offset: stroke.offset,
-    }
 }
 
 /// The state, shared by all that shows or changes it.

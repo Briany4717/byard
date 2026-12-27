@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kurbo::{Point, Vec2};
+use kurbo::{Point, Rect, Vec2};
 
 use crate::effect::Effect;
 use crate::motion::Motion;
@@ -295,24 +295,25 @@ impl Symmetry {
     }
 }
 
-/// A picture laid under a board to trace. Never leaves the editor.
+/// A picture under a board, to trace. It is a help to draw: it is in no picture and no
+/// code that comes out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trace {
-    /// Where the picture lives.
+    /// Where its file is.
     pub path: String,
     /// Left edge on the board.
     pub x: f64,
     /// Top edge on the board.
     pub y: f64,
-    /// How wide it is drawn.
+    /// How wide it is.
     pub width: f64,
-    /// How high it is drawn.
+    /// How high it is.
     pub height: f64,
     /// How much of it is seen, from 0 to 1.
     pub opacity: f64,
     /// Whether it is not drawn.
     pub hidden: bool,
-    /// Whether it cannot be moved or resized on the sheet.
+    /// Whether a hand on the sheet leaves it where it is.
     pub locked: bool,
 }
 
@@ -332,19 +333,19 @@ impl Trace {
         }
     }
 
-    /// A copy of this trace.
+    /// Another as it is.
     #[must_use]
     pub fn duplicate(&self) -> Self {
         Self {
             path: crate::paint::copy_text(&self.path),
-            x: self.x,
-            y: self.y,
-            width: self.width,
-            height: self.height,
-            opacity: self.opacity,
-            hidden: self.hidden,
-            locked: self.locked,
+            ..*self
         }
+    }
+
+    /// Where it is on the board.
+    #[must_use]
+    pub fn rect(&self) -> Rect {
+        Rect::new(self.x, self.y, self.x + self.width, self.y + self.height)
     }
 }
 

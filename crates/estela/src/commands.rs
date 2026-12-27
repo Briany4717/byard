@@ -7,13 +7,13 @@ use estela_core::doc::{Board, Body, Document, Id, Joint, Role, Symmetry};
 use estela_core::eval::Evaluator;
 use estela_core::motion::{Pose, REST, Step};
 use estela_core::ops::{self, Edge, Order};
-use estela_core::paint::{Ink, Paint};
+use estela_core::paint::{Ink, Paint, Stroke};
 use estela_core::session::View;
 use estela_core::shape::{Shape, Tie};
 use kurbo::{Affine, Vec2};
 
 use crate::sheet::tools::Tool;
-use crate::studio::{Inner, Look, Playing, ids_copy, paint_copy, stroke_copy, text};
+use crate::studio::{Inner, Look, Playing, ids_copy, text};
 
 /// Something that can be done.
 pub struct Command {
@@ -235,8 +235,8 @@ fn add_effect(i: &mut Inner, key: &str) {
 fn copy_look(i: &mut Inner) {
     if let Some(n) = i.one() {
         let look = Look {
-            fill: paint_copy(&n.fill),
-            stroke: n.stroke.as_ref().map(stroke_copy),
+            fill: n.fill.duplicate(),
+            stroke: n.stroke.as_ref().map(Stroke::duplicate),
         };
         i.copied_look = Some((look, n.opacity, n.glow));
         i.say("Its paint was copied", false);
@@ -248,8 +248,8 @@ fn paste_look(i: &mut Inner) {
         return;
     };
     each(i, "Paste the paint", |n| {
-        n.fill = paint_copy(&look.fill);
-        n.stroke = look.stroke.as_ref().map(stroke_copy);
+        n.fill = look.fill.duplicate();
+        n.stroke = look.stroke.as_ref().map(Stroke::duplicate);
         (n.opacity, n.glow) = (opacity, glow);
     });
     i.copied_look = Some((look, opacity, glow));
@@ -431,7 +431,7 @@ fn swap(i: &mut Inner) {
         let line = n.stroke.take();
         let fill = std::mem::replace(
             &mut n.fill,
-            line.as_ref().map_or(Paint::None, |s| paint_copy(&s.paint)),
+            line.as_ref().map_or(Paint::None, |s| s.paint.duplicate()),
         );
         if fill.is_some() {
             let mut s = line.unwrap_or_else(|| {
@@ -805,24 +805,24 @@ commands! {
         "board.next" "Next board" "" "pagedown" boards => |i| go(i, 1);
         "board.previous" "Previous board" "" "pageup" boards => |i| go(i, -1);
         "board.hug" "Fit the board to the drawing" "" "" |i| board(i) && !icon(i) => hug;
-        "trace.toggle" "Show or hide trace" "eye-off" "" has_trace => |i| {
+        "trace.toggle" "Show or hide the picture to trace" "eye-off" "" has_trace => |i| {
             let hidden = i.session.board().and_then(|b| b.trace.as_ref()).is_some_and(|t| t.hidden);
-            i.edit(if hidden { "Show trace" } else { "Hide trace" }, "", |b, _, _| {
+            i.edit(if hidden { "Show the picture" } else { "Hide the picture" }, "", |b, _, _| {
                 if let Some(t) = &mut b.trace {
                     t.hidden = !hidden;
                 }
             });
         };
-        "trace.lock" "Lock or unlock trace" "lock" "" has_trace => |i| {
+        "trace.lock" "Lock or unlock the picture to trace" "lock" "" has_trace => |i| {
             let locked = i.session.board().and_then(|b| b.trace.as_ref()).is_some_and(|t| t.locked);
-            i.edit(if locked { "Unlock trace" } else { "Lock trace" }, "", |b, _, _| {
+            i.edit(if locked { "Unlock the picture" } else { "Lock the picture" }, "", |b, _, _| {
                 if let Some(t) = &mut b.trace {
                     t.locked = !locked;
                 }
             });
         };
-        "trace.remove" "Remove trace" "delete" "" has_trace => |i| {
-            i.edit("Remove trace", "", |b, _, _| {
+        "trace.remove" "Take away the picture to trace" "delete" "" has_trace => |i| {
+            i.edit("Take the picture away", "", |b, _, _| {
                 b.trace = None;
             });
         };

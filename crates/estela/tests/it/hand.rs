@@ -10,6 +10,7 @@ use byard_core::bridge::Dispatcher;
 use byard_core::frame::{Rect, RenderFrame};
 use byard_core::platform::{DropData, EventKind, InputEvent, InputPayload};
 use byard_core::relay::Relay;
+use byard_core::render::OwnedTextureSource;
 use byard_core::{KeyModifiers, SurfaceId};
 use estela::studio::Inner;
 use estela::{Estela, Parts};
@@ -29,6 +30,10 @@ pub struct Hand {
     spare: RenderFrame,
     relay: Relay,
     now: u32,
+    /// The size of each picture its views sent to the GPU.
+    pub uploads: Vec<(u32, u32)>,
+    /// How many of their textures they gave back.
+    pub released: usize,
 }
 
 fn register() {
@@ -92,6 +97,8 @@ impl Hand {
             spare: RenderFrame::new(),
             relay,
             now: 0,
+            uploads: Vec::new(),
+            released: 0,
         };
         hand.step(&[]);
         hand.rest();
@@ -126,6 +133,15 @@ impl Hand {
             drop(self.interp.take_surface_changes());
             let id = self.window();
             for (surface, frame) in drawn {
+                for request in frame.native_textures() {
+                    match request.source {
+                        OwnedTextureSource::Write { rect, .. } => {
+                            self.uploads.push((rect.2, rect.3));
+                        }
+                        OwnedTextureSource::Release { .. } => self.released += 1,
+                        _ => {}
+                    }
+                }
                 self.spare = if surface == id {
                     std::mem::replace(&mut self.frame, frame)
                 } else {
@@ -181,6 +197,17 @@ impl Hand {
             }
             assert!(started.elapsed() < PATIENCE, "it never rests");
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Goes on until `done`, which another thread or the disk takes a while to do.
+    pub fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let started = Instant::now();
+        while !done(self) {
+            assert!(started.elapsed() < PATIENCE, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+            self.answers();
+            self.step(&[]);
         }
     }
 

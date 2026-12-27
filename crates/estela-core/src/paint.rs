@@ -214,11 +214,9 @@ impl fmt::Display for Rgba {
     }
 }
 
-/// A copy of `text` without cloning its buffer through `Clone`.
+/// A `String` of `text`.
 pub(crate) fn copy_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    out.push_str(text);
-    out
+    String::from(text)
 }
 
 /// A colour of a drawing: its own, or one of the document's by its name.

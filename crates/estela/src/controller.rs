@@ -4,7 +4,7 @@
 //! says is another. What a person does comes back as a word: a command to run, a key of
 //! the panel with its new value.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use byard_core::clipboard::Clipboard;
@@ -22,6 +22,7 @@ use crate::layers::{self, Boards, Layers};
 use crate::panel::{self, Panel};
 use crate::samples;
 use crate::studio::{Inner, Studio};
+use crate::trace;
 
 /// What a failed call tells the view.
 #[derive(Debug, Clone, PartialEq, Eq, byard::HostError)]
@@ -456,11 +457,11 @@ impl Estela {
         };
         // Read with nothing held, since a large one takes a while.
         let mut evaluator = estela_core::eval::Evaluator::new(letters);
-        let (opened, bytes) = files::open_bytes(path, &mut evaluator)?;
+        let (opened, mark) = files::open_marked(path, &mut evaluator)?;
         self.parts.studio.change(|i| {
             i.show(opened.document, opened.own.then(|| path.to_path_buf()));
             i.watched = Some(crate::studio::path_copy(path));
-            i.disk_bytes = Some(bytes);
+            i.on_disk = Some(mark);
             if !opened.notes.is_empty() {
                 let more = opened.notes.len() - 1;
                 let first = &opened.notes[0];
@@ -470,14 +471,6 @@ impl Estela {
                     crate::studio::text(first)
                 };
                 i.say(says, false);
-            } else if let Some(trace) = i.session.board().and_then(|b| b.trace.as_ref()) {
-                let resolved = crate::trace::resolve_path(&trace.path, i.file.as_deref());
-                if !resolved.exists() {
-                    let msg = format!("Trace picture not found: {}", resolved.display());
-                    i.trace_error =
-                        Some((resolved.display().to_string(), crate::studio::text(&msg)));
-                    i.say(msg, true);
-                }
             }
         });
         self.parts.shelf.opened(path);
@@ -485,21 +478,25 @@ impl Estela {
         Ok(())
     }
 
-    fn save_at(&self, path: &std::path::Path) -> Result<String, String> {
+    fn trace_at(&self, path: &Path) -> Result<(), String> {
+        let size = trace::size(path)?;
+        self.parts.studio.change(|i| i.set_trace(path, size))
+    }
+
+    /// Saves what is open at `path`, which is its file from now on, and says where that is.
+    ///
+    /// # Errors
+    /// When it can't be written.
+    pub fn save_at(&self, path: &std::path::Path) -> Result<String, String> {
         let p = &self.parts;
         let mut inner = p.studio.lock();
         inner.still();
-        if crate::trace::has_absolute_path(inner.session.document()) {
-            inner.session.edit("Relativize trace paths", "", |d, _, _| {
-                crate::trace::relativize_document(d, path);
-            });
-        }
         let document = Arc::clone(inner.session.document());
-        let (notes, bytes) = files::save_bytes(path, &document, inner.session.evaluator())?;
+        let (notes, mark) = files::save_marked(path, &document, inner.session.evaluator())?;
         inner.session.saved();
         inner.file = Some(path.to_path_buf());
         inner.watched = Some(crate::studio::path_copy(path));
-        inner.disk_bytes = Some(bytes);
+        inner.on_disk = Some(mark);
         inner.pending_disk = None;
         if let Some(note) = notes.first() {
             inner.say(
@@ -1016,7 +1013,7 @@ impl Estela {
             let Some(pending) = i.pending_disk.take() else {
                 return;
             };
-            i.disk_bytes = Some(pending.bytes);
+            i.on_disk = Some(pending.mark);
             if use_file {
                 i.still();
                 i.session.reload(pending.document, "Reload");
@@ -1035,7 +1032,7 @@ impl Estela {
     }
 
     /// Places the drawings at `paths` on the board in front. In a family each is an
-    /// icon of its own.
+    /// icon of its own. A photograph goes under the board, to trace.
     ///
     /// # Errors
     /// When one can't be read.
@@ -1044,6 +1041,11 @@ impl Estela {
         let mut done = 0;
         for path in paths {
             let path = PathBuf::from(path);
+            if trace::is_picture(&path) {
+                self.trace_at(&path).map_err(failed)?;
+                done += 1;
+                continue;
+            }
             let mut inner = self.parts.studio.lock();
             let opened = files::open(&path, inner.session.evaluator()).map_err(failed)?;
             inner.place(&opened.document);
@@ -1053,17 +1055,14 @@ impl Estela {
         Ok(done)
     }
 
-    /// Sets a picture under the board in front to trace.
+    /// Puts the picture at `path` under the board in front, to trace.
     ///
     /// # Errors
-    /// When the file cannot be read as a PNG, JPEG, or WebP picture.
+    /// When it is no PNG, JPEG or WebP.
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn set_trace(&self, path: String) -> Result<(), Failure> {
-        self.parts
-            .studio
-            .change(|i| i.set_trace(std::path::Path::new(&path)))
-            .map_err(failed)
+        self.trace_at(Path::new(&path)).map_err(failed)
     }
 
     /// Writes the board in front to the file `to`, or with `every` all of them into the
@@ -1102,7 +1101,7 @@ impl Estela {
     fn copy_chosen(&self, cut: bool) {
         let text = self.parts.studio.change(|i| {
             let document = Arc::clone(i.session.document());
-            let view = view_copy(&i.session.view);
+            let view = i.session.view.duplicate();
             let copied = session::copy(&document, &view, i.session.evaluator())?;
             // For another program it is an SVG of only that.
             let text = svg_of(&copied, i);
@@ -1176,17 +1175,6 @@ pub struct Export {
     pub names: bool,
     /// Again each time the document is saved.
     pub keep: bool,
-}
-
-fn view_copy(v: &session::View) -> session::View {
-    session::View {
-        board: v.board,
-        pose: v.pose,
-        chosen: crate::studio::ids_copy(&v.chosen),
-        inside: v.inside,
-        bent: v.bent,
-        knots: Vec::from(v.knots.as_slice()),
-    }
 }
 
 fn svg_of(document: &Document, i: &mut Inner) -> String {

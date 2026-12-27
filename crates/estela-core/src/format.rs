@@ -4,6 +4,7 @@
 //! The words for shapes are the ones a family of icons uses (RFC-0091 §1). What has
 //! its usual value is not written.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -41,6 +42,12 @@ fn usual(v: f64, was: f64) -> bool {
 /// `document` as the text of a file.
 #[must_use]
 pub fn write(document: &Document) -> String {
+    write_with(document, |path| Cow::Borrowed(path))
+}
+
+/// As [`write`], with the path of each picture that is traced as `place` says it.
+#[must_use]
+pub fn write_with(document: &Document, place: impl Fn(&str) -> Cow<'_, str>) -> String {
     let mut out = String::new();
     let f = &document.family;
     // Writing to a string does not fail, here and below.
@@ -63,12 +70,12 @@ pub fn write(document: &Document) -> String {
         );
     }
     for board in &document.boards {
-        write_board(&mut out, board);
+        write_board(&mut out, board, &place);
     }
     out
 }
 
-fn write_board(out: &mut String, board: &Board) {
+fn write_board(out: &mut String, board: &Board, place: &impl Fn(&str) -> Cow<'_, str>) {
     let _ = writeln!(out, "\n[[board]]\nname = {}", quoted(&board.name));
     if !board.group.is_empty() {
         let _ = writeln!(out, "group = {}", quoted(&board.group));
@@ -89,7 +96,7 @@ fn write_board(out: &mut String, board: &Board) {
     }
     if let Some(trace) = &board.trace {
         let mut parts = vec![
-            format!("path = {}", quoted(&trace.path)),
+            format!("path = {}", quoted(&place(&trace.path))),
             format!("at = {}", list(&[trace.x, trace.y])),
             format!("size = {}", list(&[trace.width, trace.height])),
         ];
@@ -1171,14 +1178,16 @@ steps = [
         trace.opacity = 0.35;
         trace.hidden = true;
         trace.locked = true;
-        Arc::make_mut(&mut document.boards[0]).trace = Some(trace.duplicate());
+        Arc::make_mut(&mut document.boards[0]).trace = Some(trace);
 
         let with_trace = write(&document);
         assert!(with_trace.contains("trace = { path = \"ref/sketch.png\""));
         let (again, notes) = read(&with_trace).unwrap();
         assert_eq!(notes, Vec::<String>::new());
-        assert_eq!(again.boards[0].trace.as_ref(), Some(&trace));
+        assert_eq!(again.boards[0].trace, document.boards[0].trace);
         assert_eq!(with_trace, write(&again));
+        let moved = write_with(&document, |path| format!("../{path}").into());
+        assert!(moved.contains("trace = { path = \"../ref/sketch.png\""));
 
         // Removing trace returns the written TOML to byte-for-byte identical output.
         let mut cleared = document;

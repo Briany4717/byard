@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use estela_core::doc::{Body, Id, Joint, Node, Role};
+use estela_core::doc::{Board, Body, Id, Joint, Node, Role, Trace};
 use estela_core::effect::{Effect, Kind, SPECS};
 use estela_core::geom::{Cap, Join, Winding};
 use estela_core::motion::REST;
@@ -881,19 +881,15 @@ fn of_board(inner: &Inner) -> Panel {
     }
 }
 
-fn of_trace(
-    inner: &Inner,
-    board: &estela_core::doc::Board,
-    trace: &estela_core::doc::Trace,
-) -> Group {
+fn of_trace(inner: &Inner, board: &Board, trace: &Trace) -> Group {
     let step = if board.icon { 0.05 } else { 1.0 };
     let mut rows = Vec::new();
-    if let Some(missing) = inner.trace_missing(trace) {
+    if let Some(why) = inner.untraced(trace) {
         rows.push(Row {
             key: "trace.missing".into(),
             label: "Missing".into(),
             kind: "note".into(),
-            value: missing,
+            value: studio::text(why),
             ..Row::default()
         });
     }
@@ -925,11 +921,11 @@ fn of_trace(
             key: "trace.remove".into(),
             name: "Remove".into(),
             icon: "delete".into(),
-            says: "Remove the trace picture".into(),
+            says: "Take the picture to trace away".into(),
         }],
         ..Row::default()
     });
-    group("trace", "Trace", rows)
+    group("trace", "Picture to trace", rows)
 }
 
 /// What a person typed as a number: one, or a sum of them. `24*2+1` is one too.
@@ -1215,10 +1211,10 @@ fn paint_into(paint: &mut Paint, what: &str, value: &str, new: Option<&Ink>) {
                 match paint {
                     Paint::Gradient(g) => {
                         if let Some(s) = g.stops.first_mut() {
-                            s.ink = studio::ink_copy(ink);
+                            s.ink = ink.duplicate();
                         }
                     }
-                    _ => *paint = Paint::Flat(studio::ink_copy(ink)),
+                    _ => *paint = Paint::Flat(ink.duplicate()),
                 }
             }
         }
@@ -1258,7 +1254,7 @@ fn gradient_into(g: &mut Gradient, what: &str, number: Option<f64>, new: Option<
             };
             let ink = near(false)
                 .or_else(|| near(true))
-                .map(|s| studio::ink_copy(&s.ink));
+                .map(|s| s.ink.duplicate());
             if let Some(ink) = new.cloned().or(ink) {
                 g.add_stop(at.clamp(0.0, 1.0), ink);
             }
@@ -1282,7 +1278,7 @@ fn gradient_into(g: &mut Gradient, what: &str, number: Option<f64>, new: Option<
                 }
                 "color" => {
                     if let Some(ink) = new {
-                        g.stops[i].ink = studio::ink_copy(ink);
+                        g.stops[i].ink = ink.duplicate();
                     }
                 }
                 "alpha" => {
@@ -1316,7 +1312,7 @@ fn says(key: &str) -> &'static str {
         "name" => "Rename",
         "knot" => "Change the points",
         "board" => "Change the board",
-        "trace" => "Change the trace",
+        "trace" => "Change the picture to trace",
         "family" => "Change every icon",
         "symmetry" => "Change the symmetry",
         "joint" => "Put together",
@@ -1461,7 +1457,7 @@ fn look_into(inner: &mut Inner, fill: bool, what: &str, value: &str, step: &str)
     // What is drawn next looks like this.
     if let Some(node) = inner.one() {
         if node.shape().is_some() {
-            inner.look.fill = studio::paint_copy(&node.fill);
+            inner.look.fill = node.fill.duplicate();
             inner.look.stroke.clone_from(&node.stroke);
         }
     }
@@ -1525,11 +1521,16 @@ fn trace_into(inner: &mut Inner, key: &str, value: &str, step: &str) -> bool {
         let Some(trace) = &mut board.trace else {
             return;
         };
+        // A picture keeps its shape: one side follows the other.
+        let resize = |trace: &mut Trace, scale: f64| {
+            trace.width *= scale;
+            trace.height *= scale;
+        };
         match (key, number) {
             ("trace.x", Some(v)) => trace.x = v,
             ("trace.y", Some(v)) => trace.y = v,
-            ("trace.width", Some(v)) => trace.width = v.max(1.0),
-            ("trace.height", Some(v)) => trace.height = v.max(1.0),
+            ("trace.width", Some(v)) => resize(trace, v.max(1.0) / trace.width.max(1e-6)),
+            ("trace.height", Some(v)) => resize(trace, v.max(1.0) / trace.height.max(1e-6)),
             ("trace.opacity", Some(v)) => trace.opacity = (v / 100.0).clamp(0.0, 1.0),
             ("trace.hidden", _) => trace.hidden = truth,
             ("trace.locked", _) => trace.locked = truth,

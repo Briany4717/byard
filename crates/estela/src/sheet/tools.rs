@@ -21,6 +21,7 @@ use estela_core::snap::{Snap, Targets, straight};
 use kurbo::{Affine, ParamCurve, Point, Rect, Vec2};
 
 use crate::studio::{Inner, NEAR};
+use crate::trace;
 
 /// The step that sets a new text, and the run of those that write one.
 const SET_TEXT: &str = "Set a text";
@@ -157,6 +158,11 @@ pub enum Drag {
         from: f64,
         /// How far it was turned.
         was: f64,
+    },
+    /// The picture under the board is moved.
+    Trace {
+        /// Where it was pressed, on the board.
+        from: Point,
     },
     /// A box is dragged over what is to be chosen.
     Marquee {
@@ -321,7 +327,7 @@ pub fn ramp_ends(g: &estela_core::paint::Gradient, area: Rect) -> Option<(Point,
 pub fn bent(inner: &mut Inner) -> Option<(Vec<Sub>, Affine)> {
     let (node, way) = bent_node(inner)?;
     let subs = path_subs(&node)?;
-    Some((copy_subs(subs), way))
+    Some((subs.iter().map(Sub::duplicate).collect(), way))
 }
 
 /// The path node that is worked on, and the way from its space to the board.
@@ -356,52 +362,6 @@ fn node_way(board: &Board, id: Id, evaluator: &mut Evaluator) -> Option<(Arc<Nod
         .map(|(_, way)| way)
         .unwrap_or_default();
     Some((node, above * own))
-}
-
-fn copy_subs(subs: &[Sub]) -> Vec<Sub> {
-    subs.iter()
-        .map(|s| Sub {
-            knots: Vec::from(s.knots.as_slice()),
-            closed: s.closed,
-        })
-        .collect()
-}
-
-fn copy_ink(ink: &Ink) -> Ink {
-    ink.at_alpha(ink.alpha())
-}
-
-fn copy_paint(paint: &Paint) -> Paint {
-    match paint {
-        Paint::None => Paint::None,
-        Paint::Flat(ink) => Paint::Flat(copy_ink(ink)),
-        Paint::Gradient(g) => Paint::Gradient(estela_core::paint::Gradient {
-            sweep: g.sweep,
-            angle: g.angle,
-            center: g.center,
-            radius: g.radius,
-            stops: g
-                .stops
-                .iter()
-                .map(|s| estela_core::paint::Stop {
-                    at: s.at,
-                    ink: copy_ink(&s.ink),
-                })
-                .collect(),
-        }),
-    }
-}
-
-fn copy_stroke(stroke: &Stroke) -> Stroke {
-    Stroke {
-        paint: copy_paint(&stroke.paint),
-        width: stroke.width,
-        cap: stroke.cap,
-        join: stroke.join,
-        side: stroke.side,
-        dash: stroke.dash,
-        offset: stroke.offset,
-    }
 }
 
 /// Changes the lines of path `id` with `change`, keeping the rest of it where it is
@@ -707,6 +667,11 @@ impl Inner {
                         v.inside = 0;
                     });
                 }
+                if !mods.shift && self.on_trace(on_board) {
+                    self.still();
+                    self.drag = Drag::Trace { from: on_board };
+                    return;
+                }
                 self.drag = Drag::Marquee {
                     from: on_board,
                     to: on_board,
@@ -715,6 +680,14 @@ impl Inner {
                 };
             }
         }
+    }
+
+    /// Whether `at` is on the picture under the board, and a hand may move that.
+    pub fn on_trace(&self, at: Point) -> bool {
+        self.session.board().is_some_and(|b| {
+            let free = b.trace.as_ref().is_some_and(|t| !t.locked);
+            free && trace::place(b).is_some_and(|place| place.contains(at))
+        })
     }
 
     /// A double click: a group opens, a path shows its knots and a text is written.
@@ -1136,9 +1109,9 @@ impl Inner {
     /// The paint a line gets: the one in hand, or the ink when that is of a fill.
     fn line_look(&self) -> Stroke {
         if let Some(stroke) = &self.look.stroke {
-            return copy_stroke(stroke);
+            return stroke.duplicate();
         }
-        let ink = self.look.fill.first().map(copy_ink);
+        let ink = self.look.fill.first().map(Ink::duplicate);
         let ink = ink.unwrap_or_else(|| Ink::Named("ink".into(), 255));
         Stroke::new(ink, self.line_width())
     }
@@ -1167,7 +1140,7 @@ impl Inner {
             return;
         }
         let fill = if self.look.fill.is_some() {
-            copy_paint(&self.look.fill)
+            self.look.fill.duplicate()
         } else {
             Paint::Flat(Ink::Named("ink".into(), 255))
         };
@@ -1209,13 +1182,13 @@ impl Inner {
         let Some(node) = self.session.seen().and_then(|b| b.node(id).map(Arc::clone)) else {
             return;
         };
-        self.look.fill = copy_paint(&node.fill);
-        self.look.stroke = node.stroke.as_ref().map(copy_stroke);
+        self.look.fill = node.fill.duplicate();
+        self.look.stroke = node.stroke.as_ref().map(Stroke::duplicate);
         self.edit("Take the paint", "", |board, chosen, _| {
             for id in chosen.iter() {
                 board.change(*id, |n| {
-                    n.fill = copy_paint(&node.fill);
-                    n.stroke = node.stroke.as_ref().map(copy_stroke);
+                    n.fill = node.fill.duplicate();
+                    n.stroke = node.stroke.as_ref().map(Stroke::duplicate);
                 });
             }
         });
@@ -1310,6 +1283,17 @@ impl Inner {
                     }
                 });
                 Drag::Turn { center, from, was }
+            }
+            Drag::Trace { from } => {
+                let way = on_board - from;
+                self.session.preview(|d, v, _| {
+                    let trace = d.board_mut(v.board).and_then(|b| b.trace.as_mut());
+                    if let Some(trace) = trace {
+                        trace.x += way.x;
+                        trace.y += way.y;
+                    }
+                });
+                Drag::Trace { from }
             }
             Drag::Marquee {
                 from, with, knots, ..
@@ -1753,8 +1737,8 @@ impl Inner {
                     node.role = Role::Drop;
                     node.fill = Paint::Flat(Ink::Named("azure".into(), 255));
                 } else {
-                    node.fill = copy_paint(&look.fill);
-                    node.stroke = look.stroke.as_ref().map(copy_stroke);
+                    node.fill = look.fill.duplicate();
+                    node.stroke = look.stroke.as_ref().map(Stroke::duplicate);
                 }
                 node
             });
@@ -1819,6 +1803,7 @@ impl Inner {
             Drag::Handle { .. } | Drag::Side { .. } => self.session.commit("Bend"),
             Drag::Round { .. } => self.session.commit("Round the corners"),
             Drag::Ramp { .. } => self.session.commit("Change the gradient"),
+            Drag::Trace { .. } => self.session.commit("Move the picture"),
             Drag::Marquee { .. } | Drag::Pan { .. } | Drag::None => {}
         }
     }
@@ -1840,7 +1825,7 @@ impl Inner {
             path = geom::fit_open(points, slack);
         }
         let subs = Sub::all_of(&path);
-        let (stroke, fill) = (self.line_look(), copy_paint(&self.look.fill));
+        let (stroke, fill) = (self.line_look(), self.look.fill.duplicate());
         let only_fill = closes && self.look.stroke.is_none() && fill.is_some();
         self.session.edit("Draw by hand", "", |d, v, _| {
             let made = put(d, v.board, v.inside, |id| {

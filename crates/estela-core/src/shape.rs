@@ -83,6 +83,15 @@ pub struct Sub {
 }
 
 impl Sub {
+    /// Another with the same points.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            knots: Vec::from(self.knots.as_slice()),
+            closed: self.closed,
+        }
+    }
+
     /// How many sides it has.
     #[must_use]
     pub fn sides(&self) -> usize {

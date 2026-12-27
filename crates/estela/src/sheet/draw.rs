@@ -170,14 +170,15 @@ impl Pen<'_> {
     }
 }
 
-/// Everything the sheet shows now.
+/// Everything the sheet shows now. `under` is the part of the board that has a picture to
+/// trace under it, which shows through as much as it is to be seen.
 pub fn frame(
     inner: &mut Inner,
     meshes: &mut Meshes,
     tones: &Tones,
     icon: Option<&Shown>,
     family: Option<&Arc<str>>,
-    skip_paper: bool,
+    under: Option<Rect>,
 ) -> RenderFrame {
     let mut out = RenderFrame::new();
     meshes.begin();
@@ -186,7 +187,7 @@ pub fn frame(
     };
     let way = inner.camera.way();
     let area = way.transform_rect_bbox(Rect::new(0.0, 0.0, board.width, board.height));
-    ground(&mut out, inner, &board, area, tones, skip_paper);
+    ground(&mut out, inner, &board, area, tones, under);
     let document = Arc::clone(inner.session.document());
     let dark = inner.looks.dark;
     let color = |ink: &Ink| document.color(ink, dark);
@@ -210,57 +211,80 @@ pub fn frame(
     out
 }
 
-/// The board itself, with its grid. When `skip_paper` is set, the board paper fill is
-/// already drawn behind a persistent trace texture so the picture shows through.
+/// The colour of `board` where it is plain.
+pub fn paper(inner: &Inner, board: &Board) -> Rgba {
+    match &board.ground {
+        Paint::Flat(ink) => inner.session.document().color(ink, inner.looks.dark),
+        _ if inner.looks.dark => Rgba::rgb(0x0E, 0x12, 0x18),
+        _ => Rgba::rgb(0xFF, 0xFF, 0xFF),
+    }
+}
+
+/// Paints the parts of `board` that are in `path` with its ground.
+fn lay(out: &mut RenderFrame, inner: &Inner, board: &Board, path: &BezPath, opacity: f64) {
+    let whole = Rect::new(0.0, 0.0, board.width, board.height);
+    let mesh = fill(path, Winding::EvenOdd, 0.15, whole);
+    if mesh.indices.is_empty() || opacity <= 0.0 {
+        return;
+    }
+    let document = inner.session.document();
+    let gradient = match &board.ground {
+        Paint::Gradient(g) => Some(ramp(g, &|ink| document.color(ink, inner.looks.dark))),
+        _ => None,
+    };
+    let [zoom, _, _, _, x, y] = inner.camera.way().as_coeffs();
+    out.push_fill(CanvasFill {
+        mesh,
+        color: linear(paper(inner, board)),
+        gradient,
+        transform: Transform {
+            translate: [f(x), f(y)],
+            scale: [f(zoom); 2],
+            ..Transform::IDENTITY
+        },
+        opacity: f(opacity),
+        dirty: true,
+    });
+}
+
+/// The board itself, with its grid. Over the part that is `under`, it is a veil on the
+/// picture there: the less of that is to be seen, the more of the ground.
 fn ground(
     out: &mut RenderFrame,
     inner: &Inner,
     board: &Board,
     area: Rect,
     tones: &Tones,
-    skip_paper: bool,
+    under: Option<Rect>,
 ) {
-    let document = inner.session.document();
+    let none = Rgba::BLACK.faded(0.0);
+    let whole = Rect::new(0.0, 0.0, board.width, board.height).to_path(0.1);
+    let mut plain = Pen {
+        frame: &mut *out,
+        over: false,
+    };
+    if let (Some(place), Some(trace)) = (under, &board.trace) {
+        let place = place.to_path(0.1);
+        let mut around = whole;
+        around.extend(&place);
+        lay(out, inner, board, &around, 1.0);
+        lay(out, inner, board, &place, 1.0 - trace.opacity);
+    } else {
+        plain.rect(area, 0.0, paper(inner, board), none, 0.0);
+        if matches!(board.ground, Paint::Gradient(_)) {
+            lay(out, inner, board, &whole, 1.0);
+        }
+    }
+    if !out.fills().is_empty() {
+        // What is painted next goes over it, and not only what is a path.
+        out.begin_layer();
+    }
     let dark = inner.looks.dark;
+    let edge = faded(tones.ink, 0.14);
     let mut pen = Pen {
         frame: out,
         over: false,
     };
-    let none = Rgba::BLACK.faded(0.0);
-    let paper = if dark {
-        Rgba::rgb(0x0E, 0x12, 0x18)
-    } else {
-        Rgba::rgb(0xFF, 0xFF, 0xFF)
-    };
-    let edge = faded(tones.ink, 0.14);
-    if !skip_paper {
-        match &board.ground {
-            Paint::None => pen.rect(area, 0.0, paper, none, 0.0),
-            Paint::Flat(ink) => pen.rect(area, 0.0, document.color(ink, dark), none, 0.0),
-            Paint::Gradient(g) => {
-                pen.rect(area, 0.0, paper, none, 0.0);
-                let rect = Rect::new(0.0, 0.0, board.width, board.height);
-                let whole = rect.to_path(0.1);
-                let mesh = fill(&whole, Winding::NonZero, 0.15, rect);
-                if !mesh.indices.is_empty() {
-                    let [zoom, _, _, _, x, y] = inner.camera.way().as_coeffs();
-                    let transform = Transform {
-                        translate: [f(x), f(y)],
-                        scale: [f(zoom); 2],
-                        ..Transform::IDENTITY
-                    };
-                    pen.frame.push_fill(CanvasFill {
-                        mesh,
-                        color: linear(Rgba::BLACK),
-                        gradient: Some(ramp(g, &|ink| document.color(ink, dark))),
-                        transform,
-                        opacity: 1.0,
-                        dirty: true,
-                    });
-                }
-            }
-        }
-    }
     grid(&mut pen, inner, board, area, dark);
     pen.rect(area.inflate(0.5, 0.5), 0.0, none, edge, 1.0);
 }

@@ -1,10 +1,12 @@
-//! What takes too long for the hand that draws: the body of an icon at a weight, and
-//! the small pictures of the boards, made on a thread of their own.
+//! What takes too long for the hand that draws: the body of an icon at a weight, the
+//! picture that is traced and the small pictures of the boards, made on a thread of
+//! their own.
 //!
 //! A picture that is asked for is given as it was last made, and made again when what
 //! it shows has changed. Of what waits only the newest of each is made.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 
@@ -20,6 +22,7 @@ use estela_core::raster;
 use kurbo::{Affine, BezPath, Rect, Vec2};
 
 use crate::sheet::mesh::{self, Meshes};
+use crate::trace::{self, Pixels};
 
 /// How many finished pictures are kept.
 const KEPT: usize = 600;
@@ -85,12 +88,19 @@ struct State {
     body: Option<BodyJob>,
     /// The icon that is on the sheet, and of which board it is.
     shown: Option<(Id, Arc<Shown>)>,
+    /// The picture that is wanted to trace.
+    trace: Option<String>,
+    /// The one that was read, until the sheet takes it.
+    traced: Option<Traced>,
     waiting: VecDeque<Order>,
     jobs: HashMap<Order, Job>,
     done: HashMap<Order, Done>,
     turn: u64,
     closed: bool,
 }
+
+/// A picture to trace that was read, and where its file is.
+type Traced = (String, Result<Pixels, String>);
 
 struct Inner {
     state: Mutex<State>,
@@ -187,6 +197,27 @@ impl Workshop {
         (*of == id).then(|| Arc::clone(shown))
     }
 
+    /// Asks for the picture at `path`, to trace, and for no other that was asked for.
+    pub fn trace(&self, path: &str) {
+        let mut state = self.inner.lock();
+        if state.closed {
+            return;
+        }
+        state.trace = Some(path.into());
+        state.traced = None;
+        drop(state);
+        self.inner.work.notify_one();
+    }
+
+    /// The picture that was asked for with [`Workshop::trace`], once it is read. It is
+    /// given away and not kept here.
+    #[must_use]
+    pub fn traced(&self, path: &str) -> Option<Result<Pixels, String>> {
+        let mut state = self.inner.lock();
+        let (_, read) = state.traced.take_if(|(of, _)| of == path)?;
+        Some(read)
+    }
+
     /// The picture that was `order`ed, as it was last made, and makes it again when it
     /// is of another drawing now.
     #[must_use]
@@ -228,6 +259,7 @@ impl Drop for Workshop {
 
 enum Next {
     Body(Box<BodyJob>),
+    Trace(String),
     Picture(Order, Job),
 }
 
@@ -247,6 +279,9 @@ fn work(inner: &Weak<Inner>, letters: Arc<Letters>) {
                 if let Some(body) = state.body.take() {
                     break Next::Body(Box::new(body));
                 }
+                if let Some(path) = state.trace.take() {
+                    break Next::Trace(path);
+                }
                 if let Some(order) = state.waiting.pop_front() {
                     if let Some(job) = state.jobs.remove(&order) {
                         break Next::Picture(order, job);
@@ -263,6 +298,14 @@ fn work(inner: &Weak<Inner>, letters: Arc<Letters>) {
             Next::Body(job) => {
                 let shown = Arc::new(body(&job, &mut evaluator));
                 inner.lock().shown = Some((job.board.id, shown));
+            }
+            Next::Trace(path) => {
+                let read = trace::read(Path::new(&path));
+                let mut state = inner.lock();
+                // Another may be wanted by now.
+                if state.trace.is_none() {
+                    state.traced = Some((path, read));
+                }
             }
             Next::Picture(order, job) => {
                 let picture = Arc::new(picture(order, &job, &mut evaluator, &mut bodies));
@@ -329,8 +372,7 @@ fn draw(
     let color = |ink: &Ink| document.color(ink, dark);
     if board.ground.is_some() {
         let whole = kurbo::Shape::to_path(&Rect::new(0.0, 0.0, board.width, board.height), 0.1);
-        let ground =
-            estela_core::eval::Piece::new(0, whole, crate::studio::paint_copy(&board.ground));
+        let ground = estela_core::eval::Piece::new(0, whole, board.ground.duplicate());
         meshes.draw(&mut out, &Arc::new(vec![ground]), by, &color);
     }
     for pieces in evaluator.board(board) {

@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use estela_core::eval::Evaluator;
 use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::files;
-use crate::studio::{PendingDisk, Studio, path_copy};
+use crate::files::{self, Mark};
+use crate::studio::{Inner, PendingDisk, Studio, path_copy};
 
 /// How long the folder is quiet before the open file is read again: an editor often
 /// writes a file in several steps.
@@ -79,64 +80,55 @@ pub fn changes(studio: Arc<Studio>) -> impl byard::Stream<Item = bool> {
     })
 }
 
-/// Checks `target` on disk against the bytes last read or written by Estela.
-/// Returns `true` when the document was reloaded or a conflict was recorded.
-pub fn check_disk(studio: &Arc<Studio>, target: &Path) -> bool {
-    // Missing mid-atomic-save: wait for the recreate event.
-    let Ok(bytes) = std::fs::read(target) else {
+/// Reads `target` again when it is another than what was last read from it or saved to
+/// it. Says whether there is something new to show.
+pub fn check_disk(studio: &Studio, target: &Path) -> bool {
+    // It is not there in the middle of a save. It is heard of again when it is back.
+    let Ok(mark) = Mark::at(target) else {
         return false;
+    };
+    let known = |i: &Inner| {
+        i.watched.as_deref() != Some(target)
+            || i.on_disk == Some(mark)
+            || i.pending_disk.as_ref().is_some_and(|p| p.mark == mark)
     };
     let letters = {
         let mut i = studio.lock();
-        if i.watched.as_deref() != Some(target) {
-            return false;
-        }
-        if i.disk_bytes.as_deref() == Some(bytes.as_slice()) {
-            return false;
-        }
-        if i.pending_disk.as_ref().is_some_and(|p| p.bytes == bytes) {
+        if known(&i) {
             return false;
         }
         Arc::clone(i.session.evaluator().letters())
     };
-
-    let Ok(text) = std::str::from_utf8(&bytes) else {
+    // Read with nothing held, since a large one takes a while.
+    let read = files::open_marked(target, &mut Evaluator::new(letters));
+    let mut i = studio.lock();
+    if known(&i) {
         return false;
-    };
-    let mut evaluator = estela_core::eval::Evaluator::new(letters);
-    let Ok(opened) = files::read(text, &files::stem(target), &mut evaluator) else {
-        return false;
-    };
-
-    let changed = {
-        let mut i = studio.lock();
-        if i.watched.as_deref() != Some(target) {
-            return false;
-        }
-        if i.disk_bytes.as_deref() == Some(bytes.as_slice()) {
-            return false;
-        }
-        if i.session.is_changed() {
+    }
+    match read {
+        Ok((opened, mark)) if i.session.is_changed() => {
             i.pending_disk = Some(PendingDisk {
                 document: opened.document,
-                bytes,
+                mark,
             });
-            true
-        } else {
-            i.still();
-            let reloaded = i.session.reload(opened.document, "Reload");
-            i.disk_bytes = Some(bytes);
-            i.pending_disk = None;
-            if reloaded {
-                i.say(format!("Reloaded {}", files::stem(target)), false);
-            }
-            reloaded
         }
-    };
-    if changed {
-        studio.touch();
+        Ok((opened, mark)) => {
+            i.still();
+            i.on_disk = Some(mark);
+            i.pending_disk = None;
+            if !i.session.reload(opened.document, "Reload") {
+                return false;
+            }
+            i.say(format!("Reloaded {}", files::stem(target)), false);
+        }
+        Err(why) => {
+            i.on_disk = Some(mark);
+            i.say(format!("It changed on disk, and {why}"), true);
+        }
     }
-    changed
+    drop(i);
+    studio.touch();
+    true
 }
 
 /// The paths `event` says were written, made, renamed or removed.

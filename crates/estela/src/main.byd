@@ -651,7 +651,10 @@ View DiskDialog() {
         dismiss => { estela.resolveDisk(false) },
     ] {
         Dialog(title: "{desk.now.title} changed on disk", width: 420) {
-            Text("The file was changed outside Estela while you have unsaved edits.") #[typo: t.ui, color: t.ink2]
+            Text("The file was changed outside Estela while you have unsaved edits.") #[
+                typo: t.ui,
+                color: t.ink2,
+            ]
             Row #[gap: 6, justify: end, mt: 8] {
                 Action(label: "Keep mine", look: "bare", on_tap: { estela.resolveDisk(false) })
                 Action(label: "Use the file", look: "lit", on_tap: { estela.resolveDisk(true) })

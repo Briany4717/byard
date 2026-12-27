@@ -279,8 +279,8 @@ fn it_shows_through_the_board_as_much_as_it_is_to_be_seen() {
     let parts = traced("trace-seen-app", &art);
     let white = Paint::Flat(Ink::Own(Rgba::WHITE));
     parts.studio.change(|i| i.looks.grid = false);
-    // Red alone, and with half of a white board over it, mixed as light is.
-    for (opacity, seen) in [(1.0, [255, 0, 0]), (0.5, [255, 188, 188])] {
+    // Red alone, and with half of a white board over it, mixed as a design tool does.
+    for (opacity, seen) in [(1.0, [255, 0, 0]), (0.5, [255, 128, 128])] {
         parts.studio.change(|i| {
             i.edit("", "", |b, _, _| {
                 b.ground = white.duplicate();

@@ -2,6 +2,8 @@
 name = "estela"
 entry = "src/main.byd"
 edition = "2027"
+# assets/brand/estela-icon.svg at 1024 px.
+icon = "assets/icon.png"
 
 [bundle]
 name = "Estela"
@@ -184,7 +186,7 @@ dark = "bool"
 [native_views.LayerPress]
 node = "float"
 
-# Byard's mark, which is also what says that something works
+# Estela's mark, which is also what says that something works
 # (crates/byard-tools/src/aurora.rs).
 [native_views.Aurora]
 working = "bool"

@@ -1,10 +1,11 @@
 //! `Aurora`, the mark of Byard's tools and their loader.
 //!
-//! At rest it is the mark of the tool it is in: for Iris an eye, the one of its
-//! icon, and for one with no form of its own Byard's mark. While there is work it
-//! goes through the six forms of the home page's hero (`site/aurora.js`), with the
-//! same springs and the same light, drawn by a shader of its own. It comes home
-//! before it stops. At rest it asks for no frame.
+//! At rest it is the mark of the tool it is in, the one of its icon: for Iris an
+//! eye, for Estela a drop and the echoes of its way, and for one with no form of
+//! its own Byard's mark. While there is work it goes through the six forms of the
+//! home page's hero (`site/aurora.js`), with the same springs and the same light,
+//! drawn by a shader of its own. It comes home before it stops. At rest it asks
+//! for no frame.
 
 use std::time::Instant;
 
@@ -21,8 +22,8 @@ const ROOM: f32 = 2.3;
 type Corners = [f32; 4];
 
 /// One of the mark's forms: its two halves' corners, its lobes and how deep
-/// they are, the size of each half, how far apart they are and how much they
-/// melt.
+/// they are, the size of each half, how far apart they are, how much they melt
+/// and how far up and to the right of the middle they stand.
 struct Form {
     corners: [Corners; 2],
     lobes: f32,
@@ -30,6 +31,7 @@ struct Form {
     size: f32,
     gap: f32,
     fuse: f32,
+    lead: f32,
 }
 
 const ROUND: [Corners; 2] = [[1.0; 4]; 2];
@@ -40,11 +42,19 @@ const PUPIL: f32 = 39.0 / 180.0 * 0.94;
 
 /// The form of Iris, which it only rests in.
 const EYE: usize = 0;
-/// The form of Byard's own mark.
+/// The form of Byard's own mark, and the first it works through.
 const AURORA: usize = 1;
+/// The form of Estela, which it only rests in.
+const ECHOES: usize = 7;
 
-/// The eye, and then the forms it works through.
-const FORMS: [Form; 7] = [
+/// One unit of Estela's icon in marks: its 201 are as wide as the other forms.
+const UNIT: f32 = 0.96 / 201.0;
+/// How far down its way each echo of the drop is, and the gap that keeps each
+/// clear of the one before it: 35, 61 and 11 of the icon's units.
+const TRAIL: [f32; 3] = [35.0 * UNIT, 61.0 * UNIT, 11.0 * UNIT];
+
+/// The eye, the forms it works through, and Estela's drop.
+const FORMS: [Form; 8] = [
     // The eye.
     Form {
         corners: [[1.0, 0.18, 1.0, 0.18]; 2],
@@ -53,6 +63,7 @@ const FORMS: [Form; 7] = [
         size: 0.94,
         gap: 0.0,
         fuse: 0.1,
+        lead: 0.0,
     },
     // Aurora, Byard's mark.
     Form {
@@ -62,6 +73,7 @@ const FORMS: [Form; 7] = [
         size: 0.94,
         gap: 0.0,
         fuse: 0.1,
+        lead: 0.0,
     },
     // Two drops that touch.
     Form {
@@ -71,6 +83,7 @@ const FORMS: [Form; 7] = [
         size: 0.5,
         gap: 0.25,
         fuse: 0.1,
+        lead: 0.0,
     },
     // Two that have melted.
     Form {
@@ -80,6 +93,7 @@ const FORMS: [Form; 7] = [
         size: 0.5,
         gap: 0.2,
         fuse: 0.4,
+        lead: 0.0,
     },
     Form {
         corners: ROUND,
@@ -88,6 +102,7 @@ const FORMS: [Form; 7] = [
         size: 0.9,
         gap: 0.0,
         fuse: 0.1,
+        lead: 0.0,
     },
     // The window.
     Form {
@@ -97,6 +112,7 @@ const FORMS: [Form; 7] = [
         size: 0.5,
         gap: 0.235,
         fuse: 0.1,
+        lead: 0.0,
     },
     Form {
         corners: ROUND,
@@ -105,6 +121,17 @@ const FORMS: [Form; 7] = [
         size: 0.84,
         gap: 0.0,
         fuse: 0.1,
+        lead: 0.0,
+    },
+    // The drop its echoes come out of.
+    Form {
+        corners: [[1.0, 0.16, 1.0, 1.0]; 2],
+        lobes: 0.0,
+        depth: 0.0,
+        size: 140.0 * UNIT,
+        gap: 0.0,
+        fuse: 0.1,
+        lead: 26.0 * UNIT,
     },
 ];
 
@@ -180,6 +207,8 @@ struct Morph {
     melt: Spring,
     /// How far the eye is open, from 0 to 1.
     eye: Spring,
+    /// How far its echoes are along their way, from 0 to 1.
+    trail: Spring,
     /// The light it keeps at rest.
     rest: f32,
     form: usize,
@@ -202,8 +231,8 @@ impl Morph {
     fn resting(at: usize) -> Self {
         let home = &FORMS[at];
         let half = |stiffness| Half {
-            x: Spring::new(0.0, stiffness, 0.8),
-            y: Spring::new(0.0, stiffness, 0.8),
+            x: Spring::new(home.lead, stiffness, 0.8),
+            y: Spring::new(-home.lead, stiffness, 0.8),
             side: Spring::new(home.size / 2.0, 230.0, 0.6),
             corners: home.corners[0].map(|corner| Spring::new(corner, 230.0, 0.6)),
         };
@@ -223,6 +252,7 @@ impl Morph {
             fuse: Spring::new(home.fuse, 230.0, 0.8),
             melt: Spring::new(0.0, 230.0, 0.8),
             eye: Spring::new(if at == EYE { 1.0 } else { 0.0 }, 260.0, 0.7),
+            trail: Spring::new(if at == ECHOES { 1.0 } else { 0.0 }, 150.0, 0.7),
             rest: 0.62,
             form: at,
             home: at,
@@ -263,6 +293,7 @@ impl Morph {
                 &mut self.fuse,
                 &mut self.melt,
                 &mut self.eye,
+                &mut self.trail,
             ])
     }
 
@@ -291,8 +322,8 @@ impl Morph {
         self.form = next;
         let form = &FORMS[next];
         for ((half, corners), side) in self.halves.iter_mut().zip(&form.corners).zip([-1.0, 1.0]) {
-            half.x.to = side * form.gap;
-            half.y.to = -side * form.gap;
+            half.x.to = side * form.gap + form.lead;
+            half.y.to = -half.x.to;
             half.side.to = form.size / 2.0;
             for (spring, corner) in half.corners.iter_mut().zip(corners) {
                 spring.to = *corner;
@@ -302,6 +333,7 @@ impl Morph {
         self.around.to = if parted { 0.0 } else { 1.0 };
         self.melt.to = if parted { 1.0 } else { 0.0 };
         self.eye.to = if next == EYE { 1.0 } else { 0.0 };
+        self.trail.to = if next == ECHOES { 1.0 } else { 0.0 };
         self.fuse.to = form.fuse;
         self.length.to = (form.gap * std::f32::consts::SQRT_2 + form.size / 2.0) * 1.72;
         #[allow(clippy::float_cmp)]
@@ -323,10 +355,14 @@ impl Morph {
         self.flash = Some(FLASH);
     }
 
-    /// The form after this one while something works. The eye is only where
-    /// it rests.
+    /// The form after this one while something works. The eye and the echoes
+    /// are only where it rests.
     fn following(&self) -> usize {
-        self.form % (FORMS.len() - 1) + 1
+        if self.form + 1 < ECHOES {
+            self.form + 1
+        } else {
+            AURORA
+        }
     }
 
     /// Goes through its forms while `on`, and comes home when it is over.
@@ -382,6 +418,10 @@ impl Morph {
         let [a, b] = &self.halves;
         let body = |h: &Half, last: f32| [h.x.now, h.y.now, h.side.now.max(0.01), last];
         let corners = |h: &Half| h.corners.map(|c| c.now.max(0.0));
+        let trail = self.trail.now.max(0.0);
+        // With its echoes, the lights stand round the whole of it and not only
+        // round the drop.
+        let middle = 1.0 - trail.min(1.0);
         Drawn {
             rect: [
                 mark.rect[0] + (mark.width() - room) / 2.0,
@@ -401,8 +441,8 @@ impl Morph {
                 self.depth[1].now.abs(),
             ],
             place: [
-                f32::midpoint(a.x.now, b.x.now),
-                f32::midpoint(a.y.now, b.y.now),
+                f32::midpoint(a.x.now, b.x.now) * middle,
+                f32::midpoint(a.y.now, b.y.now) * middle,
                 self.fuse.now.max(0.01),
                 self.phase.now,
             ],
@@ -412,6 +452,7 @@ impl Morph {
                 self.length.now,
                 f32::from(u8::from(dark)),
             ],
+            trail: [trail * TRAIL[0], trail * TRAIL[1], TRAIL[2]],
         }
     }
 }
@@ -428,6 +469,7 @@ pub struct Drawn {
     lobes: [f32; 4],
     place: [f32; 4],
     look: [f32; 4],
+    trail: [f32; 3],
 }
 
 /// The shader of [`Aurora`].
@@ -438,7 +480,12 @@ impl Shader for AuroraShader {
     type Instance = Drawn;
 
     fn lanes() -> &'static [Lane] {
-        &[Lane::Vec4; 8]
+        const LANES: [Lane; 9] = {
+            let mut lanes = [Lane::Vec4; 9];
+            lanes[8] = Lane::Vec3;
+            lanes
+        };
+        &LANES
     }
 
     fn wgsl() -> &'static str {
@@ -463,7 +510,8 @@ pub struct Aurora {
     /// Whether the person asked for less motion.
     #[prop]
     calm: bool,
-    /// The form it rests in: `aurora` for Byard's mark, or Iris's eye.
+    /// The form it rests in: `aurora` for Byard's mark, `echoes` for Estela's, or
+    /// Iris's eye.
     #[prop]
     home: String,
     morph: Morph,
@@ -472,8 +520,11 @@ pub struct Aurora {
 
 impl NativeView for Aurora {
     fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
-        self.morph
-            .live_in(if self.home == "aurora" { AURORA } else { EYE });
+        self.morph.live_in(match self.home.as_str() {
+            "aurora" => AURORA,
+            "echoes" => ECHOES,
+            _ => EYE,
+        });
         self.morph.rest_at(self.rest);
         // Its forms are motion, so without motion it stays the mark: what
         // works is said in words beside it.
@@ -495,7 +546,7 @@ impl NativeView for Aurora {
 
 #[cfg(test)]
 mod tests {
-    use super::{AURORA, FORMS, Morph};
+    use super::{AURORA, ECHOES, FORMS, Morph, TRAIL, UNIT};
 
     /// Runs it at 60 frames a second for `seconds`, and says whether it was
     /// still moving at the end.
@@ -585,6 +636,43 @@ mod tests {
         assert!(morph.phase.now.abs() < 1e-3);
         let halves = morph.halves.iter().flat_map(|h| h.corners);
         assert!(halves.map(|c| c.now).all(|c| (c - 1.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn one_that_lives_in_its_echoes_draws_them_back_while_it_works() {
+        let mark = byard::render::Layout::default();
+        let mut morph = Morph::default();
+        morph.live_in(ECHOES);
+        assert!(!morph.advance(0.0, false), "it is there from the start");
+        let still = morph.drawn(mark, true);
+        for (now, icon) in still.trail.iter().zip(TRAIL) {
+            assert!((now - icon).abs() < 1e-6);
+        }
+        assert!((still.bodies[0][0] - 26.0 * UNIT).abs() < 1e-6);
+        assert!((still.bodies[0][1] + 26.0 * UNIT).abs() < 1e-6);
+        assert!(still.place[0].abs() < 1e-6 && still.place[1].abs() < 1e-6);
+
+        morph.work(true);
+        let mut seen = vec![morph.form];
+        for _ in 0..400 {
+            assert!(morph.advance(1.0 / 60.0, false));
+            if seen.last() != Some(&morph.form) {
+                seen.push(morph.form);
+            }
+        }
+        assert_eq!(seen, [1, 2, 3, 4, 5, 6, 1]);
+        assert!(morph.trail.now.abs() < 1e-3, "{}", morph.trail.now);
+
+        morph.work(false);
+        assert!(!run(&mut morph, 5.0), "it has landed");
+        assert_eq!(morph.form, ECHOES);
+        let home = morph.drawn(mark, true);
+        for (now, before) in home.trail.iter().zip(still.trail) {
+            assert!((now - before).abs() < 1e-3);
+        }
+        for (now, before) in home.bodies.iter().zip(still.bodies) {
+            assert!(now.iter().zip(before).all(|(a, b)| (a - b).abs() < 1e-3));
+        }
     }
 
     #[test]

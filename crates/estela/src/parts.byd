@@ -30,8 +30,8 @@ View Icon(name: Str, color: Color, size: Float = 18, lit: Bool = false) {
     }
 }
 
-// Byard's mark, which is also what says that something works: it goes through its
-// forms while `working` and then comes home. `rest` is the light it keeps then.
+// Estela's mark, which is also what says that something works: it goes through
+// Byard's forms while `working` and then comes home. `rest` is the light it keeps then.
 View Mark(size: Float = 22, working: Bool = false, rest: Float = 0.3, label: Str = "") {
     inject Theme as t
 
@@ -51,7 +51,7 @@ View Mark(size: Float = 22, working: Bool = false, rest: Float = 0.3, label: Str
             rest: rest,
             dark: t.dark,
             calm: window.reduced_motion,
-            home: "aurora",
+            home: "echoes",
         ]
     }
 }

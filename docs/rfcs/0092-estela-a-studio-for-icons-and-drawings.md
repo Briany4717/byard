@@ -67,7 +67,7 @@ of a row that can be carried). It depends on `byard`, `byard-tools` and `estela-
 part of the inspect protocol, the language server or the code editor.
 
 `byard-tools` has the loader that Iris has, taken out of it. In Iris it starts from the eye. In
-Estela it starts from Aurora, until Estela has a mark of its own.
+Estela it starts from its own mark, a drop and two echoes of its way.
 
 ### 2. The document
 
@@ -145,7 +145,7 @@ All of the above, for Linux, macOS and Windows, with `byard estela`, `estela exp
 a window what **Export** does, reading a file again when something else changes it, and a picture
 under the sheet to trace. Not built:
 
-- An icon of its own, and with it a place in the release archives.
+- A place in the release archives.
 - The picker of icons in Iris, and the way from Iris to here.
 - What RFC-0091 adds to the engine: `VectorIcon` with a weight and a drop from one field.
   Estela reads and writes the file, works out every weight and exports each as SVG, so a family

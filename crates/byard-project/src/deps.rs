@@ -1540,7 +1540,10 @@ pub fn project_source_files(manifest: &Manifest) -> Result<Vec<SourceFile>, Proj
         .map(|(name, path)| {
             let source = std::fs::read_to_string(&path).map_err(|e| ProjectError::io(&path, e))?;
             let source = match &manifest.words {
-                Some(words) => words.put_in(&source).into_owned(),
+                Some(words) => match words.put_in(&source) {
+                    std::borrow::Cow::Borrowed(_) => source,
+                    std::borrow::Cow::Owned(changed) => changed,
+                },
                 None => source,
             };
             Ok(SourceFile { name, source })
@@ -1671,6 +1674,7 @@ mod tests {
             system: crate::manifest::SystemConfig::default(),
             desktop: None,
             watch_files: Vec::new(),
+            words: None,
             native_views: Vec::new(),
             platform_views: Vec::new(),
             icon: None,

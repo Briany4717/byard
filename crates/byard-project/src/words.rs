@@ -43,7 +43,12 @@ impl Words {
     pub fn speak(&self, catalog: Option<Arc<Catalog>>) {
         let read_again = {
             let mut now = self.lock();
-            if now.catalog == catalog {
+            let same = match (&now.catalog, &catalog) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                (None, None) => true,
+                _ => false,
+            };
+            if same {
                 return;
             }
             now.catalog = catalog;
@@ -79,9 +84,10 @@ mod tests {
         words.on_change(move || {
             counted.fetch_add(1, Ordering::Relaxed);
         });
-        let spanish = || Some(Arc::new(Catalog::from_iter([("Yes", "Sí")])));
-        words.speak(spanish());
-        words.speak(spanish());
+        let spanish = Arc::new(Catalog::from_iter([("Yes", "Sí")]));
+        words.speak(Some(Arc::clone(&spanish)));
+        words.speak(Some(Arc::clone(&spanish)));
+        words.speak(Some(Arc::new(Catalog::from_iter([("Yes", "Sí")]))));
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         assert_eq!(words.catalog().unwrap().get("Yes"), Some("Sí"));
         words.speak(None);

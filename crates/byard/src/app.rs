@@ -56,6 +56,7 @@ use byard_core::window::WindowViews;
 use byard_project::ProjectError;
 use byard_project::desktop::DesktopConfig;
 use byard_project::extension::StandsIn;
+use byard_project::words::Words;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
 use byard_core::{
@@ -3027,6 +3028,187 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// Creates a `AppRuntime` from an already-loaded program and reload queue.
+    fn runtime_from(program: Program, reloads: &Reloads) -> AppRuntime {
+        let Program { views, theme, .. } = program;
+        let mut interp = Interpreter::new();
+        interp.set_theme(theme);
+        interp.load_views(&views);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let root = byard_compiler::parser::ast::root_view(&views).unwrap();
+        let tree = interp.lower_view(root, &known);
+        AppRuntime {
+            interp,
+            tree,
+            start: std::time::Instant::now(),
+            width_bits: Arc::new(AtomicU32::new(400.0_f32.to_bits())),
+            height_bits: Arc::new(AtomicU32::new(300.0_f32.to_bits())),
+            drawn: (0, 0),
+            views: views.into(),
+            reloads: Some(Arc::clone(reloads)),
+            reloaded: std::cell::Cell::new(false),
+            errors_told: 0,
+            faults: FaultLog::default(),
+            has_panel: false,
+            #[cfg(feature = "inspect")]
+            inspect_source_dir: None,
+        }
+    }
+
+    #[test]
+    fn words_translates_from_the_first_frame_and_keeps_unknown_and_package_texts() {
+        let dir = std::env::temp_dir().join(format!("byard-words-pkg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app_dir = dir.join("app");
+        let kit_dir = dir.join("kit");
+        std::fs::create_dir_all(app_dir.join("src")).unwrap();
+        std::fs::create_dir_all(kit_dir.join("src")).unwrap();
+        std::fs::write(
+            app_dir.join("byard.toml"),
+            "[project]\nname = \"app\"\nentry = \"src/main.byd\"\n\n\
+             [dependencies]\nkit = { path = \"../kit\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.join("src/main.byd"),
+            "use kit as k\nView Main() { Text(\"Save\")\n Text(\"Other\")\n k.Chip() }",
+        )
+        .unwrap();
+        std::fs::write(kit_dir.join("byard.toml"), "[package]\nname = \"kit\"\n").unwrap();
+        std::fs::write(
+            kit_dir.join("src/chip.byd"),
+            "View Chip() { Text(\"Save\") }",
+        )
+        .unwrap();
+
+        let catalog = Arc::new(crate::Catalog::from_iter([("Save", "Guardar")]));
+        let words = Words::new(Some(catalog));
+        let (program, _) = load_program_and_previews(&app_dir, Some(&words), None, None).unwrap();
+        let reloads: Reloads = Arc::default();
+        let mut app = runtime_from(program, &reloads);
+        assert_eq!(texts(&mut app), ["Guardar", "Other", "Save"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn words_speak_changes_running_app_and_keeps_state() {
+        let dir = hot_project(
+            "words-state",
+            "View Main() { var count: Int = 0\n Text(\"Save\")\n Text(\"{count} files\") }",
+        );
+        let words = Arc::new(Words::default());
+        let (program, _) = load_program_and_previews(&dir, Some(&words), None, None).unwrap();
+        let reloads: Reloads = Arc::default();
+        App::new(&dir)
+            .words(&words)
+            .follow_words(&words, &reloads)
+            .unwrap();
+        let mut app = runtime_from(program, &reloads);
+
+        let initial = texts(&mut app);
+        assert!(initial.iter().any(|t| t == "Save"), "{initial:?}");
+        assert!(initial.iter().any(|t| t == "0 files"), "{initial:?}");
+
+        let count = app
+            .interp
+            .var_signal(&byard_compiler::Symbol::intern("count"))
+            .unwrap();
+        app.interp
+            .write_var(count, byard_compiler::interp::env::Value::Int(5));
+        assert!(texts(&mut app).iter().any(|t| t == "5 files"));
+
+        let spanish = Arc::new(crate::Catalog::from_iter([
+            ("Save", "Guardar"),
+            ("{count} files", "{count} archivos"),
+        ]));
+        words.speak(Some(spanish));
+        let after = texts(&mut app);
+        assert!(after.iter().any(|t| t == "Guardar"), "{after:?}");
+        assert!(after.iter().any(|t| t == "5 archivos"), "{after:?}");
+
+        words.speak(None);
+        let back = texts(&mut app);
+        assert!(back.iter().any(|t| t == "Save"), "{back:?}");
+        assert!(back.iter().any(|t| t == "5 files"), "{back:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn words_works_with_hot_reload_on_and_off() {
+        for hot_reload in [false, true] {
+            let dir = hot_project(
+                if hot_reload {
+                    "words-hot-on"
+                } else {
+                    "words-hot-off"
+                },
+                "View Main() { Text(\"Save\") }",
+            );
+            let words = Arc::new(Words::default());
+            let program = load_program(&dir).unwrap();
+            let (_, mut host) = App::new(&dir)
+                .hot_reload(hot_reload)
+                .words(&words)
+                .prepare(program, None)
+                .unwrap()
+                .unwrap();
+            let reloads = host.reloads.take().unwrap();
+            let spanish = Arc::new(crate::Catalog::from_iter([("Save", "Guardar")]));
+            words.speak(Some(spanish));
+            let parsed = reloads.take().unwrap();
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            assert!(
+                format!("{:?}", parsed.views[0]).contains("Guardar"),
+                "hot_reload={hot_reload}: {:?}",
+                parsed.views[0]
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn words_speak_wakes_a_sleeping_app() {
+        use byard_core::relay::Relay;
+        use std::time::Duration;
+
+        let dir = hot_project("words-wake", "View Main() { Text(\"Save\") }");
+        let words = Arc::new(Words::default());
+        let (program, _) = load_program_and_previews(&dir, Some(&words), None, None).unwrap();
+        let relay = Arc::new(Relay::new().unwrap());
+        let reloads: Reloads = Arc::default();
+        reloads.wake_on_change(relay.input_sender());
+        App::new(&dir)
+            .words(&words)
+            .follow_words(&words, &reloads)
+            .unwrap();
+        let watched = Arc::clone(&reloads);
+        let thread = Relay::spawn_logic_from_view(&relay, move |_| {
+            Box::new(runtime_from(program, &watched))
+        })
+        .unwrap();
+
+        let start = std::time::Instant::now();
+        while relay.logic_wakes() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+
+        let spanish = Arc::new(crate::Catalog::from_iter([("Save", "Guardar")]));
+        words.speak(Some(spanish));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !reloads.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let consumed = reloads.is_empty();
+        relay.request_shutdown();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(consumed, "Words::speak must wake a sleeping app");
     }
 
     struct DriftGauge;

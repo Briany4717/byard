@@ -187,7 +187,32 @@ mod tests {
     fn a_text_over_lines_and_a_broken_one_are_read_too() {
         let lines = "Text(\"\"\"\n  Two\n  lines\n  \"\"\")";
         assert_eq!(texts(lines), ["\n  Two\n  lines\n  "]);
-        assert!(texts("Text(\"not closed").is_empty());
+        assert_eq!(texts("Text(\"not closed"), Vec::<&str>::new());
         assert_eq!(texts(r#"Text("a {b"#), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn escapes_and_utf8_in_a_text_are_handled_safely() {
+        let src = r#"Text("café {x ? "sí \"ok\"" : "no\\"} \{kept\}")"#;
+        assert_eq!(
+            texts(src),
+            [
+                r#"café {x ? "sí \"ok\"" : "no\\"} \{kept\}"#,
+                r#"sí \"ok\""#,
+                r"no\\",
+            ]
+        );
+        let es: Catalog = [(r#"café {x ? "sí \"ok\"" : "no\\"} \{kept\}"#, "thé")]
+            .into_iter()
+            .collect();
+        assert_eq!(es.put_in(src), r#"Text("thé")"#);
+        assert_eq!(
+            texts(r#"Text("{x ? "a\\" : "b"}")"#),
+            [r#"{x ? "a\\" : "b"}"#, r"a\\", "b"]
+        );
+        assert_eq!(
+            texts(r#"Text("{x ? "é" : "à"}")"#),
+            [r#"{x ? "é" : "à"}"#, "é", "à"]
+        );
     }
 }

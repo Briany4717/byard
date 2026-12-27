@@ -1152,8 +1152,9 @@ pub struct Interpreter {
     /// same through a hot reload.
     instances: Instances,
     /// Set true during a render whenever an animation sampled this frame has not
-    /// yet settled, the runner reads it (via [`has_active_animations`]) to keep
-    /// requesting frames until motion stops (idle → 0 frames).
+    /// yet settled, or a native view asked for another frame, the runner reads it
+    /// (via [`has_active_animations`]) to keep requesting frames until motion
+    /// stops (idle → 0 frames).
     ///
     /// [`has_active_animations`]: Self::has_active_animations
     any_active: bool,
@@ -2164,8 +2165,9 @@ impl Interpreter {
     }
 
     /// Whether any `with` animation was still in flight as of the last
-    /// [`render`](Self::render). The runner keeps requesting frames while this
-    /// is true and lets the app idle (0 frames) once every animation settles.
+    /// [`render`](Self::render), or a native view that moves by itself asked for
+    /// another frame in it. The runner keeps requesting frames while this is true
+    /// and lets the app idle (0 frames) once every animation settles.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
         if self.surfaces.is_some() {

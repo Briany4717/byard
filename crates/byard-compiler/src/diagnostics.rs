@@ -1039,9 +1039,10 @@ pub enum CompileError {
     TypeMismatch {
         /// Source range of the offending expression.
         span: Span,
-        /// The operator's spelling (e.g. `<`, `+`).
+        /// The operator's spelling (e.g. `<`, `+`), or what is done with the
+        /// value: `as Shelf.rows[].sku` where that field of a reply is another.
         op: String,
-        /// The left operand's type.
+        /// The left operand's type. Empty for a field a reply does not have.
         lhs_ty: String,
         /// The right operand's type.
         rhs_ty: String,
@@ -3828,7 +3829,16 @@ impl CompileError {
                 ),
                 "??" => format!("`??` needs a fallback of `{lhs_ty}`, and this is a `{rhs_ty}`"),
                 "answer" => format!("the preview must answer with `{lhs_ty}`, found `{rhs_ty}`"),
-                "as" => format!("a reply of type `{lhs_ty}` cannot be read as `{rhs_ty}`"),
+                _ if op.starts_with("as ") => {
+                    let at = &op[3..];
+                    if at.is_empty() {
+                        format!("a reply of type `{lhs_ty}` cannot be read as `{rhs_ty}`")
+                    } else if lhs_ty.is_empty() {
+                        format!("`{at}` is a `{rhs_ty}`, and the reply does not have it")
+                    } else {
+                        format!("`{at}` is a `{rhs_ty}`, and in the reply it is a `{lhs_ty}`")
+                    }
+                }
                 "match" => format!("`match` expects `{lhs_ty}`, and this is a `{rhs_ty}`"),
                 "Set" => format!("`Set(…)` takes a list of items, and this is a `{lhs_ty}`"),
                 "sum" => format!("`sum()` needs {rhs_ty}, and this is a `{lhs_ty}`"),

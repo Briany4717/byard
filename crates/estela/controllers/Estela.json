@@ -407,14 +407,14 @@
       "mode": "complete"
     },
     "place": {
-      "doc": "Places the drawings at `paths` on the board in front. In a family each is an icon of its own.",
+      "doc": "Places the drawings at `paths` on the board in front. In a family each is an icon of its own. A photograph goes under the board, to trace.",
       "params": [{ "name": "paths", "type": "List<Str>" }],
       "ok": "Int",
       "err": "Failure",
       "mode": "complete"
     },
     "setTrace": {
-      "doc": "Sets a picture under the board in front to trace.",
+      "doc": "Puts the picture at `path` under the board in front, to trace.",
       "params": [{ "name": "path", "type": "Str" }],
       "ok": null,
       "err": "Failure",

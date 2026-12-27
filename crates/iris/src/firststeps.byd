@@ -1,5 +1,5 @@
 // The first steps: five tips the first time a project opens, one at a time,
-// each beside what it is about. One gives way to the next when what it says is
+// each beside what it is about, and a question. One gives way to the next when what it says is
 // done, or with its button, and those seen are not shown again.
 
 type Tip = { title: Str, says: Str }
@@ -24,6 +24,10 @@ let tips: List<Tip> = [
     {
         title: "Everything by its name",
         says: "Find a view, a file or anything Iris does. Write first steps to see these again.",
+    },
+    {
+        title: "May Iris count?",
+        says: "How many times you run, save or search, on this computer and sent nowhere. It is one more thing to tell when you say what you think of Iris, from its menu.",
     },
 ]
 
@@ -63,24 +67,21 @@ View FirstStep(at: Int) {
                     ] {}
                 }
             }
-            when !last {
-                Action(
-                    label: "Skip",
-                    look: "bare",
-                    height: 30,
-                    says: "Skip the first steps",
-                    on_tap: { act.stepTo(tips.len) },
-                )
-            }
             Action(
-                label: last ? "Done" : "Next",
+                label: last ? "No" : "Skip",
+                look: "bare",
                 height: 30,
-                on_tap: { act.stepTo(at + 1) },
+                says: last ? "Do not count" : "Skip the first steps",
+                on_tap: { act.stepTo(tips.len) },
             )
+            Action(label: last ? "Yes" : "Next", height: 30, on_tap: {
+                if last { act.choose("telemetry.metrics", "true") }
+                act.stepTo(at + 1)
+            })
         }
     }
 }
 
 preview "a tip" #[size: (320, 170)] { FirstStep(at: 0) }
 
-preview "the last one" #[size: (320, 170), scheme: dark] { FirstStep(at: 4) }
+preview "the last one" #[size: (320, 170), scheme: dark] { FirstStep(at: 5) }

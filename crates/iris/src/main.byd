@@ -232,7 +232,7 @@ store Desk {
     // Whether the start screen has the form of a new project.
     making: Bool = false
     // Which of the first steps is shown, or their count for none.
-    step: Int = 5
+    step: Int = 6
     // What a name is being asked for.
     naming: Naming = { what: "", at: "" }
 

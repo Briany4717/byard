@@ -10,6 +10,7 @@ View Editor() {
     inject Designer as designer
     inject Metrics as m
     inject Do as act
+    inject Iris as iris
 
     // The sheet's width, for the split between code and canvas.
     var width: Float = 0.0
@@ -136,6 +137,7 @@ View Editor() {
                         on_pick: {|i|
                             desk.mode = modes[i] ?? "design"
                             act.saveLayout()
+                            iris.did(desk.mode)
                             if desk.step == 2 { act.stepTo(3) }
                         },
                     ) #[ml: 6, shrink: 0] as modeButtons

@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "f788839e45bd4149aabc3ed9b34688ef",
+  "digest": "83235f92a74777192d8c95b7b1a99f95",
   "needs": [],
   "types": {
     "Launch": {
@@ -118,6 +118,7 @@
         "confirmQuit": "Bool",
         "closeDeleted": "Bool",
         "editorCommand": "Str",
+        "metrics": "Bool",
         "scanExclusions": "List<Str>",
         "readOnlyFiles": "List<Str>",
         "tabBar": "Bool",
@@ -708,6 +709,29 @@
       "doc": "Keeps that `seen` of the first steps were.",
       "params": [{ "name": "seen", "type": "Int" }],
       "ok": null
+    },
+    "did": {
+      "doc": "Counts that `what` was done, when the person said it may be.",
+      "params": [{ "name": "what", "type": "Str" }],
+      "ok": null
+    },
+    "numbers": {
+      "doc": "The numbers that may go with what a person thinks: this Iris, and what was counted.",
+      "params": [],
+      "ok": "Str"
+    },
+    "writeFeedback": {
+      "doc": "Writes a page at `path` with what a person thinks: what it is `about`, their `words`, the `numbers` they let in and their `pictures`. Gives where it is.",
+      "params": [
+        { "name": "path", "type": "Str" },
+        { "name": "about", "type": "Str" },
+        { "name": "words", "type": "Str" },
+        { "name": "numbers", "type": "Str" },
+        { "name": "pictures", "type": "List<Str>" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
     },
     "placeProject": {
       "doc": "Where a project called `title` would go in the folder `within`, and why it cannot. An empty `within` is where the last one is.",

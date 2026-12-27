@@ -32,7 +32,7 @@ fn seen(glow: &Glow) -> i64 {
 }
 
 #[test]
-fn a_step_is_done_or_passed_until_there_are_none() {
+fn a_step_is_done_or_passed_and_the_last_asks() {
     let mut glow = start("steps", 0);
     glow.wait_until("the first picture", Duration::from_secs(10), |g| {
         g.shows("This is your app, drawn")
@@ -52,13 +52,21 @@ fn a_step_is_done_or_passed_until_there_are_none() {
     glow.answer_all();
     glow.key("mod+k");
     glow.key("escape");
-    assert!(!glow.has("Next"), "{:?}", glow.texts());
-    assert_eq!(seen(&glow), 5);
+    assert!(glow.shows("May Iris count?"), "{:?}", glow.texts());
+    assert!(!glow.data.join("usage.json").exists());
+    glow.tap_control("Yes");
+    glow.answer_all();
+    assert!(!glow.shows("May Iris count?"));
+    assert_eq!(seen(&glow), 6);
+    glow.key("mod+k");
+    glow.answer_all();
+    let counted = std::fs::read_to_string(glow.data.join("usage.json")).unwrap();
+    assert!(counted.contains("\"search\": 1"), "{counted}");
 }
 
 #[test]
 fn who_saw_them_or_skips_them_is_not_told_again() {
-    let mut glow = start("steps-seen", 5);
+    let mut glow = start("steps-seen", 6);
     glow.rest();
     assert!(!glow.has("Skip the first steps"));
     drop(glow);
@@ -68,5 +76,5 @@ fn who_saw_them_or_skips_them_is_not_told_again() {
     glow.tap_control("Skip the first steps");
     glow.answer_all();
     assert!(!glow.shows("Run it"));
-    assert_eq!(seen(&glow), 5);
+    assert_eq!(seen(&glow), 6);
 }

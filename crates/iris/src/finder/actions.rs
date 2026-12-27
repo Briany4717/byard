@@ -264,6 +264,12 @@ pub const ACTIONS: &[Action] = &[
         words: "navigate next",
     },
     Action {
+        id: "feedback",
+        name: "Say what you think",
+        keys: "",
+        words: "feedback report bug problem issue comment telemetry",
+    },
+    Action {
         id: "steps",
         name: "First steps",
         keys: "",

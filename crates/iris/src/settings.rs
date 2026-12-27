@@ -474,6 +474,10 @@ settings! {
             "Your other editor",
             "What Open in editor runs, with {file}, {line} and {column} filled in. With nothing here, the system opens the file.";
     }
+    "Privacy" / "Numbers" {
+        metrics "metrics" "telemetry.metrics": bool = false, ON_OFF, "Count how I use Iris",
+            "How many times you run, save or search, kept on this computer and sent nowhere. Off takes away what was counted.";
+    }
     "Files" / "What is listed" {
         scan_exclusions "scanExclusions" "file_scan_exclusions": Vec<String>
             = ["**/.git", "**/.svn", "**/.hg", "**/.jj", "**/.DS_Store", "**/Thumbs.db", "**/target", "**/node_modules", "**/.byard", "**/.idea"],

@@ -20,6 +20,7 @@ pub mod debug;
 pub mod designer;
 pub mod editor;
 pub mod editor_link;
+pub mod feedback;
 pub mod files;
 pub mod finder;
 pub mod globs;
@@ -40,6 +41,7 @@ pub mod sticky;
 pub mod stops;
 pub mod themes;
 pub mod tree;
+pub mod usage;
 pub mod watch;
 
 pub use controller::{Iris, Start};

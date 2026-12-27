@@ -54,7 +54,7 @@ pub struct PreviewCanvas {
     drawn_zoom: f32,
     /// The size of the frame in the texture.
     size: (f32, f32),
-    /// A press on the selection that may become a move: where it began, in
+    /// A press on an element that may become a move: where it began, in
     /// window pixels, and whether it has moved past the slop.
     press: Option<((f32, f32), bool)>,
 }
@@ -71,11 +71,11 @@ impl PreviewCanvas {
 
     /// What a pointer event does on a preview that is not live. A press
     /// selects (Shift or Mod adds to the selection), or with a palette entry
-    /// picked, writes it there. A press on the selection that moves past
-    /// the slop drags it: the drop target is aimed as it moves and the
-    /// release moves it there. A move with nothing pressed notes what is
-    /// under the pointer.
-    fn select(&mut self, event: &Event) -> Handled {
+    /// picked, writes it there. A press that moves past the slop drags what
+    /// it selected, wherever the pointer goes from there: the drop target is
+    /// aimed as it moves and the release moves it there. A move with nothing
+    /// pressed notes what is under the pointer.
+    fn select(&mut self, event: &Event, cx: &mut EventCtx) -> Handled {
         let (Some(host), Some(selection)) = (self.host.as_ref(), self.selection.as_ref()) else {
             return Handled::No;
         };
@@ -117,10 +117,12 @@ impl PreviewCanvas {
                 }
                 let on_selection =
                     now.cell == self.cell && key.is_some_and(|k| now.keys.contains(&k));
-                if on_selection && !extend {
-                    self.press = Some((event.local, false));
-                } else {
+                if !on_selection || extend {
                     selection.select(&self.cell, key, extend);
+                }
+                if key.is_some() && !extend {
+                    self.press = Some((event.local, false));
+                    cx.capture_pointer();
                 }
                 Handled::Yes
             }
@@ -154,7 +156,7 @@ impl PreviewCanvas {
                     Handled::Yes
                 }
                 Some((_, false)) => {
-                    // A click on the selection selects that element alone.
+                    // A click on one of many selects that one alone.
                     selection.select(&self.cell, under(), false);
                     Handled::Yes
                 }
@@ -221,7 +223,7 @@ impl NativeView for PreviewCanvas {
 
     fn on_event(&mut self, event: &Event, _layout: Layout, cx: &mut EventCtx) -> Handled {
         if !self.live {
-            return self.select(event);
+            return self.select(event, cx);
         }
         let Some(host) = self.host.as_ref() else {
             return Handled::No;

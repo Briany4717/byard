@@ -12,6 +12,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`EventCtx::capture_pointer` for a native view.** A view that asks for it on a `PointerDown` gets every move of that pointer and its release, over another element or out of the window, so a drag that leaves the view is not lost.
+
 - **Back and Forward from inside a text.** An arrow with `mod+alt` held is not one of a field's keys any more, nor of a `CodeEditor`'s, so a program's shortcut on it works with the caret in one.
 
 - **A debugger in Iris (RFC-0090).** Press beside a line and a program of the project stops there, with the calls it is in, what each of them knows and the expressions you watch. It goes on a line, a call or a stop at a time, stops only when something is so if you say what, and stops at a panic. It debugs what Run runs or one test, with the `lldb-dap` or `gdb` your computer has.
@@ -245,6 +247,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A native view that moves by itself gets its frames.** `cx.request_repaint()` marked the frame being drawn and asked for no other, so such a view stood still until something else drew the window. Iris's loader was one: while a project was built it moved only when the terminal wrote a line.
 - **A wheel scrolls what is on top under the pointer.** A code editor or a field took it before a panel drawn over it, and a list at its end gave it to the page behind. Iris's settings, over its code, scrolled the code.
 - **A `ScrollView` is not left past the end of what it holds.** When its content got shorter it was drawn as far down as before, with nothing in it until it was scrolled, as the sections of Iris's settings were. It is held to the new end, and its `var` says so.
+- **A native view goes where it is scrolled or moved to.** Inside a `ScrollView` that was scrolled, or a container with a `translate` or a `scale`, it was drawn where it had been laid out. A small one was also told where it was pressed from the corner of its grown target instead of its own.
 - **A choice of a list and an empty one is that list.** `let some = on ? rows : []` was of no known type to `byard check`, so `some.get(0) != none` was refused as never absent and a wrong field of a row was not told.
 - **A hidden window's graphics memory is given back.** It was let go of, but the driver was not asked to free it until the next frame, which a hidden window has none of.
 - **An app built with `byard build --aot` opens in a Wayland session** without XWayland, and gives memory back when it is hidden or the system asks, as any other.

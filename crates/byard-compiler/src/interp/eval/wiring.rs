@@ -84,8 +84,14 @@ pub(super) struct NativeTarget {
     /// The element index the view was lowered as, when it has one, so a
     /// keyboard event addressed to focus can find it (RFC-0069 §10c).
     pub(super) elem: Option<u32>,
-    /// Its on-screen rect in logical pixels.
+    /// Where a pointer is on it, in logical pixels: grown when it is small
+    /// (RFC-0003 E8) and cut where it is scrolled out of sight.
     pub(super) rect: crate::interp::intrinsics::Rect,
+    /// Where it is itself, which is what it is told places from.
+    pub(super) own: crate::interp::intrinsics::Rect,
+    /// What moved both of them on the way to the window, but for scrolling
+    /// (RFC-0011).
+    pub(super) frame: Option<byard_core::frame::Transform>,
     /// How many event handlers had been registered when the view was drawn.
     /// Handlers are registered in paint order, so any registered after this
     /// point belong to elements drawn over the view.
@@ -209,7 +215,7 @@ impl Interpreter {
                 let Some(target) = targets.iter().find(|t| t.elem == Some(focused)) else {
                     continue;
                 };
-                let r = target.rect;
+                let r = target.own;
                 let Some(entry) = self
                     .native_views
                     .get_mut(target.slot)
@@ -228,15 +234,21 @@ impl Interpreter {
                 }
                 continue;
             }
-            let (px, py) = ev.pos;
+            let held = self.capturing_view(ev);
             for target in targets.iter().rev() {
                 let r = target.rect;
-                if px < r.x || px >= r.x + r.w || py < r.y || py >= r.y + r.h {
+                let (px, py) = crate::interp::events::local_point(target.frame, ev.pos);
+                let captured = held == Some(target.slot);
+                if held.is_some() && !captured {
+                    continue;
+                }
+                let outside = px < r.x || px >= r.x + r.w || py < r.y || py >= r.y + r.h;
+                if outside && !captured {
                     continue;
                 }
                 // Something drawn over the view that takes presses here gets
                 // this one: what is on top is what the pointer is on.
-                if self.router.claims_pointer_from((px, py), target.drawn_at) {
+                if !captured && self.router.claims_pointer_from(ev.pos, target.drawn_at) {
                     break;
                 }
                 let Some(entry) = self
@@ -246,7 +258,8 @@ impl Interpreter {
                 else {
                     continue;
                 };
-                let layout = Layout::new([r.x, r.y, r.w, r.h]);
+                let own = target.own;
+                let layout = Layout::new([own.x, own.y, own.w, own.h]);
                 let mut cx = byard_core::render::EventCtx::new();
                 let handled =
                     entry
@@ -257,13 +270,38 @@ impl Interpreter {
                 {
                     *slot_cursor = Some(icon);
                 }
-                if handled == Handled::Yes {
+                if cx.is_pointer_captured() && ev.kind == byard_core::EventKind::PointerDown {
+                    self.native_captures.push((ev.pointer, target.slot));
+                }
+                // A pointer that is held is nobody else's, taken or not.
+                if handled == Handled::Yes || captured {
                     consumed[i] = true;
                     break;
                 }
             }
         }
         consumed
+    }
+
+    /// The slot of the view that keeps the pointer of `ev`, when one does and
+    /// `ev` is a move or the release that ends it. A press ends whatever a
+    /// release that never came left behind, and so does the view's end.
+    fn capturing_view(&mut self, ev: &byard_core::InputEvent) -> Option<usize> {
+        use byard_core::EventKind::{Hover, PointerDown, PointerMove, PointerUp};
+
+        if !matches!(ev.kind, PointerDown | PointerUp | PointerMove | Hover) {
+            return None;
+        }
+        let at = self
+            .native_captures
+            .iter()
+            .position(|(pointer, _)| *pointer == ev.pointer)?;
+        let (_, slot) = self.native_captures[at];
+        let shown = self.native_targets.iter().any(|t| t.slot == slot);
+        if !shown || matches!(ev.kind, PointerDown | PointerUp) {
+            self.native_captures.swap_remove(at);
+        }
+        (shown && ev.kind != PointerDown).then_some(slot)
     }
 
     /// Makes this element's native-view instance and returns its slot

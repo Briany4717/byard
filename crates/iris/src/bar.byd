@@ -45,6 +45,10 @@ View Bar() {
     let runAction = (id: Str) => {
         if id == "recent" { open = "recent" }
         if id == "new" { act.newProject() }
+        if id == "file" || id == "folder" {
+            act.askName(id, folderAt(desk.rows, desk.selected))
+        }
+        if id == "rename" && desk.active != "" { act.askName("rename", desk.active) }
         if id == "open" { act.openFolder() }
         if id == "close" { act.closeProject() }
         if id == "check" {

@@ -61,6 +61,10 @@ smallvec = { workspace = true }
 # field uses), already linked through `byard`.
 byard-platform = { workspace = true }
 
+# The trash a file of the project goes to.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+
 [target.'cfg(unix)'.dependencies]
 # The user id the discovery directory is checked against.
 rustix = { workspace = true, features = ["process"] }

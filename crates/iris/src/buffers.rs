@@ -714,13 +714,29 @@ impl Buffers {
     ///
     /// The first [`Failure`] met.
     pub fn close_all(&self, root: &str) -> Result<(), Failure> {
+        self.close_those(|_, file| file.root == Path::new(root))
+    }
+
+    /// Closes the document of the file at `path`, or those of the files in it
+    /// when it is a folder, saving the modified.
+    ///
+    /// # Errors
+    ///
+    /// The first [`Failure`] met.
+    pub fn close_under(&self, path: &Path) -> Result<(), Failure> {
+        let path = path.canonicalize();
+        let path = path.map_err(|e| Failure::not_found(format!("it is not there: {e}")))?;
+        self.close_those(|key, _| Path::new(key).starts_with(&path))
+    }
+
+    fn close_those(&self, wanted: impl Fn(&str, &File) -> bool) -> Result<(), Failure> {
         let keys: Vec<Arc<str>> = self
             .shared
             .lock()
             .files
             .iter()
-            .filter(|(_, f)| f.root == Path::new(root))
-            .map(|(k, _)| Arc::clone(k))
+            .filter(|(key, file)| wanted(key, file))
+            .map(|(key, _)| Arc::clone(key))
             .collect();
         let mut first = None;
         for key in keys {

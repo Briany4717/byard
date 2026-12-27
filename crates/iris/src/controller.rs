@@ -11,6 +11,7 @@ use crate::debug::{DebugNow, Debugger};
 use crate::editor::{CommandEditor, Editor};
 use crate::editor_link::view::LinkView;
 use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
+use crate::files;
 use crate::layout::{Layout, Recent, Shelf};
 use crate::live::{Live, Sessions};
 use crate::plugins::editor::PanelAsk;
@@ -457,6 +458,43 @@ impl Iris {
     ) -> Result<String, Failure> {
         let folder = projects::create(&title, &within, &starter).map_err(Failure::io)?;
         Ok(folder.to_string_lossy().into_owned())
+    }
+
+    /// Makes the file `name` in the folder `within` of the project at `root`, and
+    /// gives its id. A `.byd` file, which one with no ending is, begins with a
+    /// view.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    #[byard(complete)]
+    fn make_file(&self, root: String, within: String, name: String) -> Result<String, Failure> {
+        files::make(Path::new(&root), &within, &name)
+    }
+
+    /// Makes the folder `name` in the folder `within` of the project at `root`,
+    /// and gives its id.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    #[byard(complete)]
+    fn make_folder(&self, root: String, within: String, name: String) -> Result<String, Failure> {
+        files::make_folder(Path::new(&root), &within, &name)
+    }
+
+    /// Calls the file or folder `id` of the project at `root` `name`, what is open
+    /// of it saved, and gives its new id.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn rename_file(&self, root: String, id: String, name: String) -> Result<String, Failure> {
+        let root = Path::new(&root);
+        self.parts.buffers.close_under(&inside(root, &id)?)?;
+        files::rename(root, &id, &name)
+    }
+
+    /// Puts the file or folder `id` of the project at `root` in the system's
+    /// trash, with what is open of it saved.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn discard_file(&self, root: String, id: String) -> Result<(), Failure> {
+        let root = Path::new(&root);
+        self.parts.buffers.close_under(&inside(root, &id)?)?;
+        files::discard(root, &id)
     }
 
     /// The file `id` of the project at `root`, read for the editor.

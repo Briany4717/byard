@@ -637,6 +637,26 @@ impl Glow {
         ]);
     }
 
+    /// Presses the right button at `pos`, then lets the answers arrive.
+    pub fn right_tap_at(&mut self, pos: (f32, f32)) {
+        let surface = self.window();
+        let at = |kind, t| InputEvent {
+            surface,
+            kind,
+            pos,
+            button: Some(byard_core::PointerButton::Right),
+            payload: Some(InputPayload::Bool(true)),
+            time_ms: t,
+            ..InputEvent::default()
+        };
+        let t = u64::from(self.now);
+        self.step(&[
+            at(EventKind::PointerDown, t),
+            at(EventKind::PointerUp, t + 8),
+        ]);
+        self.answer_all();
+    }
+
     /// Clicks twice at `pos`, as a double click: the second press counts
     /// two clicks.
     pub fn double_tap_at(&mut self, pos: (f32, f32)) {

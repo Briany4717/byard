@@ -230,6 +230,8 @@ store Desk {
     opening: Str = ""
     // Whether the start screen has the form of a new project.
     making: Bool = false
+    // What a name is being asked for.
+    naming: Naming = { what: "", at: "" }
 
     // The project that is open.
     name: Str = ""
@@ -350,6 +352,13 @@ context Do {
     openFolder: Fn() = none
     // Goes to the start screen, to create a project.
     newProject: Fn() = none
+    // Asks for the name of a new "file" or "folder" in a folder, or for another
+    // ("rename") of a file.
+    askName: Fn(Str, Str) = none
+    // A file or a folder has another id, the second one.
+    moved: Fn(Str, Str) = none
+    // Puts a file or a folder in the trash.
+    discard: Fn(Str) = none
     closeProject: Fn() = none
     openFile: Fn(Str) = none
     // Opens a file in the tab for the ones that are only looked at.
@@ -1197,6 +1206,36 @@ View Main() {
             err e => { notify(e.message, "error") }
     }
 
+    let moved = (from: Str, to: Str) => {
+        let was = desk.active
+        desk.tabs = desk.tabs.map(id => movedId(id, from, to))
+        desk.seen = desk.seen.map(id => movedId(id, from, to))
+        desk.closed = desk.closed.map(id => movedId(id, from, to))
+        desk.modified = desk.modified.filter(id => !isUnder(id, from))
+        desk.expanded = desk.expanded.map(id => movedId(id, from, to))
+        desk.history = desk.history.map(
+            h => "{movedId(h.split("\n")[0] ?? "", from, to)}\n{h.split("\n")[1] ?? "1"}",
+        )
+        desk.glance = movedId(desk.glance, from, to)
+        desk.entry = movedId(desk.entry, from, to)
+        desk.selected = movedId(desk.selected, from, to)
+        if isUnder(was, from) {
+            desk.active = movedId(was, from, to)
+            load(desk.active, desk.caretLine, desk.caretColumn)
+        }
+        saveLayout()
+    }
+
+    let discard = (id: Str) => {
+        iris.discardFile(desk.root, id)
+            ok _ => {
+                for tab in desk.tabs.filter(tab => isUnder(tab, id)) { closeFile(tab) }
+                desk.closed = desk.closed.filter(tab => !isUnder(tab, id))
+                notify("{baseName(id)} is in the trash.", "info")
+            }
+            err e => { notify(e.message, "error") }
+    }
+
     let openFolder = () => {
         system.pickFolder({ title: "Open a Byard project" })
             ok folder => {
@@ -1215,6 +1254,9 @@ View Main() {
             closeProject()
             desk.making = true
         },
+        askName: {|what, at| desk.naming = { what: what, at: at } },
+        moved: {|from, to| moved(from, to) },
+        discard: {|id| discard(id) },
         runPlugin: {|id| runPlugin(id) },
         closeProject: { closeProject() },
         openFile: {|id| openFile(id) },

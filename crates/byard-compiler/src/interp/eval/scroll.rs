@@ -67,6 +67,13 @@ pub(super) struct ScrollTarget {
     pub(super) rect: crate::interp::intrinsics::Rect,
     /// The whole viewport, wherever the views around it have put it.
     pub(super) view: crate::interp::intrinsics::Rect,
+    /// The viewport rect in its own layout space, for hit-testing under an
+    /// ancestor transform.
+    pub(super) own: crate::interp::intrinsics::Rect,
+    /// The ancestor transform applied to `own`, if non-identity.
+    pub(super) frame: Option<byard_core::frame::Transform>,
+    /// The enclosing `ScrollView` clip handle, if nested.
+    pub(super) clip: Option<u32>,
     /// The offsets the content was drawn at.
     pub(super) drawn_at: (f32, f32),
     /// The target of the scroll view around this one.
@@ -170,6 +177,27 @@ pub(super) fn shifted_rect(
 }
 
 impl Interpreter {
+    /// Viewport clip to pass to [`scrolled_hit_rect`] for a hit region in the
+    /// current router frame. When the region carries a non-identity transform
+    /// frame, the router's `HitClip` stack clips the pointer in the clip's own
+    /// frame instead of intersecting local coordinates with a window-space rect.
+    pub(super) fn hit_clip_rect(
+        &self,
+        cull_clip: Option<byard_core::frame::Rect>,
+    ) -> Option<byard_core::frame::Rect> {
+        if self.router.current_frame().is_some() {
+            None
+        } else {
+            cull_clip
+        }
+    }
+
+    /// Whether window-space point `pos` lands inside `t`'s viewport and every
+    /// enclosing scroll clip.
+    pub(super) fn scroll_target_contains(&self, t: &ScrollTarget, pos: (f32, f32)) -> bool {
+        self.router.hits_in_frame(t.own, t.frame, t.clip, pos)
+    }
+
     /// Tells the router where element `elem` is drawn when its hit area was
     /// grown past it (RFC-0003 E8), moved and clipped as its hit area is, so
     /// that a neighbour's grown area does not take a press on it. An element
@@ -185,8 +213,9 @@ impl Interpreter {
         if let Some(elem) = elem
             && (rect.w < HIT_MIN || rect.h < HIT_MIN)
         {
+            let clip = self.hit_clip_rect(viewport);
             self.router
-                .note_bounds(elem, scrolled_hit_rect(rect, shift, viewport));
+                .note_bounds(elem, scrolled_hit_rect(rect, shift, clip));
         }
     }
 }
@@ -228,6 +257,8 @@ pub(super) struct ScrollDragAxis {
 pub(super) struct ScrollDrag {
     /// Pointer position at the press, in logical screen px.
     pub(super) start_pos: (f32, f32),
+    /// The ancestor transform of the dragged `ScrollView`, if any.
+    pub(super) frame: Option<byard_core::frame::Transform>,
     /// Horizontal axis, present when `offset.x` is a writable `var`.
     pub(super) x: Option<ScrollDragAxis>,
     /// Vertical axis, present when `offset.y` is a writable `var`.
@@ -887,17 +918,11 @@ impl Interpreter {
 
     /// On drag release, snap the `ScrollView` under the press point (RFC-0021).
     pub(super) fn snap_scroll_on_release(&mut self, start_pos: (f32, f32)) {
-        let (px, py) = start_pos;
         let Some(t) = self
             .scroll_targets
             .iter()
             .rev()
-            .find(|t| {
-                px >= t.rect.x
-                    && px < t.rect.x + t.rect.w
-                    && py >= t.rect.y
-                    && py < t.rect.y + t.rect.h
-            })
+            .find(|t| self.scroll_target_contains(t, start_pos))
             .copied()
         else {
             return;

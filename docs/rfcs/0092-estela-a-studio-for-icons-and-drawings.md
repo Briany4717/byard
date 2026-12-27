@@ -136,9 +136,8 @@ sheet's, at rest and in a pose.
 - **A native view is drawn where it was scrolled to.** Inside a `ScrollView` it was drawn where
   it had been laid out. The pictures of a long list were not there.
 
-Two more were found and are not changed here. `stroke_gradient` on a path is said by the guide
-to go along the line and goes across its box. A hit target inside a `ScrollView` that is itself
-inside something with a `translate` is cut at the wrong place.
+One more was found and is not changed here. `stroke_gradient` on a path is said by the guide
+to go along the line and goes across its box.
 
 ### 9. What is built
 

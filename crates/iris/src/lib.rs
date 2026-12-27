@@ -62,7 +62,7 @@ pub fn app(start: Start) -> byard::App {
         data.join("locations.json"),
     )));
     let Ok(link) = editor_link::EditorLink::start().map(std::sync::Arc::new) else {
-        return with_parts(Iris::new(data, start), Designer::new(), finder);
+        return with_parts(Iris::new(data, start).guiding(), Designer::new(), finder);
     };
     // The language features of the code come from `byld-lsp`: Iris
     // starts one for its project when no editor runs one (RFC-0079 §6).
@@ -75,7 +75,7 @@ pub fn app(start: Start) -> byard::App {
         start,
         Some(std::sync::Arc::clone(&link)),
     );
-    with_parts(iris, Designer::linked(link), finder)
+    with_parts(iris.guiding(), Designer::linked(link), finder)
 }
 
 /// Iris with the controller `iris`, for a test that gives it a data

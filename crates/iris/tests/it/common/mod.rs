@@ -202,12 +202,16 @@ impl Glow {
 
         let relay = Relay::new().expect("relay");
         let mut registry = byard_core::cap::default_registry(iris::APP_ID);
-        let iris = Iris::with_source_and_link(
+        let mut iris = Iris::with_source_and_link(
             data,
             Arc::new(DiscoverySource::at(run)),
             start,
             link.as_ref().map(Arc::clone),
         );
+        // The first steps are for the tests that say how many were seen.
+        if data.join("first-steps.json").is_file() {
+            iris = iris.guiding();
+        }
         let buffers = iris.buffers();
         let settings = iris.settings_held();
         let plugins = iris.plugins_held();

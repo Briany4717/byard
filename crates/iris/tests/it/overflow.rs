@@ -142,3 +142,19 @@ fn changing_another_preview_keeps_the_marks_of_an_idle_cell() {
         overflows_of(&before, "Strip/strip")
     );
 }
+
+/// What a person sees first has nothing marked in it.
+#[test]
+fn a_program_to_begin_with_fits_in_its_previews() {
+    let within = crate::common::scratch("overflow-starters");
+    let path = within.to_string_lossy();
+    for starter in ["screen", "list", "blank"] {
+        let root = iris::projects::create(starter, &path, starter).unwrap();
+        let host = PreviewHost::start().unwrap();
+        host.show(show(&root, "main.byd"));
+        let state = wait(&host, "the previews drew", drawn);
+        assert_eq!(state.problem, "", "{state:#?}");
+        let marks: Vec<_> = state.cells.iter().flat_map(|c| &c.overflows).collect();
+        assert!(marks.is_empty(), "{starter}: {marks:#?}");
+    }
+}

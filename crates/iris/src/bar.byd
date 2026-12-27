@@ -37,6 +37,7 @@ View Bar() {
     let narrow = window.width < leftFrom
 
     let search = (tab: Str) => {
+        if desk.step == 4 { act.stepTo(5) }
         searchTab = tab
         open = "search"
     }
@@ -44,6 +45,7 @@ View Bar() {
     // An action the search found, by its id (`finder/actions.rs`).
     let runAction = (id: Str) => {
         if id == "recent" { open = "recent" }
+        if id == "steps" { act.stepTo(0) }
         if id == "new" { act.newProject() }
         if id == "file" || id == "folder" {
             act.askName(id, folderAt(desk.rows, desk.selected))
@@ -264,6 +266,18 @@ View Bar() {
                     wrap: false,
                 ]
             }
+            when desk.step == 4 {
+                Overlay #[modal: false] {
+                    Column #[
+                        anchor_to: find,
+                        anchor_edge: below,
+                        anchor_align: center,
+                        anchor_gap: 14,
+                    ] {
+                        FirstStep(at: 4)
+                    }
+                }
+            }
         }
         Row #[grow: 1, basis: 0, gap: 2, align: center, justify: end] {
             when starting {
@@ -287,7 +301,19 @@ View Bar() {
                     look: "lit",
                     says: "Run {desk.name}",
                     on_tap: { act.run(false) },
-                ) #[mr: desk.cargo ? 0 : 6]
+                ) #[mr: desk.cargo ? 0 : 6] as runButton
+                when desk.step == 3 {
+                    Overlay #[modal: false] {
+                        Column #[
+                            anchor_to: runButton,
+                            anchor_edge: below,
+                            anchor_align: end,
+                            anchor_gap: 14,
+                        ] {
+                            FirstStep(at: 3)
+                        }
+                    }
+                }
             }
             when desk.cargo {
                 IconButton(

@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "84bd8aa422ebf8c0bc3d226338ff3e45",
+  "digest": "f788839e45bd4149aabc3ed9b34688ef",
   "needs": [],
   "types": {
     "Launch": {
@@ -13,6 +13,7 @@
         "protocol": "Str",
         "now": "SettingsNow",
         "recent": "List<Recent>",
+        "steps": "Int",
         "apple": "Bool",
         "framed": "Bool"
       }
@@ -702,6 +703,11 @@
       "params": [{ "name": "path", "type": "Str" }],
       "ok": "Project",
       "err": "Failure"
+    },
+    "keepSteps": {
+      "doc": "Keeps that `seen` of the first steps were.",
+      "params": [{ "name": "seen", "type": "Int" }],
+      "ok": null
     },
     "placeProject": {
       "doc": "Where a project called `title` would go in the folder `within`, and why it cannot. An empty `within` is where the last one is.",

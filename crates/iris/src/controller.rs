@@ -120,6 +120,8 @@ pub struct Launch {
     pub now: SettingsNow,
     /// The projects opened before, newest first.
     pub recent: Vec<Recent>,
+    /// Which of the first steps to show, or their count for none.
+    pub steps: i64,
     /// Whether shortcuts are written as on a Mac.
     pub apple: bool,
     /// Whether the window keeps the platform's title bar. On Linux its buttons
@@ -212,7 +214,11 @@ struct Parts {
 #[derive(Clone)]
 pub struct Iris {
     parts: Arc<Parts>,
+    guides: bool,
 }
+
+/// How many first steps there are: past the last, none is shown.
+const STEPS: i64 = 5;
 
 impl Iris {
     /// The controller for this user: its data in `data_dir`, the running
@@ -220,6 +226,13 @@ impl Iris {
     #[must_use]
     pub fn new(data_dir: impl Into<PathBuf>, start: Start) -> Self {
         Self::with_source(data_dir, Arc::new(DiscoverySource::for_user()), start)
+    }
+
+    /// This one, showing the first steps to who has not seen them.
+    #[must_use]
+    pub fn guiding(mut self) -> Self {
+        self.guides = true;
+        self
     }
 
     /// The controller with its data in `data_dir` and the running apps from
@@ -280,6 +293,7 @@ impl Iris {
             Arc::clone(&settings),
         );
         Self {
+            guides: false,
             parts: Arc::new(Parts {
                 cargo,
                 debugger,
@@ -375,6 +389,7 @@ impl Iris {
             protocol: byard_inspect_protocol::PROTOCOL.to_string(),
             now,
             recent,
+            steps: if self.guides { p.shelf.steps() } else { STEPS },
             apple: cfg!(target_os = "macos"),
             framed: cfg!(target_os = "linux"),
         }
@@ -437,6 +452,12 @@ impl Iris {
             truncated,
             problem,
         })
+    }
+
+    /// Keeps that `seen` of the first steps were.
+    fn keep_steps(&self, seen: i64) {
+        // They are shown again, which harms nobody.
+        let _ = self.parts.shelf.keep_steps(seen);
     }
 
     /// Where a project called `title` would go in the folder `within`, and why it

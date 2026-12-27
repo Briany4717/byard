@@ -264,6 +264,12 @@ pub const ACTIONS: &[Action] = &[
         words: "navigate next",
     },
     Action {
+        id: "steps",
+        name: "First steps",
+        keys: "",
+        words: "guide tour tips help tutorial begin",
+    },
+    Action {
         id: "settings",
         name: "Settings",
         keys: "keymap.settings",

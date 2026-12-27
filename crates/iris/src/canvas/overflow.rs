@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use byard_core::frame::{RenderFrame, TextLine};
 use byard_core::inspect::{FrameRecord, ROOT, RecordedElement};
 
-/// Half a pixel: what layout's rounding can leave between a box and what it
-/// holds without anything being cut.
-const SLACK: f32 = 0.5;
+/// Room for rounding. Layout puts both edges of a box on whole pixels, and each
+/// may move by half of one, so a box is up to a pixel less than what it holds.
+const SLACK: f32 = 1.0;
 
 /// Containers whose children reach past them by design: a scroll view's
 /// content is as long as it is, and an overlay is placed against its anchor.

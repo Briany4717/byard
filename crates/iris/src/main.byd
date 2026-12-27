@@ -178,6 +178,7 @@ type Launch = {
     protocol: Str,
     now: SettingsNow,
     recent: List<Recent>,
+    steps: Int,
     apple: Bool,
     framed: Bool,
 }
@@ -230,6 +231,8 @@ store Desk {
     opening: Str = ""
     // Whether the start screen has the form of a new project.
     making: Bool = false
+    // Which of the first steps is shown, or their count for none.
+    step: Int = 5
     // What a name is being asked for.
     naming: Naming = { what: "", at: "" }
 
@@ -352,6 +355,8 @@ context Do {
     openFolder: Fn() = none
     // Goes to the start screen, to create a project.
     newProject: Fn() = none
+    // Shows one of the first steps, by its number, or none past the last.
+    stepTo: Fn(Int) = none
     // Asks for the name of a new "file" or "folder" in a folder, or for another
     // ("rename") of a file.
     askName: Fn(Str, Str) = none
@@ -1094,7 +1099,17 @@ View Main() {
             err e => { notify(e.message, "error") }
     }
 
+    // The one about the attributes needs their side, which a narrow window has
+    // no room for.
+    let stepTo = (to: Int) => {
+        let at = to == 1 && window.width < rightFrom ? 2 : to
+        desk.step = at
+        if at == 1 { showSide("attributes") }
+        iris.keepSteps(at)
+    }
+
     let run = (trace: Bool) => {
+        if desk.step == 3 { stepTo(4) }
         if desk.root != "" && desk.cargo && !trace {
             runTarget(false)
         } else if desk.root != "" {
@@ -1254,6 +1269,7 @@ View Main() {
             closeProject()
             desk.making = true
         },
+        stepTo: {|to| stepTo(to) },
         askName: {|what, at| desk.naming = { what: what, at: at } },
         moved: {|from, to| moved(from, to) },
         discard: {|id| discard(id) },
@@ -1323,6 +1339,7 @@ View Main() {
                 desk.apple = l.apple
                 desk.framed = l.framed
                 desk.recent = l.recent
+                desk.step = l.steps
                 settle(l.now)
                 desk.attachPid = l.attach
                 // Started with a project, its window is the only one there is.

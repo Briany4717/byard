@@ -25,13 +25,19 @@ pub fn find(name: &str) -> Option<PathBuf> {
     )
 }
 
+/// Has `command` open no console on Windows, where a program that writes to one
+/// opens it over Iris, which has none to lend.
+pub fn with_no_console(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+    command
+}
+
 /// Has what `command` starts be of one group, so that [`end`]ing it ends them.
 pub fn with_its_own(command: &mut Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
-    // It would open a console of its own over Iris.
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+    with_no_console(command);
 }
 
 /// Ends `child`, started [`with_its_own`], and what it started.

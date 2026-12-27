@@ -59,6 +59,11 @@ When none is found, it prints the same command. The release archives have Iris f
 computer too; on Linux, `tar xzf iris-…-x86_64-unknown-linux-gnu.tar.gz -C ~/.local`
 installs it with its launcher entry and icon.
 
+A release also has Iris with an installer that brings `byard` and `byld-lsp`:
+`iris-…-setup.exe` for Windows, which asks for no administrator, and `iris-…-gnu.deb` for
+Debian and Ubuntu, installed with `sudo apt install ./iris-….deb`. When Iris does not open at
+all, `trouble.txt` in [its data folder](#themes) says why.
+
 With no project it opens a small window with the ones you had open, a folder to open and the
 apps that run now. The project's own window takes its place, and **Close the project**, in the
 menu under its name, brings the small one back.

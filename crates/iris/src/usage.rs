@@ -170,6 +170,12 @@ pub fn note_trouble(data: &Path) {
     }));
 }
 
+/// Writes in `data` that Iris could not open, and why: there is no window to
+/// say it in and, on Windows, no console.
+pub fn note_not_opened(data: &Path, why: &dyn std::fmt::Display) {
+    note(&data.join(TROUBLE), &format!("Iris did not open: {why}"));
+}
+
 /// Adds `what` to `file`, once however often it goes wrong.
 fn note(file: &Path, what: &str) {
     let what = what.lines().next().unwrap_or_default();
@@ -179,6 +185,8 @@ fn note(file: &Path, what: &str) {
     }
     let mut lines: Vec<&str> = held.lines().chain([what]).collect();
     lines.drain(..lines.len().saturating_sub(KEPT));
+    // The first time Iris is started its folder is not there yet.
+    let _ = file.parent().map(std::fs::create_dir_all);
     let _ = std::fs::write(file, lines.join("\n"));
 }
 
@@ -203,6 +211,19 @@ fn memory() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_it_did_not_open_is_told_the_first_time_too() {
+        let data = std::env::temp_dir().join(format!("iris-not-opened-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        note_not_opened(&data, &"there is nothing to draw with\nat all");
+        let said = Usage::at(&data).said(false);
+        assert!(
+            said.contains("Iris did not open: there is nothing to draw with"),
+            "{said}"
+        );
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 
     #[test]
     fn what_was_done_is_counted_from_one_run_to_the_next_and_forgotten() {

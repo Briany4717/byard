@@ -14,6 +14,8 @@ on:
       - ".github/workflows/release.yml"
       - "ci/release-notes.py"
       - "ci/release-readme.md"
+      - "ci/deb.sh"
+      - "ci/iris.iss"
   workflow_dispatch:
 
 permissions:
@@ -174,22 +176,29 @@ jobs:
 
       # Iris reads its views beside itself, so it ships as `byard bundle`
       # lays it out: a freedesktop.org prefix with its launcher entry and icons
-      # on Linux (RFC-0045), Iris.app on macOS and a folder on Windows.
+      # on Linux (RFC-0045), Iris.app on macOS and a folder on Windows. The .deb
+      # and the installer are made of the same, with `byard` and `byld-lsp`
+      # beside it, where Iris looks for them.
       - name: Package Iris
         shell: bash
         env:
           IRIS: iris-${{ needs.notes.outputs.version }}-${{ matrix.target }}
+          VERSION: ${{ needs.notes.outputs.version }}
         run: |
           exe=""
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
           byard="target/$TARGET/release/byard$exe"
           dist="$PWD/dist"
           out="$RUNNER_TEMP/iris"
-          bin="target/$TARGET/release/iris$exe"
+          built="target/$TARGET/release"
+          bin="$built/iris$exe"
           case "$RUNNER_OS" in
             Linux)
               "$byard" bundle crates/iris --bin "$bin" --layout linux --archive --out "$out"
               mv "$out"/iris-*-linux-*.tar.gz "$dist/$IRIS.tar.gz"
+              ci/deb.sh "$out/iris" "$VERSION" "$dist/$IRIS.deb" "$built/byard" "$built/byld-lsp"
+              sudo apt-get install -y "$dist/$IRIS.deb"
+              /usr/bin/iris --version
               ;;
             macOS)
               "$byard" bundle crates/iris --bin "$bin" --layout app --out "$out"
@@ -199,6 +208,14 @@ jobs:
               "$byard" bundle crates/iris --bin "$bin" --layout dir --out "$out"
               mv "$out/iris" "$out/$IRIS"
               (cd "$out" && 7z a "$dist/$IRIS.zip" "$IRIS")
+              cp "$built/byard.exe" "$built/byld-lsp.exe" LICENSE-APACHE LICENSE-MIT "$out/$IRIS/"
+              iscc() { ls -d "/c/Program Files"*"/Inno Setup "*/ISCC.exe 2>/dev/null | tail -n 1; }
+              [ -n "$(iscc)" ] || choco install innosetup --yes --no-progress
+              MSYS2_ARG_CONV_EXCL='*' "$(iscc)" "/DVersion=$VERSION" "/DFolder=$(cygpath -w "$out/$IRIS")" \
+                "/O$(cygpath -w "$dist")" "/F$IRIS-setup" "$(cygpath -w ci/iris.iss)"
+              installed="$RUNNER_TEMP/installed"
+              MSYS2_ARG_CONV_EXCL='*' "$dist/$IRIS-setup.exe" /VERYSILENT /SUPPRESSMSGBOXES "/DIR=$(cygpath -w "$installed")"
+              "$installed/iris.exe" --version
               ;;
           esac
 
@@ -208,7 +225,34 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.deb
+            dist/*.exe
           if-no-files-found: error
+
+      # What a person sees first, on a computer that never had it. The picture
+      # is kept with the run and is no part of a release.
+      - name: Open the installed Iris
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iris = Start-Process "$env:RUNNER_TEMP\installed\iris.exe" -PassThru
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $picture.Save("$env:RUNNER_TEMP\iris-open.png")
+          $trouble = "$env:APPDATA\byard\dev.byard.iris\data\trouble.txt"
+          if (Test-Path $trouble) { Get-Content $trouble }
+          if ($iris.HasExited) { throw "Iris closed by itself, with $($iris.ExitCode)" }
+          Stop-Process $iris
+
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Windows'
+        with:
+          name: iris-open
+          path: ${{ runner.temp }}/iris-open.png
+          if-no-files-found: ignore
 
   guide:
     name: Guide
@@ -290,9 +334,9 @@ jobs:
           (cd release/assets && sha256sum -- * > SHA256SUMS)
           { cat release/notes.md; echo; cat ci/release-readme.md; } > release/body.md
           ls -l release/assets
-          # Byard and Iris for three targets, the module for the web, the
-          # guide, the extension and the checksums.
-          test "$(find release/assets -maxdepth 1 -type f | wc -l)" -eq 10
+          # Byard and Iris for three targets, Iris's .deb and installer, the
+          # module for the web, the guide, the extension and the checksums.
+          test "$(find release/assets -maxdepth 1 -type f | wc -l)" -eq 12
 
       - uses: actions/upload-artifact@v7
         with:

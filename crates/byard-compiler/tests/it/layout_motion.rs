@@ -571,7 +571,9 @@ fn a_state_text_size_takes_the_room_it_is_drawn_in() {
     app.set_bool("on", true);
     app.wait(0);
     let large = app.by_colour(0x22).rect[0];
-    assert!(near(large, small * 4.0), "{small} {large}");
+    // Each width is a whole number of pixels, rounded up, in any typeface.
+    let four = (small - 1.0) * 4.0..=small * 4.0 + 0.6;
+    assert!(four.contains(&large), "{small} {large}");
 }
 
 #[test]

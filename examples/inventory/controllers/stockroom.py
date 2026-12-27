@@ -94,7 +94,8 @@ class Stockroom:
             raise NoFolder(why=str(exc)) from exc
         path = self._dir / EXPORT_FILE
         try:
-            path.write_text(_to_csv(rows), encoding="utf-8")
+            # As bytes, so that a line ends the same in every system.
+            path.write_bytes(_to_csv(rows).encode())
         except OSError as exc:
             raise NotWritten(why=str(exc)) from exc
         return Exported(path=str(path), rows=len(rows))

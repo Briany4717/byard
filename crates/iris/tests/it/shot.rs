@@ -23,7 +23,8 @@ fn iris_with_a_project_draws_without_a_fault() {
             project: Some(inventory()),
             attach: None,
         },
-    );
+    )
+    .with_system_language(iris::words::Language::En);
     let png = dir.join("iris.png");
     let res = iris::with(iris)
         .size(1280, 720)
@@ -56,7 +57,8 @@ fn iris_attached_to_an_app_draws_its_tree() {
             project: Some(app.root.clone()),
             attach: Some(std::process::id()),
         },
-    );
+    )
+    .with_system_language(iris::words::Language::En);
     let png = dir.join("iris-live.png");
     let res = iris::with(iris)
         .size(1280, 720)
@@ -104,7 +106,8 @@ fn iris_inspecting_an_element_draws_its_attributes() {
         dir.join("data"),
         Arc::new(DiscoverySource::at(&run)),
         start(),
-    );
+    )
+    .with_system_language(iris::words::Language::En);
     let png = dir.join("iris-attributes.png");
     let res = iris::with(iris).size(1280, 720).shot(
         &png,

@@ -753,7 +753,7 @@ fn indent(lang: Spoken, text: &str) -> String {
         .max_by_key(|(width, n)| (**n, std::cmp::Reverse(*width)))
         .map_or((4, 0), |(width, n)| (width, *n));
     if tabs > used {
-        words::tr(lang, "Tab").to_owned()
+        words::label(lang, "indent|Tab").to_owned()
     } else if used == 0 {
         words::tr(lang, "4 spaces").to_owned()
     } else if step == 1 {

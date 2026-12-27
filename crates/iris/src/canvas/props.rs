@@ -51,7 +51,7 @@ impl Group {
             Self::Parameters => "Parameters",
             Self::Layout => "Layout",
             Self::Look => "Look",
-            Self::Text => "Text",
+            Self::Text => return words::label(lang, "group|Text"),
             Self::Events => "Events",
             Self::Other => "Other",
         };

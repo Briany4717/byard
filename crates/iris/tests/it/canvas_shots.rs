@@ -103,7 +103,8 @@ pub fn shoot_with(
             project: Some(root.to_path_buf()),
             attach: None,
         },
-    );
+    )
+    .with_system_language(iris::words::Language::En);
     let res = iris::with_designer(iris, designer)
         .size(size.0, size.1)
         .shot(png, &Shot::after(ms).system_dark(true).scale(1.0));

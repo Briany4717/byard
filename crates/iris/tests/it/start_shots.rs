@@ -17,7 +17,9 @@ use crate::common::{Glow, run_dir, scratch};
 fn shoot(name: &str, data: &Path, start: Start, (w, h): (u32, u32), plan: &Shot) {
     let png = picture(name);
     let apps = Arc::new(DiscoverySource::at(run_dir(name)));
-    let iris = Iris::with_source(data, apps, start).guiding();
+    let iris = Iris::with_source(data, apps, start)
+        .with_system_language(iris::words::Language::En)
+        .guiding();
     let res = iris::with(iris).size(w, h).shot(&png, plan);
     if let Err(ByardError::Platform(msg)) = &res {
         if msg.starts_with("no GPU") {

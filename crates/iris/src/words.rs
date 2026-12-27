@@ -92,6 +92,17 @@ pub fn tr(lang: Language, key: &'static str) -> &'static str {
     }
 }
 
+/// A display label whose English spelling also occurs as a program identifier.
+/// Keep the context in the catalog key only, so translating the label leaves
+/// matching element names, keyboard keys and file kinds alone.
+pub(crate) fn label(lang: Language, key: &'static str) -> &'static str {
+    let english = key.split_once('|').map_or(key, |(_, text)| text);
+    match lang {
+        Language::En => english,
+        Language::Es => spanish_catalog().get(key).unwrap_or(english),
+    }
+}
+
 /// Looks up a dynamic UI string in `lang`, returning `key` unchanged for English
 /// or when no Spanish entry exists.
 #[must_use]

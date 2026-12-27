@@ -58,7 +58,8 @@ fn shoot(
             attach: None,
         },
         Some(Arc::clone(&link)),
-    );
+    )
+    .with_system_language(iris::words::Language::En);
     let buffers = iris.buffers();
     std::thread::spawn(move || meanwhile(buffers));
     let res = iris::with_designer(iris, iris::Designer::linked(link))

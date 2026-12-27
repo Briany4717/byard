@@ -38,8 +38,8 @@ fn the_keys_there_are_from_the_start_do_one_thing_each() {
     let settings = Settings::at(&scratch("keys"));
     for row in settings.rows() {
         assert_eq!(row.clash, "", "{}", row.key);
-        assert!(!row.section_id.is_empty(), "{}", row.key);
-        assert_eq!(row.section_id, row.section, "{}", row.key);
+        assert!(row.section_id.starts_with("sec:"), "{}", row.key);
+        assert_eq!(row.section_id, section_id(&row.section), "{}", row.key);
     }
     settings.set([("keymap.find", Some("mod+s"))]).unwrap();
     let rows = settings.rows();
@@ -286,7 +286,7 @@ fn language_setting_keeps_endonyms_and_populates_search() {
     assert_eq!(settings.prefs().language, "system");
     let first = &settings.rows_in(Language::Es)[0];
     assert_eq!(first.key, "language");
-    assert_eq!(first.section_id, "Appearance");
+    assert_eq!(first.section_id, "sec:appearance");
     assert_eq!(first.names[1], "English");
     assert_eq!(first.names[2], "Español");
     assert!(first.search.contains("espanol"));

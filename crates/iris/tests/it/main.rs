@@ -34,6 +34,7 @@ mod running;
 mod rust;
 mod settings;
 mod shot;
+mod spanish;
 mod start_shots;
 mod state;
 mod structure;

@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Iris in Spanish.** Switch between English and Spanish in Settings without closing your project. Search for actions and settings in either language, with or without accents.
 - **Translations with `App::words`, `byard::Words`, and `byard::Catalog`.** Provide a `Catalog` of `.byd` string translations through `Words` to show an app in another language and switch languages at runtime while keeping view state.
 - **Installers for Iris.** A release has a `.deb` for Debian and Ubuntu and an installer for Windows that asks for no administrator, each with `byard` and the language server beside Iris. On Windows Iris opens no console, for itself or for what it runs, and when it cannot open at all it writes why in its data folder.
 - **Say what you think, in Iris.** A form makes one page with a person's words, their pictures and some numbers, all of it on the screen before it is written, for them to give to whom they want. Iris sends nothing, and counts how it is used only for who says yes, in a file on their computer.

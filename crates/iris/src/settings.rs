@@ -1249,6 +1249,24 @@ fn search_text(
     words::fold_str(&raw)
 }
 
+/// Stable identifier for a settings section, kept out of translation catalogs.
+#[must_use]
+pub fn section_id(section: &str) -> &'static str {
+    match section {
+        "Appearance" => "sec:appearance",
+        "Editor" => "sec:editor",
+        "Typing" => "sec:typing",
+        "Code" => "sec:code",
+        "Search" => "sec:search",
+        "Files" => "sec:files",
+        "Privacy" => "sec:privacy",
+        "Tabs" => "sec:tabs",
+        "Panels" => "sec:panels",
+        "Keys" => "sec:keys",
+        _ => "sec:other",
+    }
+}
+
 fn row(setting: &Setting, value: &Value, usual: &Value, from: From, lang: Language) -> SettingRow {
     let (kind, example) = match setting.kind {
         Kind::Switch => ("switch", ""),
@@ -1280,7 +1298,7 @@ fn row(setting: &Setting, value: &Value, usual: &Value, from: From, lang: Langua
     SettingRow {
         key: String::from(setting.key),
         kind: String::from(kind),
-        section_id: setting.section,
+        section_id: section_id(setting.section),
         section: String::from(section),
         group: String::from(group),
         title: String::from(title),

@@ -303,7 +303,11 @@ fn a_panel_is_drawn_with_the_icons_of_iris() {
             attach: None,
         };
         let shot = Shot::after(ms).system_dark(true).scale(1.0);
-        match iris::with(Iris::with_source(data, apps, start)).shot(&png, &shot) {
+        match iris::with(
+            Iris::with_source(data, apps, start).with_system_language(iris::words::Language::En),
+        )
+        .shot(&png, &shot)
+        {
             Err(ByardError::Platform(why)) if why.starts_with("no GPU") => {
                 println!("skipped: {why}");
                 false

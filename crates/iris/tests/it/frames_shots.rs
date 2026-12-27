@@ -112,7 +112,8 @@ fn iris_shows_the_frames_of_an_attached_app() {
         dir.join("data"),
         Arc::new(DiscoverySource::at(&run)),
         start(),
-    );
+    )
+    .with_system_language(iris::words::Language::En);
     let png = dir.join("iris-frames.png");
     let tree = dir.join("frames.txt");
     let res = iris::with(iris).size(1600, 1200).shot(

@@ -289,6 +289,7 @@ impl Glow {
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
 
         let mut interp = Interpreter::new();
+        interp.keep_instance_state(true);
         interp.set_native_shared(shared);
         interp.set_asset_root(&manifest.project_root);
         interp.set_theme(manifest.theme);

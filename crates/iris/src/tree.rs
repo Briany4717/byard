@@ -310,7 +310,7 @@ impl Walker<'_> {
                     Vec::new()
                 };
                 let hint = if self.entry.as_deref() == Some(child.as_str()) {
-                    words::tr(self.lang, "entry").to_owned()
+                    words::label(self.lang, "tree|entry").to_owned()
                 } else {
                     String::new()
                 };

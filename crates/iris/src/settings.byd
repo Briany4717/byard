@@ -59,7 +59,7 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
     inject Do as act
 
     var lines: List<SettingLine> = []
-    var section = "Appearance"
+    var section = "sec:appearance"
     var query = ""
     // The setting whose keys are being pressed, by its key.
     var pressing = ""
@@ -266,7 +266,7 @@ View SettingRow(
                 Text("The same keys are for: {line.clash}.") #[typo: t.note, color: t.care]
             }
         }
-        Row #[width: written ? 250 : none, gap: 4, align: center, justify: end, shrink: 0] {
+        Row #[width: written ? 330 : none, gap: 4, align: center, justify: end, shrink: 0] {
             when line.kind == "switch" {
                 Switch(
                     on: line.value == "true",

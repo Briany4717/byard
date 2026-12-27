@@ -93,7 +93,7 @@ View Palette(items: List<PaletteItem>, placing: Str, on_pick: Fn(PaletteItem)) {
     var query = ""
     let q = query.trim().toLower()
     let shown = items.filter(i => q == "" || i.name.toLower().contains(q))
-    let own = ["Layout", "Text", "Input", "Media", "Shapes"]
+    let own = ["grp:layout", "grp:text", "grp:input", "grp:media", "grp:shapes"]
     let otherGroups = shown.filter(i => !own.contains(i.groupId)).map(i => i.group).unique()
     let ownGroups = shown.filter(i => own.contains(i.groupId)).map(i => i.group).unique()
     let ordered = otherGroups + ownGroups
@@ -160,7 +160,7 @@ View PaletteRow(item: PaletteItem, on: Bool, on_tap: Fn() = {}) {
         },
     ] {
         on hover { bg: t.surface3.alpha(usable ? 1.0 : 0.0) }
-        VectorIcon(icon(item.groupId == "Views" ? "view" : "element")) #[
+        VectorIcon(icon(item.groupId == "grp:views" ? "view" : "element")) #[
             size: 16,
             color: t.ink3,
             a11y_hidden: true,

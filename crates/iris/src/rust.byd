@@ -593,7 +593,7 @@ View RustMenu(on_close: Fn() = {}) {
                         MenuRow(
                             label: p.name,
                             name: "run",
-                            hint: p.kind == "example" ? "example" : (p.own ? "" : p.package),
+                            hint: p.kind == "example" ? "Example" : (p.own ? "" : p.package),
                             on: first != none && targetKey(p) == targetKey(first ?? p),
                             on_tap: {
                                 on_close()

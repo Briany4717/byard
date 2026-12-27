@@ -195,13 +195,24 @@ A theme made for Zed works too: put its `.json` file in the folder.
 any word of it. A change is in effect and kept as you make it, and the arrow beside what you
 changed puts it back.
 
-They are in one file, `settings.json`, in Iris's data, with the names Zed gives them, so a file of
+### Language
+
+Open **Appearance → Language** (**Apariencia → Idioma**) and choose **English** or **Español**.
+The window changes immediately and your project stays open. **System** uses Spanish when your
+computer's preferred language is Spanish and English otherwise. You can search for settings
+and actions in either language, with or without accents. Source code and messages from external
+tools stay in their original language.
+
+### Settings file
+
+Iris keeps your settings in one file, `settings.json`, in Iris's data, with the names Zed gives them, so a file of
 Zed's works as it is: what Iris has nothing for is let be. Comments and a comma after the last are
 fine. **Open the file** opens it in your editor, and a save there is followed at once. What does not
 fit is said, by its name, and changes nothing.
 
 ```json
 {
+  "language": "system",
   "buffer_font_size": 15,
   "theme": { "mode": "system", "light": "Iris", "dark": "Nord" },
   "autosave": "on_focus_change",

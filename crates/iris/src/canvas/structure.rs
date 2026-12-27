@@ -102,16 +102,32 @@ pub fn palette(program: &Resolved) -> Vec<PaletteItem> {
     palette_in(Language::En, program)
 }
 
+fn group_id(group: &str) -> &'static str {
+    match group {
+        "Layout" => "grp:layout",
+        "Text" => "grp:text",
+        "Input" => "grp:input",
+        "Media" => "grp:media",
+        "Shapes" => "grp:shapes",
+        "Views" => "grp:views",
+        _ => "",
+    }
+}
+
 /// [`palette`] with group display names and disabled reasons in `lang`.
-/// `group_id` remains canonical English.
+/// `group_id` uses prefixed non-prose ids so translation catalogs never rewrite it.
 #[must_use]
 pub fn palette_in(lang: Language, program: &Resolved) -> Vec<PaletteItem> {
     let mut items: Vec<PaletteItem> = INTRINSICS
         .iter()
         .map(|(group, name, source, needs)| PaletteItem {
             name: (*name).to_owned(),
-            group_id: group,
-            group: words::tr(lang, group).to_owned(),
+            group_id: group_id(group),
+            group: if *group == "Text" {
+                words::label(lang, "group|Text").to_owned()
+            } else {
+                words::tr(lang, group).to_owned()
+            },
             source: (*source).to_owned(),
             needs: if needs.is_empty() {
                 String::new()
@@ -141,7 +157,7 @@ pub fn palette_in(lang: Language, program: &Resolved) -> Vec<PaletteItem> {
         let package = package_of(view);
         items.push(PaletteItem {
             name: view.name.as_str().to_owned(),
-            group_id: if package.is_some() { "" } else { "Views" },
+            group_id: if package.is_some() { "" } else { "grp:views" },
             group: package.map_or_else(|| words::tr(lang, "Views").to_owned(), str::to_owned),
             source,
             needs,

@@ -145,7 +145,8 @@ fn the_chapter_shows_iris_attached_to_its_sample() {
             project: Some(app.root.clone()),
             attach: Some(std::process::id()),
         },
-    );
+    )
+    .with_system_language(iris::words::Language::En);
     let png = dir.join("live.png");
     let res = iris::with(iris)
         .size(SIZE.0, SIZE.1)

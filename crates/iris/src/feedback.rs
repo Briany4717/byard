@@ -33,7 +33,7 @@ pub fn write(path: &Path, told: Told<'_>) -> io::Result<()> {
     write_in(Language::En, path, told)
 }
 
-/// As [`write`], with user-facing errors spoken in `lang`.
+/// As [`write()`], with user-facing errors spoken in `lang`.
 ///
 /// # Errors
 ///

@@ -9,3 +9,4 @@ mod kept;
 mod out;
 mod panels;
 mod shots;
+mod watch;

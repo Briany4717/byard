@@ -149,14 +149,28 @@ pub struct Notice {
     pub wrong: bool,
 }
 
+/// A newer version of the open file waiting for the person to keep theirs or use it.
+pub struct PendingDisk {
+    /// The parsed document from disk.
+    pub document: Document,
+    /// The exact bytes read from disk.
+    pub bytes: Vec<u8>,
+}
+
 /// All there is to know of what is open.
 pub struct Inner {
     /// The document, what is chosen and every step.
     pub session: Session,
     /// Whether a document is open, or the start screen is shown.
     pub open: bool,
-    /// Its file.
+    /// Its file, when it can be saved back to it.
     pub file: Option<PathBuf>,
+    /// The file on disk being watched for external changes (`.estela`, `.toml`, or `.svg`).
+    pub watched: Option<PathBuf>,
+    /// The bytes last read from or written to [`Inner::watched`].
+    pub disk_bytes: Option<Vec<u8>>,
+    /// A newer version of [`Inner::watched`] waiting while unsaved edits are open.
+    pub pending_disk: Option<PendingDisk>,
     /// The tool in hand.
     pub tool: Tool,
     /// The tool to go back to when the space bar is let go.
@@ -211,6 +225,9 @@ impl Inner {
             session: Session::new(Document::default(), Evaluator::new(letters)),
             open: false,
             file: None,
+            watched: None,
+            disk_bytes: None,
+            pending_disk: None,
             tool: Tool::Select,
             held: None,
             camera: Camera {
@@ -246,6 +263,9 @@ impl Inner {
         self.session = Session::new(document, Evaluator::new(letters));
         self.open = true;
         self.file = file;
+        self.watched = None;
+        self.disk_bytes = None;
+        self.pending_disk = None;
         self.tool = Tool::Select;
         self.drag = Drag::None;
         (self.hover, self.pen, self.writing) = (0, 0, 0);

@@ -49,12 +49,22 @@ pub fn stem(path: &Path) -> String {
 /// # Errors
 /// When it can't be read, or is none of them.
 pub fn open(path: &Path, evaluator: &mut Evaluator) -> Result<Opened, String> {
+    open_bytes(path, evaluator).map(|(opened, _)| opened)
+}
+
+/// Reads the file at `path`, returning the parsed document and its raw bytes.
+///
+/// # Errors
+/// When it can't be read, or is none of them.
+pub fn open_bytes(path: &Path, evaluator: &mut Evaluator) -> Result<(Opened, Vec<u8>), String> {
     let size = fs::metadata(path).map_err(|e| said(path, &e))?.len();
     if size > MOST {
         return Err(format!("{} is too large to be a drawing", name(path)));
     }
-    let text = fs::read_to_string(path).map_err(|e| said(path, &e))?;
-    read(&text, &stem(path), evaluator).map_err(|e| format!("{}: {e}", name(path)))
+    let bytes = fs::read(path).map_err(|e| said(path, &e))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{} is not text", name(path)))?;
+    let opened = read(text, &stem(path), evaluator).map_err(|e| format!("{}: {e}", name(path)))?;
+    Ok((opened, bytes))
 }
 
 /// Reads `text`, which is what a file called `name` has.
@@ -137,6 +147,18 @@ pub fn save(
     document: &Document,
     evaluator: &mut Evaluator,
 ) -> Result<Vec<String>, String> {
+    save_bytes(path, document, evaluator).map(|(notes, _)| notes)
+}
+
+/// Saves `document` to `path`, returning any notes and the exact bytes written.
+///
+/// # Errors
+/// When the disk says no.
+pub fn save_bytes(
+    path: &Path,
+    document: &Document,
+    evaluator: &mut Evaluator,
+) -> Result<(Vec<String>, Vec<u8>), String> {
     let is_toml = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
@@ -145,8 +167,9 @@ pub fn save(
     } else {
         (format::write(document), Vec::new())
     };
-    put(path, text.as_bytes())?;
-    Ok(notes)
+    let bytes = text.into_bytes();
+    put(path, &bytes)?;
+    Ok((notes, bytes))
 }
 
 /// What goes out.

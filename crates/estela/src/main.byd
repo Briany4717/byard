@@ -22,6 +22,7 @@ type DeskNow = {
     title: Str,
     filed: Bool,
     changed: Bool,
+    diskConflict: Bool,
     tool: Str,
     zoom: Str,
     dark: Bool,
@@ -167,6 +168,7 @@ let nothingOpen: DeskNow = {
     title: "",
     filed: false,
     changed: false,
+    diskConflict: false,
     tool: "select",
     zoom: "",
     dark: true,
@@ -475,6 +477,8 @@ View Main() {
         each reply => { desk.moves = reply as Moves }
         estela.checks()
         each reply => { desk.checks = reply as Checks }
+        estela.watch()
+        each _ => {}
     }
     on open(item) => {
         let path = item.path ?? ""
@@ -523,6 +527,8 @@ View Main() {
                     ExportDialog()
                 } else when desk.open == "actions" {
                     Actions()
+                } else when desk.now.diskConflict {
+                    DiskDialog()
                 }
                 Column #[
                     grow: 1,
@@ -613,6 +619,26 @@ View LeaveDialog(on_save: Fn() = {}) {
                 Action(label: "Do not save", look: "bare", on_tap: { desk.open = "" })
                 Action(label: "Stay", on_tap: { desk.then = "" desk.open = "" })
                 Action(label: "Save", look: "lit", on_tap: { on_save() })
+            }
+        }
+    }
+}
+
+// The open file changed on disk while there are unsaved edits.
+View DiskDialog() {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    Overlay #[
+        scrim: t.shade.alpha(t.dark ? 0.45 : 0.18),
+        dismiss => { estela.resolveDisk(false) },
+    ] {
+        Dialog(title: "{desk.now.title} changed on disk", width: 420) {
+            Text("The file was changed outside Estela while you have unsaved edits.") #[typo: t.ui, color: t.ink2]
+            Row #[gap: 6, justify: end, mt: 8] {
+                Action(label: "Keep mine", look: "bare", on_tap: { estela.resolveDisk(false) })
+                Action(label: "Use the file", look: "lit", on_tap: { estela.resolveDisk(true) })
             }
         }
     }

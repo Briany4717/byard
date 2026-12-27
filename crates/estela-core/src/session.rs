@@ -148,6 +148,29 @@ impl Session {
         self.saved = Arc::clone(&self.document);
     }
 
+    /// Replaces the whole document as one undoable step called `says`, then marks it
+    /// as what the file has. Undoing restores the previous document and its view.
+    pub fn reload(&mut self, document: Document, says: &str) -> bool {
+        self.drop_hold();
+        if same_document(&self.document, &document) {
+            self.saved = Arc::clone(&self.document);
+            return false;
+        }
+        let (from, was) = (Arc::clone(&self.document), self.view.duplicate());
+        let mut view = was.duplicate();
+        tidy(&document, &mut view);
+        if view.board == 0 {
+            view.board = document.boards.first().map_or(0, |b| b.id);
+        }
+        view.pose = REST;
+        let document = Arc::new(document);
+        self.document = Arc::clone(&document);
+        self.saved = document;
+        self.view = view;
+        self.push(from, was, says, "");
+        true
+    }
+
     /// Says that no file has what it is now, as after it was brought back from a draft.
     pub fn unsaved(&mut self) {
         self.saved = Arc::new(Document {

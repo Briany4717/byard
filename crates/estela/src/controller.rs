@@ -80,6 +80,9 @@ pub struct Desk {
     pub filed: bool,
     /// Whether it has changes that are not saved.
     pub changed: bool,
+    /// Whether the open file changed on disk while there are unsaved edits.
+    #[host(rename = "diskConflict")]
+    pub disk_conflict: bool,
     /// The tool in hand.
     pub tool: String,
     /// How large it is seen, in percent.
@@ -314,6 +317,7 @@ fn desk(i: &mut Inner) -> Desk {
         title: i.title(),
         filed: i.file.is_some(),
         changed: i.session.is_changed(),
+        disk_conflict: i.pending_disk.is_some(),
         tool: i.tool.name().into(),
         zoom: format!("{}%", number(i.camera.zoom * 100.0, 0)),
         dark: i.looks.dark,
@@ -452,9 +456,11 @@ impl Estela {
         };
         // Read with nothing held, since a large one takes a while.
         let mut evaluator = estela_core::eval::Evaluator::new(letters);
-        let opened = files::open(path, &mut evaluator)?;
+        let (opened, bytes) = files::open_bytes(path, &mut evaluator)?;
         self.parts.studio.change(|i| {
             i.show(opened.document, opened.own.then(|| path.to_path_buf()));
+            i.watched = Some(crate::studio::path_copy(path));
+            i.disk_bytes = Some(bytes);
             if !opened.notes.is_empty() {
                 let more = opened.notes.len() - 1;
                 let first = &opened.notes[0];
@@ -476,9 +482,12 @@ impl Estela {
         let mut inner = p.studio.lock();
         inner.still();
         let document = Arc::clone(inner.session.document());
-        let notes = files::save(path, &document, inner.session.evaluator())?;
+        let (notes, bytes) = files::save_bytes(path, &document, inner.session.evaluator())?;
         inner.session.saved();
         inner.file = Some(path.to_path_buf());
+        inner.watched = Some(crate::studio::path_copy(path));
+        inner.disk_bytes = Some(bytes);
+        inner.pending_disk = None;
         if let Some(note) = notes.first() {
             inner.say(
                 format!("{note}, so it is saved as the path it makes"),
@@ -537,6 +546,11 @@ impl Estela {
     /// What is open and how it is seen, now and each time that changes.
     fn desk(&self) -> impl byard::Stream<Item = Desk> {
         follow(Arc::clone(&self.parts.studio), desk)
+    }
+
+    /// Watches the open file for changes made outside Estela.
+    fn watch(&self) -> impl byard::Stream<Item = bool> {
+        crate::watch::changes(Arc::clone(&self.parts.studio))
     }
 
     /// Everything that can be done, and what of it can be done now.
@@ -978,6 +992,25 @@ impl Estela {
             i.open = false;
         });
         self.parts.shelf.saved();
+    }
+
+    /// Resolves an external change to the open file: with `use_file`, replaces the
+    /// unsaved document as an undoable step; otherwise keeps it and ignores that version
+    /// of the file.
+    #[byard(complete)]
+    fn resolve_disk(&self, use_file: bool) {
+        self.parts.studio.change(|i| {
+            let Some(pending) = i.pending_disk.take() else {
+                return;
+            };
+            i.disk_bytes = Some(pending.bytes);
+            if use_file {
+                i.still();
+                i.session.reload(pending.document, "Reload");
+                let name = i.title();
+                i.say(format!("Reloaded {name}"), false);
+            }
+        });
     }
 
     /// Takes `path` off the files that were opened before, and gives the rest.

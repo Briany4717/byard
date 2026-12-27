@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Estela",
   "version": 1,
-  "digest": "01395d7d2a65921af5bc00f2459f5f55",
+  "digest": "f031751169f7147528acff0ff00832a1",
   "needs": [],
   "types": {
     "Launch": {
@@ -23,6 +23,7 @@
         "title": "Str",
         "filed": "Bool",
         "changed": "Bool",
+        "diskConflict": "Bool",
         "tool": "Str",
         "zoom": "Str",
         "dark": "Bool",
@@ -186,6 +187,11 @@
       "doc": "What is open and how it is seen, now and each time that changes.",
       "params": [],
       "each": "Desk"
+    },
+    "watch": {
+      "doc": "Watches the open file for changes made outside Estela.",
+      "params": [],
+      "each": "Bool"
     },
     "commands": {
       "doc": "Everything that can be done, and what of it can be done now.",
@@ -385,6 +391,12 @@
     "close": {
       "doc": "Goes back to the start screen. What was not saved is not kept.",
       "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "resolveDisk": {
+      "doc": "Resolves an external change to the open file: with `use_file`, replaces the unsaved document as an undoable step; otherwise keeps it and ignores that version of the file.",
+      "params": [{ "name": "use_file", "type": "Bool" }],
       "ok": null,
       "mode": "complete"
     },

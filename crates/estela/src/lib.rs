@@ -16,6 +16,7 @@ pub mod panel;
 pub mod samples;
 pub mod sheet;
 pub mod studio;
+pub mod watch;
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};

@@ -25,7 +25,9 @@ kurbo          = "0.12"
 # Triangles of a path. In the tree already, under the compiler.
 lyon_tessellation = "1"
 # The streams the views read wait on a change.
-tokio          = { workspace = true, features = ["sync", "time"] }
+tokio          = { workspace = true, features = ["sync", "time", "macros"] }
+# Watches open files for changes made outside Estela.
+notify         = { workspace = true }
 # What was open, kept between runs.
 serde          = { workspace = true }
 serde_json     = { workspace = true }

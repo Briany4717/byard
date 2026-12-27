@@ -29,21 +29,38 @@ pub struct TextureQuadInstance {
     /// `[uv_scale_x, uv_scale_y, uv_offset_x, uv_offset_y]`, the `fit`
     /// transform resolved against the texture's size.
     pub uv_xform: [f32; 4],
+    /// `1` when the texture's colours were multiplied by their alpha already, as those of
+    /// a frame drawn over nothing are, and `0` when they were not.
+    pub premultiplied: f32,
 }
 
 impl TextureQuadInstance {
     /// One quad at `rect`, sampling `uv_xform` of its texture.
     #[must_use]
     pub const fn new(rect: [f32; 4], uv_xform: [f32; 4]) -> Self {
-        Self { rect, uv_xform }
+        Self {
+            rect,
+            uv_xform,
+            premultiplied: 0.0,
+        }
     }
 
-    /// Vertex buffer layout (locations 1 and 2; the static quad occupies 0).
+    /// The same quad, over a texture a frame was drawn into.
+    #[must_use]
+    pub const fn of_a_frame(self) -> Self {
+        Self {
+            premultiplied: 1.0,
+            ..self
+        }
+    }
+
+    /// Vertex buffer layout (locations 1 to 3; the static quad occupies 0).
     #[must_use]
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             1 => Float32x4, // rect
             2 => Float32x4, // uv_xform
+            3 => Float32, // premultiplied
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
@@ -174,16 +191,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_instance_is_the_two_lanes_the_shader_reads() {
+    fn an_instance_is_the_lanes_the_shader_reads() {
         let instance = TextureQuadInstance::new([1.0, 2.0, 3.0, 4.0], [1.0, 1.0, 0.0, 0.0]);
         assert_eq!(instance.rect, [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(instance.uv_xform, [1.0, 1.0, 0.0, 0.0]);
+        assert!(instance.premultiplied.abs() < f32::EPSILON);
+        assert!(instance.of_a_frame().premultiplied > 0.0);
         assert_eq!(
             std::mem::size_of::<TextureQuadInstance>(),
-            32,
-            "two vec4 lanes, no padding"
+            36,
+            "two vec4 lanes and a number, no padding"
         );
         let layout = TextureQuadInstance::layout();
-        assert_eq!(layout.attributes.len(), 2);
+        assert_eq!(layout.attributes.len(), 3);
     }
 }

@@ -208,6 +208,17 @@ fn a_frame_handed_to_a_view_is_drawn_where_the_view_is_and_kept() {
     assert_eq!(enc.frame_texture_count(), 1);
     let targets = enc.target_count();
 
+    // What it leaves half clear, or clear, shows the window as much as if it were drawn
+    // in it: white by half over blue, and nothing over it.
+    view.next = Some(picture(30.0, 10.0, [1.0, 1.0, 1.0, 0.5]));
+    let px = draw(&mut view, &mut enc);
+    let [r, g, b] = pixel(&px, 70, 40);
+    assert!(
+        r.abs_diff(128) <= 1 && g.abs_diff(128) <= 1 && b.abs_diff(190) <= 1,
+        "half of it: {r} {g} {b}"
+    );
+    assert_eq!(pixel(&px, 70, 60), [0, 0, 124], "none of it");
+
     // The view unmounts: its texture and its surface go.
     let mut frame = RenderFrame::new();
     frame.request_full_redraw();

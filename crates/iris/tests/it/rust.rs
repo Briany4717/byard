@@ -204,6 +204,38 @@ fn the_program_is_run_and_talked_to() {
     });
 }
 
+/// `cargo` says nothing while a crate is compiled, so nothing but the mark itself
+/// asks for the frames it moves in.
+#[test]
+fn the_mark_moves_while_a_program_is_built_and_stops_with_it() {
+    let root = package("rust-mark");
+    // A build that lasts until it is told to end, and not for ever.
+    let build = "fn main() {\n    for _ in 0..600 {\n        if std::path::Path::new(\"go\").exists() \
+                 {\n            return;\n        }\n        \
+                 std::thread::sleep(std::time::Duration::from_millis(100));\n    }\n}\n";
+    std::fs::write(root.join("build.rs"), build).unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "fn main() {\n    println!(\"Built.\");\n}\n",
+    )
+    .unwrap();
+    let mut glow = open("rust-mark", &root, "src/main.rs", Some(speaker()), true);
+    glow.wait_until("its mark", WAIT, |g| g.has("Run the program"));
+    glow.press_key("f5");
+    glow.wait_until("the build", WAIT, |g| g.shows("Building"));
+    // What else moved when it began has settled by then.
+    for _ in 0..200 {
+        glow.wakes();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for frame in 0..60 {
+        assert_eq!(glow.wakes(), 1, "frame {frame}");
+    }
+    std::fs::write(root.join("go"), "").unwrap();
+    glow.wait_until("the program", BUILD, |g| g.output().contains("Built.\n"));
+    glow.rest();
+}
+
 /// With `rust-analyzer` itself, which not every machine that runs the tests
 /// has: `cargo test -p iris --test it rust_analyzer -- --ignored`.
 #[test]

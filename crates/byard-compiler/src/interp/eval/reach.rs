@@ -225,22 +225,22 @@ impl Interpreter {
             };
             if let Some(axis) = target.x {
                 // What it has scrolled since it was drawn moved the node too.
-                rect.x += target.drawn_at.0 - self.peek_scroll(axis.sig);
+                rect.x += target.drawn_at.0 - self.scrolled(axis);
                 let by = shift(rect.x, rect.x + rect.w, view.x, view.x + view.w);
                 if by != 0.0 {
-                    let before = self.peek_scroll(axis.sig);
+                    let before = self.scrolled(axis);
                     self.nudge_scroll(axis, by);
-                    rect.x += before - self.peek_scroll(axis.sig);
+                    rect.x += before - self.scrolled(axis);
                     hidden = true;
                 }
             }
             if let Some(axis) = target.y {
-                rect.y += target.drawn_at.1 - self.peek_scroll(axis.sig);
+                rect.y += target.drawn_at.1 - self.scrolled(axis);
                 let by = shift(rect.y, rect.y + rect.h, view.y, view.y + view.h);
                 if by != 0.0 {
-                    let before = self.peek_scroll(axis.sig);
+                    let before = self.scrolled(axis);
                     self.nudge_scroll(axis, by);
-                    rect.y += before - self.peek_scroll(axis.sig);
+                    rect.y += before - self.scrolled(axis);
                     hidden = true;
                 }
             }

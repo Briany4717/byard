@@ -8,6 +8,7 @@
 use crate::interp::events::EventKind;
 
 use super::Interpreter;
+use super::scroll::WheelTurns;
 
 /// Logical pixels a `ScrollView` scrolls per wheel line (RFC-0005).
 pub(super) const WHEEL_LINE_PX: f32 = 40.0;
@@ -50,23 +51,19 @@ impl Interpreter {
     /// handler or a native view.
     #[must_use]
     pub fn takes_wheel(&self, at: (f32, f32), delta: (f32, f32), precise: bool) -> bool {
-        let within = |r: &crate::interp::intrinsics::Rect, at: (f32, f32)| {
-            at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h
-        };
-        let holds = |r: &crate::interp::intrinsics::Rect| within(r, at);
         let step = if precise { 1.0 } else { WHEEL_LINE_PX };
-        self.scroll_targets
-            .iter()
-            .any(|t| holds(&t.rect) && self.can_nudge(t, delta.0 * step, delta.1 * step))
-            || self.wheel_code.iter().any(|(rect, _)| holds(rect))
-            || self.wheel_fields.iter().any(|(rect, _)| holds(rect))
-            || [EventKind::Wheel, EventKind::Scroll, EventKind::Swipe]
-                .into_iter()
-                .any(|kind| self.router.listens(at, kind))
+        self.wheel_stop_at(at).is_some_and(|stop| {
+            matches!(stop.turns, WheelTurns::Code(_) | WheelTurns::Field(_))
+                || self
+                    .turnable(stop.view, delta.0 * step, delta.1 * step)
+                    .is_some()
+        }) || [EventKind::Wheel, EventKind::Scroll, EventKind::Swipe]
+            .into_iter()
+            .any(|kind| self.router.listens(at, kind))
             || self
                 .native_targets
                 .iter()
-                .any(|t| within(&t.rect, crate::interp::events::local_point(t.frame, at)))
+                .any(|t| self.router.hits_in_frame(t.rect, t.frame, t.clip, at))
     }
 
     /// Whether anything at `at` listens to a pinch.

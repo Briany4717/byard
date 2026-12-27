@@ -37,6 +37,9 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
     var query = ""
     // The setting whose keys are being pressed, by its key.
     var pressing = ""
+    // How far down the list is. Another section, or a search, starts at its top.
+    var down = 0.0
+    on change(query) => down = 0.0
 
     let q = query.trim().toLower()
     let found = lines.filter(l => q == "" ? l.section == section : isAbout(l, q))
@@ -82,7 +85,7 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
                     SectionRow(
                         name: name,
                         on: q == "" && section == name,
-                        on_tap: { query = "" section = name },
+                        on_tap: { query = "" section = name down = 0.0 },
                     )
                 }
                 Spacer
@@ -136,7 +139,7 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
                         on_tap: { on_close() },
                     )
                 }
-                ScrollView #[grow: 1, basis: 0] {
+                ScrollView #[grow: 1, basis: 0, offset: (0, down)] {
                     Column #[p: (left: 24, right: 14, bottom: 24)] {
                         for problem in desk.prefProblems key problem {
                             Row #[p: (vertical: 6), gap: 10] {

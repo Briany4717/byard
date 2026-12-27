@@ -587,6 +587,13 @@ impl Interpreter {
             self.env.truncate(env_base);
             let elem = self.atlas.node_index(ol.wrapper_id).unwrap_or(u32::MAX);
             self.router.push_modal_scrim(elem, viewport, dismiss);
+            // It covers the window, whatever it was opened from.
+            let whole = super::scroll::HitArea {
+                rect: viewport,
+                frame: None,
+                clip: None,
+            };
+            self.note_wheel(whole, super::scroll::WheelTurns::Nothing);
             if !overlay_through && let Some(icon) = overlay_cursor {
                 self.router.register_cursor(Some(elem), viewport, icon);
             }

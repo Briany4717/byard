@@ -304,6 +304,10 @@ however long its content is.
 Each axis can be written on its own, in `offset: (y: y)` or as `offset.y: y`. The pointer
 moves an axis written as a `var`, and one `axis` names that `offset` leaves out. An axis
 written as any other value is where the program puts it.
+What it holds may get shorter, as a list does when it is filtered: a view that was further
+down is then at the new end, and its `var` says so. A number past the end is the end too.
+A wheel or a drag moves what is on top under the pointer, and at its end the `ScrollView`
+around that. What an `Overlay` with a scrim covers does not move.
 
 For a long list, add `windowed: true` and `row_height`. Byard lays out and
 paints the visible rows plus a few on either side. Every row must then be exactly `row_height` tall, margins included, because

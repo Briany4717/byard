@@ -243,6 +243,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **A native view that moves by itself gets its frames.** `cx.request_repaint()` marked the frame being drawn and asked for no other, so such a view stood still until something else drew the window. Iris's loader was one: while a project was built it moved only when the terminal wrote a line.
+- **A wheel scrolls what is on top under the pointer.** A code editor or a field took it before a panel drawn over it, and a list at its end gave it to the page behind. Iris's settings, over its code, scrolled the code.
+- **A `ScrollView` is not left past the end of what it holds.** When its content got shorter it was drawn as far down as before, with nothing in it until it was scrolled, as the sections of Iris's settings were. It is held to the new end, and its `var` says so.
 - **A choice of a list and an empty one is that list.** `let some = on ? rows : []` was of no known type to `byard check`, so `some.get(0) != none` was refused as never absent and a wrong field of a row was not told.
 - **A hidden window's graphics memory is given back.** It was let go of, but the driver was not asked to free it until the next frame, which a hidden window has none of.
 - **An app built with `byard build --aot` opens in a Wayland session** without XWayland, and gives memory back when it is hidden or the system asks, as any other.

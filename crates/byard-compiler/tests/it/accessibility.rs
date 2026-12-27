@@ -794,6 +794,7 @@ fn bounds_are_where_the_control_is_drawn_after_scroll_and_transform() {
                     Column {
                         Box #[width: 100, height: 40, tap => 0] { Text("one") }
                         Box #[width: 100, height: 40, tap => 0] { Text("two") }
+                        Box #[width: 100, height: 100]
                     }
                 }
                 Box #[width: 60, height: 60, translate: (10, 5), scale: 2, origin: (0, 0), tap => 0] {

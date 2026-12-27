@@ -108,6 +108,45 @@ fn a_setting_is_chosen_in_the_panel_and_put_back() {
     assert!(text.contains("\n    Text(\n"), "{text}");
 }
 
+/// The panel is in the middle of the window, over the code: its list scrolls and
+/// not the code behind it, and each section shows what it has from its top,
+/// however far down the one before it was.
+#[test]
+fn every_section_shows_all_it_has_and_the_wheel_is_the_lists() {
+    let code: String = (1..=400).fold(String::new(), |all, n| all + &format!("// line {n}\n"));
+    let root = project("prefs-sections", &[("main.byd", &code)]);
+    let mut glow = open("prefs-sections", &root, &["src/main.byd"], &[]);
+    glow.wait_until("the code", WAIT, |g| g.shows_containing("// line 2"));
+    panel(&mut glow);
+    // Where the list is: right of the sections and under the search.
+    let list = |(x, y): (f32, f32)| x > 480.0 && y > 190.0 && y < 770.0;
+    let shows = |g: &Glow, title: &str| g.places_of(title).into_iter().any(list);
+
+    let rows = Settings::at(&glow.data).rows();
+    let mut sections: Vec<&str> = rows.iter().map(|r| r.section.as_str()).collect();
+    sections.dedup();
+    assert!(sections.len() > 4, "{sections:?}");
+    // There and back, so a short one also comes after a long one.
+    let back: Vec<&str> = sections.iter().rev().copied().collect();
+    for section in sections.into_iter().chain(back) {
+        glow.tap_control(section);
+        let mut left: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.section == section)
+            .map(|r| r.title.as_str())
+            .collect();
+        assert!(shows(&glow, left[0]), "{section} starts at {:?}", left[0]);
+        for _ in 0..80 {
+            left.retain(|title| !shows(&glow, title));
+            glow.wheel_at((800.0, 500.0), -5.0);
+        }
+        assert!(left.is_empty(), "{section} does not show {left:?}");
+    }
+    glow.key("escape");
+    glow.wait_until("it is away", WAIT, |g| !g.shows("Settings"));
+    assert!(glow.shows_containing("// line 2"), "the code has not moved");
+}
+
 #[test]
 fn a_setting_is_found_by_a_word_of_it_and_picked_from_its_list() {
     let root = two_views("prefs-find");

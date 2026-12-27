@@ -612,6 +612,21 @@ impl Glow {
         self.tap_at(pos);
     }
 
+    /// Turns the wheel over a point of the window, `lines` up or, below zero,
+    /// down.
+    pub fn wheel_at(&mut self, pos: (f32, f32), lines: f32) {
+        let surface = self.window();
+        self.step(&[InputEvent {
+            surface,
+            kind: EventKind::Wheel,
+            pos,
+            delta: (0.0, lines),
+            time_ms: u64::from(self.now),
+            ..InputEvent::default()
+        }]);
+        self.settle();
+    }
+
     /// Presses and releases at a point of the window, then lets the answers
     /// the tap asked for arrive.
     pub fn tap_at(&mut self, pos: (f32, f32)) {

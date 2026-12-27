@@ -14,6 +14,7 @@ pub(crate) mod edit;
 pub mod env;
 pub mod eval;
 pub mod events;
+pub mod graphemes;
 pub mod intrinsics;
 pub mod nav;
 pub mod reactive;

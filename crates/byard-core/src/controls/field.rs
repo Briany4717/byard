@@ -1,15 +1,19 @@
-//! A `TextField` of one line: its text, its selection, what an input method
-//! is composing, and the caret.
+//! A `TextField`, of one line or of several: its text, its selection, what an
+//! input method is composing, and the caret.
 
 use std::sync::Arc;
 
 use super::{Color, Spot, push_fill};
-use crate::edit::{EditState, FieldFont, floor_char_boundary};
+use crate::edit::{EditState, FieldFont, Multi, floor_char_boundary, line_of};
 use crate::frame::{Rect, RenderFrame, TextAlign, TextInputState, TextLine, Variations};
 use crate::text::TypeSpacing;
 
 /// The space at each side of the text, for a field that writes none.
 pub const PAD: f32 = 10.0;
+
+/// The space above and below the text of a field of several lines that writes
+/// none.
+pub const PAD_Y: f32 = 8.0;
 
 /// How much of the text's colour a placeholder has.
 pub const PLACEHOLDER_ALPHA: f32 = 0.55;
@@ -20,6 +24,9 @@ pub const SELECTION_ALPHA: f32 = 0.3;
 /// The caret is 1.5 wide and stands between two letters.
 const CARET_DX: f32 = -0.5;
 const CARET_WIDTH: f32 = 1.5;
+
+/// How wide a selected line break is drawn.
+const NEWLINE_STUB: f32 = 5.0;
 
 /// The text an input method is composing, and its cursor in it when it shows
 /// one.
@@ -175,15 +182,7 @@ pub fn field(
             let caret = [caret_x, text_y, CARET_WIDTH, size];
             frame.push_instance(spot.piece(caret, 0.0, spot.color(field.ink)));
         }
-        // RFC-0040 §4: where the platform puts its candidate window, in
-        // viewport space, so through the field's transform.
-        let [ax, ay] = spot.transform.apply_point([caret_x, text_y]);
-        let [bx, by] = spot
-            .transform
-            .apply_point([caret_x + CARET_WIDTH, text_y + size]);
-        frame.set_text_input(TextInputState {
-            caret: Rect::new(ax.min(bx), ay.min(by), (bx - ax).abs(), (by - ay).abs()),
-        });
+        tell_caret(frame, spot, [caret_x, text_y], size);
     }
     if clipped {
         frame.end_clip();
@@ -191,8 +190,85 @@ pub fn field(
     dx
 }
 
-/// Pushes a piece of the field's text. Glyphs carry no transform of their own
-/// (RFC-0011), so it is put where the transform takes it, as a `Text` is.
+/// Draws a field of several lines (RFC-0064), whose text begins at `text`
+/// before any scrolling. `editing` is its caret and its selection, while it is
+/// the one being edited; one that is not is `scrolled` down that far.
+///
+/// The text is one wrapped run, moved up by the scroll and cut at the content
+/// box. The caret and the selection come from the same lines the model edits.
+pub fn long_field(
+    frame: &mut RenderFrame,
+    spot: &Spot,
+    field: &Field<'_>,
+    text: [f32; 2],
+    scrolled: f32,
+    editing: Option<&mut EditState>,
+    within: &mut Multi<'_>,
+) {
+    let [x, y] = text;
+    let (size, line_h) = (field.font.size, within.line_h);
+    let preedit = field.preedit.filter(|p| !p.text.is_empty());
+    let hinting = field.value.is_empty() && preedit.is_none();
+    let marks = match editing {
+        Some(state) => Marks::find(field.value, preedit, state, within),
+        None => Marks {
+            scroll: scrolled,
+            ..Marks::default()
+        },
+    };
+    let top = y - marks.scroll;
+    let bar = |(line, from, to): Span, below: f32, tall: f32, color: Color| {
+        #[allow(clippy::cast_precision_loss)]
+        let line_y = top + line as f32 * line_h;
+        spot.piece([x + from, line_y + below, to - from, tall], 0.0, color)
+    };
+    // A pixel more than the lines, for the rounding layout does.
+    let view = Rect::new(x - 2.0, y, within.width + 4.0, within.view_h + 1.0);
+    let cut = frame.upright(spot.transform).bounds_of(view);
+    frame.begin_clip(cut);
+    for &span in &marks.selection {
+        push_fill(frame, bar(span, 0.0, line_h, spot.color(field.selection)));
+    }
+    let (shown, color) = match &marks.composed {
+        Some(composed) => (composed.as_str(), field.ink),
+        None if hinting => (field.placeholder, field.hint),
+        None => (field.value, field.ink),
+    };
+    if !shown.is_empty() {
+        let line = run_at(frame, spot, field, [x, top], shown, spot.color(color));
+        let width = within.width * spot.transform.uniform_scale();
+        frame.push_text_wrapped(line, Some(width));
+    }
+    if field.focused {
+        // §5 of RFC-0040: the whole preedit thinly underlined, the IME's
+        // cursor range thickly.
+        for &(span, thick) in &marks.underlines {
+            frame.push_instance(bar(span, size + 1.0, thick, spot.color(field.ink)));
+        }
+        let (line, along) = marks.caret;
+        let start = along + CARET_DX;
+        if field.caret && preedit.is_none_or(|p| p.cursor.is_some()) {
+            let span = (line, start, start + CARET_WIDTH);
+            frame.push_instance(bar(span, 0.0, size, spot.color(field.ink)));
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let caret = [x + start, top + line as f32 * line_h];
+        tell_caret(frame, spot, caret, size);
+    }
+    frame.end_clip();
+}
+
+/// Tells the platform where the caret is, for its candidate window (RFC-0040
+/// §4): in viewport space, so through the field's transform.
+fn tell_caret(frame: &mut RenderFrame, spot: &Spot, [x, y]: [f32; 2], tall: f32) {
+    let [ax, ay] = spot.transform.apply_point([x, y]);
+    let [bx, by] = spot.transform.apply_point([x + CARET_WIDTH, y + tall]);
+    frame.set_text_input(TextInputState {
+        caret: Rect::new(ax.min(bx), ay.min(by), (bx - ax).abs(), (by - ay).abs()),
+    });
+}
+
+/// Pushes a piece of the field's text.
 fn push_run(
     frame: &mut RenderFrame,
     spot: &Spot,
@@ -201,12 +277,25 @@ fn push_run(
     text: &str,
     color: Color,
 ) {
-    if text.is_empty() {
-        return;
+    if !text.is_empty() {
+        let line = run_at(frame, spot, field, at, text, color);
+        frame.push_text(line);
     }
+}
+
+/// A piece of the field's text. Glyphs carry no transform of their own
+/// (RFC-0011), so it is put where the transform takes it, as a `Text` is.
+fn run_at(
+    frame: &mut RenderFrame,
+    spot: &Spot,
+    field: &Field<'_>,
+    at: [f32; 2],
+    text: &str,
+    color: Color,
+) -> TextLine {
     let [x, y] = spot.transform.apply_point(at);
     let text = frame.copy_text(text);
-    frame.push_text(TextLine {
+    TextLine {
         align: TextAlign::Start,
         max_lines: 0,
         ellipsis: false,
@@ -220,7 +309,7 @@ fn push_run(
         font_size: field.font.size * spot.transform.uniform_scale(),
         color,
         dirty: true,
-    });
+    }
 }
 
 /// Where the caret and the selection of a field are, in pixels from the start
@@ -277,6 +366,103 @@ impl Places {
         state.follow_caret(cursor, at.value_w + at.preedit_w, view_w);
         at.scroll = state.scroll;
         at
+    }
+}
+
+/// A part of a line: which one, and from where to where in it, in pixels.
+type Span = (usize, f32, f32);
+
+/// Where the caret and the selection of a field of several lines are (RFC-0064).
+#[derive(Default)]
+struct Marks {
+    /// The caret's line, and how far into it the caret is.
+    caret: (usize, f32),
+    selection: Vec<Span>,
+    /// How far the text has scrolled to keep the caret in view.
+    scroll: f32,
+    /// The value with the preedit in it, at the caret, so the text after the
+    /// caret wraps and moves out of its way (RFC-0040 §1).
+    composed: Option<String>,
+    /// Under the preedit, with how thick each is.
+    underlines: Vec<(Span, f32)>,
+}
+
+impl Marks {
+    fn find(
+        value: &str,
+        preedit: Option<Preedit<'_>>,
+        state: &mut EditState,
+        within: &mut Multi<'_>,
+    ) -> Self {
+        state.multiline = true;
+        state.sync_and_select(value);
+        let mut at = Self::default();
+        let (count, len) = if let Some(Preedit { text, cursor }) = preedit {
+            let start = state.caret.min(value.len());
+            let composed = [&value[..start], text, &value[start..]].concat();
+            let lines = (within.lines_of)(&composed);
+            // The IME's cursor inside the preedit, else its end.
+            let cursor = cursor.unwrap_or((text.len(), text.len()));
+            let from = start + floor_char_boundary(text, cursor.0);
+            let end = start + floor_char_boundary(text, cursor.1);
+            let whole = (start, start + text.len(), 1.0);
+            for (from, to, thick) in [whole, (from, end, 2.0)] {
+                for (i, &(first, last)) in lines.iter().enumerate() {
+                    let (from, to) = (from.max(first), to.min(last));
+                    if to > from {
+                        let mut along = |upto: usize| (within.measure)(&composed[first..upto]);
+                        let span = (i, along(from), along(to));
+                        at.underlines.push((span, thick));
+                    }
+                }
+            }
+            let line = line_of(&lines, end);
+            let first = lines.get(line).map_or(0, |line| line.0);
+            at.caret = (line, (within.measure)(&composed[first..end]));
+            let len = composed.len();
+            at.composed = Some(composed);
+            (lines.len(), len)
+        } else {
+            at.caret = state.caret_line(value, within);
+            let (from, to) = state.range();
+            let selects = state.has_selection();
+            let lines = state.lines(value, within);
+            if selects {
+                at.select(value, lines, (from, to), &mut *within.measure);
+            }
+            (lines.len(), value.len())
+        };
+        state.follow_caret_y(at.caret.0, count, within.line_h, within.view_h, len);
+        at.scroll = state.scroll_y;
+        at
+    }
+
+    /// Marks what is from `lo` to `hi`. A line break is a little past the end of
+    /// its line, so an empty line is not a gap in the selection.
+    fn select(
+        &mut self,
+        value: &str,
+        lines: &[(usize, usize)],
+        (lo, hi): (usize, usize),
+        measure: &mut dyn FnMut(&str) -> f32,
+    ) {
+        for (i, &(start, end)) in lines.iter().enumerate() {
+            let (from, to) = (lo.max(start), hi.min(end));
+            let breaks = lines.get(i + 1).is_some_and(|next| next.0 > end);
+            let past = if breaks && lo <= end && hi > end {
+                NEWLINE_STUB
+            } else {
+                0.0
+            };
+            if to > from {
+                let left = measure(&value[start..from]);
+                let right = measure(&value[start..to]) + past;
+                self.selection.push((i, left, right));
+            } else if past > 0.0 {
+                let left = measure(&value[start..end]);
+                self.selection.push((i, left, left + past));
+            }
+        }
     }
 }
 

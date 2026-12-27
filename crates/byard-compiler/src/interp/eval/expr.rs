@@ -13,12 +13,12 @@ use super::{CURRENT_PAYLOAD, IN_ARM, Interpreter, LAMBDA_ARGS, Lowered, RETURNIN
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::{AstId, Env, SignalId, Value};
 use crate::interp::events::Action;
+use crate::interp::graphemes;
 use crate::interp::reactive::{Dep, Snapshot, untrack};
 use crate::parser::ast::{
     AssignOp, BinOp, CHANGE_ITEM, Expr, NumFormat, PUT_ITEM, PostfixOp, StrPart, Type, UnOp,
 };
 use crate::symbol::Symbol;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// The value of a numeric literal, exactly as [`Interpreter::lower_expr`]
 /// would compute it, or `None` for any other expression. Literals need no
@@ -490,9 +490,9 @@ fn index_of_text(text: &str, needle: &str, graphemes: bool) -> i64 {
 /// What a text is made of, one piece for each thing `len`, `slice`, `indexOf`
 /// and `s[i]` count: a Unicode scalar value (edition 2026) or a grapheme
 /// cluster, what a reader sees as one character (edition 2027).
-fn text_units(text: &str, graphemes: bool) -> Vec<&str> {
-    if graphemes {
-        text.graphemes(true).collect()
+fn text_units(text: &str, by_character: bool) -> Vec<&str> {
+    if by_character {
+        graphemes::split(text).collect()
     } else {
         text.char_indices()
             .map(|(i, c)| &text[i..i + c.len_utf8()])
@@ -501,9 +501,9 @@ fn text_units(text: &str, graphemes: bool) -> Vec<&str> {
 }
 
 /// How many [`text_units`] a text has.
-pub(super) fn text_len(text: &str, graphemes: bool) -> usize {
-    if graphemes {
-        text.graphemes(true).count()
+pub(super) fn text_len(text: &str, by_character: bool) -> usize {
+    if by_character {
+        graphemes::count(text)
     } else {
         text.chars().count()
     }

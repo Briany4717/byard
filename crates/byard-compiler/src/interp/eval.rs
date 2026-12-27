@@ -3546,8 +3546,6 @@ fn unset_param(param: &Param) -> Value {
     }
 }
 
-use byard_core::edit::floor_char_boundary;
-
 impl Drop for Interpreter {
     fn drop(&mut self) {
         for mut entry in self.native_views.drain(..).flatten() {

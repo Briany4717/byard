@@ -2984,9 +2984,7 @@ impl EventRouter {
     /// key moved focus; one with nowhere to go is not used, so it reaches the
     /// focused cell's `key_down`.
     ///
-    /// A cell's column is counted among the cells of its row, enabled or not,
-    /// so a disabled day does not shift the days after it; a disabled cell is
-    /// never a target.
+    /// [`byard_core::controls::next_cell`] says where to.
     fn grid_key(&mut self, ctx: &mut ReactiveCtx, key: &str, focused: u32) -> bool {
         let Some(group) = self.groups.iter().find(|g| g.has(focused)) else {
             return false;
@@ -2994,68 +2992,20 @@ impl EventRouter {
         let GroupKind::Grid { columns } = group.kind else {
             return false;
         };
-        let n = group.members.len();
-        let row_of = |i: usize| -> u32 {
-            if group.row == 0 && columns > 0 {
-                u32::try_from(i / usize::from(columns)).unwrap_or(u32::MAX)
-            } else {
-                group.rows.get(i).copied().unwrap_or(0)
-            }
-        };
-        let enabled = |i: usize| !self.disabled.contains(&group.members[i].0);
         let Some(here) = group.members.iter().position(|&(m, _)| m == focused) else {
             return false;
         };
-        let row = row_of(here);
-        // Rows are contiguous runs of the members, in tree order.
-        let start = (0..=here).rev().take_while(|&i| row_of(i) == row).last();
-        let start = start.unwrap_or(here);
-        let end = (here..n).take_while(|&i| row_of(i) == row).last();
-        let end = end.unwrap_or(here);
-        let column = here - start;
-        let target = match key {
-            "ArrowRight" => (here + 1..n).find(|&i| enabled(i)),
-            "ArrowLeft" => (0..here).rev().find(|&i| enabled(i)),
-            "Home" => (start..=end).find(|&i| enabled(i)),
-            "End" => (start..=end).rev().find(|&i| enabled(i)),
-            "ArrowDown" | "ArrowUp" => {
-                let down = key == "ArrowDown";
-                // Row by row, away from this one, to the first that has an
-                // enabled cell at this column (its last, when it is shorter).
-                let mut found = None;
-                let mut at = if down { end + 1 } else { start };
-                while found.is_none() {
-                    let (lo, hi) = if down {
-                        if at >= n {
-                            break;
-                        }
-                        let r = row_of(at);
-                        let hi = (at..n).take_while(|&i| row_of(i) == r).last().unwrap_or(at);
-                        (at, hi)
-                    } else {
-                        if at == 0 {
-                            break;
-                        }
-                        let hi = at - 1;
-                        let r = row_of(hi);
-                        let lo = (0..=hi)
-                            .rev()
-                            .take_while(|&i| row_of(i) == r)
-                            .last()
-                            .unwrap_or(hi);
-                        (lo, hi)
-                    };
-                    let cell = (lo + column).min(hi);
-                    if enabled(cell) {
-                        found = Some(cell);
-                    }
-                    at = if down { hi + 1 } else { lo };
-                }
-                found
+        let row_of = |i: usize| -> usize {
+            if group.row == 0 && columns > 0 {
+                i / usize::from(columns)
+            } else {
+                group.rows.get(i).map_or(0, |&row| row as usize)
             }
-            _ => None,
         };
-        let Some(target) = target.filter(|&t| t != here) else {
+        let enabled = |i: usize| !self.disabled.contains(&group.members[i].0);
+        let count = group.members.len();
+        let Some(target) = byard_core::controls::next_cell(key, here, count, row_of, enabled)
+        else {
             return false;
         };
         let target = group.members[target].0;

@@ -7,7 +7,9 @@
 use crate::frame::{BoxInstance, DecoratedBox, RenderFrame, Transform};
 
 mod field;
-pub use field::{Field, PAD, PLACEHOLDER_ALPHA, Preedit, SELECTION_ALPHA, field, indicator};
+pub use field::{
+    Field, PAD, PAD_Y, PLACEHOLDER_ALPHA, Preedit, SELECTION_ALPHA, field, indicator, long_field,
+};
 pub mod overlay;
 pub mod screens;
 pub mod scroll;
@@ -244,6 +246,72 @@ pub fn next_radio(picked: Option<usize>, count: usize, forward: bool) -> Option<
         (_, true) => 0,
         (_, false) => last,
     })
+}
+
+/// The cell an arrow, Home or End goes to from the one at `here`, among the
+/// `count` cells of a grid in the order they are written (RFC-0067). `row` says
+/// which row a cell is in and `enabled` whether it can be reached. `None` when
+/// the key has nowhere to go.
+///
+/// A column is counted among all the cells of a row, so one that cannot be
+/// reached does not shift those after it. Up and Down go to the first row that
+/// has one to reach at that column, or at its end when it is shorter.
+#[must_use]
+pub fn next_cell(
+    key: &str,
+    here: usize,
+    count: usize,
+    row: impl Fn(usize) -> usize,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let starts = |at: usize| {
+        let this = row(at);
+        let same = (0..at).rev().take_while(|&i| row(i) == this).last();
+        same.unwrap_or(at)
+    };
+    let ends = |at: usize| {
+        let this = row(at);
+        let same = (at..count).take_while(|&i| row(i) == this).last();
+        same.unwrap_or(at)
+    };
+    let (first, last) = (starts(here), ends(here));
+    let column = here - first;
+    let next = match key {
+        "ArrowRight" => (here + 1..count).find(|&i| enabled(i)),
+        "ArrowLeft" => (0..here).rev().find(|&i| enabled(i)),
+        "Home" => (first..=last).find(|&i| enabled(i)),
+        "End" => (first..=last).rev().find(|&i| enabled(i)),
+        "ArrowDown" => {
+            let mut from = last + 1;
+            loop {
+                if from >= count {
+                    break None;
+                }
+                let end = ends(from);
+                let cell = (from + column).min(end);
+                if enabled(cell) {
+                    break Some(cell);
+                }
+                from = end + 1;
+            }
+        }
+        "ArrowUp" => {
+            let mut past = first;
+            loop {
+                let Some(end) = past.checked_sub(1) else {
+                    break None;
+                };
+                let from = starts(end);
+                let cell = (from + column).min(end);
+                if enabled(cell) {
+                    break Some(cell);
+                }
+                past = from;
+            }
+        }
+        _ => None,
+    };
+    next.filter(|&at| at != here)
 }
 
 /// How far along its range `value` is, from 0 to 1.

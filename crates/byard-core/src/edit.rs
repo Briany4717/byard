@@ -1019,12 +1019,11 @@ impl EditState {
 
     /// The caret's line, and how far into it the caret is.
     pub fn caret_line(&mut self, value: &str, m: &mut Multi<'_>) -> (usize, f32) {
-        let lines = self.lines(value, m).to_vec();
-        let i = line_of(&lines, self.caret);
-        (
-            i,
-            (m.measure)(&value[lines[i].0..self.caret.max(lines[i].0)]),
-        )
+        let caret = self.caret;
+        let lines = self.lines(value, m);
+        let i = line_of(lines, caret);
+        let first = lines[i].0;
+        (i, (m.measure)(&value[first..caret.max(first)]))
     }
 
     /// Up or Down a line, keeping the column: the caret goes to the place on

@@ -102,6 +102,37 @@ pub(super) struct ScrollTarget {
     pub(super) refreshing_sig: Option<SignalId>,
 }
 
+/// Something a wheel may turn, where it was drawn. What is drawn over the rest
+/// comes after it, so the last one under the pointer is the one it is on.
+pub(super) struct WheelStop {
+    rect: crate::interp::intrinsics::Rect,
+    pub(super) turns: WheelTurns,
+    /// The scroll view it is, or the one around it, by its place in
+    /// [`Interpreter::scroll_targets`].
+    pub(super) view: Option<usize>,
+}
+
+/// What a wheel turns in a [`WheelStop`].
+pub(super) enum WheelTurns {
+    /// The scroll view it is.
+    View,
+    /// A multiline field's text, while it can still move that way (RFC-0064).
+    Field(super::editing::FieldHandle),
+    /// A code editor's, likewise (RFC-0079).
+    #[cfg_attr(not(feature = "code-editor"), allow(dead_code))]
+    Code(super::WheelHandler),
+    /// Nothing, nor anything under it: a modal overlay covers the window.
+    Nothing,
+}
+
+/// The last of `stops` under `pos`, which is the one drawn over the others.
+fn topmost(stops: &[WheelStop], (px, py): (f32, f32)) -> Option<&WheelStop> {
+    stops.iter().rev().find(|stop| {
+        let r = stop.rect;
+        px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h
+    })
+}
+
 /// An in-flight smooth snap (RFC-0021 §2): a spring driving one `ScrollView`
 /// axis's offset signal to an exact page boundary. Seeded when scrolling settles
 /// (drag release or scroll-quiet), advanced each `render` from the shared engine
@@ -438,9 +469,13 @@ impl Interpreter {
 
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let first = (offset_y / row_height).floor().max(0.0) as usize;
-        let start = first.saturating_sub(OVERSCAN).min(child_count);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let span = ((viewport_h / row_height).ceil() as usize).saturating_add(2 * OVERSCAN + 1);
+        // A list that got shorter than how far it was scrolled is drawn at its
+        // end (`drawn_offset`), so that is where its rows are.
+        let start = first
+            .saturating_sub(OVERSCAN)
+            .min(child_count.saturating_sub(span));
         let end = start.saturating_add(span).min(child_count);
         Some(WindowSpec {
             recycled: false,
@@ -580,17 +615,119 @@ impl Interpreter {
     pub(super) fn can_nudge(&self, t: &ScrollTarget, dx: f32, dy: f32) -> bool {
         let moves = |axis: Option<ScrollAxis>, delta: f32| {
             axis.is_some_and(|a| {
-                let at = self.peek_scroll(a.sig);
+                let at = self.scrolled(a);
                 ((at - delta).clamp(0.0, a.max) - at).abs() > 0.01
             })
         };
         moves(t.x, dx) || moves(t.y, dy)
     }
 
+    /// Notes that a wheel over `rect` turns `turns`, over all that was noted
+    /// before it. A scroll view is noted just before its target is.
+    pub(super) fn note_wheel(&mut self, rect: crate::interp::intrinsics::Rect, turns: WheelTurns) {
+        let view = match turns {
+            WheelTurns::View => Some(self.scroll_targets.len()),
+            WheelTurns::Field(_) | WheelTurns::Code(_) => self.scroll_parent,
+            WheelTurns::Nothing => None,
+        };
+        self.wheel_stops.push(WheelStop { rect, turns, view });
+    }
+
+    /// What a wheel at `pos` is on.
+    pub(super) fn wheel_stop_at(&self, pos: (f32, f32)) -> Option<&WheelStop> {
+        topmost(&self.wheel_stops, pos)
+    }
+
+    /// The scroll view a press at `pos` is in.
+    pub(super) fn scroll_view_at(&self, pos: (f32, f32)) -> Option<ScrollTarget> {
+        let view = self.wheel_stop_at(pos)?.view?;
+        self.scroll_targets.get(view).copied()
+    }
+
+    /// The first of scroll view `view` and those around it that a wheel of
+    /// `(dx, dy)` pixels would move.
+    pub(super) fn turnable(&self, view: Option<usize>, dx: f32, dy: f32) -> Option<ScrollTarget> {
+        let at = |view: Option<usize>| view.and_then(|i| self.scroll_targets.get(i));
+        std::iter::successors(at(view), |t| at(t.parent))
+            .find(|t| self.can_nudge(t, dx, dy))
+            .copied()
+    }
+
+    /// Gives a wheel of `(dx, dy)` pixels at `pos` to the text it is on, if
+    /// that can still move that way. Otherwise returns the scroll view that
+    /// moves: the innermost that can, or the innermost there is, which has
+    /// nothing to do but is the one the wheel is for.
+    pub(super) fn turn_wheel(
+        &mut self,
+        pos: (f32, f32),
+        (dx, dy): (f32, f32),
+        mods: byard_core::KeyModifiers,
+    ) -> Option<ScrollTarget> {
+        // The text is written through the context, so the stop is not looked
+        // at inside of `self` meanwhile.
+        let stops = std::mem::take(&mut self.wheel_stops);
+        let stop = topmost(&stops, pos);
+        let turned = match stop.map(|stop| &stop.turns) {
+            // Sideways with Shift held.
+            Some(WheelTurns::Code(turn)) if mods.shift && dx == 0.0 => {
+                turn(&mut self.ctx, (dy, 0.0), mods)
+            }
+            Some(WheelTurns::Code(turn)) => turn(&mut self.ctx, (dx, dy), mods),
+            Some(WheelTurns::Field(field)) => field.scroll_text(&mut self.ctx, dy),
+            Some(WheelTurns::View | WheelTurns::Nothing) | None => false,
+        };
+        let view = stop.and_then(|stop| stop.view).filter(|_| !turned);
+        self.wheel_stops = stops;
+        self.turnable(view, dx, dy)
+            .or_else(|| view.and_then(|i| self.scroll_targets.get(i)).copied())
+    }
+
+    /// How far along `axis` its view is: what the `var` says, or the end of
+    /// what the view holds when that is nearer.
+    pub(super) fn scrolled(&self, axis: ScrollAxis) -> f32 {
+        self.peek_scroll(axis.sig).min(axis.max)
+    }
+
+    /// Where a view of `content` along `axis` is drawn when its offset is
+    /// `at`: there, but never past the end of what it holds.
+    pub(super) fn drawn_offset(&mut self, axis: ScrollAxis, at: f32, content: f32) -> f32 {
+        // Nothing in it yet is no end to be held to: a program may have said
+        // where to be before what it shows has come.
+        let end = if content > 0.0 {
+            axis.max
+        } else {
+            f32::INFINITY
+        };
+        self.scroll_ends.push((axis.sig, end));
+        if self.peek_scroll(axis.sig) > end {
+            at.min(end)
+        } else {
+            at
+        }
+    }
+
+    /// Brings each offset's `var` back to the end, once a frame is drawn, when
+    /// what the views hold got shorter than that. Two views may share one, as
+    /// a table's head and its body do, and then it is the end of the longer.
+    pub(super) fn hold_offsets_to_the_end(&mut self) {
+        // A layout's sums end a hair off a whole pixel, and an `Int` is one.
+        const SLACK: f32 = 0.5;
+        for index in 0..self.scroll_ends.len() {
+            let (sig, _) = self.scroll_ends[index];
+            let ends = self.scroll_ends.iter().filter(|(other, _)| *other == sig);
+            let end = ends.fold(0.0, |far: f32, (_, end)| far.max(*end));
+            if self.peek_scroll(sig) > end + SLACK {
+                self.write_scroll(sig, end);
+                // Whoever reads it is drawn again.
+                self.any_active = true;
+            }
+        }
+    }
+
     /// Nudges one scroll axis by `delta` logical px (wheel/trackpad), clamped to
     /// `[0, max]`. A forward delta reveals earlier content, so the offset shrinks.
     pub(super) fn nudge_scroll(&mut self, axis: ScrollAxis, delta: f32) {
-        let next = (self.peek_scroll(axis.sig) - delta).clamp(0.0, axis.max);
+        let next = (self.scrolled(axis) - delta).clamp(0.0, axis.max);
         self.write_scroll(axis.sig, next);
     }
 
@@ -887,22 +1024,9 @@ impl Interpreter {
 
     /// On drag release, snap the `ScrollView` under the press point (RFC-0021).
     pub(super) fn snap_scroll_on_release(&mut self, start_pos: (f32, f32)) {
-        let (px, py) = start_pos;
-        let Some(t) = self
-            .scroll_targets
-            .iter()
-            .rev()
-            .find(|t| {
-                px >= t.rect.x
-                    && px < t.rect.x + t.rect.w
-                    && py >= t.rect.y
-                    && py < t.rect.y + t.rect.h
-            })
-            .copied()
-        else {
-            return;
-        };
-        self.begin_snap(&t);
+        if let Some(t) = self.scroll_view_at(start_pos) {
+            self.begin_snap(&t);
+        }
     }
 
     /// Reflects `page` for every scroll target after this tick's scroll writes
@@ -1038,7 +1162,7 @@ impl Interpreter {
         let is_int = matches!(self.peek(axis.sig), Value::Int(_));
         ScrollDragAxis {
             sig: axis.sig,
-            start_offset: self.peek_scroll(axis.sig),
+            start_offset: self.scrolled(axis),
             max: axis.max,
             is_int,
         }

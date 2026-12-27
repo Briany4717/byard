@@ -14,8 +14,8 @@ use super::layout::{Concrete, Pools};
 use super::navigation::NavKind;
 use super::props::ShadowSpec;
 use super::scroll::{
-    PULL_THRESHOLD, ScrollAxis, ScrollTarget, SnapAlign, SnapMode, WindowSpec, scrolled_hit_rect,
-    shifted_rect,
+    PULL_THRESHOLD, ScrollAxis, ScrollTarget, SnapAlign, SnapMode, WheelTurns, WindowSpec,
+    scrolled_hit_rect, shifted_rect,
 };
 use super::states::{resolve_state_attrs, viewport_holds};
 use super::wiring::NativeTarget;
@@ -1445,7 +1445,22 @@ impl Interpreter {
                     None
                 };
                 let scroll_clip = if name.as_str() == "ScrollView" {
-                    let (ox, oy) = self.resolve_axis_pair(attrs, "offset", (0.0, 0.0));
+                    let (mut ox, mut oy) = self.resolve_axis_pair(attrs, "offset", (0.0, 0.0));
+                    let (sig_x, sig_y) = self.resolve_offset_sigs(attrs);
+                    let (content_w, content_h) = self
+                        .atlas
+                        .content_size(atlas_node)
+                        .ok()
+                        .flatten()
+                        .unwrap_or((current_rect.w, current_rect.h));
+                    let x_max = (content_w - current_rect.w).max(0.0);
+                    let y_max = (content_h - current_rect.h).max(0.0);
+                    if let Some(sig) = sig_x {
+                        ox = self.drawn_offset(ScrollAxis { sig, max: x_max }, ox, content_w);
+                    }
+                    if let Some(sig) = sig_y {
+                        oy = self.drawn_offset(ScrollAxis { sig, max: y_max }, oy, content_h);
+                    }
                     let tl = clip_transform.apply_point([current_rect.x, current_rect.y]);
                     let clip = byard_core::frame::Rect::new(
                         tl[0],
@@ -1517,17 +1532,11 @@ impl Interpreter {
                     // `offset: (panX, scrollY)`): the input scrolls by writing it,
                     // clamped to the content extent. `dispatch_events` consumes
                     // these next tick (render-then-dispatch handshake).
-                    let (sig_x, sig_y) = self.resolve_offset_sigs(attrs);
+                    //
                     // A `pull_refresh` view needs a target even with no `offset`
                     // var, its pull region is engine state, driven by the drag.
                     let pull_refresh = self.eval_bool_prop(attrs, "pull_refresh").unwrap_or(false);
                     if sig_x.is_some() || sig_y.is_some() || pull_refresh {
-                        let (content_w, content_h) = self
-                            .atlas
-                            .content_size(atlas_node)
-                            .ok()
-                            .flatten()
-                            .unwrap_or((current_rect.w, current_rect.h));
                         let refreshing_sig = self.resolve_named_var_sig(attrs, "refreshing");
                         // RFC-0021 behaviours resolved from props.
                         let snap = match Self::enum_prop(attrs, "snap") {
@@ -1552,8 +1561,6 @@ impl Interpreter {
                                 .map_or(0.8, |v| v as f32)
                         });
                         let sv_elem = self.atlas.node_index(atlas_node);
-                        let x_max = (content_w - current_rect.w).max(0.0);
-                        let y_max = (content_h - current_rect.h).max(0.0);
                         // RFC-0021 `snap: item`: precompute the rest offset for each
                         // direct child on the scrolling axis (vertical preferred,
                         // matching `scrollable_axis`), aligned per `snap_align`.
@@ -1575,21 +1582,25 @@ impl Interpreter {
                             clip.width,
                             clip.height,
                         );
+                        let axis = |sig: Option<_>, max| sig.map(|sig| ScrollAxis { sig, max });
+                        let (x, y) = (axis(sig_x, x_max), axis(sig_y, y_max));
                         let drawn_at = (
-                            sig_x.map_or(0.0, |s| self.peek_scroll(s)),
-                            sig_y.map_or(0.0, |s| self.peek_scroll(s)),
+                            x.map_or(0.0, |x| self.scrolled(x)),
+                            y.map_or(0.0, |y| self.scrolled(y)),
                         );
                         let parent = self.scroll_parent;
                         self.scroll_parent = Some(self.scroll_targets.len());
+                        // A view that is itself scrolled away takes no
+                        // pointer where it is not shown.
+                        let rect = scrolled_hit_rect(view, (0.0, 0.0), cull_clip);
+                        self.note_wheel(rect, WheelTurns::View);
                         self.scroll_targets.push(ScrollTarget {
-                            // A view that is itself scrolled away takes no
-                            // pointer where it is not shown.
-                            rect: scrolled_hit_rect(view, (0.0, 0.0), cull_clip),
+                            rect,
                             view,
                             drawn_at,
                             parent,
-                            x: sig_x.map(|sig| ScrollAxis { sig, max: x_max }),
-                            y: sig_y.map(|sig| ScrollAxis { sig, max: y_max }),
+                            x,
+                            y,
                             elem: sv_elem,
                             snap,
                             snap_spring,

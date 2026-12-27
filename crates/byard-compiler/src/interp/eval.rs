@@ -1194,12 +1194,13 @@ pub struct Interpreter {
     placed: Vec<reach::Placed>,
     /// The target of the innermost scroll view around the walk.
     scroll_parent: Option<usize>,
-    /// The multiline fields drawn last render and where the pointer reaches
-    /// them (RFC-0064): a wheel over one scrolls its text first.
-    wheel_fields: Vec<(crate::interp::intrinsics::Rect, editing::FieldHandle)>,
-    /// The code editors drawn last render (RFC-0079): a wheel over one
-    /// scrolls its text, ahead of anything around it.
-    wheel_code: Vec<(crate::interp::intrinsics::Rect, WheelHandler)>,
+    /// Everything drawn last render that a wheel may turn, in drawing order:
+    /// the scroll views, the multiline fields (RFC-0064) and the code editors
+    /// (RFC-0079), and the modal overlays that keep it from what is under them.
+    wheel_stops: Vec<scroll::WheelStop>,
+    /// How far each scroll view drawn in this frame can go, by the `var` its
+    /// offset is: past counting while it holds nothing.
+    scroll_ends: Vec<(SignalId, f32)>,
     /// The code editors' views, measured widths and events to fire
     /// (RFC-0079).
     #[cfg(feature = "code-editor")]
@@ -2883,8 +2884,8 @@ impl Interpreter {
         self.scroll_targets.clear();
         self.placed.clear();
         self.scroll_parent = None;
-        self.wheel_fields.clear();
-        self.wheel_code.clear();
+        self.wheel_stops.clear();
+        self.scroll_ends.clear();
         self.scroll_item_bounds.clear();
         // RFC-0039: where each native view ended up is re-recorded every
         // render, for the same reason the scroll targets are, a rect from two
@@ -3204,6 +3205,8 @@ impl Interpreter {
             self.emit_overlay(ol, frame, width, height, pools);
         }
         self.anim_slot = AnimSlot::default();
+        // Every scroll view has said by now how far it can go.
+        self.hold_offsets_to_the_end();
         if self.popup.frame.is_some() {
             self.end_popup_frame();
         }

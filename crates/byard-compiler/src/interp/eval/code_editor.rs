@@ -35,6 +35,7 @@ use self::look::{Feel, Look, Past, Wrap};
 use self::paint::{AtCaret, Painter, Scratch};
 use super::editing::{SharedClipboard, SharedMeasurer};
 use super::paint::dim_alpha;
+use super::scroll::WheelTurns;
 use super::{Interpreter, WheelHandler};
 use crate::code::{Buffer, Document, Documents, Keymap, Outcome, Pos, Selection, Wrapping, motion};
 use crate::interp::edit::{EditStore, FieldFont};
@@ -1270,7 +1271,7 @@ impl Interpreter {
             let exit = Rc::clone(&handle).over(false, exits);
             self.router.on(idx, hit_rect, EventKind::PointerExit, exit);
         }
-        self.wheel_code.push((hit_rect, handle.wheel(zoom)));
+        self.note_wheel(hit_rect, WheelTurns::Code(handle.wheel(zoom)));
         self.router.capture_drag(idx);
         let fsig = self.focus_signal(attrs);
         self.router.focusable(idx, hit_rect, fsig);

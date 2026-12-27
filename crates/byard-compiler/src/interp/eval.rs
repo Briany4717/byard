@@ -1323,6 +1323,9 @@ pub struct Interpreter {
     /// records where each view ended up, and `dispatch_events` routes the
     /// tick's input against it.
     native_targets: Vec<NativeTarget>,
+    /// The view that keeps each pressed pointer until it is let go, by slot
+    /// (`EventCtx::capture_pointer`). A finger or a mouse, so a few at most.
+    native_captures: Vec<(byard_core::PointerId, usize)>,
     /// What each `as` name's element is, by element identity, so a command
     /// call (`page.goBack()`) resolves the name to the view it means
     /// (RFC-0070 §4). Cleared with the tree it describes.
@@ -3143,7 +3146,7 @@ impl Interpreter {
             );
             let mut flat_idx = 0;
             for concrete in self.expand_concrete(tree, pools).iter() {
-                let node_id = flat_ids[flat_idx];
+                let node_id = flat_ids[flat_idx].id;
                 self.anim_slot = concrete.slot;
                 self.render_node_with_atlas(
                     concrete.node,
@@ -3467,6 +3470,7 @@ impl Interpreter {
         self.retire_platform_views();
         self.clear_rendered_platform_slots();
         self.native_cursors.clear();
+        self.native_captures.clear();
         self.native_call_owners.clear();
         // The names and queued commands of the old tree go with it: a command
         // still queued would run against a view that no longer exists, and its

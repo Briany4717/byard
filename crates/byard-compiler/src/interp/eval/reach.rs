@@ -14,11 +14,10 @@
 //!   content, not through pixels (RFC-0042).
 
 use super::animation::AnimSlot;
-use super::layout::{Concrete, Pools};
+use super::layout::{Concrete, FlatNode, Pools};
 use super::{Interpreter, RenderNode};
 use crate::interp::intrinsics::Rect;
 use crate::parser::ast::{Attr, AttrKind};
-use byard_core::atlas::layout::AtlasNodeId;
 use byard_core::frame::Transform;
 
 /// How many clipped children that can take focus are painted next to each
@@ -60,7 +59,7 @@ impl Interpreter {
         &mut self,
         children: impl Iterator<Item = Concrete<'a>>,
         start: usize,
-        flat_ids: &[AtlasNodeId],
+        flat_ids: &[FlatNode],
         transform: Transform,
         clip: Option<byard_core::frame::Rect>,
         pools: Pools<'_>,
@@ -80,11 +79,11 @@ impl Interpreter {
         for (i, child) in children.enumerate() {
             self.anim_slot = child.slot;
             let start = at;
-            at += self.flat_len(child.node, pools);
+            at = flat_ids.get(start).map_or(start, |node| node.after(start));
             // Where it is drawn, not only where it was laid out: its own
             // `translate` can bring it into view from a slot that is off
             // screen.
-            let clipped = flat_ids.get(start).is_some_and(|&id| {
+            let clipped = flat_ids.get(start).is_some_and(|&FlatNode { id, .. }| {
                 let drawn = self.child_drawn_transform(child.node, id, transform);
                 self.child_fully_clipped(id, drawn, clip)
             });
@@ -92,7 +91,7 @@ impl Interpreter {
                 && let Some(elem) = focused
                 && flat_ids.get(start..at).is_some_and(|ids| {
                     ids.iter()
-                        .any(|&id| self.atlas.node_index(id) == Some(elem))
+                        .any(|node| self.atlas.node_index(node.id) == Some(elem))
                 })
             {
                 holder = Some(i);

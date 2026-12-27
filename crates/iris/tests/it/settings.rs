@@ -138,6 +138,13 @@ fn every_section_shows_all_it_has_and_the_wheel_is_the_lists() {
         assert!(shows(&glow, left[0]), "{section} starts at {:?}", left[0]);
         for _ in 0..80 {
             left.retain(|title| !shows(&glow, title));
+            if left.is_empty() {
+                // Reach the end and scroll past it to check that the editor
+                // behind the panel never receives the remaining wheel input.
+                glow.wheel_at((800.0, 500.0), -80.0);
+                glow.wheel_at((800.0, 500.0), -5.0);
+                break;
+            }
             glow.wheel_at((800.0, 500.0), -5.0);
         }
         assert!(left.is_empty(), "{section} does not show {left:?}");

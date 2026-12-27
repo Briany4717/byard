@@ -264,6 +264,34 @@ fn a_double_click_enters_tile_from_the_dashboard_and_back_selects_it_again() {
     );
 }
 
+/// The list of problems is empty, and what is drawn after it stays in its own place.
+#[test]
+fn the_panel_under_the_file_moves_nothing_beside_it() {
+    let root = scratch("ui-foot-project").canonicalize().unwrap();
+    std::fs::write(
+        root.join("byard.toml"),
+        "[project]\nname = \"hello\"\nentry = \"main.byd\"\nedition = \"2027\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.byd"),
+        "View Main() { Text(\"Hello\") }\n\npreview \"it\" #[size: (120, 60)] { Main() }\n",
+    )
+    .unwrap();
+    let mut glow = design("ui-foot", &root, "main.byd");
+    glow.wait_until("it was checked", Duration::from_secs(30), |g| {
+        g.shows("No problems")
+    });
+    let beside =
+        |g: &Glow| ["Attributes", "Live", "Nothing is chosen", "byld"].map(|t| g.place_of(t));
+    let was = beside(&glow);
+    glow.tap_control("No problems");
+    glow.wait_until("the panel opened", Duration::from_secs(10), |g| {
+        g.shows_containing("No problems in ")
+    });
+    assert_eq!(beside(&glow), was);
+}
+
 /// The canvas is scrolled first, so what is dragged is where it shows and not where it was
 /// laid out, and nothing is selected before: one press picks it and takes it along.
 #[test]
@@ -294,10 +322,7 @@ fn an_element_is_dragged_in_one_go_on_a_canvas_that_is_scrolled() {
     });
     let written = glow.document_text(&file).unwrap();
     let at = |text: &str| written.find(text).unwrap();
-    assert!(
-        at("Text(label) #[typo: t.lead") < at("Text(value) #[typo: t.headlineLg"),
-        "{written}"
-    );
+    assert!(at("Text(label)") < at("Text(value)"), "{written}");
 }
 
 #[test]

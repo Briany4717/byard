@@ -45,7 +45,7 @@ pub fn write(document: &Document) -> String {
     write_with(document, |path| Cow::Borrowed(path))
 }
 
-/// As [`write`], with the path of each picture that is traced as `place` says it.
+/// As [`write()`], with the path of each picture that is traced as `place` says it.
 #[must_use]
 pub fn write_with(document: &Document, place: impl Fn(&str) -> Cow<'_, str>) -> String {
     let mut out = String::new();

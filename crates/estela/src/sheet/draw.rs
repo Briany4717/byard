@@ -212,6 +212,7 @@ pub fn frame(
 }
 
 /// The colour of `board` where it is plain.
+#[must_use]
 pub fn paper(inner: &Inner, board: &Board) -> Rgba {
     match &board.ground {
         Paint::Flat(ink) => inner.session.document().color(ink, inner.looks.dark),

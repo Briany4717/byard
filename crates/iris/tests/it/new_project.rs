@@ -32,7 +32,8 @@ fn a_project_is_made_beside_the_last_one_and_opens() {
     // The name is what is asked first.
     glow.type_text("Tea list");
     glow.answer_all();
-    assert!(glow.shows_containing("work/tea-list"), "{:?}", glow.texts());
+    let folder = work.join("tea-list").display().to_string();
+    assert!(glow.shows_containing(&folder), "{:?}", glow.texts());
     glow.tap_control("A list");
     glow.tap_control("Create");
     glow.wait_until("the project", Duration::from_secs(5), |g| {

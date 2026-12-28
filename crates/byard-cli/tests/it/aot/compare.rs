@@ -61,7 +61,7 @@ use byard_compiler::interp::eval::Recorded;
 use byard_compiler::interp::events::EventKind as Handled;
 use byard_compiler::interp::theme::Theme;
 use byard_compiler::resolve::{ResolvedProgram, SourceFile, resolve_program_in};
-use byard_compiler::vector::{GRID_SIZE, MsdfGlyph, PX_RANGE};
+use byard_compiler::vector::MsdfGlyph;
 
 use super::harness::{Session, WINDOW, rustc};
 use super::picture::{Views, asks, described};
@@ -311,20 +311,12 @@ struct Reference<'a> {
 }
 
 impl<'a> Reference<'a> {
-    fn mount(program: &'a ResolvedProgram, theme: Theme, icons: Vec<String>) -> Self {
+    fn mount(program: &'a ResolvedProgram, theme: Theme, icons: Vec<(String, MsdfGlyph)>) -> Self {
         let mut session = Session::open_with(program, theme);
         // The AOT visitor already has resident fields. Seed the interpreter too,
         // so worker completion cannot race the frame scheduling comparison.
-        for name in icons {
-            session.interp.provide_vector(
-                name,
-                MsdfGlyph {
-                    bitmap: vec![0; (GRID_SIZE * GRID_SIZE * 4) as usize],
-                    width: GRID_SIZE,
-                    height: GRID_SIZE,
-                    px_range: PX_RANGE,
-                },
-            );
+        for (name, field) in icons {
+            session.interp.provide_vector(name, field);
         }
         session.interp.set_wall_clock(CLOCK).unwrap();
         let fixed = session.interp.recorded_state().len();
@@ -937,12 +929,7 @@ fn outcome(entry: &Entry, edition: Edition) -> Outcome {
             // Guide snippets are self-contained apart from their example assets.
             _ => Ok(include_bytes!("../../../examples/dev_loop/src/icon.svg").to_vec()),
         })
-        .map(|view| {
-            (
-                view.module(),
-                view.vector_paths().map(str::to_owned).collect(),
-            )
-        })
+        .map(|view| (view.module(), view.into_vector_fields()))
     }));
     let (module, icons) = match made {
         Ok(Ok(module)) => module,

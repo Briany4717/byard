@@ -881,14 +881,7 @@ impl Interpreter {
         let shape_opacity = opacity * self.shape_opacity(el);
         let (w, h) = (canvas.w.max(1.0), canvas.h.max(1.0));
 
-        let key = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            d.hash(&mut hasher);
-            w.to_bits().hash(&mut hasher);
-            h.to_bits().hash(&mut hasher);
-            format!("canvas-path:{:016x}", hasher.finish())
-        };
+        let key = crate::vector::canvas_path_key(&d, (w, h));
         let glyph = self.vector_jit.lookup_or_dispatch_path(&key, &d, (w, h));
         // Cache miss: skip this tick (the render thread never blocks on
         // generation, so the frame ships without stalling); the generated field

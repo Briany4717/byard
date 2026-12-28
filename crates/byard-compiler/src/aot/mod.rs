@@ -473,6 +473,32 @@ impl CompiledView<'_> {
         })
     }
 
+    /// Hand the baked fields to a preview without starting a second rasterization.
+    #[must_use]
+    pub fn into_vector_fields(self) -> Vec<(String, crate::vector::MsdfGlyph)> {
+        use crate::vector::{GRID_SIZE, MsdfGlyph, PX_RANGE, canvas_path_key};
+        self.0
+            .vectors
+            .into_iter()
+            .zip(self.0.fields)
+            .map(|(source, bitmap)| {
+                let key = match source {
+                    VectorSource::Asset(name, _) => name.to_owned(),
+                    VectorSource::Path { d, size, .. } => canvas_path_key(d, size),
+                };
+                (
+                    key,
+                    MsdfGlyph {
+                        bitmap,
+                        width: GRID_SIZE,
+                        height: GRID_SIZE,
+                        px_range: PX_RANGE,
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// Generate the platform-independent Rust model.
     #[must_use]
     pub fn module(&self) -> String {

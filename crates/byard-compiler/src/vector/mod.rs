@@ -31,3 +31,13 @@ pub use generate::{
 pub use jit::{ResidentGlyph, VectorJit};
 #[cfg(not(target_family = "wasm"))]
 pub use validate::validate_vector_complexity;
+
+/// Resident canvas paths share a field only at the same design size.
+pub(crate) fn canvas_path_key(d: &str, (w, h): (f32, f32)) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    d.hash(&mut hasher);
+    w.to_bits().hash(&mut hasher);
+    h.to_bits().hash(&mut hasher);
+    format!("canvas-path:{:016x}", hasher.finish())
+}

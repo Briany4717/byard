@@ -554,6 +554,9 @@ macro_rules! mounted {
                         screen.sent("close", &none());
                         screen.close();
                     }
+                    Node::Vector {slot,props:p,..} => {
+                        screen.sent("vector",&none().say(slot).also(all(p)));
+                    }
                     Node::Spacer { props: p } => {
                         screen.sent("spacer", &all(p));
                         screen.leaf(format_args!(

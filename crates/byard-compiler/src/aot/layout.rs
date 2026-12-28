@@ -902,6 +902,9 @@ impl<'a> Lower<'a> {
                 put(&mut fields, "grow", "1.0".to_owned());
                 put(&mut fields, "basis", "Some(0.0)".to_owned());
             }
+            Role::Drawn if el.name.as_str() == "VectorIcon" => {
+                put(&mut fields, "size", "24.0".to_owned());
+            }
             Role::Text | Role::TextField | Role::Drawn => {}
         }
         if matches!(role, Role::Text | Role::Button | Role::TextField) {

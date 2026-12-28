@@ -32,6 +32,7 @@ mod screens;
 mod scroll;
 mod style;
 mod touch;
+mod vectors;
 pub use app::{App, services};
 pub use area::{Area, Details, Event, Target, Touch};
 pub use byard_core::CursorIcon;
@@ -238,6 +239,7 @@ pub struct Runtime<V> {
     size: (f32, f32),
     window: Window,
     scene: Scene,
+    vectors: vectors::Uploads,
     /// What the last frame painted, to tell what the next one changes.
     paint: PaintDigest,
     items: Vec<Item>,
@@ -304,6 +306,7 @@ impl<V: View> Runtime<V> {
         let scene = Scene::with_fonts(view.fonts());
         Self {
             controllers: None,
+            vectors: vectors::Uploads::default(),
             view,
             size,
             window,
@@ -472,6 +475,7 @@ impl<V: View> Runtime<V> {
             if !self.scene.tree.fonts.faces().is_empty() {
                 frame.set_fonts(std::sync::Arc::clone(&self.scene.tree.fonts));
             }
+            self.vectors.send(frame, &self.scene.tree.vectors);
             frame.set_ground([r, g, b].map(byard_core::color::linear_to_srgb));
             self.scrolling.read = frame.access_wanted();
         }
@@ -1014,6 +1018,7 @@ impl<V: View> LogicRuntime for Runtime<V> {
 }
 
 struct Host<V> {
+    vector_acks: Option<crossbeam_channel::Sender<u64>>,
     registry: ControllerRegistry,
     engine: Option<Engine>,
     view: Option<V>,
@@ -1074,6 +1079,12 @@ impl<V: View> PlatformHost for Host<V> {
     fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
         if let Some(engine) = &mut self.engine {
             engine.on_memory_pressure(level);
+            if matches!(level, byard_core::MemoryPressure::Critical)
+                && let Some(tx) = &self.vector_acks
+            {
+                // The encoder dropped cells outside the last working set.
+                let _ = tx.send(vectors::INVALIDATE);
+            }
         }
     }
 
@@ -1215,8 +1226,12 @@ impl<V: View> PlatformHost for Host<V> {
         let dispatcher = (!self.registry.is_empty())
             .then(|| engine.dispatcher(std::mem::take(&mut self.registry)));
         let asked = self.asked;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        self.vector_acks = Some(crossbeam_channel::Sender::clone(&tx));
+        engine.set_vector_ack_sender(tx);
         engine.start_logic_from_view(move |_| {
             let mut runtime = Runtime::within(view, logical(size), asked);
+            runtime.vectors.acks = Some(rx);
             runtime.controllers = dispatcher.map(controllers::Controllers::new);
             runtime.dispatch();
             runtime.set_clipboard(Box::new(SystemClipboard::new()));
@@ -1870,6 +1885,7 @@ mod tests {
     fn host_stays_idle_without_timers_and_sets_no_deadline() {
         let host = Host::<TimerView> {
             registry: ControllerRegistry::new(),
+            vector_acks: None,
             engine: None,
             view: None,
             asked: Window::default(),

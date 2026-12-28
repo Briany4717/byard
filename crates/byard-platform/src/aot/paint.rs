@@ -340,6 +340,24 @@ impl Painter<'_> {
                 self.container(at, spot, under);
                 self.untell(scope);
             }
+            Kind::Vector(index) => {
+                let used = self.element(at, &spot, under);
+                let scope = self.tell(at, &spot, under, Some(AccessRole::Image), used, |_| {});
+                self.untell(scope);
+                if let Some(frame) = self.frame.as_deref_mut() {
+                    let tint = spot.color(item.style.text.color.unwrap_or(self.look.ink));
+                    let [x, y, w, h] = spot.rect;
+                    let transform = spot.transform;
+                    let [x, y] = transform.apply_point([x, y]);
+                    let rect = byard_core::frame::Rect::new(
+                        x,
+                        y,
+                        w * transform.scale[0],
+                        h * transform.scale[1],
+                    );
+                    super::vectors::draw(frame, self.tree.vectors[index], rect, tint);
+                }
+            }
             Kind::Text => self.turned_text(at, &spot, under),
             Kind::TextField {
                 control,

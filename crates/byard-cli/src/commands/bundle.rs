@@ -94,7 +94,9 @@ fn compile_native(
 ) -> Result<PathBuf, String> {
     let icon = byard_project::native::icon(manifest).map_err(|e| e.to_string())?;
     let app = byard_project::native::app(manifest, &icon);
-    let source = byard_compiler::aot::compile(program, &manifest.theme)?.executable(&app)?;
+    let source =
+        byard_compiler::aot::compile_project(program, &manifest.theme, &manifest.project_root)?
+            .executable(&app)?;
     if manifest.name.is_empty()
         || !manifest
             .name

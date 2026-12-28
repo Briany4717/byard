@@ -290,6 +290,9 @@ impl Model {
 
 #[allow(clippy::struct_excessive_bools)]
 struct Lower<'a> {
+    vectors: Vec<(&'a str, Span)>,
+    vector_slots: HashMap<&'a str, usize>,
+    fields: Vec<Vec<u8>>,
     program: &'a ResolvedProgram,
     expressions: Expressions<'a>,
     model: Model,
@@ -369,10 +372,53 @@ pub fn compile<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
 ) -> Result<CompiledView<'a>, String> {
-    lower_with_scopes(program, theme, false, HashSet::new()).map(CompiledView)
+    let lower = lower_with_scopes(program, theme, false, HashSet::new())?;
+    if let Some((_, span)) = lower.vectors.first() {
+        return Err(refusal(
+            program,
+            *span,
+            "VectorIcon needs project assets supplied by compile_project",
+        ));
+    }
+    Ok(CompiledView(lower))
+}
+
+/// Lower a project and embed every referenced static vector in its native output.
+#[cfg(not(target_family = "wasm"))]
+pub fn compile_project<'a>(
+    program: &'a ResolvedProgram,
+    theme: &'a Theme,
+    root: &std::path::Path,
+) -> Result<CompiledView<'a>, String> {
+    compile_with_vectors(program, theme, |name| {
+        std::fs::read(root.join(name)).map_err(|e| format!("cannot read vector asset {name}: {e}"))
+    })
+}
+
+/// Compile against a virtual project, loading each distinct SVG once.
+#[cfg(not(target_family = "wasm"))]
+pub fn compile_with_vectors<'a>(
+    program: &'a ResolvedProgram,
+    theme: &'a Theme,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<CompiledView<'a>, String> {
+    use crate::vector::{GRID_SIZE, PX_RANGE, generate};
+    let mut lower = lower_with_scopes(program, theme, false, HashSet::new())?;
+    for (name, span) in &lower.vectors {
+        let bytes = read(name).map_err(|message| refusal(program, *span, &message))?;
+        let field = generate(&bytes, GRID_SIZE, PX_RANGE, *span)
+            .map_err(|error| crate::diagnostics::render_short(&[error], &program.source_map))?;
+        lower.fields.push(field.bitmap);
+    }
+    Ok(CompiledView(lower))
 }
 
 impl CompiledView<'_> {
+    /// Project-relative SVG inputs to watch when regenerating the view.
+    pub fn vector_paths(&self) -> impl Iterator<Item = &str> {
+        self.0.vectors.iter().map(|&(name, _)| name)
+    }
+
     /// Generate the platform-independent Rust model.
     #[must_use]
     pub fn module(&self) -> String {
@@ -459,6 +505,9 @@ fn lower_with_scopes<'a>(
     let leaving_styles =
         anywhere(&|member| leaving::leaves(member, &leaving_styles)).then_some(leaving_styles);
     let mut lower = Lower {
+        vectors: Vec::new(),
+        vector_slots: HashMap::new(),
+        fields: Vec::new(),
         program,
         expressions: Expressions::new(root, &program.desugared, theme),
         model: Model::default(),
@@ -2128,6 +2177,44 @@ impl<'a> Lower<'a> {
                 self.container(el, env)?;
             }
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
+            Member::Element(el) if el.name.as_str() == "VectorIcon" => {
+                use crate::vector::generate::GRID_SIZE;
+                use byard_core::encoder::vector_msdf::{ATLAS_LAYERS, ATLAS_SIZE};
+                let error = (
+                    el.span,
+                    "expected a single literal SVG path without anchors, children or actions",
+                );
+                let [arg] = el.content.as_slice() else {
+                    return Err(error);
+                };
+                if arg.bind
+                    || arg.name.is_some()
+                    || el.action.is_some()
+                    || el.anchor_name.is_some()
+                    || !el.children.is_empty()
+                {
+                    return Err(error);
+                }
+                let Expr::StrLit(parts, _) = &arg.value else {
+                    return Err(error);
+                };
+                let [StrPart::Text(path)] = parts.as_slice() else {
+                    return Err(error);
+                };
+                let slot = *self.vector_slots.entry(path.as_str()).or_insert_with(|| {
+                    self.vectors.push((path, el.span));
+                    self.vectors.len() - 1
+                });
+                if slot >= ((ATLAS_SIZE / GRID_SIZE).pow(2) * ATLAS_LAYERS) as usize {
+                    return Err((
+                        el.span,
+                        "too many distinct vector icons for the native atlas",
+                    ));
+                }
+                let props = self.props(el, layout::Role::Drawn, env)?;
+                let node = props.sent(|props|format!("send(Node::Vector {{ slot: {slot}, path: {path:?}, field: VECTOR_{slot}, props: {props} }});"));
+                self.scopes[self.cur_scope].visit_body.push_str(&node);
+            }
             Member::Element(el) if el.name.as_str() == "Spacer" => {
                 if !el.content.is_empty()
                     || el.action.is_some()

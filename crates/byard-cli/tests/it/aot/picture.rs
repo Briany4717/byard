@@ -700,6 +700,7 @@ fn element(line: &str, column: &mut Column<'_>) {
         "open" => column.open(&words.style()),
         "close" => column.close(),
         "canvas" => column.canvas(&words.style()),
+        "vector" => column.vector(words.read(), &[0; 32 * 32 * 4], &words.style()),
         "spacer" => column.spacer(&words.style()),
         "text" => {
             let label = words.text();
@@ -1196,6 +1197,18 @@ fn drawing_pieces<T: std::fmt::Debug>(
     clip: impl Fn(Option<u16>) -> T,
 ) {
     let color = |v| round(v, 4);
+    for (icon, &at) in frame.vector_instances().iter().zip(frame.vector_clips()) {
+        pieces.push((
+            icon.depth,
+            format!(
+                "vector {:?} {:?} range={} clip={:?}",
+                round(icon.screen_rect, 2),
+                color(icon.color),
+                icon.px_range,
+                clip(at)
+            ),
+        ));
+    }
     for ((shape, &depth), &at) in frame
         .canvas_shapes()
         .iter()
@@ -1244,7 +1257,6 @@ fn groups(frame: &RenderFrame) -> impl Iterator<Item = (f32, String)> {
 fn counted(frame: &RenderFrame) -> impl Iterator<Item = String> {
     let all = [
         ("picture", frame.texture_depths().len()),
-        ("glyph", frame.vector_count()),
         ("shape", frame.canvas_depths().len()),
         ("layer", frame.layer_marks().len()),
     ];

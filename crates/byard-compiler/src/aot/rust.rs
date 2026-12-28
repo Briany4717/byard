@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 17;
+pub(super) const SCHEMA: u32 = 18;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -732,6 +732,9 @@ pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
         "/// Native interface version.\npub const SCHEMA: u32 = {SCHEMA};\n/// Byld edition.\npub const EDITION: &str = {:?};\n",
         lower.edition()
     );
+    for (slot, field) in lower.fields.iter().enumerate() {
+        let _ = writeln!(out, "static VECTOR_{slot}: &[u8] = &{field:?};");
+    }
     out.push_str(
         r#"
 /// Key identifying a repeated row.
@@ -1212,6 +1215,17 @@ pub enum Node<'a> {
     },
     /// End of the innermost open container.
     Close,
+    /// A square monochrome SVG icon.
+    Vector {
+        /// Stable index of this asset.
+        slot: u32,
+        /// Project-relative handle.
+        path: &'static str,
+        /// Embedded RGBA distance field.
+        field: &'static [u8],
+        /// Size, tint and layout.
+        props: &'a Props<'a>,
+    },
     /// A flexible gap.
     Spacer {
         /// Grow and basis.
@@ -2377,6 +2391,7 @@ const WINDOW: &str = r"
             Node::Open { props } if props.shape == Shape::Grid => column.open_grid(&style(props), props.columns, props.rows),
             Node::Open { props } => column.open(&style(props)),
             Node::Close => column.close(),
+            Node::Vector {slot, field, props, ..} => column.vector(slot,field,&style(props)),
             Node::Spacer { props } => column.spacer(&style(props)),
             Node::Text { label, props, .. } => column.text(label, &style(props)),
             Node::Button { label, action, enabled, props } => {

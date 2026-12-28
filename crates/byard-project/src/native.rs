@@ -73,7 +73,13 @@ pub fn build_script() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let icon = icon(&manifest)?;
-    let view = aot::compile(&program, &manifest.theme)?;
+    let view = aot::compile_project(&program, &manifest.theme, &manifest.project_root)?;
+    for path in view.vector_paths() {
+        println!(
+            "cargo:rerun-if-changed={}",
+            manifest.project_root.join(path).display()
+        );
+    }
     // Its lints are not those of the package it is in.
     let module = format!(
         "#[allow(clippy::all, clippy::pedantic, dead_code)]\nmod native {{\n{}}}\nuse native::{{APP, View, services}};\n",

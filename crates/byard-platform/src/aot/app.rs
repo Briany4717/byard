@@ -56,6 +56,7 @@ impl App {
         byard_core::telemetry::limit_heap_arenas();
         let (width, height) = self.size;
         let host = Host {
+            vector_acks: None,
             engine: None,
             view: Some(view),
             registry,

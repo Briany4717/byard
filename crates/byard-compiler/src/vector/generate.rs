@@ -17,9 +17,9 @@ use svgtypes::SimplePathSegment;
 use crate::diagnostics::{CompileError, Span};
 
 /// Generation grid: 32×32; high-PPI targets may opt into 64×64.
-pub const GRID_SIZE: u32 = 32;
+pub use byard_core::encoder::vector_msdf::GRID_SIZE;
 /// Baked distance range in atlas texels (RFC-0009 §1, §5, §2-E).
-pub const PX_RANGE: f32 = 4.0;
+pub use byard_core::encoder::vector_msdf::PX_RANGE;
 /// Edge-coloring angular threshold in degrees (RFC-0009 §5).
 pub const EDGE_ANGLE_DEGREES: f64 = 48.0;
 /// Default path-segment budget before a shape is rejected (tunable).

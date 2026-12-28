@@ -71,10 +71,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
     docs/guide/src/rust-native-views.md#commands
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `VectorIcon`
-    crates/byard-cli/examples/dev_loop
-    docs/guide/src/controls.md#button-2
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
     docs/guide/src/foreign-content.md#a-platform-view
     docs/guide/src/rust-platform-views.md#using-it

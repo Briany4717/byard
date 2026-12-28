@@ -115,6 +115,8 @@ pub struct VectorJit {
     /// before the tick that drains them; [`VectorJit::drain_ready`] takes
     /// these first, then whatever else has arrived.
     arrived: Vec<JitMessage>,
+    /// Synchronous fields in that queue need no extra wake after upload.
+    provided: usize,
     /// Whether the last [`VectorJit::drain_ready`] found a generation done.
     landed: bool,
     /// Free-cell stack. Each entry is `(pixel_x, pixel_y,
@@ -159,6 +161,7 @@ impl Default for VectorJit {
             sender,
             receiver,
             arrived: Vec::new(),
+            provided: 0,
             landed: false,
             free_cells,
             next_upload_id: 0,
@@ -204,6 +207,7 @@ impl VectorJit {
     pub fn provide(&mut self, handle: String, glyph: super::generate::MsdfGlyph) {
         self.entries
             .insert(String::from(&*handle), CacheEntry::Pending);
+        self.provided += 1;
         self.arrived.push(JitMessage {
             handle,
             result: Ok(glyph),
@@ -449,7 +453,7 @@ impl VectorJit {
         while let Ok(msg) = self.receiver.try_recv() {
             done.push(msg);
         }
-        self.landed = !done.is_empty();
+        self.landed = done.len() > std::mem::take(&mut self.provided);
         for msg in done {
             match msg.result {
                 Ok(glyph) => {
@@ -651,6 +655,7 @@ impl VectorJit {
             sender,
             receiver,
             arrived: Vec::new(),
+            provided: 0,
             landed: false,
             free_cells,
             next_upload_id: 0,
@@ -677,6 +682,31 @@ fn cell_of(glyph: &ResidentGlyph) -> (u32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prebuilt_field_needs_no_worker_wake_but_a_concurrent_generation_does() {
+        let mut jit = VectorJit::new_tiny(3);
+        let field = || super::super::generate::MsdfGlyph {
+            bitmap: vec![0; (GRID_SIZE * GRID_SIZE * 4) as usize],
+            width: GRID_SIZE,
+            height: GRID_SIZE,
+            px_range: PX_RANGE,
+        };
+        jit.provide("first".into(), field());
+        assert_eq!(jit.drain_ready().len(), 1);
+        assert!(!jit.landed());
+        jit.provide("second".into(), field());
+        jit.sender
+            .send(JitMessage {
+                handle: "worker".into(),
+                result: Ok(field()),
+            })
+            .unwrap();
+        jit.drain_ready();
+        assert!(jit.landed());
+        jit.drain_ready();
+        assert!(!jit.landed());
+    }
 
     fn write_gear_fixture() -> String {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/svg/gear.svg").to_string();

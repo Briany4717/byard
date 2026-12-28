@@ -53,7 +53,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use byard_compiler::aot::compile;
+use byard_compiler::aot::compile_with_vectors;
 use byard_compiler::diagnostics::{CompileError, Span};
 use byard_compiler::edition::Edition;
 use byard_compiler::interp::env::Value;
@@ -61,6 +61,7 @@ use byard_compiler::interp::eval::Recorded;
 use byard_compiler::interp::events::EventKind as Handled;
 use byard_compiler::interp::theme::Theme;
 use byard_compiler::resolve::{ResolvedProgram, SourceFile, resolve_program_in};
+use byard_compiler::vector::{GRID_SIZE, MsdfGlyph, PX_RANGE};
 
 use super::harness::{Session, WINDOW, rustc};
 use super::picture::{Views, asks, described};
@@ -310,8 +311,21 @@ struct Reference<'a> {
 }
 
 impl<'a> Reference<'a> {
-    fn mount(program: &'a ResolvedProgram, theme: Theme) -> Self {
+    fn mount(program: &'a ResolvedProgram, theme: Theme, icons: Vec<String>) -> Self {
         let mut session = Session::open_with(program, theme);
+        // The AOT visitor already has resident fields. Seed the interpreter too,
+        // so worker completion cannot race the frame scheduling comparison.
+        for name in icons {
+            session.interp.provide_vector(
+                name,
+                MsdfGlyph {
+                    bitmap: vec![0; (GRID_SIZE * GRID_SIZE * 4) as usize],
+                    width: GRID_SIZE,
+                    height: GRID_SIZE,
+                    px_range: PX_RANGE,
+                },
+            );
+        }
         session.interp.set_wall_clock(CLOCK).unwrap();
         let fixed = session.interp.recorded_state().len();
         let mut reference = Self {
@@ -918,9 +932,19 @@ fn reason(program: &ResolvedProgram, refusal: &str) -> Option<String> {
 fn outcome(entry: &Entry, edition: Edition) -> Outcome {
     let (program, theme) = entry.resolve(edition);
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        compile(&program, &theme).map(|view| view.module())
+        compile_with_vectors(&program, &theme, |name| match &entry.source {
+            Source::Path(root) => std::fs::read(root.join(name)).map_err(|error| error.to_string()),
+            // Guide snippets are self-contained apart from their example assets.
+            _ => Ok(include_bytes!("../../../examples/dev_loop/src/icon.svg").to_vec()),
+        })
+        .map(|view| {
+            (
+                view.module(),
+                view.vector_paths().map(str::to_owned).collect(),
+            )
+        })
     }));
-    let module = match made {
+    let (module, icons) = match made {
         Ok(Ok(module)) => module,
         Ok(Err(refusal)) => {
             return reason(&program, &refusal).map_or_else(
@@ -933,7 +957,7 @@ fn outcome(entry: &Entry, edition: Edition) -> Outcome {
         }
     };
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut reference = Reference::mount(&program, theme);
+        let mut reference = Reference::mount(&program, theme, icons);
         for step in &entry.steps {
             reference.run(step)?;
         }
@@ -990,7 +1014,7 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     }
     let _ = writeln!(
         main,
-        "const SCHEMA: u32 = 17;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
+        "const SCHEMA: u32 = 18;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
     );
     let main_path = dir.join("main.rs");
     fs::write(&main_path, main).unwrap();

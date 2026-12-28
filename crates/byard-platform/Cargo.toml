@@ -16,6 +16,7 @@ rust-version.workspace = true
 doctest = false
 
 [dependencies]
+crossbeam-channel.workspace = true
 # RFC-0041 §3: the system clipboard behind a text field's copy, cut and paste.
 # `wayland-data-control` is what makes it work under Hyprland, GNOME and KDE on
 # Wayland as well as X11; without it a Wayland session reads as empty. Default
@@ -238,8 +239,6 @@ byard-dbus = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "test-util"] }
 
 [dev-dependencies]
-# The input queue a platform view raises its events with, in the host test.
-crossbeam-channel.workspace = true
 # The reading side of AccessKit, to check the tree as an adapter sees it.
 accesskit_consumer = "0.39"
 # The one device every GPU test in a process shares, one test at a time.

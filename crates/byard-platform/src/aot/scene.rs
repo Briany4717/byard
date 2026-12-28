@@ -32,6 +32,7 @@ pub(super) enum Kind {
     Gap,
     Container,
     Canvas,
+    Vector(usize),
     Spacer,
     Text,
     Button {
@@ -131,6 +132,7 @@ pub(super) enum CanvasItem {
 #[derive(Default)]
 pub(super) struct Tree {
     pub fonts: std::sync::Arc<super::FontTable>,
+    pub vectors: Vec<(u32, &'static [u8])>,
     pub items: Vec<Item>,
     pub areas: Vec<Kept>,
     /// What the areas answer to, and the action of each.
@@ -152,6 +154,7 @@ impl Tree {
     }
     fn clear(&mut self) {
         self.items.clear();
+        self.vectors.clear();
         self.areas.clear();
         self.handlers.clear();
         self.extras.clear();
@@ -499,6 +502,14 @@ impl Column<'_> {
     /// Place the paths supplied since the previous element in a drawing surface.
     pub fn canvas(&mut self, style: &Style) {
         self.control(style, Kind::Canvas);
+    }
+
+    /// Draw a monochrome icon. Each slot identifies one immutable RGBA field
+    /// for the lifetime of this view. An empty field reserves a placeholder.
+    pub fn vector(&mut self, slot: u32, field: &'static [u8], style: &Style) {
+        let index = self.tree.vectors.len();
+        self.tree.vectors.push((slot, field));
+        self.control(style, Kind::Vector(index));
     }
 
     /// Add a flexible gap.
@@ -999,6 +1010,7 @@ fn leaf(
     let sized = |w: f32, h: f32| LeafSize::new(style.width.unwrap_or(w), style.height.unwrap_or(h));
     let spans = style.width.is_none() && style.align_self == Some(Align::Stretch);
     match item.kind {
+        Kind::Vector(_) => atlas.add_leaf(LeafSize::new(style.text.size, style.text.size)),
         Kind::Canvas | Kind::Gap => atlas.add_leaf(sized(0.0, 0.0)),
         Kind::Spacer => atlas.add_flex_leaf(style.grow, style.basis.unwrap_or(0.0)),
         Kind::Toggle { .. } => atlas.add_leaf(sized(50.0, 30.0)),

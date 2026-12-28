@@ -444,7 +444,13 @@ A wrong shape runs `err` with kind `shape` and the place it is wrong at. Other u
 
 ### Native language support
 
-Native schema 17 accepts the following constructs.
+Native schema 18 accepts the following constructs.
+
+- `VectorIcon("assets/check.svg")` with a literal project-relative path.
+  The build embeds one distance field per distinct path. Size (24 by default),
+  tint and opacity can change at runtime. A missing or invalid SVG fails the
+  build. Rust hosts compiling a resolved view with icons use
+  `byard_compiler::aot::compile_project` with the project root.
 
 - A sized `Canvas` with circles, arcs, lines, rectangles, polygons, cubic
   Béziers and body paths. Paths accept `move`, `line`, `quad`, `cubic` and

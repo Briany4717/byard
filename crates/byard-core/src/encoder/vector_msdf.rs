@@ -21,6 +21,10 @@ use crate::frame::{AtlasUpload, VectorInstance};
 /// Edge length, in texels, of the square its cells are addressed in. 2048² holds
 /// 4,096 icons a layer; the texture itself is as large as those shown need.
 pub const ATLAS_SIZE: u32 = 2048;
+/// Width and height of one generated icon field in texels.
+pub const GRID_SIZE: u32 = 32;
+/// Distance range of one generated field in texels.
+pub const PX_RANGE: f32 = 4.0;
 
 /// Array-layer count the dev atlas is created with (and, until the allocator
 /// can grow layers, its hard cap, the JIT allocator must not exceed it).

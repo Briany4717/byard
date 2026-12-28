@@ -540,13 +540,15 @@ mod tests {
             "1280x720 at two pixels each"
         );
 
-        // Between two bars, inside the card: the card's own colour is a grey,
-        // (246, 247, 248), and the glow turns it blue.
-        let lit = image.get_pixel(1702, 744).0;
-        assert!(
-            lit[0] < 240 && lit[2] > lit[0] + 20,
-            "the glow lights the card: {lit:?}"
-        );
+        // The glow drifts with wall time. Sample a strip between two bars
+        // across its path, excluding the much darker dashed mean line.
+        let lit = (600..888)
+            .filter(|&y| {
+                let [r, _, b, _] = image.get_pixel(1702, y).0;
+                (100..240).contains(&r) && b.saturating_sub(r) > 20
+            })
+            .count();
+        assert!(lit > 20, "the glow lights the card: {lit} blue pixels");
         // The dashed mean line is the one azure thing over the bars, which are in
         // the card, right of the title, and above the buttons.
         let azure = image

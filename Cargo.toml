@@ -163,6 +163,10 @@ opt-level = 2
 lto = "fat"
 codegen-units = 1
 
+# Keep the editor compact while the engine retains its release settings.
+[profile.release.package.iris]
+opt-level = "s"
+
 # A benchmark is compared with the same one at another commit, never with a
 # program that ships, so it does without: there are eight of them to link.
 [profile.bench]

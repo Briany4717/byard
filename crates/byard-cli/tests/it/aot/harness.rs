@@ -283,10 +283,30 @@ impl Session {
     pub(super) fn wheel(&mut self, pos: (f32, f32), lines: (f32, f32)) {
         let turned = InputEvent {
             delta: lines,
+            payload: Some(InputPayload::Wheel {
+                phase: GesturePhase::Changed,
+                precise: false,
+            }),
             button: None,
             ..self.pointer(EventKind::Wheel, pos, 20)
         };
         self.dispatch([turned]);
+    }
+
+    pub(super) fn gesture(
+        &mut self,
+        pos: (f32, f32),
+        kind: EventKind,
+        payload: InputPayload,
+        delta: (f32, f32),
+    ) {
+        let event = InputEvent {
+            payload: Some(payload),
+            delta,
+            button: None,
+            ..self.pointer(kind, pos, 20)
+        };
+        self.dispatch([event]);
     }
 
     /// Goes back with two fingers over a point, by as much as `progress`.

@@ -627,22 +627,18 @@ impl<'a> Lower<'a> {
         };
         let (props, enabled_expr) = self.held_props(el, &rest, held, Role::Drawn, env)?;
         let target = place_code(&place, &self.expressions);
+        let owner = self.scope_child_prefix(self.cur_scope);
         if controlled {
-            if self.cur_scope != 0 {
-                return Err((
-                    el.span,
-                    "controlled sliders in dynamic scopes are not supported",
-                ));
-            }
-            self.model.controlled_sliders.push(id);
+            self.model.has_controlled_sliders = true;
+            self.scopes[self.cur_scope].controlled_sliders.push(id);
             let node = props.sent(|props| format!("send(Node::Slider {{ value: _shown, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
-            let _ = writeln!(self.scopes[0].visit_body,
+            let _ = writeln!(self.scopes[self.cur_scope].visit_body,
                 "let _source = ({target}) as f64;
-                 let _shown = match self.slider_{id}.get() {{
-                    Some((old, shown)) if self.pressed_slider == Some({id}) || old == _source => shown,
+                 let _shown = match {owner}slider_{id}.get() {{
+                    Some((old, shown)) if self.pressed_slider == Some({control_expr}) || old == _source => shown,
                     _ => _source,
                  }};
-                 self.slider_{id}.set(Some((_source, _shown)));
+                 {owner}slider_{id}.set(Some((_source, _shown)));
                  {node}");
         } else if is_int {
             let node = props.sent(|props| format!("send(Node::Slider {{ value: ({target}) as f64, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
@@ -669,7 +665,7 @@ impl<'a> Lower<'a> {
         if controlled {
             let _ = writeln!(
                 body,
-                "self.slider_{id}.set(Some((({target}) as f64, _payload as f64))); update.changed = true;"
+                "{owner}slider_{id}.set(Some((({target}) as f64, _payload as f64))); update.changed = true;"
             );
         }
         body.push_str(&handlers);

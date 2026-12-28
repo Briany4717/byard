@@ -151,6 +151,11 @@ impl Words<'_> {
                 "Down" => Event::Down,
                 "Up" => Event::Up,
                 "Move" => Event::Move,
+                "Wheel" => Event::Wheel,
+                "Pinch" => Event::Pinch,
+                "Rotate" => Event::Rotate,
+                "Swipe" => Event::Swipe,
+                "SmartZoom" => Event::SmartZoom,
                 "DragStart" => Event::DragStart,
                 "Drag" => Event::Drag,
                 "DragEnd" => Event::DragEnd,
@@ -852,6 +857,9 @@ impl View for Remote {
     }
 
     fn activate(&mut self, action: usize, with: &Details<'_>) -> Option<Range<u32>> {
+        fn word(s: &str) -> &str {
+            if s.is_empty() { "-" } else { s }
+        }
         let mut what = format!("act {action}");
         let Details {
             x,
@@ -861,14 +869,19 @@ impl View for Remote {
             dx,
             dy,
             key,
+            amount,
+            phase,
+            precise,
+            direction,
         } = with;
-        for part in [x, y, width, height, dx, dy] {
+        for part in [x, y, width, height, dx, dy, amount] {
             let _ = write!(what, " {part:?}");
         }
         what.push_str(" x");
         for byte in key.bytes() {
             let _ = write!(what, "{byte:02x}");
         }
+        let _ = write!(what, " {precise} {} {}", word(phase), word(direction));
         self.act(&what)?.overflow
     }
 

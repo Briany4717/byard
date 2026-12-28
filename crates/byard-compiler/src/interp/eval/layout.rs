@@ -487,24 +487,31 @@ fn has_leave_block(nodes: &[RenderNode], pools: &Pools<'_>) -> bool {
 }
 
 /// Whether a view lowered in `nodes`, or in the branches and rows under them,
-/// has a `var` of its own, or a navigation its history.
-fn holds_state(nodes: &[RenderNode], pools: &Pools<'_>) -> bool {
+/// has local state, including a controlled slider’s pending value.
+fn holds_state(nodes: &[RenderNode], app: &Interpreter) -> bool {
     nodes.iter().any(|n| match n {
         RenderNode::Owned(owned) => owned.has_state(),
         RenderNode::Nav { .. } => true,
+        // A slider remembers the last value proposed until the source
+        // changes. A new mount starts from the source, even for the same key.
+        RenderNode::Box {
+            name,
+            bound_sig: Some(sig),
+            ..
+        } if name.as_str() == "Slider" && app.controlled.contains_key(sig) => true,
         RenderNode::Box { children, .. } | RenderNode::Overlay { children, .. } => {
-            holds_state(children, pools)
+            holds_state(children, app)
         }
-        RenderNode::When { pool, .. } => pools.whens.get(*pool).is_some_and(|p| {
+        RenderNode::When { pool, .. } => app.when_pools.get(*pool).is_some_and(|p| {
             [&p.then, &p.els]
                 .into_iter()
                 .flatten()
-                .any(|b| holds_state(b, pools))
+                .any(|b| holds_state(b, app))
         }),
-        RenderNode::For { pool, .. } => pools
-            .fors
+        RenderNode::For { pool, .. } => app
+            .for_pools
             .get(*pool)
-            .is_some_and(|p| p.bodies.iter().any(|b| holds_state(b, pools))),
+            .is_some_and(|p| p.bodies.iter().any(|b| holds_state(b, app))),
         _ => false,
     })
 }
@@ -1585,17 +1592,12 @@ impl Interpreter {
     /// branch with none is kept as it was lowered, since the next time it shows
     /// it would only be lowered into the same.
     fn retire_branch_with_state(&mut self, pool: usize, then: bool) {
-        if !self.subtree_state {
+        if !self.subtree_state && self.controlled.is_empty() {
             return;
         }
         let p = &self.when_pools[pool];
         let branch = if then { &p.then } else { &p.els };
-        let pools = Pools {
-            fors: &self.for_pools,
-            whens: &self.when_pools,
-            navs: &self.nav_pools,
-        };
-        if !branch.as_ref().is_some_and(|b| holds_state(b, &pools)) {
+        if !branch.as_ref().is_some_and(|b| holds_state(b, self)) {
             return;
         }
         let p = &mut self.when_pools[pool];
@@ -1612,16 +1614,11 @@ impl Interpreter {
     /// [`retire_branch_with_state`](Self::retire_branch_with_state)). Their
     /// element signals stay, as when the pool is trimmed.
     fn retire_rows_with_state(&mut self, pool: usize, from: usize) {
-        if !self.subtree_state {
+        if !self.subtree_state && self.controlled.is_empty() {
             return;
         }
-        let pools = Pools {
-            fors: &self.for_pools,
-            whens: &self.when_pools,
-            navs: &self.nav_pools,
-        };
         let gone = self.for_pools[pool].bodies.iter().skip(from);
-        if !gone.into_iter().any(|b| holds_state(b, &pools)) {
+        if !gone.into_iter().any(|b| holds_state(b, self)) {
             return;
         }
         let f = &mut self.for_pools[pool];

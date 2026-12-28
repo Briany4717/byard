@@ -3460,12 +3460,12 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         // Unsupported lifecycle variants
         "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
         "View Main() {\n var x = \"\"\n on notification_click(id) => x = id\n Column { Text(\"{x}\") }\n}",
-        // on memory_pressure, shortcut, style, fn, route, wheel
+        // on memory_pressure, shortcut, style, fn, route, secondary
         "View Main() {\n var x = \"\"\n on memory_pressure(level) => x = \"low\"\n Column { Text(\"{x}\") }\n}",
         "View Main() {\n var n = 0\n shortcut \"mod+k\" => n += 1\n Column { Text(\"{n}\") }\n}",
         "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
-        "View Main() {\n var n = 0\n Column #[wheel(e) => n += 1] { Text(\"{n}\") }\n}",
+        "View Main() {\n var n = 0\n Column #[secondary => n += 1] { Text(\"{n}\") }\n}",
         // What leaves and has to be kept row by row, value by value or screen by screen
         "View Main() {\n var xs = [1]\n Column {\n for x in xs key x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
         "View Main() {\n var xs = [1]\n Column {\n Button(\"More\") => xs = xs.push(2)\n when xs.len > 0 {\n Box {\n on leave { opacity: 0.0 }\n for x in xs key x { Text(\"{x}\") }\n }\n }\n }\n}",

@@ -24,6 +24,10 @@
 //! | `//# twice: 20 30` | Presses there twice, as fast as a double press is. |
 //! | `//# thrice: 20 30` | Presses there three times, as fast as that. |
 //! | `//# wheel: 20 30 0 -3` | Turns the wheel there: no lines sideways, and three down. |
+//! | `//# trackpad: 20 30 1 -3` | Scrolls in pixels. |
+//! | `//# pinch: 20 30 1.5` | Pinches at that point by the given scale. |
+//! | `//# rotate: 20 30 -15` | Rotates there by that many degrees. |
+//! | `//# smart_zoom: 20 30` | Taps twice with two fingers. |
 //! | `//# swipe: 20 30 0 0.4 1` | Goes back with two fingers there, that far each time. The first begins and the last lets go. |
 //! | `//# key: Tab` | Presses that key and lets it go. |
 //! | `//# wait: 300` | Lets that many milliseconds pass. |
@@ -176,6 +180,7 @@ pub(super) enum Step {
     Point(Pointer, (f32, f32)),
     /// The wheel turns by so many lines at that point.
     Wheel([f32; 4]),
+    Gesture(EventKind, [f32; 4]),
     /// Two fingers go back at that point, as far as each of these.
     Swipe((f32, f32), Vec<f64>),
     Key(String),
@@ -210,6 +215,33 @@ pub(super) fn directives(place: &str, text: &str) -> (Vec<Step>, Vec<Edition>) {
             "wheel" => {
                 let all: Vec<f32> = rest.split(' ').map_while(|n| n.parse().ok()).collect();
                 Step::Wheel(all.try_into().unwrap_or_else(|_| wrong()))
+            }
+            "pinch" | "rotate" | "smart_zoom" | "trackpad" => {
+                let kind = match verb {
+                    "pinch" => EventKind::Pinch,
+                    "rotate" => EventKind::Rotate,
+                    "smart_zoom" => EventKind::SmartZoom,
+                    _ => EventKind::Wheel,
+                };
+                let mut inputs = rest
+                    .split_whitespace()
+                    .map(|v| v.parse().unwrap_or_else(|_| wrong()));
+                let mut read = || inputs.next().unwrap_or_else(|| wrong());
+                let (x, y) = (read(), read());
+                let a = if kind == EventKind::SmartZoom {
+                    0.0
+                } else {
+                    read()
+                };
+                let b = if kind == EventKind::Wheel {
+                    read()
+                } else {
+                    0.0
+                };
+                if inputs.next().is_some() {
+                    wrong()
+                }
+                Step::Gesture(kind, [x, y, a, b])
             }
             "swipe" => {
                 let all: Vec<f64> = rest.split(' ').map_while(|n| n.parse().ok()).collect();
@@ -479,6 +511,34 @@ impl<'a> Reference<'a> {
             Step::Wheel([x, y, dx, dy]) => {
                 self.session.wheel((*x, *y), (*dx, *dy));
                 self.show(format!("wheel {x} {y} {dx} {dy}"));
+                Ok(())
+            }
+            Step::Gesture(kind, [x, y, a, b]) => {
+                let phase = GesturePhase::Changed;
+                let pos = (*x, *y);
+                let payload = match kind {
+                    EventKind::Pinch => InputPayload::Pinch {
+                        scale: f64::from(*a),
+                        phase,
+                    },
+                    EventKind::Rotate => InputPayload::Rotate {
+                        angle: f64::from(*a),
+                        phase,
+                    },
+                    EventKind::SmartZoom => InputPayload::SmartZoom { at: pos },
+                    EventKind::Wheel => InputPayload::Wheel {
+                        phase,
+                        precise: true,
+                    },
+                    _ => unreachable!(),
+                };
+                let delta = if *kind == EventKind::Wheel {
+                    (*a, *b)
+                } else {
+                    (0.0, 0.0)
+                };
+                self.session.gesture(pos, *kind, payload, delta);
+                self.show(format!("{step:?}"));
                 Ok(())
             }
             Step::Swipe(at, went) => {

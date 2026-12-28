@@ -3586,8 +3586,18 @@ impl<'a> Expressions<'a> {
             let field = hands
                 .field(field)
                 .ok_or((span, "this event hands over no such value"))?;
+            if field == "at" {
+                return Ok(self.place(
+                    Kind::Details(super::area::Hands::Point),
+                    self.code(base).to_owned(),
+                ));
+            }
             let code = format!("{}.{field}", self.code(base));
-            return Ok(self.place(Kind::Float, code).with_decimal(true));
+            return Ok(match field {
+                "precise" => self.place(Kind::Bool, code),
+                "direction" | "phase" => self.place(Kind::Str, format!("Str::Borrowed({code})")),
+                _ => self.place(Kind::Float, code).with_decimal(true),
+            });
         }
         if base.kind == Kind::Str && field == "len" {
             let graphemes = self.root.editions.at(span) >= Edition::E2027;

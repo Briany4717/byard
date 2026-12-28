@@ -508,10 +508,9 @@ Native schema 17 accepts the following constructs.
   `Text` and `Button`. Each statically mounted component has independent
   state. Components and their nested components can also declare state inside
   `when`/`else`, inside keyed `for` loops, and in combinations of both, at any
-  nesting depth. `when` branches initialize lazily on first entry and keep
-  their state while hidden (matching the interpreter), while hiding a branch
-  removes it from the rendered tree and makes presses on its buttons return
-  `None`. Inserting or reordering keyed rows preserves every retained key's
+  nesting depth. A `when` branch initializes lazily. Unmounting it discards
+  local state, including a controlled slider’s pending value. A press on a
+  hidden button returns `None`. Inserting or reordering keyed rows preserves every retained key's
   state and its inner loops and branches. Removing or changing a key drops its
   state (including nested loops and branches inside that row), and
   reintroducing that key creates fresh state. State initializers may read
@@ -620,8 +619,9 @@ Native schema 17 accepts the following constructs.
   `disabled`, `width`, `height` and `bg`, clamping to `[min, max]` and rounding
   to `step` (or 3 decimal places without one), matching the interpreter.
   `Toggle`, `Checkbox` and `Slider` accept `change(v)`. From edition 2027
-  this lets `value:` read an expression without writing it. A controlled
-  slider in a dynamic scope is rejected at build time.
+  this lets `value:` read an expression without writing it. Each controlled
+  slider keeps its own displayed value in a branch, a keyed row or a navigation
+  screen. Moving a row keeps its value with its key.
 
   `CodeEditor` and any unsupported control attribute stop the
   build with an `error[aot]` diagnostic. The native window host reuses
@@ -710,8 +710,10 @@ Native schema 17 accepts the following constructs.
   `focus_out` on a container, a `Text` or a `Button`, with `disabled` and
   `interactive`. A value control takes the ones about the pointer coming and
   going and about focus. A pointer event hands over `x`, `y`, `width` and
-  `height`, a drag also `dx` and `dy`, and a key event the key. The wheel, the
-  trackpad gestures, `secondary`, `chord`, drops, and the `outside` and `screen`
+  `height`, a drag also `dx` and `dy`, and a key event the key. The `wheel` event carries
+  `dx`, `dy`, `phase` and `precise`. The `pinch`, `rotate` and `swipe` events carry
+  a phase and respectively `scale`, `angle` or `direction` and `progress`.
+  A `smart_zoom` reports `at.x` and `at.y`. The events `secondary`, `chord`, drops, and the `outside` and `screen`
   of a `drag_end` stop the build.
 - `on measure` in a container, with `it.w`, `it.h`, `it.x` and `it.y`. The host
   runs the action in `Area::measured` when the element is given another place or

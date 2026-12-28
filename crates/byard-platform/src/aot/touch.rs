@@ -279,7 +279,7 @@ impl<V: View> Runtime<V> {
             height: f64::from(height),
             dx: f64::from(x - sx),
             dy: f64::from(y - sy),
-            key: "",
+            ..Details::default()
         }
     }
 
@@ -329,6 +329,56 @@ impl<V: View> Runtime<V> {
             return;
         }
         self.happen(index, what);
+    }
+
+    /// Deliver the raw gesture before applying default scrolling or navigation.
+    pub(super) fn gesture(&mut self, event: &InputEvent) {
+        use byard_core::platform::{EventKind, InputPayload};
+        let (phase, precise) = event.gesture();
+        let mut details = Details {
+            phase: phase.as_str(),
+            precise,
+            ..Details::default()
+        };
+        let what = match (event.kind, &event.payload) {
+            (EventKind::Wheel, _) => {
+                details.dx = f64::from(event.delta.0);
+                details.dy = f64::from(event.delta.1);
+                Event::Wheel
+            }
+            (EventKind::Pinch, Some(InputPayload::Pinch { scale, .. })) => {
+                details.amount = *scale;
+                Event::Pinch
+            }
+            (EventKind::Rotate, Some(InputPayload::Rotate { angle, .. })) => {
+                details.amount = *angle;
+                Event::Rotate
+            }
+            (
+                EventKind::Swipe,
+                Some(InputPayload::Swipe {
+                    direction,
+                    progress,
+                    ..
+                }),
+            ) => {
+                details.amount = *progress;
+                details.direction = direction.as_str();
+                Event::Swipe
+            }
+            (EventKind::SmartZoom, Some(InputPayload::SmartZoom { at })) => {
+                details.x = f64::from(at.0);
+                details.y = f64::from(at.1);
+                Event::SmartZoom
+            }
+            _ => return,
+        };
+        if let Some(index) = self.topmost(event.pos, |item| self.answers(item, what))
+            && self.items[index].enabled
+            && let Some(action) = self.action(&self.items[index], what)
+        {
+            self.run(action, &details);
+        }
     }
 
     /// Which elements the pointer and the keyboard are on.

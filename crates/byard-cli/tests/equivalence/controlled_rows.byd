@@ -1,0 +1,30 @@
+//# edition: 2027
+//# slide: 0 0.8
+//# slide: 1 0.3
+//# tap: Reverse
+//# slide: 0 0.6
+//# tap: Close
+//# tap: Open
+//# slide: 1 0.1
+//# tap: Remove
+//# tap: Reverse
+//# slide: 0 0.2
+
+View Main() {
+    var open = true
+    var rows = ["one", "two"]
+    var last = "none"
+    Column {
+        Button("Reverse") => rows = ["two", "one"]
+        Button("Remove") => rows = ["one"]
+        when open {
+            Button("Close") => open = false
+            for row in rows key row {
+                Slider #[value: 0.5, change(v) => last = "{row} {v}", width: 200, height: 24]
+            }
+        } else {
+            Button("Open") => open = true
+        }
+        Text(last)
+    }
+}

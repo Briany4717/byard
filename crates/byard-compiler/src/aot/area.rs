@@ -47,6 +47,16 @@ pub enum Event {
     Up,
     /// The pointer moved over it.
     Move,
+    /// A wheel or trackpad scrolled over it.
+    Wheel,
+    /// Two fingers changed their separation.
+    Pinch,
+    /// Two fingers turned.
+    Rotate,
+    /// Two fingers moved together.
+    Swipe,
+    /// Two fingers tapped twice.
+    SmartZoom,
     /// A press that began on it went far enough to be a drag.
     DragStart,
     /// The pointer moved in one.
@@ -78,6 +88,14 @@ pub struct Details<'a> {
     pub dx: f64,
     /// The same down.
     pub dy: f64,
+    /// Whether the wheel deltas are in pixels.
+    pub precise: bool,
+    /// The gesture phase.
+    pub phase: &'static str,
+    /// The direction of a swipe.
+    pub direction: &'static str,
+    /// The pinch scale, rotation in degrees or swipe progress.
+    pub amount: f64,
     /// The key.
     pub key: &'a str,
 }
@@ -256,6 +274,12 @@ pub(super) enum Hands {
     Pointer,
     /// That, and how far it went since the press.
     Drag,
+    Wheel,
+    Pinch,
+    Rotate,
+    Swipe,
+    SmartZoom,
+    Point,
     Key,
     /// Where an element is, and its size.
     Size,
@@ -265,12 +289,19 @@ impl Hands {
     /// The field of a [`Details`](AREA) that `name` reads.
     pub(super) fn field(self, name: &str) -> Option<&'static str> {
         Some(match (self, name) {
-            (Self::Pointer | Self::Drag | Self::Size, "x") => "x",
-            (Self::Pointer | Self::Drag | Self::Size, "y") => "y",
+            (Self::Pointer | Self::Drag | Self::Size | Self::Point, "x") => "x",
+            (Self::Pointer | Self::Drag | Self::Size | Self::Point, "y") => "y",
             (Self::Pointer | Self::Drag, "width") | (Self::Size, "w") => "width",
             (Self::Pointer | Self::Drag, "height") | (Self::Size, "h") => "height",
-            (Self::Drag, "dx") => "dx",
-            (Self::Drag, "dy") => "dy",
+            (Self::Drag | Self::Wheel, "dx") => "dx",
+            (Self::Drag | Self::Wheel, "dy") => "dy",
+            (Self::Wheel, "precise") => "precise",
+            (Self::Wheel | Self::Pinch | Self::Rotate | Self::Swipe, "phase") => "phase",
+            (Self::Swipe, "direction") => "direction",
+            (Self::Pinch, "scale") | (Self::Rotate, "angle") | (Self::Swipe, "progress") => {
+                "amount"
+            }
+            (Self::SmartZoom, "at") => "at",
             _ => return None,
         })
     }
@@ -290,6 +321,11 @@ fn event(name: &str) -> Option<(&'static str, Hands)> {
         "focus_out" => ("FocusOut", Hands::Nothing),
         "pointer_down" => ("Down", Hands::Pointer),
         "pointer_up" => ("Up", Hands::Pointer),
+        "wheel" => ("Wheel", Hands::Wheel),
+        "pinch" => ("Pinch", Hands::Pinch),
+        "rotate" => ("Rotate", Hands::Rotate),
+        "swipe" => ("Swipe", Hands::Swipe),
+        "smart_zoom" => ("SmartZoom", Hands::SmartZoom),
         "pointer_move" => ("Move", Hands::Pointer),
         "drag_start" => ("DragStart", Hands::Drag),
         "drag" => ("Drag", Hands::Drag),

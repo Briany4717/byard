@@ -690,7 +690,10 @@ impl<V: View> Runtime<V> {
 
     #[allow(clippy::too_many_lines)]
     fn input_event(&mut self, event: &InputEvent) {
-        if event.kind.is_positional() {
+        if event.kind == EventKind::Wheel || event.kind.is_gesture() {
+            self.gesture(event);
+        }
+        if event.kind.is_positional() && !event.kind.is_gesture() {
             self.pointer = Some(event.pos);
             self.dirty |= self.scene.glows.stirs(event.pos);
         }
@@ -1135,6 +1138,36 @@ impl<V: View> PlatformHost for Host<V> {
             pos: (x, y),
             delta: (dx, dy),
             payload: Some(InputPayload::Wheel { phase, precise }),
+            ..Default::default()
+        });
+    }
+
+    fn on_pinch(&mut self, surface: SurfaceId, scale: f64, phase: GesturePhase, x: f32, y: f32) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::Pinch,
+            pos: (x, y),
+            payload: Some(InputPayload::Pinch { scale, phase }),
+            ..Default::default()
+        });
+    }
+
+    fn on_rotate(&mut self, surface: SurfaceId, angle: f64, phase: GesturePhase, x: f32, y: f32) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::Rotate,
+            pos: (x, y),
+            payload: Some(InputPayload::Rotate { angle, phase }),
+            ..Default::default()
+        });
+    }
+
+    fn on_smart_zoom(&mut self, surface: SurfaceId, x: f32, y: f32) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::SmartZoom,
+            pos: (x, y),
+            payload: Some(InputPayload::SmartZoom { at: (x, y) }),
             ..Default::default()
         });
     }

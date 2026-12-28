@@ -16,7 +16,7 @@ use std::ops::Range;
 #[derive(Clone, Copy)]
 pub enum Act<'a> {
     /// An action, with the numbers and the key its event hands over.
-    Act(usize, [f64; 6], &'a str),
+    Act(usize, [f64; 7], &'a str, [&'static str; 2], bool),
     Tap(usize),
     Text(usize, &'a str),
     Submit(usize),
@@ -615,9 +615,9 @@ macro_rules! mounted {
                 use $crate::host::Act;
                 use $crate::$module::Input;
                 let update = match act {
-                    Act::Act(action, [x, y, width, height, dx, dy], key) => {
+                    Act::Act(action, [x, y, width, height, dx, dy, amount], key, [phase, direction], precise) => {
                         use $crate::$module::Details;
-                        self.act(action, &Details { x, y, width, height, dx, dy, key })
+                        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount })
                     }
                     Act::Tap(action) => self.tap(action),
                     Act::Text(control, value) => self.input(Input::Text { control, value }),
@@ -863,12 +863,18 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
             let text;
             let act = match verb {
                 "act" => {
-                    let mut with = [0.0; 6];
+                    let mut with = [0.0; 7];
                     for part in &mut with {
                         *part = number(words.next())?;
                     }
                     text = unhexed(words.next())?;
-                    Act::Act(id, with, &text)
+                    let precise = number(words.next())?;
+                    let mut word = || {
+                        let word = words.next().unwrap_or("-");
+                        ["-", "began", "changed", "ended", "cancelled", "momentum", "left", "right", "up", "down"]
+                            .into_iter().find(|&known| known == word).filter(|&w| w != "-").unwrap_or_default()
+                    };
+                    Act::Act(id, with, &text, [word(), word()], precise)
                 }
                 "tap" => Act::Tap(id),
                 "submit" => Act::Submit(id),

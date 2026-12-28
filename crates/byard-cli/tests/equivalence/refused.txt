@@ -208,12 +208,6 @@ unsupported native controller type `Any` in `Store.get`: `store`
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop
 
-unsupported native event: `pinch`
-    docs/guide/src/events-and-actions.md#the-events
-
-unsupported native event: `wheel`
-    docs/guide/src/desktop.md#audio
-
 unsupported native expression
     docs/guide/src/styling.md#shadows-2
 

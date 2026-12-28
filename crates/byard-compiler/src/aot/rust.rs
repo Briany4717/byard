@@ -1554,9 +1554,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             lower.scopes[0].effects.len()
         );
     }
-    if !model.controlled_sliders.is_empty() {
+    if model.has_controlled_sliders {
         out.push_str("pressed_slider: Option<usize>,");
-        for id in &model.controlled_sliders {
+        for id in &lower.scopes[0].controlled_sliders {
             let _ = writeln!(out, "slider_{id}: std::cell::Cell<Option<(f64, f64)>>,");
         }
     }
@@ -1583,9 +1583,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
-        if !model.controlled_sliders.is_empty() {
+        if model.has_controlled_sliders {
             out.push_str("pressed_slider: None,");
-            for id in &model.controlled_sliders {
+            for id in &lower.scopes[0].controlled_sliders {
                 let _ = writeln!(out, "slider_{id}: std::cell::Cell::new(None),");
             }
         }
@@ -1659,9 +1659,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
-        if !model.controlled_sliders.is_empty() {
+        if model.has_controlled_sliders {
             out.push_str("pressed_slider: None,");
-            for id in &model.controlled_sliders {
+            for id in &lower.scopes[0].controlled_sliders {
                 let _ = writeln!(out, "slider_{id}: std::cell::Cell::new(None),");
             }
         }
@@ -2069,7 +2069,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     out.push_str("}\n}\n");
     if let Some(app) = app {
         out.push_str("impl byard_platform::aot::View for View {");
-        if !model.controlled_sliders.is_empty() {
+        if model.has_controlled_sliders {
             out.push_str(
                 "fn pressed_slider(&mut self, id: Option<usize>) { self.pressed_slider = id; }",
             );
@@ -2189,6 +2189,11 @@ const WINDOW: &str = r"
                 Event::Down => host::Event::Down,
                 Event::Up => host::Event::Up,
                 Event::Move => host::Event::Move,
+                Event::Wheel => host::Event::Wheel,
+                Event::Pinch => host::Event::Pinch,
+                Event::Rotate => host::Event::Rotate,
+                Event::Swipe => host::Event::Swipe,
+                Event::SmartZoom => host::Event::SmartZoom,
                 Event::DragStart => host::Event::DragStart,
                 Event::Drag => host::Event::Drag,
                 Event::DragEnd => host::Event::DragEnd,
@@ -2479,8 +2484,8 @@ const WINDOW: &str = r"
     }
 
     fn activate(&mut self, action: usize, with: &byard_platform::aot::Details<'_>) -> Option<std::ops::Range<u32>> {
-        let byard_platform::aot::Details { x, y, width, height, dx, dy, key } = *with;
-        self.act(action, &Details { x, y, width, height, dx, dy, key }).and_then(|update| update.overflow)
+        let byard_platform::aot::Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount } = *with;
+        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount }).and_then(|update| update.overflow)
     }
 
     fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {

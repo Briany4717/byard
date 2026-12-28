@@ -35,6 +35,16 @@ pub enum Event {
     Up,
     /// The pointer moved over it.
     Move,
+    /// A wheel or trackpad scrolled over it.
+    Wheel,
+    /// Two fingers changed their separation.
+    Pinch,
+    /// Two fingers turned.
+    Rotate,
+    /// Two fingers moved together.
+    Swipe,
+    /// Two fingers tapped twice.
+    SmartZoom,
     /// A press that began on it went far enough to be a drag.
     DragStart,
     /// The pointer moved in one.
@@ -83,6 +93,14 @@ pub struct Details<'a> {
     pub dx: f64,
     /// The same down.
     pub dy: f64,
+    /// Whether the wheel deltas are in pixels.
+    pub precise: bool,
+    /// The gesture phase.
+    pub phase: &'static str,
+    /// The direction of a swipe.
+    pub direction: &'static str,
+    /// The pinch scale, rotation in degrees or swipe progress.
+    pub amount: f64,
     /// The key.
     pub key: &'a str,
 }

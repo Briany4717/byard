@@ -192,6 +192,7 @@ struct ScopeNode {
     children: Vec<usize>,
     navs: Vec<usize>,
     own_lets: Vec<usize>,
+    controlled_sliders: Vec<usize>,
     effects: Vec<usize>,
     has_effect_subtree: bool,
     has_unmount_subtree: bool,
@@ -211,6 +212,7 @@ impl ScopeNode {
             children: Vec::new(),
             navs: Vec::new(),
             own_lets: Vec::new(),
+            controlled_sliders: Vec::new(),
             effects: Vec::new(),
             has_effect_subtree: false,
             has_unmount_subtree: false,
@@ -258,7 +260,7 @@ struct Model {
     controls: Vec<controls::ControlCode>,
     // Scroll views bound to one variable in a scope share its write-back.
     scroll_controls: HashMap<(usize, String), usize>,
-    controlled_sliders: Vec<usize>,
+    has_controlled_sliders: bool,
     effects: Vec<EffectMeta>,
     collect_effects_fns: String,
     collect_effects_root: String,
@@ -721,6 +723,12 @@ impl<'a> Lower<'a> {
             if !self.scopes[id].vars.is_empty() {
                 let _ = writeln!(self.model.structs, "    vars: ByldVars{id},");
             }
+            for slider in &self.scopes[id].controlled_sliders {
+                let _ = writeln!(
+                    self.model.structs,
+                    "    slider_{slider}: std::cell::Cell<Option<(f64, f64)>>,"
+                );
+            }
             if !self.scopes[id].effects.is_empty() {
                 let _ = writeln!(
                     self.model.structs,
@@ -1134,6 +1142,9 @@ impl<'a> Lower<'a> {
                 let _ = write!(out, " {}: {},", var.field, var.local);
             }
             out.push_str(" },");
+        }
+        for slider in &self.scopes[id].controlled_sliders {
+            let _ = write!(out, " slider_{slider}: std::cell::Cell::new(None),");
         }
         if !self.scopes[id].effects.is_empty() {
             out.push_str(" effects: [");

@@ -144,6 +144,7 @@ impl Painter<'_> {
             frame.begin_clip(window);
         }
         if what.modal && !self.inert {
+            self.cursors.clear();
             self.layers.floor = self.items.len();
             self.layers.scrollers = self.scrolling.scrollers.len();
             self.edges.clear();
@@ -178,8 +179,21 @@ impl Painter<'_> {
                 }
             }
         }
-        let under = Under::window((width, height));
+        let mut under = Under::window((width, height));
+        under.through = area.is_some_and(|a| a.through);
+        let receives = !under.through && !self.inert;
+        let cursor = item.extra.and_then(|i| tree.extras[i].effects.cursor);
+        if what.modal
+            && receives
+            && let Some(icon) = cursor
+        {
+            self.cursors.layer(under.parent, icon);
+        }
         for child in tree.flow(at) {
+            if !what.modal && receives {
+                self.cursors
+                    .layer(tree.items[child].rect, cursor.unwrap_or_default());
+            }
             self.node(child, &under);
         }
         if let Some(frame) = self.frame.as_deref_mut() {

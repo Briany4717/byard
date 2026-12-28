@@ -132,6 +132,7 @@ impl Ripples {
 pub(super) struct Painter<'a> {
     pub tree: &'a Tree,
     pub meshes: &'a mut super::canvas::Meshes,
+    pub cursors: &'a mut super::cursor::Cursors,
     pub ripples: &'a mut Ripples,
     pub glows: &'a mut Glows,
     pub reach: Reach,
@@ -245,6 +246,7 @@ impl Painter<'_> {
         let under = Under::window(size);
         self.edges.clear();
         self.layers.begin();
+        self.cursors.clear();
         for at in tree.siblings(0, tree.items.len()) {
             if !tree.is_layer(at) {
                 self.node(at, &under);
@@ -315,6 +317,20 @@ impl Painter<'_> {
             pressed,
             ..*under
         };
+        if !under.through && !self.inert && !self.out {
+            self.cursors.register(
+                item,
+                area,
+                extra.and_then(|e| e.effects.cursor),
+                &spot,
+                under.seen,
+            );
+        }
+        self.paint_item(at, spot, under);
+    }
+
+    fn paint_item(&mut self, at: usize, spot: Spot, under: &Under) {
+        let item = &self.tree.items[at];
         match item.kind {
             Kind::Spacer | Kind::Gap => {}
             Kind::Container | Kind::Canvas => self.boxed(at, spot, under),

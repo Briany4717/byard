@@ -49,8 +49,10 @@ impl<'a> Lower<'a> {
             return Err((el.span, "an Overlay has no states in native views"));
         }
         let (mut modal, mut outside, mut scrim) = ("true".to_owned(), None, "None".to_owned());
+        let mut effects = Vec::new();
         for attr in parts.rest {
             match attr.name.as_str() {
+                "cursor" => effects.push(("cursor", self.cursor_keyword(prop(attr)?, env)?)),
                 "modal" => modal = self.compile_bool_prop(attr, env)?,
                 "dismiss_on_outside" => outside = Some(self.compile_bool_prop(attr, env)?),
                 "scrim" => {
@@ -63,6 +65,7 @@ impl<'a> Lower<'a> {
         let outside = outside.unwrap_or_else(|| "_modal".to_owned());
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         visit.push_str(&parts.before);
+        visit.push_str(&super::effects::sent(effects));
         let _ = write!(
             visit,
             "{{ let _modal = {modal};\nsend(Node::Overlay {{ modal: _modal, outside: {outside}, scrim: {scrim} }}); }}\n\

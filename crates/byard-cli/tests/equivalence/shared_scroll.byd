@@ -1,5 +1,7 @@
 //# wheel: 200 50 0 -10
 //# hover: 200 50
+//# hover: 40 80
+//# hover: 40 120
 //# wheel: 40 50 0 1
 //# wheel: 200 50 0 -10
 //# tap: Shrink
@@ -17,8 +19,8 @@ View Main() {
         Row #[width: 400, height: 100] {
             ScrollView #[width: 100, height: 100, offset: (0, y)] {
                 Column {
-                    Box #[width: 100, height: 100]
-                    Box #[width: 100, height: 50] { Text("Side") }
+                    Box #[width: 100, height: 100, cursor: grab]
+                    Box #[width: 100, height: 50, cursor: copy] { Text("Side") }
                 }
             }
             ScrollView #[width: 300, height: 100, offset: (0, y)] {

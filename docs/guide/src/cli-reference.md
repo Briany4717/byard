@@ -662,7 +662,7 @@ Native schema 17 accepts the following constructs.
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
   says nothing of them. What a `let` makes of a list, by a `filter` or a `sortBy`,
-  is kept until a state it reads changes. Unsupported properties such as `cursor` and `snap` stop
+  is kept until a state it reads changes. Unsupported properties such as `fuse` and `snap` stop
   the build with an `error[aot]` diagnostic.
 - A declared project font selected by a theme style or a literal `font`, with up to
   six axes in `variations`, which may change with state or move `with` a curve. A
@@ -675,6 +675,7 @@ Native schema 17 accepts the following constructs.
   `overlay`, `outline` with its width and offset, and `shadow`. They come right
   before the element in a `Node::Effects` and a `Node::Shadows`, which an element
   without any does not send.
+- `cursor` with a keyword or a conditional choice of keywords, including a pressed state.
 - `light` with its halo, its look and the place it gathers at, `hand_light` and
   `aurora`, on any element with a box. They come in a `Node::Light`. The host
   follows the hand and keeps the clock of a press and of an aurora, in the

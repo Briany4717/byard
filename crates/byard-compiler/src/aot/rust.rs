@@ -2263,6 +2263,7 @@ const WINDOW: &str = r"
                     backdrop_tint: effects.backdrop_tint,
                     blur_saturation: effects.blur_saturation,
                     blur_quality: effects.blur_quality,
+                    cursor: effects.cursor.and_then(host::CursorIcon::from_keyword),
                     ripple: effects.ripple,
                     ripple_active: effects.ripple_active,
                     ripple_radius: effects.ripple_radius,

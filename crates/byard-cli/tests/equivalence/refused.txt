@@ -217,9 +217,6 @@ unsupported native event: `wheel`
 unsupported native expression
     docs/guide/src/styling.md#shadows-2
 
-unsupported native property: `cursor`
-    docs/guide/src/events-and-actions.md#pointer-cursor
-
 unsupported native property: `drag_out`
     docs/guide/src/events-and-actions.md#drag-and-drop-2
 

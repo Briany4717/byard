@@ -30,6 +30,8 @@ pub struct Effects {
     pub blur_saturation: f32,
     /// Resolution tier (0 automatic, 1 low, 2 high).
     pub blur_quality: u32,
+    /// Pointer shape while over the element.
+    pub cursor: Option<byard_core::CursorIcon>,
     /// Ink captured at the start of a press.
     pub ripple: Option<[f32; 4]>,
     /// Whether a fresh press starts ink.
@@ -62,6 +64,7 @@ impl Default for Effects {
             backdrop_tint: None,
             blur_saturation: 1.8,
             blur_quality: 0,
+            cursor: None,
             ripple: None,
             ripple_active: false,
             ripple_radius: None,

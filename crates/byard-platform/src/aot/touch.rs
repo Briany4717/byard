@@ -154,6 +154,7 @@ pub(super) struct Press {
     /// The element it began on, while there is one.
     pub on: Option<Target>,
     pub pos: (f32, f32),
+    pub(super) cursor: Option<super::cursor::Capture>,
     pub(super) time_ms: u64,
     clock_ms: u64,
     /// Whether it went far enough to be a drag.
@@ -476,6 +477,7 @@ impl<V: View> Runtime<V> {
             pointer: event.pointer,
             on,
             pos: event.pos,
+            cursor: self.scene.cursors.hit(event.pos),
             time_ms: event.time_ms,
             clock_ms: self.now_ms,
             far: false,

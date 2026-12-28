@@ -259,6 +259,7 @@ impl Words<'_> {
             backdrop_tint: self.color(),
             blur_saturation: self.read(),
             blur_quality: self.read(),
+            cursor: byard_core::CursorIcon::from_keyword(self.word()),
             ripple: self.color(),
             ripple_active: self.read(),
             ripple_radius: self.maybe(),
@@ -1026,7 +1027,7 @@ pub(super) fn asks(again: bool) -> String {
     format!("asks for another frame: {again}")
 }
 
-/// Compare each pane and press at its depth relative to fills and text.
+/// Compare each solid box, pane and press at its depth relative to fills and text.
 fn surface_effects(
     frame: &RenderFrame,
     pieces: &mut Vec<(f32, String)>,
@@ -1034,6 +1035,19 @@ fn surface_effects(
 ) {
     let place = |v| round(v, 2);
     let color = |v| round(v, 4);
+    let boxes = frame.instances().iter().zip(frame.solid_depths());
+    for ((base, &depth), &at) in boxes.zip(frame.solid_clips()) {
+        let line = format!(
+            "box {:?} {:?} radii={:?} smooth={:?} turn={:?} clip={:?}",
+            place(base.rect),
+            color(base.color),
+            place(base.radii),
+            base.smooth,
+            turn(base.transform),
+            clip(at)
+        );
+        pieces.push((depth, line));
+    }
     for (ink, &at) in frame.ripples().iter().zip(frame.ripple_clips()) {
         let line = format!(
             "ripple {:?} {:?} {:?} radii={:?} smooth={:?} translate={:?} scale={:?} rotate={:?} origin={:?} clip={:?}",
@@ -1082,19 +1096,6 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
             })
     };
     let mut pieces: Vec<(f32, String)> = Vec::new();
-    let boxes = frame.instances().iter().zip(frame.solid_depths());
-    for ((base, &depth), &at) in boxes.zip(frame.solid_clips()) {
-        let line = format!(
-            "box {:?} {:?} radii={:?} smooth={:?} turn={:?} clip={:?}",
-            place(base.rect),
-            color(base.color),
-            place(base.radii),
-            base.smooth,
-            turn(base.transform),
-            clip(at)
-        );
-        pieces.push((depth, line));
-    }
     surface_effects(frame, &mut pieces, clip);
     let boxes = frame.decorated().iter().zip(frame.decorated_depths());
     for ((edge, &depth), &at) in boxes.zip(frame.decorated_clips()) {
@@ -1166,6 +1167,10 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
     pieces.sort_by(|(a, _), (b, _)| b.total_cmp(a));
     let ground = std::iter::once(format!("ground {:?}", round(frame.ground(), 3)));
     ground
+        .chain(std::iter::once(format!(
+            "cursor {:?}",
+            frame.pointer_cursor()
+        )))
         .chain(pieces.into_iter().map(|(_, line)| line))
         .chain(counted(frame))
         .chain(told(frame))

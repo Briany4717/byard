@@ -2514,11 +2514,11 @@ fn unsupported_layout_properties_fail_strictly() {
     let project = Project::new("layout-reject");
     for (body, reason) in [
         (
-            "Row #[cursor: pointer] { Text(\"a\") }",
+            "Row #[fuse: 4] { Text(\"a\") }",
             "unsupported native property",
         ),
         (
-            "Box #[cursor: grab] { Text(\"a\") }",
+            "Box #[drag_out: { kind: .text, value: \"tab\" }] { Text(\"a\") }",
             "unsupported native property",
         ),
         (
@@ -3072,7 +3072,7 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
             "Int or Float",
         ),
         (
-            "View Main() { var on = false\n Column { Toggle #[bind: on, cursor: grab] } }",
+            "View Main() { var on = false\n Column { Toggle #[bind: on, drag_out: { kind: .text, value: \"tab\" }] } }",
             "unsupported native property",
         ),
         (
@@ -4490,7 +4490,7 @@ fn nav_rejects_unsupported_properties_and_words_that_are_not_written() {
             "max_depth",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, cursor: pointer] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, fuse: 4] { route "/" { Text("a") } } }"#,
             "unsupported native property",
         ),
         (

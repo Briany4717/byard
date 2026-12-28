@@ -19,6 +19,7 @@ mod canvas;
 pub use byard_core::canvas::{PathCommand, Primitive};
 pub use canvas::{CanvasPaint, CanvasText};
 mod controllers;
+mod cursor;
 mod effects;
 mod fields;
 mod layers;
@@ -33,6 +34,7 @@ mod style;
 mod touch;
 pub use app::{App, services};
 pub use area::{Area, Details, Event, Target, Touch};
+pub use byard_core::CursorIcon;
 pub use byard_core::controls::overlay::Anchor;
 pub use byard_core::frame::{
     FontFace, FontTable, Gradient, GradientKind, MotionCurve, Shadow, Stops,
@@ -477,6 +479,7 @@ impl<V: View> Runtime<V> {
             tree: &self.scene.tree,
             meshes: &mut self.scene.meshes,
             glows: &mut self.scene.glows,
+            cursors: &mut self.scene.cursors,
             ripples: &mut self.scene.ripples,
             reach,
             measurer: &mut self.scene.measurer,
@@ -923,8 +926,12 @@ impl<V: View> Runtime<V> {
         }
         self.arrive();
         self.let_go();
+        let captured = self.press.as_ref().and_then(|press| press.cursor);
         let needs_draw = self.dirty || saw_access || self.moves() || frame.ground()[3] <= 0.0;
         if !needs_draw {
+            if !events.is_empty() {
+                frame.set_pointer_cursor(self.scene.cursors.resolve(self.pointer, captured));
+            }
             self.sizes.told = false;
             return;
         }
@@ -933,6 +940,7 @@ impl<V: View> Runtime<V> {
             frame.begin_access();
         }
         self.visit(Some(&mut *frame));
+        frame.set_pointer_cursor(self.scene.cursors.resolve(self.pointer, captured));
         self.paint.apply(frame);
         self.settle_offsets();
         self.measure();

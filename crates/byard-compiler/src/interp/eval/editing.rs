@@ -312,12 +312,19 @@ impl FieldHandle {
     /// the text scrolls after it.
     pub(super) fn pointer_drag(self) -> Action {
         Box::new(move |ctx, _| {
+            // Crossing a field during another element's drag must not
+            // create a caret or expose a selection to a screen reader.
+            if !self
+                .store
+                .borrow()
+                .get(self.elem)
+                .is_some_and(|state| state.dragging)
+            {
+                return;
+            }
             let (x, y) = self.pointer();
             let geom = &self.geom;
             self.edit(ctx, |state, value| {
-                if !state.dragging {
-                    return Outcome::None;
-                }
                 if let Some(g) = geom.multi {
                     let (at_x, at_y) = (x - geom.text_x, y - g.text_y + state.scroll_y);
                     return self.with_multi(|m| match m {

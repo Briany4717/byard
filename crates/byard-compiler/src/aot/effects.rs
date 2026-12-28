@@ -161,6 +161,8 @@ pub struct Effects {
     pub blur_saturation: f32,
     /// Resolution tier (0 automatic, 1 low, 2 high).
     pub blur_quality: u32,
+    /// Pointer shape while over the element.
+    pub cursor: Option<&'static str>,
     /// Ink captured at the start of a press.
     pub ripple: Option<[f32; 4]>,
     /// Whether a fresh press starts ink.
@@ -193,6 +195,7 @@ impl Effects {
         backdrop_tint: None,
         blur_saturation: 1.8,
         blur_quality: 0,
+        cursor: None,
         ripple: None,
         ripple_active: false,
         ripple_radius: None,
@@ -874,6 +877,20 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// Validate both branches and send only the chosen keyword to the host.
+    pub(super) fn cursor_keyword(
+        &mut self,
+        value: &'a Expr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        self.choose(value, env, &mut |_, leaf| {
+            let word = token(leaf)
+                .filter(|word| byard_core::CursorIcon::from_keyword(word).is_some())
+                .ok_or((leaf.span(), "expected a cursor keyword"))?;
+            Ok(format!("Some({word:?})"))
+        })
+    }
+
     /// A field of an element's `Effects`, if `attr` is one.
     pub(super) fn drawn_field(
         &mut self,
@@ -896,6 +913,7 @@ impl<'a> Lower<'a> {
             "blur_saturation",
             "blur_quality",
             "backdrop_tint",
+            "cursor",
             "ripple",
             "ripple_active",
             "ripple_radius",
@@ -978,6 +996,10 @@ impl<'a> Lower<'a> {
             ("ripple_radius", None) => {
                 let radius = self.one(value, mover, env)?;
                 put(name, format!("Some({radius})"));
+            }
+            ("cursor", None) => {
+                let icon = self.cursor_keyword(value, env)?;
+                put(name, icon);
             }
             ("blur_quality", None) => {
                 let tiers = &[("auto", "0u32"), ("low", "1u32"), ("high", "2u32")];

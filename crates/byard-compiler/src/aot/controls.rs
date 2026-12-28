@@ -40,9 +40,10 @@ impl<'a> Lower<'a> {
         el: &'a ElementNode,
         env: &Bindings<'a>,
     ) -> Result<(), Failure> {
+        let allow_anchor = el.name.as_str() == "TextField";
         if !el.content.is_empty()
             || el.action.is_some()
-            || el.anchor_name.is_some()
+            || (el.anchor_name.is_some() && !allow_anchor)
             || !el.children.is_empty()
         {
             return Err((
@@ -78,7 +79,7 @@ impl<'a> Lower<'a> {
         Ok((props, parts.enabled))
     }
 
-    fn resolve_bind(
+    pub(super) fn resolve_bind(
         &self,
         attr: &'a Attr,
         env: &Bindings<'a>,
@@ -266,6 +267,10 @@ impl<'a> Lower<'a> {
         };
         let Some(bind_attr) = bind_attr else {
             let (props, enabled_expr) = self.held_props(el, &rest, held, Role::TextField, env)?;
+            if let Some(name) = el.anchor_name.as_ref() {
+                let target = format!("Target::Control({control_expr})");
+                self.register_anchor(name, Some(&target), &enabled_expr);
+            }
             let node = props.sent(|props| format!("send(Node::TextField {{ value: \"\", placeholder: {placeholder_code}, lines: {lines_code}, interactive: false, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
             self.scopes[self.cur_scope].visit_body.push_str(&node);
             self.model.controls.push(ControlCode {
@@ -283,6 +288,10 @@ impl<'a> Lower<'a> {
         }
 
         let (props, enabled_expr) = self.held_props(el, &rest, held, Role::TextField, env)?;
+        if let Some(name) = el.anchor_name.as_ref() {
+            let target = format!("Target::Control({control_expr})");
+            self.register_anchor(name, Some(&target), &enabled_expr);
+        }
 
         let target = place_code(&place, &self.expressions);
         let node = props.sent(|props| format!("send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, lines: {lines_code}, interactive: true, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));

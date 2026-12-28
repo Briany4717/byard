@@ -65,6 +65,8 @@ pub enum Event {
     DragEnd,
     /// A key went down while it has the keyboard.
     KeyDown,
+    /// A whole key chord went down while it has the keyboard.
+    Chord,
     /// One came up.
     KeyUp,
     /// A press beside a layer, or Escape, asks it to go.
@@ -151,6 +153,8 @@ pub struct Area<'a> {
     pub measured: Option<usize>,
     /// Whether it takes input.
     pub enabled: bool,
+    /// Whether the view asks for this element to have keyboard focus.
+    pub focused: Option<bool>,
     /// Whether it is drawn another way under the pointer or a press.
     pub tracked: bool,
     /// Whether the pointer goes through it and all that is in it.
@@ -190,6 +194,7 @@ impl Area<'_> {
         on: &[],
         measured: None,
         enabled: true,
+        focused: None,
         tracked: false,
         through: false,
         apart: false,
@@ -331,6 +336,7 @@ fn event(name: &str) -> Option<(&'static str, Hands)> {
         "drag" => ("Drag", Hands::Drag),
         "drag_end" => ("DragEnd", Hands::Drag),
         "key_down" => ("KeyDown", Hands::Key),
+        "chord" => ("Chord", Hands::Key),
         "key_up" => ("KeyUp", Hands::Key),
         "dismiss" => ("Dismiss", Hands::Nothing),
         _ => return None,
@@ -386,7 +392,17 @@ impl<'a> Lower<'a> {
                 format!("Some({})", self.compile_placeholder(attr, env)?)
             }
             "hidden" | "mixed" | "selected" | "disabled" => self.compile_bool_prop(attr, env)?,
-            "checked" | "expanded" => format!("Some({})", self.compile_bool_prop(attr, env)?),
+            "checked" | "expanded" => {
+                let val = self
+                    .expressions
+                    .compile_in(prop(attr)?, &env.values, None)?;
+                match (val.kind, val.optional) {
+                    (Kind::None, _) => "None".to_owned(),
+                    (Kind::Bool, true) => self.expressions.code(val).to_owned(),
+                    (Kind::Bool, false) => format!("Some({})", self.expressions.code(val)),
+                    _ => return Err((attr.span, "expected an optional boolean property")),
+                }
+            }
             "role" => {
                 const REASON: &str = "expected a role that native views have";
                 format!("Some({})", self.word_of(attr, &ROLES, REASON, env)?)
@@ -482,13 +498,25 @@ impl<'a> Lower<'a> {
         block: &StateBlock,
         states: &States,
     ) -> Result<Option<String>, Failure> {
-        if !block.remote.is_empty() {
-            return Err((
-                block.span,
-                "states of another element are not supported in native views",
-            ));
+        let mut all = Vec::with_capacity(block.states.len() + block.remote.len() + 1);
+        for remote in &block.remote {
+            let Some(anchor) = self.lookup_anchor(&remote.name) else {
+                return Err((
+                    remote.span,
+                    "states of another element require a prior anchor in the same view",
+                ));
+            };
+            let expr = match remote.kind {
+                StyleStateKind::Focused => format!("{}[2]", anchor.on_var),
+                _ => {
+                    return Err((
+                        remote.span,
+                        "only focused state selectors of another element are supported in native views",
+                    ));
+                }
+            };
+            all.push(expr);
         }
-        let mut all = Vec::with_capacity(block.states.len() + 1);
         for state in &block.states {
             all.push(match state {
                 StyleStateKind::Hover => format!("{}[0]", states.on),
@@ -569,6 +597,8 @@ impl<'a> Lower<'a> {
         let mut rest = Vec::with_capacity(attrs.len());
         let mut states = States::default();
         let mut control = None;
+        let mut focused = None;
+        let mut focus_attr = None;
         if let Some(held) = held {
             control = Some(held.number);
             states.disabled = held.disabled.map(str::to_owned);
@@ -582,6 +612,13 @@ impl<'a> Lower<'a> {
             }
             match (&attr.kind, attr.name.as_str()) {
                 (AttrKind::Event { action, payload }, name) => {
+                    if name == "dismiss"
+                        && !layer
+                        && el.attrs.iter().any(|a| a.name.as_str() == "anchor_to")
+                    {
+                        rest.push(attr);
+                        continue;
+                    }
                     let Some((what, hands)) = event(name) else {
                         return Err((attr.span, "unsupported native event"));
                     };
@@ -613,6 +650,10 @@ impl<'a> Lower<'a> {
                     ));
                 }
                 (_, "disabled") => states.disabled = Some(self.compile_bool_prop(attr, env)?),
+                (_, "focused") => {
+                    focused = Some(self.compile_bool_prop(attr, env)?);
+                    focus_attr = Some(attr);
+                }
                 (_, "selected") => states.selected = Some(self.compile_bool_prop(attr, env)?),
                 (_, "invalid") => states.invalid = Some(self.compile_bool_prop(attr, env)?),
                 (_, "interactive") => through = Some(self.compile_bool_prop(attr, env)?),
@@ -654,9 +695,17 @@ impl<'a> Lower<'a> {
             StyleStateKind::FocusVisible,
             StyleStateKind::Dragging,
         ]);
-        // A layer is known from one frame to the next by its number.
+        // A layer and anchored Box/Column are known from one frame to the next by their number.
+        let anchored_container =
+            el.anchor_name.is_some() && matches!(el.name.as_str(), "Box" | "Column");
         let numbered = control.is_none()
-            && (button || layer || touched || !on.is_empty() || states.disabled.is_some());
+            && (button
+                || layer
+                || anchored_container
+                || touched
+                || !on.is_empty()
+                || states.disabled.is_some()
+                || focused.is_some());
         let enabled = states
             .disabled
             .as_deref()
@@ -668,6 +717,31 @@ impl<'a> Lower<'a> {
             .disabled
             .as_deref()
             .map(|disabled| format!("if {disabled} {{ return None; }}\n"));
+        // A focus transition writes the bound variable before the user's
+        // handler reads it. Keep both in one action to settle the view once.
+        if let Some(attr) = focus_attr {
+            let (place, ty) = self.resolve_bind(attr, env)?;
+            let AttrKind::Prop { value } = &attr.kind else {
+                return Err((attr.span, "expected a focus binding"));
+            };
+            for (what, lit) in [("Focus", "true"), ("Blur", "false")] {
+                let next = self.expressions.value(super::expr::Kind::Bool, lit);
+                let mut body = self.assign_place(
+                    &place,
+                    ty,
+                    crate::parser::ast::AssignOp::Assign,
+                    next,
+                    value,
+                )?;
+                if let Some(answer) = on.iter().find(|a| a.what == what) {
+                    body.push_str(&self.answer(answer, env)?);
+                }
+                let number = self.run_by(&body, env);
+                let _ = write!(answers, "(Event::{what}, {number}), ");
+                id.get_or_insert(number);
+            }
+            on.retain(|answer| !matches!(answer.what, "Focus" | "Blur"));
+        }
         for answer in &on {
             let mut body = self.answer(answer, env)?;
             if let Some(guard) = &guard {
@@ -723,7 +797,7 @@ impl<'a> Lower<'a> {
                 states.on
             );
         }
-        let numbered = numbered || tracked || !on.is_empty();
+        let numbered = numbered || tracked || !on.is_empty() || focused.is_some();
         if !plain && (numbered || !area.is_empty() || through.is_some() || measured.is_some()) {
             // A control is known by its own number.
             if let Some(id) = id.as_ref().filter(|_| control.is_none()) {
@@ -737,6 +811,9 @@ impl<'a> Lower<'a> {
             }
             if states.disabled.is_some() {
                 let _ = write!(area, "enabled: {enabled}, ");
+            }
+            if let Some(focused) = &focused {
+                let _ = write!(area, "focused: Some({focused}), ");
             }
             if tracked {
                 area.push_str("tracked: true, ");
@@ -757,7 +834,8 @@ impl<'a> Lower<'a> {
         let mut ranked = Vec::with_capacity(blocks.len());
         for block in blocks {
             if let Some(cond) = self.condition(block, &states)? {
-                let rank = block.states.len() + usize::from(block.viewport.is_some());
+                let rank =
+                    block.states.len() + block.remote.len() + usize::from(block.viewport.is_some());
                 let attrs = block.attrs.as_slice();
                 ranked.push((rank, State { cond, attrs }));
             }

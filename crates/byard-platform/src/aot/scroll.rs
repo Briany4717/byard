@@ -28,6 +28,18 @@ pub enum Along {
     Kept(f32, usize),
 }
 
+/// Where a scroll settles once it stops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Snap {
+    /// Free scrolling: never snaps.
+    #[default]
+    None,
+    /// Settle to the nearest viewport-sized page.
+    Page,
+    /// Settle to the nearest child boundary.
+    Item,
+}
+
 /// How an element scrolls what is in it, given right before it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Scroll {
@@ -35,6 +47,8 @@ pub struct Scroll {
     pub id: usize,
     /// Sideways, and down.
     pub along: [Along; 2],
+    /// Where it settles once scrolling stops.
+    pub snap: Snap,
 }
 
 /// An element that scrolls, once it has a place.
@@ -128,6 +142,9 @@ pub(super) struct Axis {
 pub(super) struct Scroller {
     id: usize,
     pub axes: [Option<Axis>; 2],
+    pub snap: Snap,
+    /// Sorted, clamped child start offsets per axis for [`Snap::Item`].
+    item_bounds: [Vec<f32>; 2],
     /// Its box in the window, and what of it the ones around it show.
     pub view: Rect,
     pub seen: Rect,
@@ -135,12 +152,20 @@ pub(super) struct Scroller {
     pub parent: Option<usize>,
 }
 
+/// Sub-pixel tolerance for "already on a snap boundary".
+const SNAP_EPS: f32 = 0.5;
+/// Renders of quiet (no wheel/trackpad input) before a snapped view settles.
+const SETTLE_FRAMES: u64 = 4;
+/// Fling velocity (px/s) above which release projects one boundary ahead.
+const FLING_VELOCITY: f32 = 150.0;
+
 impl Scroller {
     pub fn new(
         placed: &Placed,
         most: [f32; 2],
         [view, seen]: [Rect; 2],
         parent: Option<usize>,
+        item_bounds: [Vec<f32>; 2],
     ) -> Option<Self> {
         let movable = |i: usize| {
             let control = match placed.scroll.along[i] {
@@ -158,6 +183,8 @@ impl Scroller {
         axes.iter().any(Option::is_some).then_some(Self {
             id: placed.scroll.id,
             axes,
+            snap: placed.scroll.snap,
+            item_bounds,
             view,
             seen,
             parent,
@@ -169,6 +196,75 @@ impl Scroller {
             axis.is_some_and(|axis| can_scroll(axis.at, by, axis.most))
         };
         self.axes.iter().zip(by).any(moves)
+    }
+
+    /// The scrollable axis with travel (`most > 0`), vertical preferred.
+    fn scrollable_axis(&self) -> Option<(usize, Axis, f32)> {
+        let vp = [self.view.width, self.view.height];
+        [1, 0].into_iter().find_map(|i| {
+            let axis = self.axes[i].filter(|a| a.most > 0.0)?;
+            Some((i, axis, vp[i]))
+        })
+    }
+
+    /// Nearest rest offset on axis `i` without fling projection.
+    fn snap_target(&self, i: usize, cur: f32, most: f32, vp: f32) -> Option<f32> {
+        match self.snap {
+            Snap::None => None,
+            Snap::Page => (vp > 0.0).then(|| ((cur / vp).round() * vp).clamp(0.0, most)),
+            Snap::Item => self.item_bounds[i]
+                .iter()
+                .copied()
+                .min_by(|a, b| (a - cur).abs().total_cmp(&(b - cur).abs()))
+                .map(|v| v.clamp(0.0, most)),
+        }
+    }
+
+    /// Ordered boundary offsets on axis `i`, for fling projection.
+    fn snap_bounds(&self, i: usize, most: f32, vp: f32) -> Option<std::borrow::Cow<'_, [f32]>> {
+        match self.snap {
+            Snap::None => None,
+            Snap::Page => {
+                if vp <= 0.0 {
+                    return None;
+                }
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let last = (most / vp).ceil().max(0.0) as usize;
+                #[allow(clippy::cast_precision_loss)]
+                let pages = (0..=last).map(|p| ((p as f32) * vp).min(most)).collect();
+                Some(std::borrow::Cow::Owned(pages))
+            }
+            Snap::Item => Some(std::borrow::Cow::Borrowed(&self.item_bounds[i])),
+        }
+    }
+
+    /// Target offset on release, projecting one boundary in the fling direction
+    /// when `|vel|` exceeds [`FLING_VELOCITY`].
+    fn snap_settle_target(&self, i: usize, cur: f32, most: f32, vp: f32, vel: f32) -> Option<f32> {
+        let bounds = self.snap_bounds(i, most, vp)?;
+        if bounds.is_empty() {
+            return None;
+        }
+        let nearest = bounds
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (**a - cur).abs().total_cmp(&(**b - cur).abs()))
+            .map(|(idx, _)| idx)?;
+        let target = if vel > FLING_VELOCITY {
+            bounds
+                .iter()
+                .position(|&b| b > cur + SNAP_EPS)
+                .unwrap_or(nearest)
+        } else if vel < -FLING_VELOCITY {
+            bounds
+                .iter()
+                .rposition(|&b| b < cur - SNAP_EPS)
+                .unwrap_or(nearest)
+        } else {
+            nearest
+        };
+        let target = target.clamp(nearest.saturating_sub(1), nearest + 1);
+        Some(bounds[target].clamp(0.0, most))
     }
 }
 
@@ -186,16 +282,25 @@ pub(super) struct Reachable {
 pub(super) struct Drag {
     pointer: PointerId,
     from: (f32, f32),
-    id: usize,
+    pub id: usize,
     axes: [Option<Axis>; 2],
+    /// Latest offset computed during this drag, for release snapping even
+    /// before the next frame repaints.
+    last_at: [f32; 2],
     /// Whether it is still a press on something that taps.
-    waits: bool,
+    pub waits: bool,
 }
 
 /// What scrolls in the last frame, and what scrolls it.
 #[derive(Default)]
 pub(super) struct Scrolling {
     pub corrected: bool,
+    /// Whether a snapped view is waiting for quiet renders to settle.
+    pub pending_snap: bool,
+    frame_seq: u64,
+    quiet: FxHashMap<usize, u64>,
+    vel: FxHashMap<usize, f32>,
+    vel_last: FxHashMap<usize, (f32, u64)>,
     /// What a person can scroll, each before what is in it.
     pub scrollers: Vec<Scroller>,
     /// What a reader can bring into view.
@@ -284,11 +389,16 @@ impl<V: View> Runtime<V> {
             return;
         };
         let id = over.id;
+        let snapped = over.snap != Snap::None;
         let moves = over.axes.into_iter().zip(by).enumerate();
         self.scroll_all(moves.filter_map(|(i, (axis, by))| {
             let axis = axis?;
             Some((id, i, axis, scrolled(axis.at, by, axis.most)))
         }));
+        if snapped {
+            self.scrolling.quiet.insert(id, self.scrolling.frame_seq);
+            self.scrolling.pending_snap = true;
+        }
     }
 
     /// Begins to scroll what is under a press, unless what it is on takes it. On
@@ -335,6 +445,7 @@ impl<V: View> Runtime<V> {
                 from: event.pos,
                 id: s.id,
                 axes: s.axes,
+                last_at: std::array::from_fn(|i| s.axes[i].map_or(0.0, |a| a.at)),
                 waits: claimed,
             });
     }
@@ -363,21 +474,106 @@ impl<V: View> Runtime<V> {
             let scroller = self.scrolling.scrollers.iter().find(|s| s.id == id)?;
             scroller.axes[i].map(|axis| axis.at)
         };
-        let moves: Vec<Move> = drag
-            .axes
-            .into_iter()
-            .zip(by)
-            .enumerate()
-            .filter_map(|(i, (axis, by))| {
-                let from = axis?;
-                let axis = Axis {
-                    at: now(drag.id, i)?,
-                    ..from
-                };
-                Some((drag.id, i, axis, scrolled(from.at, by, from.most)))
-            })
-            .collect();
+        let mut last_at = drag.last_at;
+        let mut moves: Vec<Move> = Vec::new();
+        for (i, (axis, by)) in drag.axes.into_iter().zip(by).enumerate() {
+            let Some(from) = axis else { continue };
+            let Some(cur) = now(drag.id, i) else { continue };
+            let to = scrolled(from.at, by, from.most);
+            last_at[i] = to;
+            moves.push((drag.id, i, Axis { at: cur, ..from }, to));
+        }
+        drag.last_at = last_at;
+        self.scrolling.drag = Some(drag);
+        if let Some(axis_idx) = self
+            .scrolling
+            .scrollers
+            .iter()
+            .find(|s| s.id == drag.id)
+            .and_then(|s| s.scrollable_axis().map(|(i, _, _)| i))
+        {
+            let offset = last_at[axis_idx];
+            if let Some((prev_off, prev_t)) = self.scrolling.vel_last.get(&drag.id).copied() {
+                let dt = event.time_ms.saturating_sub(prev_t);
+                if dt > 0 {
+                    #[allow(clippy::cast_precision_loss)]
+                    let vel = (offset - prev_off) / (dt as f32 / 1000.0);
+                    self.scrolling.vel.insert(drag.id, vel);
+                }
+            }
+            self.scrolling
+                .vel_last
+                .insert(drag.id, (offset, event.time_ms));
+        }
         self.scroll_all(moves);
+    }
+
+    /// Snaps `id` to its target boundary when a drag finishes.
+    pub(super) fn snap_release(&mut self, drag: Drag) {
+        let id = drag.id;
+        let vel = self.scrolling.vel.remove(&id).unwrap_or(0.0);
+        self.scrolling.vel_last.remove(&id);
+        let Some(s) = self.scrolling.scrollers.iter().find(|s| s.id == id) else {
+            return;
+        };
+        if s.snap == Snap::None {
+            return;
+        }
+        let Some((i, axis, vp)) = s.scrollable_axis() else {
+            return;
+        };
+        let cur = drag.last_at[i];
+        let Some(target) = s.snap_settle_target(i, cur, axis.most, vp, vel) else {
+            return;
+        };
+        if (cur - target).abs() < SNAP_EPS {
+            return;
+        }
+        self.scrolling.quiet.remove(&id);
+        self.scroll_all([(id, i, Axis { at: cur, ..axis }, target)]);
+    }
+
+    /// Once a snapped view has gone quiet for [`SETTLE_FRAMES`] renders without
+    /// scroll input, settle it to its nearest boundary.
+    pub(super) fn settle_snaps(&mut self) {
+        self.scrolling.frame_seq = self.scrolling.frame_seq.wrapping_add(1);
+        self.scrolling.pending_snap = false;
+        let drag_id = self.scrolling.drag.filter(|d| !d.waits).map(|d| d.id);
+        let mut moves: Vec<Move> = Vec::new();
+        let mut waiting = false;
+        for s in &self.scrolling.scrollers {
+            if s.snap == Snap::None || drag_id == Some(s.id) {
+                continue;
+            }
+            let Some((i, axis, vp)) = s.scrollable_axis() else {
+                continue;
+            };
+            if vp <= 0.0 {
+                continue;
+            }
+            let Some(boundary) = s.snap_target(i, axis.at, axis.most, vp) else {
+                continue;
+            };
+            if (axis.at - boundary).abs() < SNAP_EPS {
+                continue;
+            }
+            let quiet = self
+                .scrolling
+                .quiet
+                .get(&s.id)
+                .map_or(SETTLE_FRAMES, |last| {
+                    self.scrolling.frame_seq.saturating_sub(*last)
+                });
+            if quiet >= SETTLE_FRAMES {
+                moves.push((s.id, i, axis, boundary));
+            } else {
+                waiting = true;
+            }
+        }
+        self.scrolling.pending_snap = waiting;
+        if !moves.is_empty() {
+            self.scroll_all(moves);
+        }
     }
 
     /// Scrolls what is around something until it shows, as far as that goes.
@@ -431,5 +627,86 @@ impl Offsets {
     fn set(&mut self, id: usize, i: usize, to: f32) -> bool {
         let kept = self.kept.get_mut(&id);
         kept.map(|(at, _)| at[i] = to).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scroller(snap: Snap, most: [f32; 2], view: Rect, item_bounds: [Vec<f32>; 2]) -> Scroller {
+        let placed = Placed {
+            scroll: Scroll {
+                id: 1,
+                along: [Along::Own, Along::Own],
+                snap,
+            },
+            at: [0.0, 0.0],
+            content: [view.width + most[0], view.height + most[1]],
+        };
+        Scroller::new(&placed, most, [view, view], None, item_bounds).unwrap()
+    }
+
+    #[test]
+    fn snap_none_never_returns_a_target() {
+        let s = scroller(
+            Snap::None,
+            [600.0, 0.0],
+            Rect::new(0.0, 0.0, 300.0, 200.0),
+            [Vec::new(), Vec::new()],
+        );
+        assert_eq!(s.snap_target(0, 120.0, 600.0, 300.0), None);
+        assert_eq!(s.snap_settle_target(0, 120.0, 600.0, 300.0, 500.0), None);
+    }
+
+    #[test]
+    fn snap_page_settles_to_nearest_and_projects_fling() {
+        let s = scroller(
+            Snap::Page,
+            [900.0, 0.0],
+            Rect::new(0.0, 0.0, 300.0, 200.0),
+            [Vec::new(), Vec::new()],
+        );
+        assert_eq!(s.snap_target(0, 120.0, 900.0, 300.0), Some(0.0));
+        assert_eq!(s.snap_target(0, 180.0, 900.0, 300.0), Some(300.0));
+        // Slow release stays on nearest.
+        assert_eq!(
+            s.snap_settle_target(0, 120.0, 900.0, 300.0, 50.0),
+            Some(0.0)
+        );
+        // Forward fling advances one page past current offset.
+        assert_eq!(
+            s.snap_settle_target(0, 120.0, 900.0, 300.0, FLING_VELOCITY + 10.0),
+            Some(300.0)
+        );
+        // Backward fling goes back one page.
+        assert_eq!(
+            s.snap_settle_target(0, 480.0, 900.0, 300.0, -(FLING_VELOCITY + 10.0)),
+            Some(300.0)
+        );
+        // Clamped at the end.
+        assert_eq!(
+            s.snap_settle_target(0, 880.0, 900.0, 300.0, FLING_VELOCITY + 10.0),
+            Some(900.0)
+        );
+    }
+
+    #[test]
+    fn snap_item_settles_to_child_boundaries_and_respects_fling() {
+        let s = scroller(
+            Snap::Item,
+            [500.0, 0.0],
+            Rect::new(0.0, 0.0, 300.0, 100.0),
+            [vec![0.0, 140.0, 320.0, 500.0], Vec::new()],
+        );
+        assert_eq!(s.snap_target(0, 100.0, 500.0, 300.0), Some(140.0));
+        assert_eq!(
+            s.snap_settle_target(0, 100.0, 500.0, 300.0, -(FLING_VELOCITY + 1.0)),
+            Some(0.0)
+        );
+        assert_eq!(
+            s.snap_settle_target(0, 150.0, 500.0, 300.0, FLING_VELOCITY + 1.0),
+            Some(320.0)
+        );
     }
 }

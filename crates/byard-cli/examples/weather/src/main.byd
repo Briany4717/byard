@@ -72,7 +72,7 @@ View Main() {
             err e => { air = "not known" }
     }
 
-    every 30s => { if asked == Asked.answered { ask(places[picked]) } }
+    every 30s => { if asked == Asked.answered { ask(places[picked] ?? { name: "Tokyo", lat: 35.68, lon: 139.69 }) } }
 
     k.Example(title: "Weather", lead: "From open-meteo.com, over HTTP.", light: 1, widest: 600.0) {
         Column #[grow: 1, align_self: stretch, gap: 24] {

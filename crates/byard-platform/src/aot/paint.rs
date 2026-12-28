@@ -10,7 +10,7 @@ use byard_core::controls::{self, Field, Mark, Preedit, Spot};
 use byard_core::edit::{EditStore, FieldFont, access_runs};
 use byard_core::frame::{
     BoxInstance, DecoratedBox, Gradient, LayerMark, Rect, RenderFrame, TextAlign, TextLine,
-    Transform,
+    TextureSampler, Transform,
 };
 use byard_core::light::{Glows, Hand, Scheme, Shine};
 use byard_core::text::{TextMeasurer, TypeSpacing};
@@ -21,7 +21,7 @@ use super::fields::Page;
 use super::layers::Layers;
 use super::scene::{Item, Kind, Tree};
 use super::screens::{Edge, Turned};
-use super::scroll::{Along, Placed, Reachable, Scroller, Scrolling};
+use super::scroll::{Along, Placed, Reachable, Scroller, Scrolling, Snap};
 use super::style::{Flow, Lettering, Style};
 use super::touch::{Group, Item as Used, Use};
 use super::{Composition, Look};
@@ -34,6 +34,8 @@ pub(super) struct Under {
     /// Where a press on it lands: where it is drawn, but for its own size and
     /// turn, which a pointer at its edge would go in and out of (RFC-0011).
     pub pressed: Transform,
+    /// Overlay displacement applied to hit regions before ancestor effects.
+    pub anchor_shift: [f32; 2],
     /// Scroll displacement between the window and this element.
     pub shift: [f32; 2],
     pub opacity: f32,
@@ -329,6 +331,46 @@ impl Painter<'_> {
         self.paint_item(at, spot, under);
     }
 
+    fn image(&mut self, at: usize, spot: Spot, under: &Under) {
+        let item = &self.tree.items[at];
+
+        let used = self.element(at, &spot, under);
+        let scope = self.tell(at, &spot, under, Some(AccessRole::Image), used, |_| {});
+        self.untell(scope);
+        if let Some(frame) = self.frame.as_deref_mut() {
+            let src_val = self.tree.text(item.label);
+            let src = if byard_core::imaging::source::handles(src_val)
+                && src_val.starts_with("icon:")
+                && src_val.ends_with("-symbolic")
+                && let Some(rgba) = item.style.text.color
+            {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let ch = |c: f32| {
+                    (byard_core::color::linear_to_srgb(c.clamp(0.0, 1.0)) * 255.0).round() as u32
+                };
+                let rgb = (ch(rgba[0]) << 16) | (ch(rgba[1]) << 8) | ch(rgba[2]);
+                format!("{src_val}#{rgb:06x}")
+            } else {
+                src_val.to_owned()
+            };
+            let [x, y, w, h] = spot.rect;
+            let tl = spot.transform.apply_point([x, y]);
+            frame.push_texture(TextureSampler {
+                rect: [
+                    tl[0],
+                    tl[1],
+                    w * spot.transform.scale[0],
+                    h * spot.transform.scale[1],
+                ],
+                src,
+                fit: item.style.fit,
+                radii: item.style.radius,
+                smooth: item.style.smooth,
+                opacity: spot.opacity,
+                dirty: true,
+            });
+        }
+    }
     fn paint_item(&mut self, at: usize, spot: Spot, under: &Under) {
         let item = &self.tree.items[at];
         match item.kind {
@@ -358,6 +400,7 @@ impl Painter<'_> {
                     super::vectors::draw(frame, self.tree.vectors[index], rect, tint);
                 }
             }
+            Kind::Image => self.image(at, spot, under),
             Kind::Text => self.turned_text(at, &spot, under),
             Kind::TextField {
                 control,
@@ -674,6 +717,21 @@ impl Painter<'_> {
                     let family = family.map(|face| &face.resolved);
                     set.draw(tree.text(*words), family, measurer, spot, frame);
                 }
+                super::scene::CanvasItem::Vector(index, fill, opacity) => {
+                    let mut color = *fill;
+                    color[3] *= opacity.clamp(0.0, 1.0);
+                    let tint = spot.color(color);
+                    let [x, y, w, h] = spot.rect;
+                    let transform = spot.transform;
+                    let [x, y] = transform.apply_point([x, y]);
+                    let rect = byard_core::frame::Rect::new(
+                        x,
+                        y,
+                        w * transform.scale[0],
+                        h * transform.scale[1],
+                    );
+                    super::vectors::draw(frame, tree.vectors[*index], rect, tint);
+                }
             }
             if before != start {
                 frame.layer_if_over(start, before);
@@ -706,7 +764,12 @@ impl Painter<'_> {
                 shift[i] -= at;
             }
             let most = most(placed, item);
-            if let Some(new) = Scroller::new(placed, most, [view, shown], scroller)
+            let item_bounds = if placed.scroll.snap == Snap::Item {
+                item_snap_bounds(tree, at, item.rect, most)
+            } else {
+                [Vec::new(), Vec::new()]
+            };
+            if let Some(new) = Scroller::new(placed, most, [view, shown], scroller, item_bounds)
                 && !self.inert
             {
                 scroller = Some(self.scrolling.scrollers.len());
@@ -716,6 +779,7 @@ impl Painter<'_> {
         Under {
             transform,
             pressed: transform,
+            anchor_shift: under.anchor_shift,
             shift,
             seen,
             scroller,
@@ -804,7 +868,11 @@ impl Painter<'_> {
             ),
         };
         let hand = if enabled {
-            self.reach.on(target)
+            let mut hand = self.reach.on(target);
+            if self.layers.obscured && self.layers.floor == 0 {
+                hand.pointer = None;
+            }
+            hand
         } else {
             Hand::default()
         };
@@ -856,7 +924,8 @@ impl Painter<'_> {
         // or is called something that does.
         let button = matches!(item.kind, Kind::Button { .. });
         let called = button || area.role.is_some_and(AccessRole::takes_focus);
-        let asks = has(Event::Focus) || has(Event::Blur);
+        let asks =
+            has(Event::Focus) || has(Event::Blur) || has(Event::Chord) || area.focused.is_some();
         // A text is what it says, and shows no more than that.
         let text = item.kind == Kind::Text;
         let focusable = !text && (asks || (taps && called));
@@ -912,6 +981,11 @@ impl Painter<'_> {
         item.rect = spot.rect;
         item.area = controls::hit_area(spot.rect, under.parent);
         item.drawn = under.pressed;
+        // The interpreter moves the hit rect before applying its frame. Painting
+        // already includes the anchor translation, so move the pivot back to
+        // apply the scale and rotation to that displacement exactly once.
+        item.drawn.origin[0] -= under.anchor_shift[0];
+        item.drawn.origin[1] -= under.anchor_shift[1];
         item.within = at..self.tree.items[at].end;
         item.through = under.through;
         item.layer = self.layers.at;
@@ -1462,6 +1536,30 @@ fn most(placed: &Placed, item: &Item) -> [f32; 2] {
     })
 }
 
+/// Child start offsets relative to `sv_rect`, sorted ascending per scrollable
+/// axis for `Snap::Item`. Mirrors the interpreter's single-wrapper descent.
+fn item_snap_bounds(tree: &Tree, at: usize, sv_rect: [f32; 4], most: [f32; 2]) -> [Vec<f32>; 2] {
+    let direct: Vec<usize> = tree.flow(at).collect();
+    let items: Vec<usize> = match direct.as_slice() {
+        [only] => {
+            let inner: Vec<usize> = tree.flow(*only).collect();
+            if inner.is_empty() { direct } else { inner }
+        }
+        _ => direct,
+    };
+    std::array::from_fn(|i| {
+        if most[i] <= 0.0 {
+            return Vec::new();
+        }
+        let mut offsets: Vec<f32> = items
+            .iter()
+            .map(|&child| (tree.items[child].rect[i] - sv_rect[i]).clamp(0.0, most[i]))
+            .collect();
+        offsets.sort_by(f32::total_cmp);
+        offsets
+    })
+}
+
 fn is_turned(transform: &Transform) -> bool {
     transform.rotate.abs() > f32::EPSILON
 }
@@ -1531,5 +1629,93 @@ fn fill(
             opacity: 1.0,
             ..edge
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use byard_core::access::AccessRole;
+    use byard_core::frame::{ImageFit, RenderFrame};
+
+    use crate::aot::{Area, Column, Details, Runtime, Style, View};
+
+    struct Images {
+        dynamic: String,
+    }
+
+    impl View for Images {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.open(&Style::default());
+            column.area(
+                &Area {
+                    label: Some(format_args!("Hero")),
+                    ..Area::default()
+                },
+                [],
+            );
+            let sized = Style {
+                width: Some(120.0),
+                height: Some(80.0),
+                fit: ImageFit::Cover,
+                radius: [12.0; 4],
+                smooth: 0.6,
+                opacity: 0.5,
+                ..Style::default()
+            };
+            column.image(format_args!("assets/photo.png"), &sized);
+            column.area(
+                &Area {
+                    hidden: true,
+                    ..Area::default()
+                },
+                [],
+            );
+            column.image(format_args!("{}", self.dynamic), &Style::default());
+            column.close();
+        }
+
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+    }
+
+    #[test]
+    fn images_emit_textures_layout_and_accessibility() {
+        let mut runtime = Runtime::new(
+            Images {
+                dynamic: "avatar.png".to_owned(),
+            },
+            (300.0, 300.0),
+        );
+        let mut frame = RenderFrame::new();
+        frame.set_access_wanted(true);
+        frame.begin_access();
+        runtime.visit(Some(&mut frame));
+
+        let textures = frame.textures();
+        assert_eq!(textures.len(), 2);
+        assert_eq!(textures[0].src, "assets/photo.png");
+        assert_eq!(textures[0].rect, [0.0, 0.0, 120.0, 80.0]);
+        assert_eq!(textures[0].fit, ImageFit::Cover);
+        assert_eq!(textures[0].radii, [12.0; 4]);
+        assert_eq!(textures[0].smooth, 0.6);
+        assert_eq!(textures[0].opacity, 0.5);
+        assert!(textures[0].dirty);
+
+        assert_eq!(textures[1].src, "avatar.png");
+        assert_eq!(textures[1].rect, [0.0, 80.0, 100.0, 100.0]);
+        assert_eq!(textures[1].fit, ImageFit::Fill);
+        assert_eq!(textures[1].opacity, 1.0);
+
+        let tree = frame.access().expect("access tree requested");
+        let image_nodes: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|n| n.role == AccessRole::Image)
+            .collect();
+        assert_eq!(image_nodes.len(), 1);
+        assert_eq!(image_nodes[0].name.as_deref(), Some("Hero"));
+        assert_eq!(image_nodes[0].bounds.width, 120.0);
+        assert_eq!(image_nodes[0].bounds.height, 80.0);
     }
 }

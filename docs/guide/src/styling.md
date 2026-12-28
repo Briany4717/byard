@@ -526,6 +526,11 @@ element after it in the same view, can name them: `on name.hover`, `on name.focu
 A floating label and an indicator follow a field this way, with no `var` and no handler:
 
 ```byld
+View Main() {
+    var name = ""
+    LabelledField(label: "Name", bind value: name)
+}
+
 View LabelledField(label: Str, bind value: Str) {
     ZStack #[width: 300, height: 64, alignment: top_start] {
         Text(label) #[color: 0x79747E, ml: 16, mt: 18] {

@@ -3,14 +3,15 @@
 //! through the regular engine and its frame relay.
 
 use crate::clipboard::SystemClipboard;
+pub use byard_core::KeyModifiers;
 use byard_core::access::walk::Walk;
 use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
 use byard_core::edit::{EditStore, Keymap, access_runs};
 use byard_core::frame::{PaintDigest, RenderFrame, TargetId, TextInputState};
 use byard_core::{
     ByardError, Clipboard, Engine, EventKind, GesturePhase, ImeEvent, InputEvent, InputPayload,
-    KeyModifiers, LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId,
-    PointerState, SurfaceId, SwipeDirection, WindowSize,
+    KeyChord, LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState,
+    SurfaceId, SwipeDirection, WindowSize,
 };
 use rustc_hash::FxHashMap;
 mod app;
@@ -36,6 +37,7 @@ mod vectors;
 pub use app::{App, services};
 pub use area::{Area, Details, Event, Target, Touch};
 pub use byard_core::CursorIcon;
+pub use byard_core::MemoryPressure;
 pub use byard_core::controls::overlay::Anchor;
 pub use byard_core::frame::{
     FontFace, FontTable, Gradient, GradientKind, MotionCurve, Shadow, Stops,
@@ -45,12 +47,14 @@ pub use effects::{Effects, Moving, Plays, Start};
 pub use layers::Overlay;
 pub use look::Look;
 use paint::{Painter, Reach};
-pub use scene::Column;
 use scene::Scene;
+pub use scene::{AnchorAlign, AnchorEdge, AnchorTo, Column};
 pub use screens::{NavTransition, Turn, Turning};
 use scroll::Scrolling;
-pub use scroll::{Along, Scroll};
-pub use style::{Align, Flow, GridItemPlacement, Justify, Lettering, StackAlign, Style, TextAlign};
+pub use scroll::{Along, Scroll, Snap};
+pub use style::{
+    Align, Flow, GridItemPlacement, ImageFit, Justify, Lettering, StackAlign, Style, TextAlign,
+};
 use touch::{Item, LastTap, Press, Use};
 
 /// Typed input delivered to a compiled control.
@@ -202,6 +206,24 @@ pub trait View: Send + 'static {
     fn advance(&mut self, _now_ms: u64) -> Option<Update> {
         None
     }
+    /// Deliver a system memory-pressure signal to mounted `on memory_pressure` handlers.
+    fn memory_pressure(&mut self, _level: MemoryPressure) -> Option<Update> {
+        None
+    }
+    /// Deliver a clicked notification's `id` to mounted `on notification_click` handlers.
+    fn notification_click(&mut self, _id: &str) -> Option<Update> {
+        None
+    }
+    /// Fire the innermost mounted, enabled shortcut matching `(mods, key)`.
+    /// Returns `Some(update)` when a shortcut handled the key (including repeat
+    /// suppression), or `None` when no shortcut matched.
+    fn shortcut(&mut self, _mods: KeyModifiers, _key: &str) -> Option<Update> {
+        None
+    }
+    /// Release a key from the shortcut repeat-suppression set.
+    fn shortcut_key_up(&mut self, _key: &str) {}
+    /// Clear held keys from the shortcut repeat-suppression set.
+    fn clear_shortcut_held(&mut self) {}
 }
 
 /// A view without timers waits for input or a platform signal.
@@ -514,6 +536,45 @@ impl<V: View> Runtime<V> {
         self.forget_gone();
     }
 
+    fn sync_focus(&mut self) {
+        let mut want_focus = None;
+        let mut clear_focus = false;
+        for item in &self.scene.tree.items {
+            let Some(area) = item.area.map(|area| &self.scene.tree.areas[area]) else {
+                continue;
+            };
+            let Some(desired) = area.focused else {
+                continue;
+            };
+            let Some(id) = area.id else {
+                continue;
+            };
+            let target = Target::Action(id);
+            if desired && self.focus != Some(target) {
+                want_focus = Some(target);
+            } else if !desired && self.focus == Some(target) {
+                clear_focus = true;
+            }
+        }
+        if let Some(target) = want_focus {
+            self.give_focus(Some(target), false);
+        } else if clear_focus {
+            self.give_focus(None, false);
+        }
+    }
+
+    fn fire_shortcut(&mut self, mods: KeyModifiers, key: &str) -> bool {
+        let Some(update) = self.view.shortcut(mods, key) else {
+            return false;
+        };
+        Self::report_overflow(update.overflow);
+        if update.changed {
+            self.dirty = true;
+            self.refresh_rows();
+        }
+        true
+    }
+
     /// Tells the elements that ask for their size of it, where it is not what
     /// they were told last (RFC-0038). What they do with it is drawn at the next
     /// frame.
@@ -711,6 +772,9 @@ impl<V: View> Runtime<V> {
             };
             if let Some(said) = said {
                 *said = is;
+                if event.kind == EventKind::WindowFocus && !is {
+                    self.view.clear_shortcut_held();
+                }
                 self.tell(window);
             }
         }
@@ -742,6 +806,22 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::AccessAction => self.access_action(event),
+            EventKind::MemoryPressure => {
+                if let Some(InputPayload::MemoryPressure(level)) = event.payload
+                    && let Some(update) = self.view.memory_pressure(level)
+                {
+                    Self::report_overflow(update.overflow);
+                    self.dirty |= update.changed;
+                }
+            }
+            EventKind::NotificationClick => {
+                if let Some(InputPayload::NotificationClick(id)) = &event.payload
+                    && let Some(update) = self.view.notification_click(id)
+                {
+                    Self::report_overflow(update.overflow);
+                    self.dirty |= update.changed;
+                }
+            }
             EventKind::WindowFocus if matches!(event.payload, Some(InputPayload::Bool(false))) => {
                 // What has the keyboard has it again when the window does.
                 if self.press.is_some()
@@ -823,14 +903,18 @@ impl<V: View> Runtime<V> {
             EventKind::KeyUp => {
                 if let Some(InputPayload::Key(key)) = &event.payload {
                     self.release_key(key);
+                    self.view.shortcut_key_up(key);
                     self.tell_key(Event::KeyUp, key);
                 }
             }
             EventKind::KeyDown => {
-                self.by_key = true;
                 let Some(InputPayload::Key(key)) = &event.payload else {
                     return;
                 };
+                if key == "Escape" && self.escape() {
+                    return;
+                }
+                self.by_key = true;
                 if self.composing()
                     && matches!(
                         key.as_str(),
@@ -853,9 +937,6 @@ impl<V: View> Runtime<V> {
                     }
                     return;
                 }
-                if key == "Escape" && self.escape() {
-                    return;
-                }
                 if !(event.mods.ctrl || event.mods.alt || event.mods.meta)
                     && matches!(
                         key.as_str(),
@@ -869,14 +950,47 @@ impl<V: View> Runtime<V> {
                     return;
                 }
                 let Some(Target::Control(control)) = self.focus else {
-                    self.tell_key(Event::KeyDown, key);
+                    if self.has_chord_handler() {
+                        if !matches!(
+                            key.as_str(),
+                            "Shift" | "Control" | "Alt" | "Meta" | "Super" | "AltGraph"
+                        ) {
+                            let written = KeyChord {
+                                mods: event.mods,
+                                key: key.clone(),
+                            }
+                            .written();
+                            self.tell_key(Event::Chord, &written);
+                        }
+                        return;
+                    }
+                    if self.tell_key(Event::KeyDown, key) {
+                        return;
+                    }
+                    self.fire_shortcut(event.mods, key);
                     return;
                 };
                 let Some(index) = self.find(Target::Control(control)) else {
+                    self.fire_shortcut(event.mods, key);
                     return;
                 };
                 match self.items[index].kind {
-                    Use::TextField { .. } => self.field_key(control, key, event.mods),
+                    Use::TextField { multi, .. } => {
+                        let plain_vertical = !(multi
+                            || self.composing()
+                            || event.mods.shift
+                            || event.mods.ctrl
+                            || event.mods.alt
+                            || event.mods.meta)
+                            && matches!(key.as_str(), "ArrowUp" | "ArrowDown");
+                        if plain_vertical && self.fire_shortcut(event.mods, key) {
+                            return;
+                        }
+                        let editing = Keymap::here().editing_key(key, event.mods).is_some();
+                        if editing || !self.fire_shortcut(event.mods, key) {
+                            self.field_key(control, key, event.mods);
+                        }
+                    }
                     Use::Slider {
                         value,
                         min,
@@ -887,7 +1001,10 @@ impl<V: View> Runtime<V> {
                         let value = match key.as_str() {
                             "ArrowRight" | "ArrowUp" => value + by,
                             "ArrowLeft" | "ArrowDown" => value - by,
-                            _ => return,
+                            _ => {
+                                self.fire_shortcut(event.mods, key);
+                                return;
+                            }
                         };
                         self.send_input(Input::Slide { control, value });
                     }
@@ -896,7 +1013,9 @@ impl<V: View> Runtime<V> {
                     {
                         self.radio_key(group, key);
                     }
-                    Use::Slider { .. } | Use::Toggle | Use::Radio { .. } | Use::Actions => {}
+                    Use::Slider { .. } | Use::Toggle | Use::Radio { .. } | Use::Actions => {
+                        self.fire_shortcut(event.mods, key);
+                    }
                 }
             }
             _ => {}
@@ -934,7 +1053,11 @@ impl<V: View> Runtime<V> {
         self.arrive();
         self.let_go();
         let captured = self.press.as_ref().and_then(|press| press.cursor);
-        let needs_draw = self.dirty || saw_access || self.moves() || frame.ground()[3] <= 0.0;
+        let needs_draw = self.dirty
+            || saw_access
+            || self.moves()
+            || self.scrolling.pending_snap
+            || frame.ground()[3] <= 0.0;
         if !needs_draw {
             if !events.is_empty() {
                 frame.set_pointer_cursor(self.scene.cursors.resolve(self.pointer, captured));
@@ -947,15 +1070,21 @@ impl<V: View> Runtime<V> {
             frame.begin_access();
         }
         self.visit(Some(&mut *frame));
+        let previous_focus = self.focus;
+        self.sync_focus();
         frame.set_pointer_cursor(self.scene.cursors.resolve(self.pointer, captured));
         self.paint.apply(frame);
         self.settle_offsets();
+        self.settle_snaps();
+        // Measurement handlers may rebuild the tree. Settle focus for the
+        // layers actually painted, before those handlers change their scopes.
+        let moved = self.settle_layers() || previous_focus != self.focus;
         self.measure();
         let motions = &self.scene.motions;
         let leaving = (1..).zip(&self.scene.tree.leaving);
         let gone = leaving.filter(|&(group, _)| !motions.keeps(group));
         self.gone.extend(gone.map(|(_, &id)| id));
-        if self.settle_layers() {
+        if moved {
             self.sizes.told = true;
             // A reader is told at once, and the frame that shows it comes next.
             if let Some(told) = frame.access_mut() {
@@ -991,11 +1120,11 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 
     fn wants_another_frame(&self) -> bool {
-        self.sizes.told || self.scrolling.corrected || self.moves()
+        self.sizes.told || self.scrolling.corrected || self.scrolling.pending_snap || self.moves()
     }
 
     fn at_rest(&self) -> Option<std::time::Duration> {
-        if self.dirty || self.moves() {
+        if self.dirty || self.moves() || self.scrolling.pending_snap {
             return None;
         }
         let Some(at) = self.deadline() else {
@@ -1025,6 +1154,8 @@ struct Host<V> {
     /// What the system said, before there is a window as well.
     asked: Window,
     mods: KeyModifiers,
+    /// Notification clicks received before the engine starts (including launch args).
+    pending_notification_clicks: Vec<String>,
     /// What the time of each event is counted from.
     started: std::time::Instant,
 }
@@ -1074,6 +1205,19 @@ impl<V: View> PlatformHost for Host<V> {
         if let Some(engine) = &mut self.engine {
             engine.release_idle_surfaces(now);
         }
+    }
+
+    fn on_notification_click(&mut self, id: String) {
+        if self.engine.is_none() {
+            self.pending_notification_clicks.push(id);
+            return;
+        }
+        self.send(InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::NotificationClick,
+            payload: Some(InputPayload::NotificationClick(id)),
+            ..Default::default()
+        });
     }
 
     fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
@@ -1238,6 +1382,14 @@ impl<V: View> PlatformHost for Host<V> {
             Box::new(runtime)
         })?;
         self.engine = Some(engine);
+        for id in std::mem::take(&mut self.pending_notification_clicks) {
+            self.send(InputEvent {
+                surface: SurfaceId::MAIN,
+                kind: EventKind::NotificationClick,
+                payload: Some(InputPayload::NotificationClick(id)),
+                ..Default::default()
+            });
+        }
         Ok(())
     }
     fn on_resize(&mut self, surface: SurfaceId, size: WindowSize) {
@@ -1884,6 +2036,7 @@ mod tests {
     #[test]
     fn host_stays_idle_without_timers_and_sets_no_deadline() {
         let host = Host::<TimerView> {
+            pending_notification_clicks: Vec::new(),
             registry: ControllerRegistry::new(),
             vector_acks: None,
             engine: None,
@@ -2059,6 +2212,7 @@ mod tests {
             column.scroll(&Scroll {
                 id: 1,
                 along: [Along::Still, Along::Own],
+                snap: Snap::None,
             });
             column.open(&Style {
                 width: Some(100.0),
@@ -2168,5 +2322,205 @@ mod tests {
             Some(60.0_f32.to_bits()),
             "it ends where the last one does"
         );
+    }
+
+    struct LifecycleEvents {
+        pressure: Vec<MemoryPressure>,
+        clicks: Vec<String>,
+        draws: usize,
+    }
+
+    impl View for LifecycleEvents {
+        fn draw(&self, column: &mut Column<'_>) {
+            let _ = column;
+        }
+
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+
+        fn memory_pressure(&mut self, level: MemoryPressure) -> Option<Update> {
+            self.pressure.push(level);
+            self.draws += 1;
+            Some(Update {
+                changed: true,
+                overflow: None,
+            })
+        }
+
+        fn notification_click(&mut self, id: &str) -> Option<Update> {
+            self.clicks.push(id.to_string());
+            self.draws += 1;
+            Some(Update {
+                changed: true,
+                overflow: None,
+            })
+        }
+    }
+
+    #[test]
+    fn runtime_delivers_memory_pressure_and_notification_click_events() {
+        let mut runtime = Runtime::new(
+            LifecycleEvents {
+                pressure: Vec::new(),
+                clicks: Vec::new(),
+                draws: 0,
+            },
+            (200.0, 100.0),
+        );
+        let events = [
+            InputEvent {
+                kind: EventKind::MemoryPressure,
+                payload: Some(InputPayload::MemoryPressure(MemoryPressure::Moderate)),
+                ..Default::default()
+            },
+            InputEvent {
+                kind: EventKind::MemoryPressure,
+                payload: Some(InputPayload::MemoryPressure(MemoryPressure::Critical)),
+                ..Default::default()
+            },
+            InputEvent {
+                kind: EventKind::NotificationClick,
+                payload: Some(InputPayload::NotificationClick("dl-42".to_string())),
+                ..Default::default()
+            },
+        ];
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick(&mut frame, &events, &[]);
+        assert_eq!(
+            runtime.view.pressure,
+            vec![MemoryPressure::Moderate, MemoryPressure::Critical]
+        );
+        assert_eq!(runtime.view.clicks, vec!["dl-42".to_string()]);
+        assert_eq!(runtime.view.draws, 3);
+    }
+
+    #[test]
+    fn host_buffers_notification_clicks_before_engine_starts() {
+        let mut host = Host {
+            vector_acks: None,
+            registry: ControllerRegistry::new(),
+            engine: None,
+            view: Some(LifecycleEvents {
+                pressure: Vec::new(),
+                clicks: Vec::new(),
+                draws: 0,
+            }),
+            asked: Window::default(),
+            mods: KeyModifiers::default(),
+            pending_notification_clicks: Vec::new(),
+            started: std::time::Instant::now(),
+        };
+        host.on_notification_click("early-1".to_string());
+        host.on_notification_click("early-2".to_string());
+        assert_eq!(
+            host.pending_notification_clicks,
+            vec!["early-1".to_string(), "early-2".to_string()]
+        );
+    }
+
+    #[derive(Default)]
+    struct ShortcutHost {
+        fired: Vec<(KeyModifiers, String)>,
+        released: Vec<String>,
+        cleared: usize,
+        chords: Vec<String>,
+        capture: bool,
+    }
+
+    impl View for ShortcutHost {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.open(&Style {
+                width: Some(120.0),
+                height: Some(60.0),
+                ..Style::default()
+            });
+            column.area(
+                &Area {
+                    id: Some(0),
+                    focused: Some(self.capture),
+                    ..Area::default()
+                },
+                [(Event::Chord, 0)],
+            );
+            column.open(&Style {
+                width: Some(100.0),
+                height: Some(40.0),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        }
+
+        fn activate(&mut self, action: usize, with: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            if action == 0 {
+                self.chords.push(with.key.to_owned());
+            }
+            None
+        }
+
+        fn shortcut(&mut self, mods: KeyModifiers, key: &str) -> Option<Update> {
+            self.fired.push((mods, key.to_owned()));
+            Some(Update {
+                changed: true,
+                overflow: None,
+            })
+        }
+
+        fn shortcut_key_up(&mut self, key: &str) {
+            self.released.push(key.to_owned());
+        }
+
+        fn clear_shortcut_held(&mut self) {
+            self.cleared += 1;
+        }
+    }
+
+    #[test]
+    fn shortcut_dispatches_and_clears_held_on_key_up_and_blur() {
+        let mut runtime = Runtime::new(ShortcutHost::default(), (120.0, 60.0));
+        runtime.evaluate_tick(&mut RenderFrame::new(), &[], &[]);
+        let mods = KeyModifiers::default_shortcut();
+        runtime.evaluate_tick(
+            &mut RenderFrame::new(),
+            &[
+                key_event("t", mods),
+                InputEvent {
+                    kind: EventKind::KeyUp,
+                    mods,
+                    payload: Some(InputPayload::Key("t".to_owned())),
+                    ..Default::default()
+                },
+                InputEvent {
+                    kind: EventKind::WindowFocus,
+                    payload: Some(InputPayload::Bool(false)),
+                    ..Default::default()
+                },
+            ],
+            &[],
+        );
+        assert_eq!(runtime.view.fired, vec![(mods, "t".to_owned())]);
+        assert_eq!(runtime.view.released, vec!["t".to_owned()]);
+        assert_eq!(runtime.view.cleared, 1);
+    }
+
+    #[test]
+    fn chord_handler_claims_keys_and_formats_chord() {
+        let mut runtime = Runtime::new(
+            ShortcutHost {
+                capture: true,
+                ..ShortcutHost::default()
+            },
+            (120.0, 60.0),
+        );
+        runtime.evaluate_tick(&mut RenderFrame::new(), &[], &[]);
+        let mods = KeyModifiers::default_shortcut();
+        runtime.evaluate_tick(
+            &mut RenderFrame::new(),
+            &[key_event("Control", mods), key_event("s", mods)],
+            &[],
+        );
+        assert_eq!(runtime.view.fired.len(), 0);
+        assert_eq!(runtime.view.chords, vec!["mod+s".to_owned()]);
     }
 }

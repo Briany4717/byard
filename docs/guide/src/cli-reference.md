@@ -302,7 +302,7 @@ artifacts are cached in the checkout's `target/` directory. Set `CARGO_TARGET_DI
 to choose another Cargo compilation cache. The checkout used to build the CLI must
 remain available during compilation. The resulting executable can run without
 the checkout or Byld project files. Native builds support the subset described
-below and fail on unsupported constructs. They do not bake the vector atlas.
+below and fail on unsupported constructs. They embed the distance fields for supported literal SVG paths.
 
 ### Run a compiled window
 
@@ -411,7 +411,7 @@ and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION`
 
 ### Call a controller from native Byld
 
-In edition 2027, put the [controller descriptor](rust-controllers.md#controller-descriptors)
+In either edition, put the [controller descriptor](rust-controllers.md#controller-descriptors)
 in `controllers/<Name>.json`. The compiler already knows the interfaces of
 `Store`, `Http`, `Json` and `System`. The host must provide the services the
 view uses. A missing application descriptor stops the build at `inject`.
@@ -444,7 +444,7 @@ A wrong shape runs `err` with kind `shape` and the place it is wrong at. Other u
 
 ### Native language support
 
-Native schema 18 accepts the following constructs.
+Native schema 19 accepts the following constructs.
 
 - `VectorIcon("assets/check.svg")` with a literal project-relative path.
   The build embeds one distance field per distinct path. Size (24 by default),
@@ -460,7 +460,12 @@ Native schema 18 accepts the following constructs.
   path its commands. `text` is drawn with its `typo`, and `fuse` and `morph` make
   one of the shapes of a canvas. The host receives each `Node::Drawing` and
   `Node::CanvasText` in order before the corresponding `Node::Canvas`.
-  SVG strings (`path(d: …)`) are not supported.
+  A literal SVG string in `path(d: …, fill: …)` requires literal canvas width and
+  height. The host receives a `Node::CanvasVector` with the compiled field.
+- `Image` with a fixed or computed source. The host resolves the source at runtime.
+- Nested lists, `Map` and `Set` values, including map index assignment and
+  iteration over entries in passive rows. Explicit keys and stateful rows
+  over maps and sets are unsupported.
 - `Clip` with `rrect` and with a `path`, whose shape comes in a `Node::ClipMask`
   right before its `Node::Open`.
 
@@ -653,7 +658,8 @@ Native schema 18 accepts the following constructs.
   `Node::Overlay` comes before the container that is the layer, and a `Node::Anchor`
   before one that is put at a side of the window. The host draws the layers last, in
   the order written, keeps what is done over a modal one from the page, gives it the
-  keyboard and gives that back. `anchor_to`, `at`, `popup` and `cursor` are refused.
+  keyboard and gives that back. An overlay child can use `anchor_to` with a previously
+  named element, an edge, alignment and gap.
 - Layout containers `Grid`, `Column`, `Row`, `Box`, `ZStack` and `ScrollView`, nested to any depth and
   mixed with `Text`, `Button`, `Spacer`, `when`, `for` and components. The
   generated visitor streams `Node::Open`, `Node::Close`,
@@ -766,10 +772,9 @@ Native schema 18 accepts the following constructs.
   `View::with_clock`, `View::set_clock`); the generated module stays `std`-only.
   The native window host feeds `now()` from the system local wall clock and
   sleeps until `next_wake()` (staying idle with no deadline when no timer is
-  mounted). `nowUtc()`, `on key`, `on open`,
-  `on notification_click`, `on memory_pressure`, `on change`, `on measure`,
-  `shortcut` and every other member stop the build with an
-  `error[aot]` diagnostic.
+  mounted). The host also dispatches `on notification_click`, `on memory_pressure`,
+  `on change`, `on measure` and `shortcut`. Use `focused` and `chord` to capture
+  a replacement key combination.
 - Navigation containers `NavStack(path: …)` with `route "pattern" {|params| … }`
   and `NavHost(active: …)` with `tab "name" { … }`, including nesting inside
   components, `when` branches and tabs. Direct writes to the driving `var`,
@@ -795,7 +800,7 @@ Native schema 18 accepts the following constructs.
   with an `error[aot]` diagnostic naming what to remove. The native window host
   clears focus and any active IME preedit when a text field leaves the screen.
 
-This backend still lacks overlays placed by an element, images, recursive and uninstantiated generic types, maps, sets, lists of lists (`chunk`),
+This backend still lacks recursive and uninstantiated generic types, `chunk`,
 anonymous shapes (`enumerate`, `zip`),
 deep links, `nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record

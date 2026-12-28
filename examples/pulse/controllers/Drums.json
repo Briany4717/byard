@@ -1,0 +1,43 @@
+{
+  "format": [1, 0],
+  "name": "Drums",
+  "version": 1,
+  "digest": "79c69c8e2766ae346cf811449485e862",
+  "needs": [],
+  "types": {
+    "Position": { "record": { "step": "Int", "lit": "Int" } }
+  },
+  "methods": {
+    "play": {
+      "doc": "Starts the clock from the first step. The sound card is opened on the first press, not when the app starts.",
+      "params": [],
+      "ok": null
+    },
+    "stop": {
+      "doc": "Stops the clock. The voices already sounding ring out.",
+      "params": [],
+      "ok": null
+    },
+    "setTempo": {
+      "doc": "Sets the tempo, in beats a minute.",
+      "params": [{ "name": "bpm", "type": "Float" }],
+      "ok": null
+    },
+    "setSwing": {
+      "doc": "Sets the swing: the share of each pair of steps the first one takes, from 0.5 (straight) to 0.75.",
+      "params": [{ "name": "share", "type": "Float" }],
+      "ok": null
+    },
+    "setPattern": {
+      "doc": "Sets what plays: one text a track, `x` for a step that sounds.",
+      "params": [{ "name": "rows", "type": "List<Str>" }],
+      "ok": null
+    },
+    "position": {
+      "doc": "Which step is sounding and how loud, each time either changes.",
+      "params": [],
+      "each": "Position",
+      "mode": "latest"
+    }
+  }
+}

@@ -407,18 +407,20 @@ The `Store` capability keeps values between runs. It is one JSON file, in the da
 platform gives the app, and you can open it and read it:
 
 ```byld
+type Todo = { id: Int, text: Str, done: Bool }
+
 View Main() {
     inject Store as store
 
-    var todos: List = []
+    var todos: List<Todo> = []
     var draft: Str = ""
     var nextId = 0
 
     on mount => {
         store.get("todos", [])
             ok saved => {
-                todos = saved
-                nextId = saved.len
+                todos = saved as List<Todo>
+                nextId = todos.len
             }
     }
 

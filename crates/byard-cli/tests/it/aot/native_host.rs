@@ -66,10 +66,10 @@ impl Said {
         self
     }
 
-    pub fn text(self,text:impl Display)->Self {
+    pub fn text(self, text: impl Display) -> Self {
         self.bytes(text.to_string().as_bytes())
     }
-    pub fn bytes(mut self,text:&[u8])->Self {
+    pub fn bytes(mut self, text: &[u8]) -> Self {
         self.0.push_str(" x");
         for byte in text {
             let _ = write!(self.0, "{byte:02x}");
@@ -320,7 +320,7 @@ macro_rules! mounted {
                         max_height, gap, row_gap, columns: _, rows: _, col_gap, grid_col, grid_row, col_span, row_span, padding, margin, align, justify, align_self,
                         grow, basis, shrink, bg, radius, smooth, border, border_width, opacity,
                         carries, cut, color, size, weight, line, tracking, family,variations,text_wrap, max_lines, clip,
-                        text_align, hint, selection, indicator, border_gap, group_mode, group_param,
+                        text_align, hint, selection, indicator, fit, border_gap, group_mode, group_param,
                     } = props;
                     let said = Said::default().case(shape).say(row).case(place).say(wrap).say(scrolls);
                     let said = said.say(width).say(height).say(min_width).say(min_height);
@@ -339,7 +339,7 @@ macro_rules! mounted {
                         said = said.say(u32::from_be_bytes(tag)).say(val);
                     }
                     let said = said.say(text_wrap).say(max_lines).say(clip);
-                    said.case(text_align).say(hint).say(selection).say(indicator).say(border_gap).say(usize::from(group_mode)).say(group_param)
+                    said.case(text_align).say(hint).say(selection).say(indicator).case(fit).say(border_gap).say(usize::from(group_mode)).say(group_param)
                 }
                 let none = Said::default;
                 let curve = |said: Said, curve: Curve| match curve {
@@ -400,6 +400,8 @@ macro_rules! mounted {
                         screen.layer();
                     }
                     Node::Anchor(anchor) => screen.sent("anchor", &none().case(anchor)),
+                    Node::AnchorName(id)=>screen.sent("anchor_name",&none().say(id)),
+                    Node::AnchorTo {to,edge,align,gap,flip,match_width,dismiss}=>screen.sent("anchor_to",&none().say(to).case(edge).case(align).say(gap).say(flip).say(match_width).say(dismiss)),
                     Node::Enter { id, first } => screen.enter(id, first),
                     Node::Leaving { id } => screen.sent("leaving", &none().say(id)),
                     Node::Left => screen.sent("left", &none()),
@@ -462,6 +464,9 @@ macro_rules! mounted {
                         let said = none().text(text).say(x).say(y).say(usize::from(align)).say(size).say(weight).say(family).say(tracking).say(color).say(opacity);
                         screen.sent("ctext", &said);
                     }
+                    Node::CanvasVector { slot, fill, opacity, .. } => {
+                        screen.sent("cvector", &none().say(slot).say(fill).say(opacity));
+                    }
                     Node::Shadows { cast, moves: how } => {
                         let mut said = moves(none(), how);
                         for shadow in cast {
@@ -493,23 +498,28 @@ macro_rules! mounted {
                         }
                         screen.sent("light", &said.say(first));
                     }
-                    Node::Scroll { id, along } => {
-                        use $crate::$module::Along;
+                    Node::Scroll { id, along, snap } => {
+                        use $crate::$module::{Along, Snap};
                         let said = along.into_iter().fold(none().say(id), |said, along| match along {
                             Along::Still => said.word(Some("still")),
                             Along::Own => said.word(Some("own")),
                             Along::At(at) => said.word(Some("at")).say(at),
                             Along::Kept(at, control) => said.word(Some("kept")).say(at).say(control),
                         });
+                        let said = said.word(Some(match snap {
+                            Snap::None => "none",
+                            Snap::Page => "page",
+                            Snap::Item => "item",
+                        }));
                         screen.sent("scroll", &said);
                     }
                     Node::Area(area) => {
                         let &Area {
-                            id, on, measured, enabled, tracked, through, apart, role, hidden, label, description,
+                            id, on, measured, enabled, focused, tracked, through, apart, role, hidden, label, description,
                             value, checked, mixed, selected, expanded, disabled, live, range,
                         } = area;
                         let said = none().say(id).say(measured).say(enabled).say(tracked).say(through);
-                        let said = said.say(apart).word(role);
+                        let said = said.say(apart).say(focused).word(role);
                         let said = said.say(hidden).words(label).words(description).words(value);
                         let said = said.say(checked).say(mixed).say(selected).say(expanded);
                         let mut said = said.say(disabled).word(live);
@@ -556,6 +566,9 @@ macro_rules! mounted {
                     }
                     Node::Vector {slot,props:p,..} => {
                         screen.sent("vector",&none().say(slot).also(all(p)));
+                    }
+                    Node::Image { src, props: p } => {
+                        screen.sent("image", &none().text(src).also(all(p)));
                     }
                     Node::Spacer { props: p } => {
                         screen.sent("spacer", &all(p));
@@ -831,7 +844,7 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
         "draw" => open.draw(),
         "report" => open.report(),
         "look" => view.look().0,
-        "fonts"=>view.fonts().0,
+        "fonts" => view.fonts().0,
         "animates" => view.animates().to_string(),
         "touch" => {
             let on = [(); 3].map(|()| {
@@ -854,7 +867,9 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
             let gone: Vec<usize> = words.map(|id| number(Some(id))).collect::<Result<_, _>>()?;
             answered(view.leave(&gone))
         }
-        "wake" => view.next_wake().map_or_else(String::new, |ms| ms.to_string()),
+        "wake" => view
+            .next_wake()
+            .map_or_else(String::new, |ms| ms.to_string()),
         "advance" => answered(view.advance(number(words.next())?)),
         "window" => {
             let size = [number(words.next())?, number(words.next())?];
@@ -874,8 +889,22 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
                     let precise = number(words.next())?;
                     let mut word = || {
                         let word = words.next().unwrap_or("-");
-                        ["-", "began", "changed", "ended", "cancelled", "momentum", "left", "right", "up", "down"]
-                            .into_iter().find(|&known| known == word).filter(|&w| w != "-").unwrap_or_default()
+                        [
+                            "-",
+                            "began",
+                            "changed",
+                            "ended",
+                            "cancelled",
+                            "momentum",
+                            "left",
+                            "right",
+                            "up",
+                            "down",
+                        ]
+                        .into_iter()
+                        .find(|&known| known == word)
+                        .filter(|&w| w != "-")
+                        .unwrap_or_default()
                     };
                     Act::Act(id, with, &text, [word(), word()], precise)
                 }
@@ -900,7 +929,10 @@ pub fn run(entries: &[Entry]) {
     let mut view = None;
     // Read line by line, as a view that is drawn reads some of them.
     let mut line = String::new();
-    while std::io::stdin().read_line(&mut line).is_ok_and(|read| read > 0) {
+    while std::io::stdin()
+        .read_line(&mut line)
+        .is_ok_and(|read| read > 0)
+    {
         let asks = std::mem::take(&mut line);
         let asks = asks.trim_end_matches(['\n', '\r']);
         let does = std::panic::AssertUnwindSafe(|| asked(entries, &mut view, asks));

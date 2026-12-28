@@ -1,7 +1,7 @@
 //! The owned public reply and the projection into the view's storage.
 use super::controller::scalar;
 use super::expr::RecordFieldInfo;
-use super::{ElemKind, Expr, Failure, Kind, Lower, Span};
+use super::{Expr, Failure, Kind, Lower, Span};
 use crate::parser::ast::Type as Written;
 use byard_core::bridge::contract::{Interface, Shape, Type};
 use std::borrow::Cow;
@@ -84,8 +84,10 @@ impl<'a> Lower<'a> {
             (kind, rust.into(), projection.into())
         };
         if matches!(item, Type::List(_)) {
-            let elem =
-                ElemKind::from_val(kind, false).ok_or((span, "unsupported controller list"))?;
+            let elem = self
+                .expressions
+                .list_elem_from_val(kind, false)
+                .ok_or((span, "unsupported controller list"))?;
             let projection = format!(
                 "std::borrow::Cow::<'static, [{0}]>::Owned(_value.into_iter().map(|_value| {projection}).collect())",
                 self.expressions.rust_value_type(kind, false)
@@ -174,7 +176,9 @@ impl<'a> Lower<'a> {
         let kind = match inner {
             Type::List(elem) => {
                 let (ekind, eopt) = self.field_kind(api, elem, span)?;
-                let elem_kind = ElemKind::from_val(ekind, eopt)
+                let elem_kind = self
+                    .expressions
+                    .list_elem_from_val(ekind, eopt)
                     .ok_or((span, "unsupported reply list field"))?;
                 Kind::List(elem_kind)
             }
@@ -258,17 +262,10 @@ impl<'a> Lower<'a> {
                     this.project_record(api, fields, rec, v, span)
                 }
                 (Type::List(inner), Kind::List(elem)) => {
-                    let item_expr = this.project_value(
-                        api,
-                        inner,
-                        elem.base.to_kind(),
-                        elem.optional,
-                        "_item",
-                        span,
-                    )?;
-                    let rust_ty = this
-                        .expressions
-                        .rust_value_type(elem.base.to_kind(), elem.optional);
+                    let elem_kind = this.expressions.elem_to_kind(elem);
+                    let item_expr =
+                        this.project_value(api, inner, elem_kind, elem.optional, "_item", span)?;
+                    let rust_ty = this.expressions.rust_value_type(elem_kind, elem.optional);
                     Ok(format!(
                         "std::borrow::Cow::<'static, [{rust_ty}]>::Owned(({v}).into_iter().map(|_item| {item_expr}).collect())"
                     ))

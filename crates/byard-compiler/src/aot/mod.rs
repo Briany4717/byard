@@ -7,6 +7,7 @@ mod area;
 mod callback;
 mod canvas;
 mod change;
+mod collections;
 mod color;
 mod controller;
 mod controller_values;
@@ -22,6 +23,7 @@ mod nav;
 mod overlay;
 mod rust;
 mod scroll;
+mod shortcut;
 mod theme;
 mod types;
 mod window;
@@ -61,6 +63,7 @@ struct Bindings<'a> {
     writable: HashSet<&'a Symbol>,
     list_literals: HashMap<usize, ListLiteral<'a>>,
     styles: HashMap<&'a Symbol, &'a Expr>,
+    shadows: HashMap<&'a Symbol, &'a Expr>,
     slots: HashMap<&'a Symbol, Option<(&'a [Member], usize)>>,
     lets: Vec<usize>,
 }
@@ -93,6 +96,7 @@ impl<'a> Bindings<'a> {
                 .map(|(&slot, &literal)| (slot, literal))
                 .collect(),
             styles: self.styles.iter().map(|(&k, &v)| (k, v)).collect(),
+            shadows: self.shadows.iter().map(|(&k, &v)| (k, v)).collect(),
             slots: self.slots.iter().map(|(&k, &v)| (k, v)).collect(),
             lets: copy_ids(&self.lets),
         }
@@ -176,6 +180,9 @@ enum EffectKind {
     Unmount,
     Timer { every: bool },
     Change,
+    MemoryPressure,
+    NotificationClick,
+    Shortcut,
 }
 
 struct EffectMeta {
@@ -240,6 +247,10 @@ struct Provided<'a> {
     init: Value,
     /// The `let`s in sight of the view, which the record reads.
     lets: Vec<usize>,
+    /// The `Fn` fields of the context in the provider's live scope.
+    live_callbacks: Vec<(&'a Symbol, callback::Runs)>,
+    /// The `Fn` fields of the context while the provider mounts.
+    init_callbacks: Vec<(&'a Symbol, callback::Runs)>,
 }
 
 /// What a caller wrote for a slot reads the names of the caller.
@@ -279,6 +290,8 @@ struct Model {
     uses_clock: bool,
     /// The field of the root that keeps the scheme, where the view reads it.
     theme: Option<usize>,
+    /// Number of named anchor elements (`as <name>`) registered in this view.
+    anchor_count: usize,
     sites: Vec<(&'static str, Span)>,
 }
 
@@ -288,10 +301,27 @@ impl Model {
     }
 }
 
+struct AnchorEntry<'a> {
+    depth: usize,
+    name: &'a Symbol,
+    id_expr: String,
+    on_var: String,
+}
+
+enum VectorSource<'a> {
+    Asset(&'a str, Span),
+    Path {
+        d: &'a str,
+        size: (f32, f32),
+        span: Span,
+    },
+}
+
 #[allow(clippy::struct_excessive_bools)]
 struct Lower<'a> {
-    vectors: Vec<(&'a str, Span)>,
+    vectors: Vec<VectorSource<'a>>,
     vector_slots: HashMap<&'a str, usize>,
+    path_slots: HashMap<(&'a str, u32, u32), usize>,
     fields: Vec<Vec<u8>>,
     program: &'a ResolvedProgram,
     expressions: Expressions<'a>,
@@ -339,6 +369,8 @@ struct Lower<'a> {
     layouts: Vec<layout::Call<'a>>,
     /// The contexts provided where the walk is, the nearest last.
     contexts: Vec<Provided<'a>>,
+    /// Anchors declared with `as <name>` in the active views and branches.
+    anchors: Vec<AnchorEntry<'a>>,
     nav_shared_map: HashMap<usize, (usize, usize)>,
     nav_shared_owners: Vec<(usize, usize, usize)>,
     nav_reflect_ids: HashSet<usize>,
@@ -372,13 +404,25 @@ pub fn compile<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
 ) -> Result<CompiledView<'a>, String> {
-    let lower = lower_with_scopes(program, theme, false, HashSet::new())?;
-    if let Some((_, span)) = lower.vectors.first() {
-        return Err(refusal(
-            program,
-            *span,
-            "VectorIcon needs project assets supplied by compile_project",
-        ));
+    use crate::vector::{GRID_SIZE, PX_RANGE, generate_path};
+    let mut lower = lower_with_scopes(program, theme, false, HashSet::new())?;
+    for source in &lower.vectors {
+        match source {
+            VectorSource::Asset(_, span) => {
+                return Err(refusal(
+                    program,
+                    *span,
+                    "VectorIcon needs project assets supplied by compile_project",
+                ));
+            }
+            VectorSource::Path { d, size, span } => {
+                let field =
+                    generate_path(d, *size, GRID_SIZE, PX_RANGE, *span).map_err(|error| {
+                        crate::diagnostics::render_short(&[error], &program.source_map)
+                    })?;
+                lower.fields.push(field.bitmap);
+            }
+        }
     }
     Ok(CompiledView(lower))
 }
@@ -402,12 +446,19 @@ pub fn compile_with_vectors<'a>(
     theme: &'a Theme,
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<CompiledView<'a>, String> {
-    use crate::vector::{GRID_SIZE, PX_RANGE, generate};
+    use crate::vector::{GRID_SIZE, PX_RANGE, generate, generate_path};
     let mut lower = lower_with_scopes(program, theme, false, HashSet::new())?;
-    for (name, span) in &lower.vectors {
-        let bytes = read(name).map_err(|message| refusal(program, *span, &message))?;
-        let field = generate(&bytes, GRID_SIZE, PX_RANGE, *span)
-            .map_err(|error| crate::diagnostics::render_short(&[error], &program.source_map))?;
+    for source in &lower.vectors {
+        let field = match source {
+            VectorSource::Asset(name, span) => {
+                let bytes = read(name).map_err(|message| refusal(program, *span, &message))?;
+                generate(&bytes, GRID_SIZE, PX_RANGE, *span)
+            }
+            VectorSource::Path { d, size, span } => {
+                generate_path(d, *size, GRID_SIZE, PX_RANGE, *span)
+            }
+        }
+        .map_err(|error| crate::diagnostics::render_short(&[error], &program.source_map))?;
         lower.fields.push(field.bitmap);
     }
     Ok(CompiledView(lower))
@@ -416,7 +467,10 @@ pub fn compile_with_vectors<'a>(
 impl CompiledView<'_> {
     /// Project-relative SVG inputs to watch when regenerating the view.
     pub fn vector_paths(&self) -> impl Iterator<Item = &str> {
-        self.0.vectors.iter().map(|&(name, _)| name)
+        self.0.vectors.iter().filter_map(|source| match source {
+            VectorSource::Asset(name, _) => Some(*name),
+            VectorSource::Path { .. } => None,
+        })
     }
 
     /// Generate the platform-independent Rust model.
@@ -507,6 +561,7 @@ fn lower_with_scopes<'a>(
     let mut lower = Lower {
         vectors: Vec::new(),
         vector_slots: HashMap::new(),
+        path_slots: HashMap::new(),
         fields: Vec::new(),
         program,
         expressions: Expressions::new(root, &program.desugared, theme),
@@ -540,6 +595,7 @@ fn lower_with_scopes<'a>(
         slot_envs: Vec::new(),
         layouts: Vec::new(),
         contexts: Vec::new(),
+        anchors: Vec::new(),
         nav_shared_map: HashMap::new(),
         nav_shared_owners: Vec::new(),
         nav_reflect_ids: HashSet::new(),
@@ -1484,6 +1540,7 @@ impl<'a> Lower<'a> {
         if self.stack.len() >= 64 || self.stack.contains(&&view.name) {
             return Err((view.span, "recursive or excessively nested view"));
         }
+        let outer_anchors = self.anchors.len();
         self.stack.push(&view.name);
         self.model.sites.push(("view", view.span));
         let mut env = Bindings {
@@ -1660,7 +1717,21 @@ impl<'a> Lower<'a> {
                     || matches!(init, Expr::Ident(id, _) if env.styles.contains_key(id)) =>
                 {
                     layout::check_style_expr(init, &env, &mut HashSet::new())?;
+                    env.shadows.remove(name);
                     env.styles.insert(name, init);
+                }
+                Member::Let {
+                    name,
+                    init,
+                    ty: None,
+                    ..
+                } if effects::is_shadow_expr(init, &env.shadows) => {
+                    let bound = match init {
+                        Expr::Ident(id, _) => env.shadows.get(id).copied().unwrap_or(init),
+                        _ => init,
+                    };
+                    env.styles.remove(name);
+                    env.shadows.insert(name, bound);
                 }
                 Member::Let {
                     name,
@@ -1677,6 +1748,7 @@ impl<'a> Lower<'a> {
                     let action = self.expressions.named_action(params, types, body)?;
                     env.writable.remove(name);
                     env.styles.remove(name);
+                    env.shadows.remove(name);
                     env.values.insert_callback(name, action);
                     env.init_values.insert_callback(name, action);
                 }
@@ -1691,11 +1763,13 @@ impl<'a> Lower<'a> {
                     let action = self.expressions.view_fn(params, ret.as_ref(), body)?;
                     env.writable.remove(name);
                     env.styles.remove(name);
+                    env.shadows.remove(name);
                     env.values.insert_callback(name, action);
                     env.init_values.insert_callback(name, action);
                 }
                 Member::Let { name, init, ty, .. } => {
                     env.styles.remove(name);
+                    env.shadows.remove(name);
                     let readers = self.readers(view, name.as_str());
                     self.bind_let(
                         name,
@@ -1745,6 +1819,14 @@ impl<'a> Lower<'a> {
         }
         self.layouts.truncate(before);
         self.contexts.truncate(outer);
+        let depth = self.stack.len();
+        // A slot can introduce an anchor in the caller while its callee is open.
+        let mut index = 0;
+        self.anchors.retain(|entry| {
+            let keep = index < outer_anchors || entry.depth < depth;
+            index += 1;
+            keep
+        });
         self.stack.pop();
         Ok(())
     }
@@ -1808,12 +1890,15 @@ impl<'a> Lower<'a> {
             })
             .ok_or((span, "unknown context"))?;
         let (live, init) = self.context_record(at, written, span, env)?;
+        let (live_callbacks, init_callbacks) = self.context_callbacks(at, written, span, env)?;
         self.contexts.push(Provided {
             context: name,
             scope: self.cur_scope,
             live,
             init,
             lets: copy_ids(&env.lets),
+            live_callbacks,
+            init_callbacks,
         });
         Ok(())
     }
@@ -1829,14 +1914,32 @@ impl<'a> Lower<'a> {
         env: &mut Bindings<'a>,
     ) -> Result<(), Failure> {
         let given = self.contexts.iter().rev().find(|c| c.context == name);
-        let (live, init) = match given {
-            Some(c) if c.scope == self.cur_scope => (c.live, c.init),
-            Some(c) => (c.live, c.live),
-            None => self.context_record(decl_index, &[], span, env)?,
+        let (live, init, live_callbacks, init_callbacks) = match given {
+            Some(c) if c.scope == self.cur_scope => (
+                c.live,
+                c.init,
+                c.live_callbacks.clone(),
+                c.init_callbacks.clone(),
+            ),
+            Some(c) => (
+                c.live,
+                c.live,
+                c.live_callbacks.clone(),
+                c.live_callbacks.clone(),
+            ),
+            None => {
+                let (live, init) = self.context_record(decl_index, &[], span, env)?;
+                let (live_callbacks, init_callbacks) =
+                    self.context_callbacks(decl_index, &[], span, env)?;
+                (live, init, live_callbacks, init_callbacks)
+            }
         };
         env.writable.remove(alias);
         env.values.insert(alias, live);
         env.init_values.insert(alias, init);
+        env.values.insert_context_callbacks(alias, live_callbacks);
+        env.init_values
+            .insert_context_callbacks(alias, init_callbacks);
         Ok(())
     }
 
@@ -1922,6 +2025,7 @@ impl<'a> Lower<'a> {
         in_dynamic_scope: bool,
     ) -> Result<(), Failure> {
         let expected = ty
+            .filter(|t| expr::bare_list_optional(t).is_none())
             .map(|t| self.expressions.val_type_from_type(t))
             .transpose()?;
         let value = self.expressions.compile_in(init, &env.values, expected)?;
@@ -1952,6 +2056,11 @@ impl<'a> Lower<'a> {
                     .keep_bounds(init, &env.init_values, &[init_place]);
             }
             env.init_values.insert(name, init_place);
+        } else {
+            // Passive branches have no mount phase. A component in a slot
+            // reads the same narrowed value in both environments.
+            env.init_values
+                .insert(name, live_val.with_decimal(value.decimal));
         }
         if let Expr::Array(items, _) = init {
             let fixed = true;
@@ -2069,6 +2178,7 @@ impl<'a> Lower<'a> {
     ) -> Result<(), Failure> {
         self.model.sites.push(("state", init.span()));
         let expected = ty
+            .filter(|t| expr::bare_list_optional(t).is_none())
             .map(|t| self.expressions.val_type_from_type(t))
             .transpose()?;
         let value = self
@@ -2177,6 +2287,7 @@ impl<'a> Lower<'a> {
                 self.container(el, env)?;
             }
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
+            Member::Element(el) if el.name.as_str() == "Image" => self.image(el, env)?,
             Member::Element(el) if el.name.as_str() == "VectorIcon" => {
                 use crate::vector::generate::GRID_SIZE;
                 use byard_core::encoder::vector_msdf::{ATLAS_LAYERS, ATLAS_SIZE};
@@ -2202,7 +2313,7 @@ impl<'a> Lower<'a> {
                     return Err(error);
                 };
                 let slot = *self.vector_slots.entry(path.as_str()).or_insert_with(|| {
-                    self.vectors.push((path, el.span));
+                    self.vectors.push(VectorSource::Asset(path, el.span));
                     self.vectors.len() - 1
                 });
                 if slot >= ((ATLAS_SIZE / GRID_SIZE).pow(2) * ATLAS_LAYERS) as usize {
@@ -2306,6 +2417,14 @@ impl<'a> Lower<'a> {
                 self.lower_lifecycle(*kind, action, *span, env)?;
             }
             Member::Lifecycle {
+                kind: LifecycleKind::NotificationClick,
+                binding,
+                action,
+                span,
+            } => {
+                self.lower_notification_click(binding.as_ref(), action, *span, env)?;
+            }
+            Member::Lifecycle {
                 kind: LifecycleKind::Open,
                 span,
                 ..
@@ -2317,6 +2436,14 @@ impl<'a> Lower<'a> {
             }
             Member::Lifecycle { span, .. } => {
                 return Err((*span, "unsupported lifecycle event in native view"));
+            }
+            Member::MemoryPressure {
+                param,
+                action,
+                span,
+                ..
+            } => {
+                self.lower_memory_pressure(param, action, *span, env)?;
             }
             Member::Timer {
                 every,
@@ -2331,6 +2458,13 @@ impl<'a> Lower<'a> {
                 action,
                 span,
             } => self.lower_change(watched, action, *span, env)?,
+            Member::Shortcut {
+                chord,
+                chord_span,
+                attrs,
+                action,
+                span,
+            } => self.lower_shortcut(chord, *chord_span, attrs, action, *span, env)?,
             _ => {
                 return Err((
                     member_span(member),
@@ -2408,7 +2542,25 @@ impl<'a> Lower<'a> {
         let prefix = self.scope_child_prefix(parent);
         let at = |id: usize| format!("{prefix}b_{id}");
         let call_args = self.sync_call_args(parent);
-        let mut sync = format!("if {cond_expr} {{\n");
+        // The mount predicate runs outside visit(), where its local bindings
+        // normally live. Rebuild just the ones the predicate reads.
+        let mut required = Vec::new();
+        let mut reads = vec![cond_expr.as_str()];
+        for &id in env.lets.iter().rev() {
+            let binding = &self.lets[id];
+            if reads.iter().any(|expr| {
+                expr.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|word| word == binding.local)
+            }) {
+                required.push(id);
+                reads.push(self.expressions.code_by_id(binding.rhs_code));
+            }
+        }
+        let mut sync = String::from("{\n");
+        for id in required.into_iter().rev() {
+            self.lets[id].write_stmt(&mut sync, &self.expressions, "unreachable!()");
+        }
+        let _ = writeln!(sync, "if {cond_expr} {{");
         for (there, gone) in [(0, 1), (1, 0)] {
             if there == 1 {
                 sync.push_str("} else {\n");
@@ -2428,7 +2580,7 @@ impl<'a> Lower<'a> {
                 };
             }
         }
-        sync.push_str("}\n");
+        sync.push_str("}\n}\n");
         self.scopes[parent].sync_body.push_str(&sync);
 
         let on = match (going, ids) {
@@ -2443,13 +2595,17 @@ impl<'a> Lower<'a> {
             let guard = (which == 0).then_some(cond);
             let Some(id) = ids[which] else {
                 let before = std::mem::take(&mut self.scopes[parent].visit_body);
+                let saved_anchors = self.anchors.len();
                 self.passive_branch(members, env, guard)?;
+                self.anchors.truncate(saved_anchors);
                 bodies[which] = std::mem::replace(&mut self.scopes[parent].visit_body, before);
                 continue;
             };
             self.cur_scope = id;
+            let saved_anchors = self.anchors.len();
             let mut local = env.child_live();
             self.branch_members(members, &mut local, guard, true)?;
+            self.anchors.truncate(saved_anchors);
             self.cur_scope = parent;
             self.propagate_effect_flags(id);
             self.emit_sync_branch(id, parent, &env.lets);
@@ -2562,6 +2718,16 @@ impl<'a> Lower<'a> {
                 self.member(child, local)?;
                 continue;
             };
+            if ty.is_none() && effects::is_shadow_expr(init, &local.shadows) {
+                let bound = match init {
+                    Expr::Ident(id, _) => local.shadows.get(id).copied().unwrap_or(init),
+                    _ => init,
+                };
+                local.styles.remove(name);
+                local.shadows.insert(name, bound);
+                continue;
+            }
+            local.shadows.remove(name);
             let readers = if guard.is_some_and(|cond| narrowed_by(cond, *span, init)) {
                 Readers::Narrowed
             } else {
@@ -2654,6 +2820,9 @@ impl<'a> Lower<'a> {
         if iter_val.optional {
             return Err((iter.span(), "cannot iterate over an optional list"));
         }
+        if matches!(iter_val.kind, Kind::Map(_) | Kind::Set(_)) {
+            return self.lower_collection_for(var, index, iter, iter_val, key_expr, body, env);
+        }
         let Kind::List(elem_kind) = iter_val.kind else {
             return Err((iter.span(), "expected a list"));
         };
@@ -2683,9 +2852,8 @@ impl<'a> Lower<'a> {
         row_dyn |= rows.is_some() && !distinct;
         if !row_dyn {
             let mut nested = env.child();
-            let item_place = self
-                .expressions
-                .place(elem_kind.to_kind(), format!("(*{item_name})"));
+            let elem_k = self.expressions.elem_to_kind(elem_kind);
+            let item_place = self.expressions.place(elem_k, format!("(*{item_name})"));
             nested.values.insert(var, item_place);
             nested.init_values.insert(var, item_place);
             nested.writable.remove(var);
@@ -2762,12 +2930,13 @@ impl<'a> Lower<'a> {
             &item_name,
             &format!("ii_{id}"),
         )?;
-        let elem_ty = self.expressions.rust_type(elem_kind.to_kind());
+        let elem_k = self.expressions.elem_to_kind(elem_kind);
+        let elem_ty = self.expressions.rust_type(elem_k);
         self.scopes.push(ScopeNode::new(
             Some(parent),
             ScopeKind::Row {
                 iter_code: iter_code_id,
-                elem: elem_kind.to_kind(),
+                elem: elem_k,
                 elem_ty,
                 sync_key,
             },
@@ -2780,9 +2949,7 @@ impl<'a> Lower<'a> {
             "byld_sync_{id}(&mut {parent_prefix}r_{id}, {call_args});"
         );
         let mut nested = env.child_live();
-        let item_place = self
-            .expressions
-            .place(elem_kind.to_kind(), format!("(*_item_{id})"));
+        let item_place = self.expressions.place(elem_k, format!("(*_item_{id})"));
         nested.values.insert(var, item_place);
         nested.init_values.insert(var, item_place);
         nested.writable.remove(var);
@@ -2793,6 +2960,7 @@ impl<'a> Lower<'a> {
             nested.writable.remove(index);
         }
         self.cur_scope = id;
+        let saved_anchors = self.anchors.len();
         self.rows_stack.push(RowMeta {
             label_site,
             key: visit_key,
@@ -2800,6 +2968,7 @@ impl<'a> Lower<'a> {
         for child in body {
             self.member(child, &nested)?;
         }
+        self.anchors.truncate(saved_anchors);
         self.rows_stack.pop();
         self.cur_scope = parent;
         self.propagate_effect_flags(id);
@@ -2831,7 +3000,8 @@ impl<'a> Lower<'a> {
     }
 
     fn container(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
-        if !el.content.is_empty() || el.anchor_name.is_some() {
+        let allow_anchor = matches!(el.name.as_str(), "Box" | "Column");
+        if !el.content.is_empty() || (el.anchor_name.is_some() && !allow_anchor) {
             return Err((
                 el.span,
                 "expected a layout container without content or anchor",
@@ -2857,6 +3027,9 @@ impl<'a> Lower<'a> {
             parts.before.push_str(&scrolls);
         }
         parts.before.push_str(&Self::anchor(&mut parts.rest)?);
+        parts
+            .before
+            .push_str(&self.anchor_to(el, &mut parts.rest, env)?);
         let role = if el.name.as_str() == "Button" {
             layout::Role::Button
         } else {
@@ -2873,6 +3046,13 @@ impl<'a> Lower<'a> {
         self.scopes[self.cur_scope]
             .visit_body
             .push_str(&parts.before);
+        if let Some(name) = el.anchor_name.as_ref() {
+            let target = parts
+                .id
+                .as_deref()
+                .map(|id| format!("Target::Action({id})"));
+            self.register_anchor(name, target.as_deref(), &parts.enabled);
+        }
         if let Some(idx) = mask_index
             && let Member::Element(mask) = &el.children[idx]
         {
@@ -2952,6 +3132,101 @@ impl<'a> Lower<'a> {
         });
         self.scopes[cur].effects.push(eid);
         Ok(())
+    }
+
+    fn lower_notification_click(
+        &mut self,
+        binding: Option<&'a Symbol>,
+        action: &'a Expr,
+        span: Span,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let mut body_env = env.snapshot();
+        if let Some(binding) = binding {
+            let val = self.expressions.place(Kind::Str, "_event_id".to_owned());
+            body_env.writable.remove(binding);
+            body_env.values.push_local(binding, val);
+        }
+        let body = self.handler(action, &body_env)?;
+        let (_dynamic, mut action_code) = self.build_action_code(&body, env);
+        if binding.is_some() {
+            action_code.insert_str(
+                0,
+                "let _event_id: Str = Str::Owned(String::from(_payload));\n",
+            );
+        }
+        let cur = self.cur_scope;
+        let eid = self.model.effects.len();
+        self.model.sites.push(("effect", span));
+        self.model.effects.push(EffectMeta {
+            kind: EffectKind::NotificationClick,
+            action_code,
+            dur_setup: String::new(),
+            set_timer_code: String::new(),
+        });
+        self.scopes[cur].effects.push(eid);
+        Ok(())
+    }
+
+    fn lower_memory_pressure(
+        &mut self,
+        param: &'a Symbol,
+        action: &'a Expr,
+        span: Span,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        let mp_id = self
+            .expressions
+            .try_resolve_enum_name("MemoryPressure", span)?
+            .ok_or((span, "unknown enum `MemoryPressure`"))?;
+        let mut body_env = env.snapshot();
+        let val = self
+            .expressions
+            .place(Kind::Enum(mp_id), "_event_level".to_owned());
+        body_env.writable.remove(param);
+        body_env.values.push_local(param, val);
+        let body = self.handler(action, &body_env)?;
+        let (_dynamic, mut action_code) = self.build_action_code(&body, env);
+        action_code.insert_str(0, "let _event_level = _payload;\n");
+        let cur = self.cur_scope;
+        let eid = self.model.effects.len();
+        self.model.sites.push(("effect", span));
+        self.model.effects.push(EffectMeta {
+            kind: EffectKind::MemoryPressure,
+            action_code,
+            dur_setup: String::new(),
+            set_timer_code: String::new(),
+        });
+        self.scopes[cur].effects.push(eid);
+        Ok(())
+    }
+
+    fn effect_pattern(&self, wanted: impl Fn(&EffectKind) -> bool) -> Option<String> {
+        let mut pattern = String::new();
+        for (id, effect) in self.model.effects.iter().enumerate() {
+            if wanted(&effect.kind) {
+                if !pattern.is_empty() {
+                    pattern.push_str(" | ");
+                }
+                let _ = write!(pattern, "{id}");
+            }
+        }
+        (!pattern.is_empty()).then_some(pattern)
+    }
+
+    pub(super) fn memory_pressure_effects(&self) -> Option<String> {
+        self.effect_pattern(|kind| matches!(kind, EffectKind::MemoryPressure))
+    }
+
+    pub(super) fn notification_click_effects(&self) -> Option<String> {
+        self.effect_pattern(|kind| matches!(kind, EffectKind::NotificationClick))
+    }
+
+    pub(super) fn memory_pressure_enum(&self) -> Option<(usize, usize, usize)> {
+        let mp_id = self.expressions.enum_id_by_name("MemoryPressure")?;
+        let moderate = self.expressions.enum_variant_index(mp_id, "moderate")?;
+        let critical = self.expressions.enum_variant_index(mp_id, "critical")?;
+        Some((mp_id, moderate, critical))
     }
 
     fn lower_timer(
@@ -3699,6 +3974,36 @@ impl<'a> Lower<'a> {
         };
         let parts = self.parts(el, env)?;
         let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
+        let (said, label) = self.format_text_arg(arg, env, error)?;
+        let node = if role == layout::Role::Text {
+            let row = self.rows_stack.last().map_or_else(
+                || "None".into(),
+                |row| format!("Some(({},{}))", row.label_site, row.key),
+            );
+            props.sent(|props| {
+                format!("send(Node::Text {{ label: {label}, row: {row}, props: {props} }});")
+            })
+        } else {
+            let Some(id) = &parts.id else {
+                return Err(error);
+            };
+            let enabled = &parts.enabled;
+            props.sent(|props| format!("send(Node::Button {{ label: {label}, action: {id}, enabled: {enabled}, props: {props} }});"))
+        };
+        let visit = &mut self.scopes[self.cur_scope].visit_body;
+        visit.push_str(&parts.before);
+        visit.push_str(&said);
+        visit.push_str(&node);
+        self.site += 1;
+        Ok(())
+    }
+
+    fn format_text_arg(
+        &mut self,
+        arg: &'a Arg,
+        env: &Bindings<'a>,
+        error: Failure,
+    ) -> Result<(String, String), Failure> {
         let mut args = String::new();
         let mut count = 0usize;
         if let Expr::StrLit(items, _) = &arg.value {
@@ -3730,29 +4035,37 @@ impl<'a> Lower<'a> {
             }
             count = 1;
         }
-        let label = format!("format_args!({:?}, {args})", "{}".repeat(count));
+        let formatted = format!("format_args!({:?}, {args})", "{}".repeat(count));
         let fixed = matches!(&arg.value, Expr::StrLit(items, _)
             if items.iter().all(|item| matches!(item, StrPart::Text(_))));
-        let (said, label) = if fixed {
-            (String::new(), label)
+        Ok(if fixed {
+            (String::new(), formatted)
         } else {
-            self.kept_label(label)
+            self.kept_label(formatted)
+        })
+    }
+
+    fn image(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
+        let error = (
+            el.span,
+            "expected a single image source without anchors, children or actions",
+        );
+        let [arg] = el.content.as_slice() else {
+            return Err(error);
         };
-        let node = if role == layout::Role::Text {
-            let row = self.rows_stack.last().map_or_else(
-                || "None".into(),
-                |row| format!("Some(({},{}))", row.label_site, row.key),
-            );
-            props.sent(|props| {
-                format!("send(Node::Text {{ label: {label}, row: {row}, props: {props} }});")
-            })
-        } else {
-            let Some(id) = &parts.id else {
-                return Err(error);
-            };
-            let enabled = &parts.enabled;
-            props.sent(|props| format!("send(Node::Button {{ label: {label}, action: {id}, enabled: {enabled}, props: {props} }});"))
-        };
+        if arg.name.is_some()
+            || arg.bind
+            || el.action.is_some()
+            || el.anchor_name.is_some()
+            || !el.children.is_empty()
+        {
+            return Err(error);
+        }
+        let parts = self.parts(el, env)?;
+        let props = self.props_in(&parts.rest, &parts.states, layout::Role::Image, el, env)?;
+        let (said, src) = self.format_text_arg(arg, env, error)?;
+        let node =
+            props.sent(|props| format!("send(Node::Image {{ src: {src}, props: {props} }});"));
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         visit.push_str(&parts.before);
         visit.push_str(&said);
@@ -3852,7 +4165,10 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
 fn is_effect(member: &Member) -> bool {
     matches!(
         member,
-        Member::Lifecycle { .. } | Member::Timer { .. } | Member::Change { .. }
+        Member::Lifecycle { .. }
+            | Member::Timer { .. }
+            | Member::Change { .. }
+            | Member::MemoryPressure { .. }
     )
 }
 

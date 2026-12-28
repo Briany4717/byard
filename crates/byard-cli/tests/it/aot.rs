@@ -57,7 +57,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -145,8 +145,8 @@ fn rejects_duplicate_keys_and_unsupported_actions() {
     for (source, reason) in [
         (SOURCE.replace("東京", "A"), "duplicate row key"),
         (
-            SOURCE.replace("count += 1", "count = [[1]].len"),
-            "nested lists",
+            SOURCE.replace("count += 1", "count = nowUtc().len"),
+            "error[aot]",
         ),
     ] {
         let output = project.emit("2026", &source);
@@ -215,7 +215,11 @@ fn window_mode_emits_an_entry_point_and_rejects_conflicting_modes() {
     let conflict = build(&["--emit-rust"]);
     assert!(!conflict.status.success());
     assert_eq!(conflict.stdout, b"");
-    fs::write(file.as_path(), "View Main() { Image(\"unsupported.png\") }").unwrap();
+    fs::write(
+        file.as_path(),
+        "View Main() { Text(\"unsupported.png\") #[light: 0.5] }",
+    )
+    .unwrap();
     let unsupported = build(&[]);
     assert!(!unsupported.status.success());
     assert_eq!(unsupported.stdout, b"");
@@ -535,7 +539,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -776,18 +780,8 @@ fn main() {
 const RECORD_REJECTIONS: &[(&str, &str, &str)] = &[
     (
         "2027",
-        "type Bad = { x: Map<Str, Int> }\nView Main() { var b: Bad = { x: [\"a\": 1] }\nColumn { Text(\"x\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
         "type Loop = { next: Loop }\nView Main() { var items: List<Loop> = []\nColumn { Text(\"x\") } }",
         "recursive record",
-    ),
-    (
-        "2027",
-        "type Wrap<T> = { value: T }\nView Main() { var b: Wrap<Map<Str, Int>> = { value: [\"a\": 1] }\nColumn { Text(\"x\") } }",
-        "error[aot]",
     ),
     (
         "2027",
@@ -951,7 +945,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1251,16 +1245,6 @@ fn main() {
 const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     (
         "2027",
-        "View Main() { var xs: List<List<Int>> = []\nColumn { Text(\"x\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
-        "View Main() { var xs = [[1], [2]]\nColumn { Text(\"x\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
         "View Main() { var xs: List<Map<Str, Int>> = []\nColumn { Text(\"x\") } }",
         "error[aot]",
     ),
@@ -1268,16 +1252,6 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
         "2027",
         "View Main() { var xs = []\nColumn { Text(\"x\") } }",
         "error[",
-    ),
-    (
-        "2027",
-        "View Main() { var m: Map<Str, Int> = [\"a\": 1]\nColumn { Text(\"x\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
-        "View Main() { var s: Set<Int> = Set([1, 2])\nColumn { Text(\"x\") } }",
-        "error[aot]",
     ),
     (
         "2027",
@@ -1411,7 +1385,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1602,7 +1576,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1817,7 +1791,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1923,7 +1897,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -1987,16 +1961,6 @@ fn rejects_unsupported_nested_and_conditional_forms() {
             "View Main() { var s = true\nColumn { when s { Bad() } } }\nView Bad() { var x = none\nText(\"b\") }",
             "error[aot]",
             "none state requires an optional type",
-        ),
-        (
-            "View Main() { Column { for o in [1, 2] key o { when o == 1 { Image(\"no.png\") } } } }",
-            "error[aot]",
-            "expected a native element",
-        ),
-        (
-            "View Main() { var c = 0\nColumn { for o in [1, 2] key o { Button(\"T\") => c = [[1]].len } } }",
-            "error[aot]",
-            "nested lists",
         ),
     ];
     let optional_inner = "type Group = { id: Str, items: List<Str>? }\nView Main() { var gs: List<Group> = [{ id: \"g\", items: none }]\nColumn { for g in gs key g.id { for it in g.items key it { Text(it) } } } }";
@@ -2077,7 +2041,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2649,7 +2613,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -3174,7 +3138,7 @@ fn buttons(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     let mut view = {init};
     let _ = collect(&view);
     {script}
@@ -3453,16 +3417,12 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
     let project = Project::new("effects-reject");
     let aot_cases = [
         // Controller inject / call (Http, Store)
-        "View Main() {\n inject Http as h\n var x = \"\"\n Button(\"Go\") => h.get(\"https://example.com\") ok r => x = \"ok\"\n Column { Text(\"{x}\") }\n}",
         "View Main() {\n inject Store as s\n var x = \"\"\n Button(\"Go\") => s.get(\"k\") ok r => x = \"ok\"\n Column { Text(\"{x}\") }\n}",
         // Controller stream
         "View Main() {\n inject Page as page\n var title = \"\"\n on mount => {\n page.events() each e => title = e\n }\n Column { Text(\"{title}\") }\n}",
         // Unsupported lifecycle variants
         "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
-        "View Main() {\n var x = \"\"\n on notification_click(id) => x = id\n Column { Text(\"{x}\") }\n}",
-        // on memory_pressure, shortcut, style, fn, route, secondary
-        "View Main() {\n var x = \"\"\n on memory_pressure(level) => x = \"low\"\n Column { Text(\"{x}\") }\n}",
-        "View Main() {\n var n = 0\n shortcut \"mod+k\" => n += 1\n Column { Text(\"{n}\") }\n}",
+        // style, fn, route, secondary
         "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
         "View Main() {\n var n = 0\n Column #[secondary => n += 1] { Text(\"{n}\") }\n}",
@@ -3897,10 +3857,6 @@ const LAMBDA_REJECTIONS: &[(&str, &str)] = &[
     ),
     (r#"Text("{xs.chunk(2).map(e => e.len).len}")"#, "error[aot]"),
     (r#"Text("{xs.map(twice).len}")"#, "error[aot]"),
-    (
-        r#"Text("{xs.map(x => [x]).len}")"#,
-        "error[aot]: nested lists",
-    ),
     (r#"Text("{xs.map(x => none).len}")"#, "error[aot]"),
     (
         r#"Text("{xs.sortBy(x => x > 1 ? x : none).len}")"#,
@@ -4123,7 +4079,7 @@ fn toggles(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 18);
+    assert_eq!(native::SCHEMA, 19);
     let mut view = View::default();
     collect(&view);
     {script}
@@ -5602,7 +5558,7 @@ fn vector_fields_survive_removal_of_the_source_asset() {
     let host = r#"
 mod native;
 fn main() {
-    assert_eq!((native::SCHEMA,native::EDITION),(18,"2027"));
+    assert_eq!((native::SCHEMA,native::EDITION),(19,"2027"));
     let mut view=native::View::default();
     assert!(view.tap(0).map(|u|(u.changed,u.overflow)).is_none());
     let mut seen=Vec::new();
@@ -5628,4 +5584,374 @@ fn main() {
     assert!(
         String::from_utf8_lossy(&missing.stderr).contains("cannot read vector asset check.svg")
     );
+}
+
+#[test]
+fn let_bound_shadow_lists_animate_on_toggle() {
+    let project = Project::new("shadow-lets");
+    let source = r"
+View Main() {
+    var lifted = false
+    let rest = [(y: 1, blur: 3, color: 0x33000000)]
+    let raised = [(y: 8, blur: 20, color: 0x40000000), (y: 2, blur: 4, color: 0x30000000)]
+    Column #[p: 40] {
+        Box #[bg: 0xFFFFFF, radius: 12, width: 160, height: 56,
+              shadow: lifted ? raised : rest with anim.spring(),
+              tap => lifted = !lifted]
+    }
+}
+";
+    let module = project.emit("2026", source);
+    assert!(
+        module.status.success(),
+        "{}",
+        String::from_utf8_lossy(&module.stderr)
+    );
+    let host = r#"
+pub mod native;
+fn collect(view: &native::View) -> Vec<(bool, Vec<(f32, f32, f32, f32, [f32; 4])>)> {
+    let mut seen = Vec::new();
+    view.visit(|node| {
+        if let native::Node::Shadows { cast, moves } = node {
+            let spring = matches!(moves, Some((_, native::Curve::Spring { .. })));
+            let items = cast.iter().map(|s| (s.x, s.y, s.blur, s.spread, s.color)).collect();
+            seen.push((spring, items));
+        }
+    });
+    seen
+}
+fn main() {
+    let mut view = native::View::default();
+    let before = collect(&view);
+    assert_eq!(before.len(), 1);
+    assert!(before[0].0);
+    assert_eq!(before[0].1.len(), 1);
+    assert_eq!((before[0].1[0].0, before[0].1[0].1, before[0].1[0].2, before[0].1[0].3), (0.0, 1.0, 3.0, 0.0));
+    assert!(view.tap(0).is_some_and(|u| u.changed && u.overflow.is_none()));
+    let after = collect(&view);
+    assert_eq!(after.len(), 1);
+    assert!(after[0].0);
+    assert_eq!(after[0].1.len(), 2);
+    assert_eq!((after[0].1[0].0, after[0].1[0].1, after[0].1[0].2, after[0].1[0].3), (0.0, 8.0, 20.0, 0.0));
+    assert_eq!((after[0].1[1].0, after[0].1[1].1, after[0].1[1].2, after[0].1[1].3), (0.0, 2.0, 4.0, 0.0));
+    println!("ok");
+}
+"#;
+    assert_eq!(project.printed(&module.stdout, host, "2026").trim(), "ok");
+}
+
+#[test]
+fn context_fn_callbacks_match_guide_tabs_example() {
+    let source = r#"
+context TabsStyle {
+    current: Int = 0
+    select: Fn(Int) = none
+}
+
+View Tabs(bind current: Int = 0, content) {
+    provide TabsStyle(current: current, select: {|i| current = i })
+    Row { content }
+}
+
+View Tab(label: Str, index: Int) {
+    inject TabsStyle as s
+    Button(label) #[color: index == s.current ? 0xFFFFFF : 0x8A8AA0] => s.select(index)
+}
+
+View Main() {
+    Tabs {
+        Tab("Flights", 0)
+        Tab("Hotels", 1)
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn show(view: &View) {
+    view.visit(|node| {
+        if let Node::Button { label, props, .. } = node {
+            let active = props.color.is_some_and(|c| c[0] > 0.9);
+            println!("{label}:{active}");
+        }
+    });
+}
+fn main() {
+    let mut view = View::default();
+    show(&view);
+    assert!(view.tap(1).unwrap().changed);
+    show(&view);
+    assert!(view.tap(0).unwrap().changed);
+    show(&view);
+}
+"#;
+    let project = Project::new("context-fn-tabs");
+    for edition in ["2026", "2027"] {
+        let result = project.emit(edition, source);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected =
+            "Flights:true\nHotels:false\nFlights:false\nHotels:true\nFlights:true\nHotels:false\n";
+        assert_eq!(project.printed(&result.stdout, host, edition), expected);
+    }
+}
+
+#[test]
+fn context_fn_callbacks_preserve_captures_scoping_and_defaults() {
+    let source = r#"
+context CounterCtx {
+    count: Int = 0
+    bump: Fn(Int) = none
+    format: Fn(Int) -> Str = {|n| "default:{n}" }
+}
+
+context ActionsOnly {
+    fire: Fn() = none
+}
+
+View Provider(step: Int, content) {
+    var count = 0
+    let bonus = step * 2
+    provide CounterCtx(
+        count: count,
+        bump: {|n| count = count + n + bonus },
+        format: {|n| "p{step}:{n}" }
+    )
+    Column {
+        Text("{count}")
+        content
+    }
+}
+
+View Item(label: Str, delta: Int) {
+    inject CounterCtx as c
+    Column {
+        Text("{c.format(c.count)}")
+        when c.bump != none {
+            Button(label) => c.bump(delta)
+        }
+    }
+}
+
+View Forward(content) {
+    inject CounterCtx as outer
+    provide CounterCtx(count: outer.count, bump: outer.bump, format: {|n| "fwd:{n}" })
+    content
+}
+
+View ActionBox(content) {
+    var hits = 0
+    provide ActionsOnly(fire: { hits = hits + 1 })
+    Column {
+        Text("hits:{hits}")
+        content
+    }
+}
+
+View Trigger(label: Str) {
+    inject ActionsOnly as a
+    Button(label) => a.fire()
+}
+
+View Main() {
+    Column {
+        Item("alone", 1)
+        Provider(1) {
+            Item("outer", 1)
+            Provider(3) {
+                Item("inner", 2)
+            }
+            Forward {
+                Item("fwd", 1)
+            }
+        }
+        ActionBox {
+            Trigger("ping")
+        }
+    }
+}
+"#;
+    compare::assert_equivalent(
+        "context-fn-scoping",
+        &format!("//# tap: outer\n//# tap: inner\n//# tap: fwd\n//# tap: ping\n{source}"),
+    );
+}
+
+#[test]
+fn aot_emits_memory_pressure_and_notification_click_dispatch() {
+    let source = r#"
+View Main() {
+    var mounted = true
+    var note = "ready"
+    var clicked = ""
+    on memory_pressure(level) => {
+        match level {
+            MemoryPressure.moderate => note = "moderate"
+            MemoryPressure.critical => note = "critical"
+        }
+    }
+    on notification_click(id) => {
+        clicked = id
+    }
+    when mounted {
+        on memory_pressure(lvl) => {
+            note = "{note}:inner"
+        }
+        on notification_click => {
+            clicked = "{clicked}!"
+        }
+    }
+    Column {
+        Button("Toggle") => mounted = !mounted
+        Text("{note}")
+        Text("{clicked}")
+    }
+}
+"#;
+    let project = Project::new("lifecycle-events");
+    let output = project.emit("2026", source);
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let code = String::from_utf8_lossy(&output.stdout);
+    assert!(code.contains("memory_pressure: Vec<(usize, usize)>"));
+    assert!(code.contains("notification_clicks: Vec<(usize, usize)>"));
+    assert!(code.contains("fn run_memory_pressure("));
+    assert!(code.contains("fn run_notification_click("));
+    assert!(code.contains("pub fn memory_pressure(&mut self, level: &str) -> Option<Update>"));
+    assert!(code.contains("pub fn notification_click(&mut self, id: &str) -> Option<Update>"));
+    assert!(code.contains("self.memory_pressure.retain("));
+    assert!(code.contains("self.memory_pressure.push("));
+    assert!(code.contains("self.notification_clicks.retain("));
+    assert!(code.contains("self.notification_clicks.push("));
+}
+
+#[test]
+fn images_compile_static_and_dynamic_sources() {
+    let project = Project::new("images");
+    let source = r#"
+View Main() {
+    var icon: Str = "a.png"
+    Column {
+        Image("brand.png") #[width: 132, height: 82, radius: 18, fit: cover, opacity: 0.8]
+        Image(icon) #[width: 36, height: 36, a11y_hidden: true]
+        Button("Swap") => { icon = "b.png" }
+    }
+}
+"#;
+    let module = project.emit("2027", source);
+    assert!(
+        module.status.success(),
+        "{}",
+        String::from_utf8_lossy(&module.stderr)
+    );
+    let host = r#"
+#[allow(dead_code)]
+mod native;
+fn main() {
+    let mut view = native::View::default();
+    let collect = |view: &native::View| {
+        let mut seen = Vec::new();
+        let mut hidden = Vec::new();
+        view.visit(|node| match node {
+            native::Node::Area(area) => hidden.push(area.hidden),
+            native::Node::Image { src, props } => {
+                seen.push((src.to_string(), props.width, props.height, props.fit, props.radius[0], props.opacity));
+            }
+            _ => {}
+        });
+        (seen, hidden)
+    };
+    let (first, hidden) = collect(&view);
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].0, "brand.png");
+    assert_eq!((first[0].1, first[0].2), (Some(132.0), Some(82.0)));
+    assert_eq!(first[0].3, native::ImageFit::Cover);
+    assert_eq!(first[0].4, 18.0);
+    assert_eq!(first[0].5, 0.8);
+    assert_eq!(first[1].0, "a.png");
+    assert_eq!((first[1].1, first[1].2), (Some(36.0), Some(36.0)));
+    assert_eq!(first[1].3, native::ImageFit::Fill);
+    assert_eq!(hidden, vec![true]);
+
+    assert!(view.tap(0).unwrap().changed);
+    let (second, _) = collect(&view);
+    assert_eq!(second[1].0, "b.png");
+    println!("ok");
+}
+"#;
+    assert_eq!(project.printed(&module.stdout, host, "2027").trim(), "ok");
+}
+
+#[test]
+fn nested_collections_match_the_interpreter() {
+    compare::assert_equivalent(
+        "nested_collections",
+        r#"
+type Wrap<T> = { value: T }
+type Inventory = { x: Map<Str, Int> }
+View Main() {
+    var b: Inventory = { x: ["a": 1] }
+    var w: Wrap<Map<Str, Int>> = { value: ["a": 2] }
+    var xs: List<List<Int>> = [[1], [2]]
+    var tags: Set<Int> = Set([1, 2])
+    var m: Map<Str, Int> = ["a": 1]
+    on mount => { m["b"] = 4 }
+    Column {
+        Text("{xs.len} {[[1]].len} {tags.len} {m.len}")
+        Text("{b.x.len} {w.value.len}")
+        for k, v in m { Text("{k}: {v}") }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn remapped_shortcuts_follow_state_and_release() {
+    let project = Project::new("shortcut-release");
+    let source = r#"
+View Main() {
+    var keys = "ctrl+j"
+    var count = 0
+    shortcut "ctrl+f" #[keys: keys] => count++
+    Column {
+        Text("{count}")
+        Button("Change") => keys = "ctrl+k"
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+fn main() {
+    let mut view = native::View::default();
+    assert!(view.shortcut(2, "f").is_none());
+    assert!(view.shortcut(0, "j").is_none());
+    assert!(view.shortcut(2, "j").is_some_and(|u| u.changed));
+    assert!(view.shortcut(2, "j").is_none_or(|u| !u.changed));
+    view.shortcut_key_up("j");
+    assert!(view.shortcut(2, "j").is_some_and(|u| u.changed));
+    assert!(view.tap(0).is_some_and(|u| u.changed));
+    assert!(view.shortcut(2, "j").is_none());
+    assert!(view.shortcut(2, "k").is_some_and(|u| u.changed));
+    view.clear_shortcut_held();
+    assert!(view.shortcut(2, "k").is_some_and(|u| u.changed));
+    assert_eq!(view.state(), &[4]);
+    println!("ok");
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let module = project.emit(edition, source);
+        assert!(
+            module.status.success(),
+            "{}",
+            String::from_utf8_lossy(&module.stderr)
+        );
+        assert_eq!(project.printed(&module.stdout, host, edition).trim(), "ok");
+    }
 }

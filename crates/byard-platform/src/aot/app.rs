@@ -62,6 +62,7 @@ impl App {
             registry,
             asked: Window::default(),
             mods: KeyModifiers::default(),
+            pending_notification_clicks: notification_click_from_arguments().into_iter().collect(),
             started: std::time::Instant::now(),
         };
         // As `App::run` does: Byard's own backend in a Wayland session, which winit
@@ -81,6 +82,23 @@ impl App {
         }
         window.run(host)
     }
+}
+
+/// Prefix carried by a toast launch argument so a click that starts the app
+/// is delivered as `on notification_click(id)`.
+const NOTIFICATION_CLICK_PREFIX: &str = "byard-notification:";
+
+fn notification_click_from_arguments() -> Option<String> {
+    notification_click_from_args(std::env::args().skip(1))
+}
+
+fn notification_click_from_args(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .find_map(|arg| {
+            arg.strip_prefix(NOTIFICATION_CLICK_PREFIX)
+                .map(str::to_string)
+        })
 }
 
 /// The name of the program's own file.
@@ -109,5 +127,24 @@ mod tests {
         assert!(file.starts_with("byard_platform"), "{file}");
         assert_eq!(unnamed.data_name(), file);
         assert_eq!(unnamed.window_id(), format!("dev.byard.{file}"));
+    }
+
+    #[test]
+    fn a_toast_launch_argument_is_a_notification_click() {
+        assert_eq!(
+            super::notification_click_from_args([
+                "byard-notification:dl-1".to_string(),
+                "extra".to_string(),
+            ]),
+            Some("dl-1".to_string())
+        );
+        assert_eq!(
+            super::notification_click_from_args(["myapp://doc/1".to_string()]),
+            None
+        );
+        assert_eq!(
+            super::notification_click_from_args(["--byard-notification:x".to_string()]),
+            None
+        );
     }
 }

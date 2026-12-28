@@ -210,6 +210,7 @@ default. Whatever else a focused field should look like is the field's own `bord
 `on focused`, as for any element:
 
 ```byld,fragment
+var query = ""
 TextField #[bind: query, grow: 1, height: 24, p: (horizontal: 0), indicator: none,
             color: 0xFFFFFF]
 ```
@@ -228,6 +229,7 @@ such as Backspace at the start, runs nothing.
 what it holds:
 
 ```byld,fragment
+var notes = ""
 TextField #[bind: notes, lines: 3, width: 320]                      // always 3 lines
 TextField #[bind: notes, min_lines: 2, max_lines: 6, width: 320]    // 2 to 6, then it scrolls
 ```

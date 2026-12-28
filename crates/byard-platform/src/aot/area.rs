@@ -53,6 +53,8 @@ pub enum Event {
     DragEnd,
     /// A key went down while it has the keyboard.
     KeyDown,
+    /// A whole key chord went down while it has the keyboard.
+    Chord,
     /// One came up.
     KeyUp,
     /// A press beside a layer, or Escape, asks it to go.
@@ -140,6 +142,8 @@ pub struct Area<'a> {
     pub measured: Option<usize>,
     /// Whether it takes input.
     pub enabled: bool,
+    /// Whether the view asks for this element to have keyboard focus.
+    pub focused: Option<bool>,
     /// Whether it is drawn another way under the pointer or a press.
     pub tracked: bool,
     /// Whether the pointer goes through it and all that is in it.
@@ -179,6 +183,7 @@ impl Default for Area<'_> {
             id: None,
             measured: None,
             enabled: true,
+            focused: None,
             tracked: false,
             through: false,
             apart: false,
@@ -206,6 +211,7 @@ pub(super) struct Kept {
     pub on: Range<usize>,
     pub measured: Option<usize>,
     pub enabled: bool,
+    pub focused: Option<bool>,
     pub tracked: bool,
     pub through: bool,
     pub apart: bool,
@@ -262,6 +268,7 @@ impl Tree {
             on,
             measured: area.measured,
             enabled: area.enabled,
+            focused: area.focused,
             tracked: area.tracked,
             through: area.through,
             apart: area.apart,

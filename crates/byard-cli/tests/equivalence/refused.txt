@@ -10,36 +10,14 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
-`Chart` has no descriptor: run `byard controllers`: `inject`
-    examples/sky
-
-`Drums` has no descriptor: run `byard controllers`: `inject`
-    examples/pulse
-
-a callback is only supported as a parameter of a component: `Fn`
-    docs/guide/src/views-and-parameters.md#context-values-for-everything-a-view-draws
-
 a lambda is only supported in a list method
-    examples/aura_weather (2027)
+    examples/aura_weather
+
+a list in what leaves (`on leave`) has to be one that does not change, in native views: `found`
+    crates/byard-cli/examples/overlays
 
 deep links are not supported in native views; remove `deep_link`: `deep_link`
     crates/byard-cli/examples/navigation
-
-expected a control without content arguments, children, action or anchor: `TextField`
-    crates/byard-cli/examples/components
-    docs/guide/src/layout.md#anchored-to-an-element
-
-expected a layout container without content or anchor: `Box`
-    crates/byard-cli/examples/overlays
-
-expected a layout container without content or anchor: `Column`
-    crates/byard-cli/examples/modal_dialog
-    docs/guide/src/menus.md#popup-overlays
-
-expected a list of integers, floats, booleans, strings, enums or records: `List`
-    crates/byard-cli/examples/todo
-    docs/guide/src/data-and-io.md#store
-    docs/guide/src/state.md#let-a-value-worked-out-from-other-values
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
     docs/guide/src/rust-platform-views.md#commands
@@ -50,21 +28,15 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Glow`
     examples/sparkline_view
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Image`
-    crates/byard-cli/examples/launcher (2027)
-    crates/byard-cli/examples/theme
-    docs/guide/src/accessibility.md#hiding-decoration
-    docs/guide/src/layout.md#images-and-icons
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `MenuBar`
     docs/guide/src/menus.md#a-menu-bar
     docs/guide/src/menus.md#a-menu-bar-2
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Panel`
-    crates/byard-cli/examples/notifications (2027)
-    docs/guide/src/desktop.md#desktop-services (2027)
-    docs/guide/src/desktop.md#files (2027)
-    docs/guide/src/desktop.md#notifications (2027)
+    crates/byard-cli/examples/notifications
+    docs/guide/src/desktop.md#desktop-services
+    docs/guide/src/desktop.md#files
+    docs/guide/src/desktop.md#notifications
     docs/guide/src/panels.md#panels-and-screens
     docs/guide/src/panels.md#popups
 
@@ -83,93 +55,8 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/windows.md#window-is-the-windows-own
     examples/platform_view_probe
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `on`
-    docs/guide/src/events-and-actions.md#memory-pressure
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `shortcut`
-    docs/guide/src/events-and-actions.md#shortcuts
-    docs/guide/src/events-and-actions.md#shortcuts-2
-    docs/guide/src/events-and-actions.md#shortcuts-3
-
-expected a native shape or a body path: `path`
-    crates/byard-cli/examples/drawing
-
-expected a writable state slot of the same type: `notes`
-    docs/guide/src/controls.md#more-than-one-line
-
-expected a writable state slot of the same type: `query`
-    docs/guide/src/controls.md#textfield-3
-
 expected a writable state slot of the same type: `t`
     docs/guide/src/theming.md#colours-chosen-while-the-app-runs
-
-missing component argument: `label`
-    docs/guide/src/packages.md#packages
-    docs/guide/src/styling.md#states-of-another-element
-    docs/guide/src/views-and-parameters.md#leaving-a-value-out
-
-native controller calls require edition 2027: `apps`
-    crates/byard-cli/examples/launcher (2026)
-
-native controller calls require edition 2027: `bluetooth`
-    docs/guide/src/desktop.md#bluetooth (2026)
-
-native controller calls require edition 2027: `clock`
-    crates/byard-cli/examples/desk_bar (2026)
-    docs/guide/src/desktop.md#desktop-services (2026)
-    docs/guide/src/desktop.md#one-state-for-every-screen (2026)
-
-native controller calls require edition 2027: `commands`
-    docs/guide/src/desktop.md#commands (2026)
-
-native controller calls require edition 2027: `files`
-    docs/guide/src/desktop.md#files (2026)
-
-native controller calls require edition 2027: `greeter`
-    examples/controller_demo (2026)
-
-native controller calls require edition 2027: `history`
-    examples/aot_counter (2026)
-
-native controller calls require edition 2027: `http`
-    docs/guide/src/data-and-io.md#data-and-io (2026)
-    docs/guide/src/data-and-io.md#http (2026)
-    docs/guide/src/data-and-io.md#late-answers (2026)
-    docs/guide/src/language-reference.md#previews (2026)
-
-native controller calls require edition 2027: `json`
-    docs/guide/src/data-and-io.md#json (2026)
-
-native controller calls require edition 2027: `media`
-    docs/guide/src/desktop.md#media (2026)
-
-native controller calls require edition 2027: `network`
-    docs/guide/src/desktop.md#network (2026)
-
-native controller calls require edition 2027: `power`
-    docs/guide/src/desktop.md#power (2026)
-
-native controller calls require edition 2027: `processes`
-    docs/guide/src/desktop.md#processes (2026)
-    docs/guide/src/desktop.md#processes-2 (2026)
-
-native controller calls require edition 2027: `server`
-    crates/byard-cli/examples/notifications (2026)
-    docs/guide/src/desktop.md#notifications (2026)
-
-native controller calls require edition 2027: `sockets`
-    docs/guide/src/desktop.md#sockets (2026)
-
-native controller calls require edition 2027: `store`
-    crates/byard-cli/examples/data (2026)
-    examples/aura_weather (2026)
-    examples/inventory (2026)
-
-native controller calls require edition 2027: `system`
-    docs/guide/src/data-and-io.md#system (2026)
-
-nested lists are not supported: `List`
-    examples/plan
 
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
@@ -181,45 +68,25 @@ persisted stores are not supported in native views: `inject`
 rows that leave (`on leave`) are not supported in native views: put it in a `when`: `tags`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
 
-this may be nothing, and the callback takes a value: say what it is then, with `??`: `places`
-    crates/byard-cli/examples/weather
+states of another element require a prior anchor in the same view: `field`
+    docs/guide/src/styling.md#states-of-another-element
 
 unknown native binding: `screens`
     crates/byard-cli/examples/shell
-    docs/guide/src/desktop.md#one-state-for-every-screen (2027)
+    docs/guide/src/desktop.md#one-state-for-every-screen
     docs/guide/src/panels.md#a-bar-on-every-screen
 
 unknown record field: `file`
-    crates/byard-cli/examples/desk_bar (2027)
-
-unknown record field: `user`
-    docs/guide/src/expressions.md#-a-value-or-a-default
-
-unsupported lifecycle event in native view: `on`
-    docs/guide/src/data-and-io.md#system (2027)
-
-unsupported native controller type `Any` in `Store.get`: `store`
-    crates/byard-cli/examples/data (2027)
+    crates/byard-cli/examples/desk_bar
 
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop
 
-unsupported native expression
-    docs/guide/src/styling.md#shadows-2
-
 unsupported native property: `drag_out`
     docs/guide/src/events-and-actions.md#drag-and-drop-2
-
-unsupported native property: `focused`
-    docs/guide/src/accessibility.md#grids-and-spin-buttons-3
 
 unsupported native property: `fuse`
     docs/guide/src/styling.md#joined-backgrounds
 
-unsupported native property: `snap`
+unsupported native property: `snap_spring`
     crates/byard-cli/examples/scrolling
-
-unsupported native type: `Map`
-    docs/guide/src/expressions.md#maps-and-sets
-    docs/guide/src/language-reference.md#maps-and-sets
-    docs/guide/src/language-reference.md#maps-and-sets-2

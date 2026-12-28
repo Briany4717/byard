@@ -98,14 +98,24 @@ struct Given {
 /// What a call names, when it names a callback.
 type Called<'e> = (Runs, &'e [Arg], Span);
 
+pub(super) fn lookup_callback(expr: &Expr, scope: &Scope<'_>) -> Option<Runs> {
+    match expr {
+        Expr::Ident(name, _) => scope.callback(name),
+        Expr::Member { base, field, .. } => {
+            let Expr::Ident(name, _) = base.as_ref() else {
+                return None;
+            };
+            scope.context_callback(name, field)
+        }
+        _ => None,
+    }
+}
+
 fn called<'e>(expr: &'e Expr, scope: &Scope<'_>) -> Option<Called<'e>> {
     let Expr::Call { callee, args, span } = expr else {
         return None;
     };
-    let Expr::Ident(name, _) = &**callee else {
-        return None;
-    };
-    Some((scope.callback(name)?, args, *span))
+    Some((lookup_callback(callee, scope)?, args, *span))
 }
 
 impl<'a> Expressions<'a> {
@@ -357,28 +367,93 @@ impl<'a> Lower<'a> {
         env: &mut Bindings<'a>,
         frame: &mut Option<usize>,
     ) -> Result<(), Failure> {
-        let (given, among) = match (arg, &param.default) {
+        let (given, among, share_frame) = match (arg, &param.default) {
             (Some(arg), _) if arg.bind => {
                 return Err((arg.span, "a callback is given by its name, without `bind`"));
             }
-            (Some(arg), _) => (&arg.value, parent),
+            (Some(arg), _) => (&arg.value, parent, true),
             // A default is written in the component, and reads the parameters
             // before it.
-            (None, Some(default)) => (default, &*env),
+            (None, Some(default)) => (default, &*env, false),
             (None, None) => return Err((param.span, "missing component argument")),
         };
-        let (live, mounting) = match given {
+        let Some(ty) = param.ty.as_ref() else {
+            return Err((param.span, "expected a type `Fn(…)`"));
+        };
+        let (live, mounting) =
+            self.bind_callback_value(given, ty, param.span, among, share_frame, frame)?;
+        env.writable.remove(&param.name);
+        env.values.insert_callback(&param.name, live);
+        env.init_values.insert_callback(&param.name, mounting);
+        Ok(())
+    }
+
+    /// Resolves the `Fn(…)` fields of a `context` declaration for `provide`
+    /// (or with `written = &[]` and an empty `env` for defaults).
+    #[expect(clippy::type_complexity)]
+    pub(super) fn context_callbacks(
+        &mut self,
+        decl_index: usize,
+        written: &'a [Arg],
+        span: Span,
+        env: &Bindings<'a>,
+    ) -> Result<(Vec<(&'a Symbol, Runs)>, Vec<(&'a Symbol, Runs)>), Failure> {
+        let decl = &self.expressions.root.records[decl_index];
+        let mut live_callbacks = Vec::new();
+        let mut init_callbacks = Vec::new();
+        let mut frame = None;
+        let empty = Bindings::default();
+        let mut empty_frame = None;
+        for field in &decl.fields {
+            if !matches!(field.ty, Type::Function { .. }) {
+                continue;
+            }
+            let given = written
+                .iter()
+                .find(|arg| arg.name.as_ref() == Some(&field.name));
+            let (live, mounting) = match (given, &field.default) {
+                (Some(arg), _) if arg.bind => {
+                    return Err((arg.span, "a callback is given by its name, without `bind`"));
+                }
+                (Some(arg), _) => self
+                    .bind_callback_value(&arg.value, &field.ty, arg.span, env, true, &mut frame)?,
+                (None, Some(default)) => self.bind_callback_value(
+                    default,
+                    &field.ty,
+                    default.span(),
+                    &empty,
+                    false,
+                    &mut empty_frame,
+                )?,
+                (None, None) => return Err((span, "store field requires a default value")),
+            };
+            live_callbacks.push((&field.name, live));
+            init_callbacks.push((&field.name, mounting));
+        }
+        Ok((live_callbacks, init_callbacks))
+    }
+
+    fn bind_callback_value(
+        &mut self,
+        given: &'a Expr,
+        ty: &'a Type,
+        ty_span: Span,
+        among: &Bindings<'a>,
+        share_frame: bool,
+        frame: &mut Option<usize>,
+    ) -> Result<(Runs, Runs), Failure> {
+        match given {
             Expr::Ident(name, _) if name.as_str() == "none" && !among.values.contains_key(name) => {
-                (Runs::Nothing, Runs::Nothing)
+                Ok((Runs::Nothing, Runs::Nothing))
             }
             Expr::Lambda {
                 params, body, span, ..
             } => {
-                let Some(Type::Function {
+                let Type::Function {
                     params: types, ret, ..
-                }) = &param.ty
+                } = ty
                 else {
-                    return Err((param.span, "expected a type `Fn(…)`"));
+                    return Err((ty_span, "expected a type `Fn(…)`"));
                 };
                 if types.len() != params.len() {
                     return Err((
@@ -386,9 +461,10 @@ impl<'a> Lower<'a> {
                         "this callback names more or fewer values than its type gives it",
                     ));
                 }
-                let frame = match arg {
-                    Some(_) => self.shared_frame(among, frame),
-                    None => self.expressions.add_frame(among.child()),
+                let frame = if share_frame {
+                    self.shared_frame(among, frame)
+                } else {
+                    self.expressions.add_frame(among.child())
                 };
                 let types = types
                     .iter()
@@ -411,12 +487,12 @@ impl<'a> Lower<'a> {
                         named: true,
                     })
                 };
-                (at(false), at(true))
+                Ok((at(false), at(true)))
             }
-            Expr::Ident(name, span) if arg.is_some() => {
+            Expr::Ident(_, span) | Expr::Member { span, .. } if share_frame => {
                 let (Some(live), Some(mounting)) = (
-                    among.values.callback(name),
-                    among.init_values.callback(name),
+                    lookup_callback(given, &among.values),
+                    lookup_callback(given, &among.init_values),
                 ) else {
                     return Err((*span, NOT_A_CALLBACK));
                 };
@@ -431,20 +507,14 @@ impl<'a> Lower<'a> {
                     }
                     handed => handed,
                 };
-                (handed(live, false), handed(mounting, true))
+                Ok((handed(live, false), handed(mounting, true)))
             }
-            Expr::Ternary { span, .. } | Expr::If { span, .. } => {
-                return Err((
-                    *span,
-                    "which callback a component gets cannot depend on a running program: give it one that decides, `{ if … { a() } else { b() } }`",
-                ));
-            }
-            other => return Err((other.span(), NOT_A_CALLBACK)),
-        };
-        env.writable.remove(&param.name);
-        env.values.insert_callback(&param.name, live);
-        env.init_values.insert_callback(&param.name, mounting);
-        Ok(())
+            Expr::Ternary { span, .. } | Expr::If { span, .. } => Err((
+                *span,
+                "which callback a component gets cannot depend on a running program: give it one that decides, `{ if … { a() } else { b() } }`",
+            )),
+            other => Err((other.span(), NOT_A_CALLBACK)),
+        }
     }
 
     fn shared_frame(&mut self, names: &Bindings<'a>, frame: &mut Option<usize>) -> usize {

@@ -19,9 +19,9 @@ use byard_core::light::Light;
 use byard_core::platform::InputEvent;
 use byard_platform::aot::{
     Align, Along, Anchor, Area, Column, Details, Effects, Event, Flow, Glow, Gradient,
-    GradientKind, Input, Justify, Lettering, Look, MotionCurve, Moving, NavTransition, Overlay,
-    Plays, Runtime, Scroll, Shadow, StackAlign, Start, Stops, Style, Target, TextAlign, Touch,
-    Turn, Turning, Update, View, Window,
+    GradientKind, ImageFit, Input, Justify, Lettering, Look, MotionCurve, Moving, NavTransition,
+    Overlay, Plays, Runtime, Scroll, Shadow, Snap, StackAlign, Start, Stops, Style, Target,
+    TextAlign, Touch, Turn, Turning, Update, View, Window,
 };
 
 /// The text a word is the bytes of.
@@ -114,11 +114,40 @@ impl Words<'_> {
         }
     }
 
+    /// Decode a relative anchor.
+    fn anchor_to(&mut self, column: &mut Column<'_>) {
+        use byard_platform::aot::{AnchorAlign, AnchorEdge, AnchorTo};
+        let to = self.read();
+        let edge = match self.word() {
+            "Above" => AnchorEdge::Above,
+            "Below" => AnchorEdge::Below,
+            "Before" => AnchorEdge::Before,
+            "After" => AnchorEdge::After,
+            word => panic!("unknown anchor edge {word}"),
+        };
+        let align = match self.word() {
+            "Start" => AnchorAlign::Start,
+            "Center" => AnchorAlign::Center,
+            "End" => AnchorAlign::End,
+            word => panic!("unknown anchor alignment {word}"),
+        };
+        column.anchor_to(AnchorTo {
+            to,
+            edge,
+            align,
+            gap: self.read(),
+            flip: self.read(),
+            match_width: self.maybe(),
+            dismiss: self.maybe(),
+        });
+    }
+
     /// What the element of the next line is besides what it draws.
     fn area(&mut self, column: &mut Column<'_>) {
         let (id, measured) = (self.maybe(), self.maybe());
         let (enabled, tracked, through) = (self.read(), self.read(), self.read());
         let apart = self.read();
+        let focused = self.maybe();
         let role = self.word();
         let role = AccessRole::KEYWORDS.into_iter().find(|word| *word == role);
         let hidden = self.read();
@@ -160,6 +189,7 @@ impl Words<'_> {
                 "Drag" => Event::Drag,
                 "DragEnd" => Event::DragEnd,
                 "KeyDown" => Event::KeyDown,
+                "Chord" => Event::Chord,
                 "KeyUp" => Event::KeyUp,
                 "Dismiss" => Event::Dismiss,
                 other => panic!("{other} is no event"),
@@ -174,6 +204,7 @@ impl Words<'_> {
                 tracked,
                 through,
                 apart,
+                focused,
                 role,
                 hidden,
                 label: label.is_some().then_some(format_args!("{l}")),
@@ -301,7 +332,13 @@ impl Words<'_> {
             "kept" => Along::Kept(self.read(), self.read()),
             other => panic!("{other} is no way to be scrolled"),
         });
-        column.scroll(&Scroll { id, along });
+        let snap = match self.word() {
+            "none" => Snap::None,
+            "page" => Snap::Page,
+            "item" => Snap::Item,
+            other => panic!("{other} is no way to snap a scroll"),
+        };
+        column.scroll(&Scroll { id, along, snap });
     }
 
     fn light(&mut self, column: &mut Column<'_>) {
@@ -379,6 +416,13 @@ impl Words<'_> {
             });
         }
         column.drawing(paint, commands);
+    }
+
+    fn cvector(&mut self, column: &mut Column<'_>) {
+        let slot = self.read();
+        let fill = self.four();
+        let opacity = self.read();
+        column.canvas_vector(slot, &[0; 32 * 32 * 4], fill, opacity);
     }
 
     fn ctext(&mut self, column: &mut Column<'_>) {
@@ -567,6 +611,13 @@ impl Words<'_> {
             hint: self.color(),
             selection: self.color(),
             indicator: self.read(),
+            fit: match self.word() {
+                "Fill" => ImageFit::Fill,
+                "Contain" => ImageFit::Contain,
+                "Cover" => ImageFit::Cover,
+                "None" => ImageFit::None,
+                other => panic!("{other} is no way to fit an image"),
+            },
             border_gap: [self.read(), self.read()],
             group_mode: u8::try_from(self.read::<usize>()).unwrap_or(0),
             group_param: self.read(),
@@ -681,6 +732,8 @@ fn element(line: &str, column: &mut Column<'_>) {
             outside: words.read(),
             scrim: words.color(),
         }),
+        "anchor_name" => column.anchor_name(words.read()),
+        "anchor_to" => words.anchor_to(column),
         "anchor" => column.anchor(match words.word() {
             "Center" => Anchor::Center,
             "Top" => Anchor::Top,
@@ -692,6 +745,7 @@ fn element(line: &str, column: &mut Column<'_>) {
         "clipmask" => words.clipmask(column),
         "path" => words.path(column),
         "ctext" => words.ctext(column),
+        "cvector" => words.cvector(column),
         "shadows" => words.shadows(column),
         "grid" => {
             let style = words.style();
@@ -701,6 +755,10 @@ fn element(line: &str, column: &mut Column<'_>) {
         "close" => column.close(),
         "canvas" => column.canvas(&words.style()),
         "vector" => column.vector(words.read(), &[0; 32 * 32 * 4], &words.style()),
+        "image" => {
+            let src = words.text();
+            column.image(format_args!("{src}"), &words.style());
+        }
         "spacer" => column.spacer(&words.style()),
         "text" => {
             let label = words.text();
@@ -1206,6 +1264,20 @@ fn drawing_pieces<T: std::fmt::Debug>(
                 color(icon.color),
                 icon.px_range,
                 clip(at)
+            ),
+        ));
+    }
+    for tex in frame.textures() {
+        pieces.push((
+            0.0,
+            format!(
+                "texture {:?} {:?} fit={:?} r={:?} smooth={} opacity={}",
+                tex.src,
+                round(tex.rect, 2),
+                tex.fit,
+                round(tex.radii, 2),
+                (tex.smooth * 100.0).round() / 100.0,
+                (tex.opacity * 100.0).round() / 100.0,
             ),
         ));
     }

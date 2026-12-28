@@ -328,6 +328,13 @@ the type with a `?`. `color: Color? = none` is a colour or nothing. (`Color` is 
 its own from edition 2027, and another name for `Int` in 2026.)
 
 ```byld
+View Main() {
+    Row {
+        Pill(label: "Default")
+        Pill(label: "Custom", color: 0x557799)
+    }
+}
+
 View Pill(label: Str, color: Color? = none) {
     Box #[bg: color ?? 0x2A2A3A, p: 10] {
         Text(label) #[color: 0xFFFFFF]

@@ -12,7 +12,7 @@ View Kept() {
 
     on mount => {
         store.get("notes", [])
-            ok saved => { notes = saved }
+            ok saved => { notes = saved as List<Str> }
             err e => { trouble = "Could not read the store: {e.message}" }
     }
     let keep = () => {

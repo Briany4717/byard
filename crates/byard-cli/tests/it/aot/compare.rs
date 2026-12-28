@@ -989,7 +989,15 @@ impl Built<'_> {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        format!("p{i}_{}_{}", name.to_lowercase(), self.edition.as_str())
+        format!(
+            "p{i}_{}_{}",
+            name.split('_')
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("_")
+                .to_ascii_lowercase(),
+            self.edition.as_str()
+        )
     }
 }
 
@@ -1014,7 +1022,7 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     }
     let _ = writeln!(
         main,
-        "const SCHEMA: u32 = 18;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
+        "const SCHEMA: u32 = 19;\nfn main() {{\n    host::run(&[\n{table}    ]);\n}}"
     );
     let main_path = dir.join("main.rs");
     fs::write(&main_path, main).unwrap();

@@ -4,7 +4,7 @@ use byard_core::atlas::{ContainerStyle, FlexDir, FlexItem, Spacing};
 use byard_core::text::{TextFace, TypeSpacing};
 
 pub use byard_core::atlas::{Align, GridItemPlacement, Justify, StackAlign};
-pub use byard_core::frame::TextAlign;
+pub use byard_core::frame::{ImageFit, TextAlign};
 
 /// How a container places what is in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -180,6 +180,8 @@ pub struct Style {
     pub selection: Option<[f32; 4]>,
     /// Whether a field that has the keyboard has a line under it.
     pub indicator: bool,
+    /// How an image is scaled within its rect.
+    pub fit: ImageFit,
 }
 
 impl Default for Style {
@@ -220,6 +222,7 @@ impl Default for Style {
             hint: None,
             selection: None,
             indicator: true,
+            fit: ImageFit::Fill,
         }
     }
 }

@@ -143,4 +143,46 @@ mod tests {
         tx.send(INVALIDATE).unwrap();
         assert_eq!(paint().atlas_uploads().len(), 1);
     }
+
+    #[test]
+    fn canvas_vector_uploads_and_paints_without_colliding_with_icons() {
+        static PATH_FIELD: [u8; BYTES] = [42; BYTES];
+        struct Mixed;
+        impl View for Mixed {
+            fn draw(&self, column: &mut Column<'_>) {
+                column.open(&Style::default());
+                let mut icon_style = Style::default();
+                icon_style.text.size = 24.0;
+                icon_style.text.color = Some([1.0, 0.0, 0.0, 1.0]);
+                column.vector(0, &FIELD, &icon_style);
+                column.canvas_vector(1, &PATH_FIELD, [0.0, 1.0, 0.0, 0.8], 0.5);
+                let canvas_style = Style {
+                    width: Some(100.0),
+                    height: Some(92.0),
+                    ..Style::default()
+                };
+                column.canvas(&canvas_style);
+                column.close();
+            }
+            fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+                None
+            }
+        }
+        let mut runtime = Runtime::new(Mixed, (128.0, 128.0));
+        let mut frame = RenderFrame::new();
+        runtime.visit(Some(&mut frame));
+        assert_eq!(frame.atlas_uploads().len(), 2);
+        assert_eq!(frame.atlas_uploads()[0].id, 0);
+        assert_eq!(frame.atlas_uploads()[1].id, 1);
+        assert_eq!(frame.atlas_uploads()[1].bytes, PATH_FIELD);
+        assert_eq!(frame.vector_count(), 2);
+        let path = &frame.vector_instances()[1];
+        assert_eq!(path.color, [0.0, 1.0, 0.0, 0.4]);
+        assert_eq!(path.screen_rect[2..], [100.0, 92.0]);
+        assert_eq!(path.px_range, PX_RANGE);
+        assert_ne!(
+            frame.vector_instances()[0].atlas_uv_rect,
+            path.atlas_uv_rect
+        );
+    }
 }

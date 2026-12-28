@@ -33,7 +33,12 @@ impl<'a> Lower<'a> {
             let value = self.expressions.compile_in(watched, &env.values, None)?;
             if matches!(
                 value.kind,
-                Kind::None | Kind::Theme | Kind::Window | Kind::Details(_)
+                Kind::None
+                    | Kind::Theme
+                    | Kind::Window
+                    | Kind::Details(_)
+                    | Kind::Map(_)
+                    | Kind::Set(_)
             ) {
                 return Err((watched.span(), "expected a value to watch"));
             }

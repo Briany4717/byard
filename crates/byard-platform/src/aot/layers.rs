@@ -34,6 +34,7 @@ struct Scope {
 pub(super) struct Layers {
     /// The items that come before are under a modal one, where no press goes.
     pub floor: usize,
+    pub obscured: bool,
     /// The items that come before are outside of what Tab goes around in.
     pub focus: usize,
     /// How many of what scrolls is under a modal one.
@@ -44,6 +45,8 @@ pub(super) struct Layers {
     keep: Vec<[f32; 4]>,
     /// What Escape runs, the topmost last.
     escapes: Vec<usize>,
+    /// Light-dismiss entries for anchored overlay children: `(action, panel_rect, anchor_rect)`.
+    light: Vec<(usize, [f32; 4], Option<[f32; 4]>)>,
     scopes: Vec<Scope>,
     /// Whether the next dialog a reader is told of is the modal one.
     dialog: bool,
@@ -53,10 +56,12 @@ pub(super) struct Layers {
 
 impl Layers {
     pub fn begin(&mut self) {
+        self.obscured = self.floor != 0;
         (self.floor, self.focus, self.scrollers) = (0, 0, 0);
         self.aside = None;
         self.keep.clear();
         self.escapes.clear();
+        self.light.clear();
         self.scopes.clear();
         self.dialog = false;
         self.at = 0;
@@ -190,11 +195,12 @@ impl Painter<'_> {
             self.cursors.layer(under.parent, icon);
         }
         for child in tree.flow(at) {
-            if !what.modal && receives {
-                self.cursors
-                    .layer(tree.items[child].rect, cursor.unwrap_or_default());
-            }
-            self.node(child, &under);
+            self.overlay_child(
+                child,
+                under,
+                !what.modal && receives,
+                cursor.unwrap_or_default(),
+            );
         }
         if let Some(frame) = self.frame.as_deref_mut() {
             frame.end_clip();
@@ -208,6 +214,38 @@ impl Painter<'_> {
 
     /// Tells a reader of the layer at `at`: a modal one is a dialog, unless what is
     /// in it says it is.
+    fn overlay_child(
+        &mut self,
+        child: usize,
+        mut under: Under,
+        receives: bool,
+        cursor: byard_core::CursorIcon,
+    ) {
+        let tree = self.tree;
+        let mut bounds = tree.items[child].rect;
+        let extra = tree.extra(child);
+        if let Some(extra) = extra {
+            under.anchor_shift = extra.anchor_shift;
+            under.transform.translate = extra.anchor_shift;
+            under.pressed = under.transform;
+            bounds[0] += extra.anchor_shift[0];
+            bounds[1] += extra.anchor_shift[1];
+        }
+        if receives {
+            self.cursors.layer(bounds, cursor);
+            if let Some(spec) = extra.and_then(|e| e.anchor_to)
+                && let Some(action) = spec.dismiss
+            {
+                let anchor_rect = tree.items.iter().enumerate().rev().find_map(|(idx, item)| {
+                    (tree.extra(idx)?.anchor_name == Some(spec.to)).then_some(item.rect)
+                });
+                self.layers.escapes.push(action);
+                self.layers.light.push((action, bounds, anchor_rect));
+            }
+        }
+        self.node(child, &under);
+    }
+
     fn tell_layer(
         &mut self,
         at: usize,
@@ -250,6 +288,7 @@ impl Under {
         Self {
             transform: Transform::IDENTITY,
             pressed: Transform::IDENTITY,
+            anchor_shift: [0.0; 2],
             shift: [0.0; 2],
             opacity: 1.0,
             parent: [0.0, 0.0, size.0, size.1],
@@ -264,13 +303,21 @@ impl Under {
 
 impl<V: View> Runtime<V> {
     /// A press let go at `at`, where nothing answers to it: beside the content of a
-    /// modal layer it is what closes that.
+    /// modal layer it is what closes that; otherwise, outside both an anchored
+    /// panel and its anchor, it runs the topmost light-dismiss action.
     pub(super) fn press_aside(&mut self, at: (f32, f32)) {
         let on = |keep: &[f32; 4]| super::touch::holds(*keep, at);
         if !self.layers.keep.iter().any(on)
             && let Some(action) = self.layers.aside
         {
             self.run(action, &Details::default());
+            return;
+        }
+        if let Some((action, panel, anchor)) = self.layers.light.last().copied() {
+            let in_anchor = anchor.is_some_and(|rect| super::touch::holds(rect, at));
+            if !super::touch::holds(panel, at) && !in_anchor {
+                self.run(action, &Details::default());
+            }
         }
     }
 

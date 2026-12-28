@@ -2,8 +2,7 @@
 use super::controller_values::{Payload, error_fields, fields_of};
 use super::expr::{RecordFieldInfo, ValType};
 use super::{
-    Bindings, Edition, EffectKind, EffectMeta, Expr, Failure, Kind, Lower, ResolvedProgram, Span,
-    Symbol, root_view,
+    Bindings, EffectKind, EffectMeta, Expr, Failure, Kind, Lower, ResolvedProgram, Span, Symbol,
 };
 use crate::resolve::{ControllerCallSite, controller_calls, controller_interface};
 use byard_core::bridge::contract::{Answer, Interface, Method, Mode, Range, Shape, Type};
@@ -270,7 +269,9 @@ impl<'a> Lower<'a> {
             (Type::Any, _) | (Type::Optional(_), Kind::None) => true,
             (Type::Optional(inner), _) => self.fits((api, inner), ValType::plain(ty.kind)),
             _ if ty.optional => false,
-            (Type::List(inner), Kind::List(elem)) => self.fits((api, inner), elem.to_val()),
+            (Type::List(inner), Kind::List(elem)) => {
+                self.fits((api, inner), self.expressions.elem_to_val(elem))
+            }
             (Type::Named(index), Kind::Record(record)) => {
                 let Shape::Record(fields) = &api.types[*index].1 else {
                     return false;
@@ -318,7 +319,8 @@ impl<'a> Lower<'a> {
             Kind::Float => format!("Data::Float(*({src}))"),
             Kind::Str => format!("Data::Str(({src}).to_string())"),
             Kind::List(elem) if depth < 4 => {
-                let inner = self.encode_argument(elem.to_val(), "item", depth + 1)?;
+                let inner =
+                    self.encode_argument(self.expressions.elem_to_val(elem), "item", depth + 1)?;
                 format!("Data::List(({src}).iter().map(|item| {inner}).collect())")
             }
             Kind::Record(index) if depth < 4 => {
@@ -381,9 +383,6 @@ impl<'a> Lower<'a> {
         let Some(site) = self.calls.sites.iter().find(|s| s.span == *span) else {
             return Ok(None);
         };
-        if root_view(&self.program.views).is_none_or(|v| v.editions.at(*span) == Edition::E2026) {
-            return Err((*span, "native controller calls require edition 2027"));
-        }
         let table = self.program.source_map.controllers_at(*span);
         let api = controller_interface(table, &site.controller)
             .ok_or((*span, "missing controller descriptor"))?;
@@ -441,7 +440,8 @@ impl<'a> Lower<'a> {
             .unwrap_or(self.calls.methods.len());
         let checked = ok
             .or(each)
-            .and_then(|arm| self.checked_reply(arm, fields_of(api, item)));
+            .and_then(|arm| self.checked_reply(arm, fields_of(api, item)))
+            .filter(|read| read.field.is_some() || *item == Type::Any);
         self.calls.reads_data |= checked.is_some();
         let payload = if *item == Type::Any {
             if checked.is_none() {

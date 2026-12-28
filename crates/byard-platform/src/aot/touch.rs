@@ -607,7 +607,11 @@ impl<V: View> Runtime<V> {
     }
 
     pub(super) fn pointer_up(&mut self, event: &InputEvent) {
-        self.scrolling.drag = None;
+        if let Some(drag) = self.scrolling.drag.take()
+            && !drag.waits
+        {
+            self.snap_release(drag);
+        }
         self.swipe_end();
         if self
             .dragging_slider
@@ -807,10 +811,20 @@ impl<V: View> Runtime<V> {
         cells.get(next).copied()
     }
 
-    /// Tells what has the keyboard of a key.
-    pub(super) fn tell_key(&mut self, what: Event, key: &str) {
+    /// Whether the currently focused element has an enabled `chord` handler.
+    pub(super) fn has_chord_handler(&self) -> bool {
         let Some(index) = self.focus.and_then(|target| self.find(target)) else {
-            return;
+            return false;
+        };
+        let item = &self.items[index];
+        item.enabled && self.action(item, Event::Chord).is_some()
+    }
+
+    /// Tells what has the keyboard of a key. Returns whether an enabled handler
+    /// claimed the key.
+    pub(super) fn tell_key(&mut self, what: Event, key: &str) -> bool {
+        let Some(index) = self.focus.and_then(|target| self.find(target)) else {
+            return false;
         };
         let item = &self.items[index];
         if let Some(action) = self.action(item, what).filter(|_| item.enabled) {
@@ -819,7 +833,9 @@ impl<V: View> Runtime<V> {
                 ..Details::default()
             };
             self.run(action, &with);
+            return true;
         }
+        false
     }
 
     /// Presses what has the keyboard with `key`, once however long the key is

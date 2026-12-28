@@ -248,6 +248,7 @@ pub(super) enum Role {
     Container(&'static str),
     Text,
     Button,
+    Image,
     Spacer,
     TextField,
     /// A control that is all its own drawing: a switch, a checkbox, a slider.
@@ -334,6 +335,12 @@ const PLACE: Words = &[
 const DIRECTION: Words = &[("row", "true"), ("column", "false")];
 const OVERFLOW: Words = &[("clip", "true"), ("ellipsis", "false")];
 const INDICATOR: Words = &[("line", "true"), ("none", "false")];
+const FIT: Words = &[
+    ("fill", "ImageFit::Fill"),
+    ("contain", "ImageFit::Contain"),
+    ("cover", "ImageFit::Cover"),
+    ("none", "ImageFit::None"),
+];
 const WEIGHT: Words = &[
     ("thin", "100u16"),
     ("regular", "400u16"),
@@ -905,7 +912,7 @@ impl<'a> Lower<'a> {
             Role::Drawn if el.name.as_str() == "VectorIcon" => {
                 put(&mut fields, "size", "24.0".to_owned());
             }
-            Role::Text | Role::TextField | Role::Drawn => {}
+            Role::Text | Role::TextField | Role::Drawn | Role::Image => {}
         }
         if matches!(role, Role::Text | Role::Button | Role::TextField) {
             self.lettering(attrs, states, role, env, &mut fields)?;
@@ -1302,6 +1309,7 @@ impl<'a> Lower<'a> {
             "placeholder_color" => set("hint", self.color(attr, course, env)?),
             "selection" => set("selection", self.color(attr, course, env)?),
             "indicator" => set("indicator", self.word(attr, INDICATOR, env)?),
+            "fit" if role == Role::Image => set("fit", self.word(attr, FIT, env)?),
             "typo" => {}
             "font" => {
                 let expr = prop(attr)?;

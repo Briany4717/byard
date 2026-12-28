@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 18;
+pub(super) const SCHEMA: u32 = 19;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -725,6 +725,10 @@ pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
     let theme = lower.expressions.theme;
     let faded = model.theme.filter(|_| super::theme::fades(theme));
     let changes = lower.changes();
+    let memory_pressure = lower.memory_pressure_effects();
+    let mp_enum = lower.memory_pressure_enum();
+    let notification_clicks = lower.notification_click_effects();
+    let shortcuts = lower.shortcuts();
     // What moves with the time keeps the time it was last told.
     let timed = lower.has_effects || model.uses_clock || faded.is_some();
     let unhandled = if controllers { ", unhandled: None" } else { "" };
@@ -832,6 +836,20 @@ pub enum TextAlign {
     End,
     /// From one edge to the other.
     Justify,
+}
+/// How an image is scaled and positioned inside its bounding rect.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageFit {
+    /// Stretch to fill, ignoring aspect ratio.
+    #[default]
+    Fill,
+    /// Scale uniformly to contain inside the rect.
+    Contain,
+    /// Scale uniformly to cover the rect.
+    Cover,
+    /// No scaling, image at natural size.
+    None,
 }
 /// Layout and paint data of one node, with what it leaves unsaid as the theme
 /// has it. Lengths are logical pixels, colors are linear RGBA, and sides go
@@ -946,6 +964,8 @@ pub struct Props<'a> {
     pub selection: Option<[f32; 4]>,
     /// Whether a field that has the keyboard has a line under it.
     pub indicator: bool,
+    /// How an image is scaled within its rect.
+    pub fit: ImageFit,
 }
 #[allow(dead_code)]
 impl Props<'_> {
@@ -1002,6 +1022,7 @@ impl Props<'_> {
         hint: None,
         selection: None,
         indicator: true,
+        fit: ImageFit::Fill,
     };
 }
 /// Shape coordinates in local logical pixels.
@@ -1065,6 +1086,17 @@ pub enum Node<'a> {
         /// Alpha multiplier.
         opacity: f32,
     },
+    /// An MSDF vector path attached to the next canvas.
+    CanvasVector {
+        /// Stable index of this field in the atlas.
+        slot: u32,
+        /// Embedded RGBA distance field.
+        field: &'static [u8],
+        /// Linear fill color.
+        fill: [f32; 4],
+        /// Alpha multiplier.
+        opacity: f32,
+    },
     /// Geometry and paint attached to the next canvas.
     Drawing {
         /// Built-in geometry, absent for paths.
@@ -1115,6 +1147,8 @@ pub enum Node<'a> {
         id: usize,
         /// Sideways, and down.
         along: [Along; 2],
+        /// Where it settles once scrolling stops.
+        snap: Snap,
     },
     /// The shadows the element that comes next casts, the first over the rest.
     Shadows {
@@ -1153,6 +1187,25 @@ pub enum Node<'a> {
     },
     /// Where in the window the container that comes next is put, directly in a layer.
     Anchor(Anchor),
+    /// Anchor identity declared by `as <name>` on the element that comes next.
+    AnchorName(usize),
+    /// Anchor-driven placement of the overlay child that comes next.
+    AnchorTo {
+        /// Target anchor identity.
+        to: usize,
+        /// Side of the anchor.
+        edge: AnchorEdge,
+        /// Cross-axis alignment.
+        align: AnchorAlign,
+        /// Gap in logical pixels.
+        gap: f32,
+        /// Whether to flip when overflowing.
+        flip: bool,
+        /// Optional anchor id whose width to match.
+        match_width: Option<usize>,
+        /// Optional light-dismiss action id.
+        dismiss: Option<usize>,
+    },
     /// The element that comes next has values of its own for the first frame it is
     /// drawn in, and is asked whether this is it.
     Enter {
@@ -1224,6 +1277,13 @@ pub enum Node<'a> {
         /// Embedded RGBA distance field.
         field: &'static [u8],
         /// Size, tint and layout.
+        props: &'a Props<'a>,
+    },
+    /// A raster image or icon handle.
+    Image {
+        /// Source path or URI formatted during the visit.
+        src: std::fmt::Arguments<'a>,
+        /// Fit, radius, opacity, tint and layout.
         props: &'a Props<'a>,
     },
     /// A flexible gap.
@@ -1377,6 +1437,7 @@ pub type Str = std::borrow::Cow<'static, str>;
     out.push_str(super::effects::EFFECTS);
     out.push_str(super::light::GLOW);
     out.push_str(super::scroll::ALONG);
+    out.push_str(super::scroll::SNAP);
     out.push_str(super::nav::TURN);
     out.push_str(super::overlay::ANCHOR);
     out.push_str(
@@ -1427,6 +1488,9 @@ pub struct Look {
     if changes.is_some() {
         out.push_str(super::change::MOUNTED);
     }
+    if shortcuts.is_some() {
+        out.push_str(super::shortcut::HELPERS);
+    }
     if lower.leaving_styles.is_some() {
         out.push_str(super::leaving::TEXTS);
     }
@@ -1445,6 +1509,13 @@ pub struct Look {
             out,
             "#[allow(dead_code)]\nconst ACTION_COUNT: usize = {};",
             model.actions.len()
+        );
+    }
+    if model.anchor_count > 0 {
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code)]\nconst ANCHOR_COUNT: usize = {};",
+            model.anchor_count
         );
     }
     if model
@@ -1560,6 +1631,17 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if changes.is_some() {
             out.push_str("changes: Vec<ByldChange>,\n");
         }
+        if memory_pressure.is_some() {
+            out.push_str("memory_pressure: Vec<(usize, usize)>,\n");
+        }
+        if notification_clicks.is_some() {
+            out.push_str("notification_clicks: Vec<(usize, usize)>,\n");
+        }
+        if shortcuts.is_some() {
+            out.push_str(
+                "shortcuts: Vec<ByldShortcut>,\nheld_keys: std::collections::HashSet<String>,\n",
+            );
+        }
     }
     if !model.root_effects_init.is_empty() {
         let _ = writeln!(
@@ -1627,6 +1709,15 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             );
             if changes.is_some() {
                 out.push_str("changes: Vec::new(),");
+            }
+            if memory_pressure.is_some() {
+                out.push_str("memory_pressure: Vec::new(),");
+            }
+            if notification_clicks.is_some() {
+                out.push_str("notification_clicks: Vec::new(),");
+            }
+            if shortcuts.is_some() {
+                out.push_str("shortcuts: Vec::new(), held_keys: std::collections::HashSet::new(),");
             }
         }
         if !model.root_effects_init.is_empty() {
@@ -1701,6 +1792,15 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             );
             if changes.is_some() {
                 out.push_str("changes: Vec::new(),");
+            }
+            if memory_pressure.is_some() {
+                out.push_str("memory_pressure: Vec::new(),");
+            }
+            if notification_clicks.is_some() {
+                out.push_str("notification_clicks: Vec::new(),");
+            }
+            if shortcuts.is_some() {
+                out.push_str("shortcuts: Vec::new(), held_keys: std::collections::HashSet::new(),");
             }
         }
         if !model.root_effects_init.is_empty() {
@@ -1809,11 +1909,47 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 "if matches!(_eid, {changes}) {{ self.changes.retain(|c| (c.effect, c.token) != (_eid, _tok)); }}"
             );
         }
+        if let Some(mp) = &memory_pressure {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {mp}) {{ self.memory_pressure.retain(|&(e, t)| (e, t) != (_eid, _tok)); }}"
+            );
+        }
+        if let Some(nc) = &notification_clicks {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {nc}) {{ self.notification_clicks.retain(|&(e, t)| (e, t) != (_eid, _tok)); }}"
+            );
+        }
+        if let Some(shortcuts) = &shortcuts {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {shortcuts}) {{ self.shortcuts.retain(|s| (s.effect, s.token) != (_eid, _tok)); }}"
+            );
+        }
         out.push_str("self.run_unmount(_eid, _tok, update);\n}\nfor (_, _eid, _tok) in _mounted_buf {\nself.arm_effect(_eid, _tok);\n");
         if let Some(changes) = &changes {
             let _ = writeln!(
                 out,
                 "if matches!(_eid, {changes}) {{ self.changes.push(ByldChange {{ effect: _eid, token: _tok, fresh: true }}); }}"
+            );
+        }
+        if let Some(mp) = &memory_pressure {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {mp}) {{ self.memory_pressure.push((_eid, _tok)); }}"
+            );
+        }
+        if let Some(nc) = &notification_clicks {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {nc}) {{ self.notification_clicks.push((_eid, _tok)); }}"
+            );
+        }
+        if let Some(shortcuts) = &shortcuts {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {shortcuts}) {{ self.shortcuts.push(ByldShortcut {{ effect: _eid, token: _tok }}); }}"
             );
         }
         out.push_str("self.run_mount(_eid, _tok, update);\n}\n");
@@ -1857,6 +1993,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                     super::EffectKind::Unmount => matches_kind == 1,
                     super::EffectKind::Timer { .. } => matches_kind == 2,
                     super::EffectKind::Change => watches,
+                    super::EffectKind::MemoryPressure
+                    | super::EffectKind::NotificationClick
+                    | super::EffectKind::Shortcut => false,
                 };
                 if want {
                     let _ = writeln!(
@@ -1868,6 +2007,108 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             }
             out.push_str("_ => {}\n}\n");
             out.push_str(if watches { "_fired\n}\n" } else { "}\n" });
+        }
+        if let (Some(_), Some((mp_id, moderate_idx, critical_idx))) = (&memory_pressure, mp_enum) {
+            let _ = writeln!(
+                out,
+                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn run_memory_pressure(&mut self, effect: usize, _token: usize, _payload: ByldEnum{mp_id}, update: &mut Update) {{"
+            );
+            if model.uses_clock {
+                out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+            }
+            if lower.has_nav {
+                out.push_str("let _rns = &mut self.navs;\n");
+            }
+            out.push_str("match effect {\n");
+            for (eid, fx) in model.effects.iter().enumerate() {
+                if matches!(fx.kind, super::EffectKind::MemoryPressure) {
+                    let _ = writeln!(
+                        out,
+                        "{eid} => {{ let _ = (|| -> Option<()> {{ {} Some(()) }})(); }}",
+                        fx.action_code
+                    );
+                }
+            }
+            out.push_str("_ => {}\n}\n}\n");
+            let _ = writeln!(
+                out,
+                "    /// Deliver a system memory-pressure level (`\"moderate\"` or `\"critical\"`) to mounted `on memory_pressure` handlers.\n    #[allow(unused_mut, unused_variables)]\n    pub fn memory_pressure(&mut self, level: &str) -> Option<Update> {{\n        if self.memory_pressure.is_empty() {{ return None; }}\n        let _payload = match level {{\n            \"moderate\" => ByldEnum{mp_id}::V{moderate_idx},\n            \"critical\" => ByldEnum{mp_id}::V{critical_idx},\n            _ => return None,\n        }};\n        let mut update = Update {{ changed: false, overflow: None{unhandled} }};\n        for _i in 0..self.memory_pressure.len() {{\n            let (_eid, _tok) = self.memory_pressure[_i];\n            self.run_memory_pressure(_eid, _tok, _payload, &mut update);\n        }}\n        if update.changed {{ self.settle(&mut update); }}\n        Some(update)\n    }}"
+            );
+        }
+        if notification_clicks.is_some() {
+            let _ = writeln!(
+                out,
+                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn run_notification_click(&mut self, effect: usize, _token: usize, _payload: &str, update: &mut Update) {{"
+            );
+            if model.uses_clock {
+                out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+            }
+            if lower.has_nav {
+                out.push_str("let _rns = &mut self.navs;\n");
+            }
+            out.push_str("match effect {\n");
+            for (eid, fx) in model.effects.iter().enumerate() {
+                if matches!(fx.kind, super::EffectKind::NotificationClick) {
+                    let _ = writeln!(
+                        out,
+                        "{eid} => {{ let _ = (|| -> Option<()> {{ {} Some(()) }})(); }}",
+                        fx.action_code
+                    );
+                }
+            }
+            out.push_str("_ => {}\n}\n}\n");
+            let _ = writeln!(
+                out,
+                "    /// Deliver a clicked notification's `id` to mounted `on notification_click` handlers.\n    #[allow(unused_mut, unused_variables)]\n    pub fn notification_click(&mut self, id: &str) -> Option<Update> {{\n        if self.notification_clicks.is_empty() {{ return None; }}\n        let mut update = Update {{ changed: false, overflow: None{unhandled} }};\n        for _i in 0..self.notification_clicks.len() {{\n            let (_eid, _tok) = self.notification_clicks[_i];\n            self.run_notification_click(_eid, _tok, id, &mut update);\n        }}\n        if update.changed {{ self.settle(&mut update); }}\n        Some(update)\n    }}"
+            );
+        }
+        if shortcuts.is_some() {
+            out.push_str(
+                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn run_shortcut(&mut self, effect: usize, _token: usize, _mods: u8, _key: &str, _held: bool, update: &mut Update) -> u8 {\nlet mut _outcome_val = 0u8;\nlet _outcome = &mut _outcome_val;\n",
+            );
+            if model.uses_clock {
+                out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+            }
+            if lower.has_nav {
+                out.push_str("let _rns = &mut self.navs;\n");
+            }
+            out.push_str("match effect {\n");
+            for (eid, fx) in model.effects.iter().enumerate() {
+                if matches!(fx.kind, super::EffectKind::Shortcut) {
+                    let _ = writeln!(
+                        out,
+                        "{eid} => {{ let _ = (|| -> Option<()> {{ {} Some(()) }})(); }}",
+                        fx.action_code
+                    );
+                }
+            }
+            out.push_str("_ => {}\n}\n_outcome_val\n}\n");
+            let _ = write!(
+                out,
+                "/// Fire the innermost mounted, enabled shortcut matching `(mods, key)`.\n\
+                 #[allow(dead_code)]\n\
+                 pub fn shortcut(&mut self, mods: u8, key: &str) -> Option<Update> {{\n\
+                 let _held = self.held_keys.contains(key);\n\
+                 for _i in (0..self.shortcuts.len()).rev() {{\n\
+                 let ByldShortcut {{ effect, token }} = self.shortcuts[_i];\n\
+                 let mut update = Update {{ changed: false, overflow: None{unhandled} }};\n\
+                 let _outcome = self.run_shortcut(effect, token, mods, key, _held, &mut update);\n\
+                 if _outcome == 0 {{ continue; }}\n\
+                 if _outcome == 2 {{\n\
+                 self.held_keys.insert(String::from(key));\n\
+                 if update.changed {{ self.settle(&mut update); }}\n\
+                 }}\n\
+                 return Some(update);\n\
+                 }}\n\
+                 None\n\
+                 }}\n\
+                 /// Release a key from the shortcut repeat-suppression set.\n\
+                 #[allow(dead_code)]\n\
+                 pub fn shortcut_key_up(&mut self, key: &str) {{ self.held_keys.remove(key); }}\n\
+                 /// Clear held keys from the shortcut repeat-suppression set.\n\
+                 #[allow(dead_code)]\n\
+                 pub fn clear_shortcut_held(&mut self) {{ self.held_keys.clear(); }}\n"
+            );
         }
         let has_timers = model
             .effects
@@ -2089,6 +2330,38 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             );
         }
         out.push_str(WINDOW);
+        if memory_pressure.is_some() {
+            out.push_str(
+                "    fn memory_pressure(&mut self, level: byard_platform::aot::MemoryPressure) -> Option<byard_platform::aot::Update> {\n        View::memory_pressure(self, level.as_str()).map(|update| byard_platform::aot::Update {\n            changed: update.changed,\n            overflow: update.overflow,\n        })\n    }\n",
+            );
+        }
+        if notification_clicks.is_some() {
+            out.push_str(
+                "    fn notification_click(&mut self, id: &str) -> Option<byard_platform::aot::Update> {\n        View::notification_click(self, id).map(|update| byard_platform::aot::Update {\n            changed: update.changed,\n            overflow: update.overflow,\n        })\n    }\n",
+            );
+        }
+        if shortcuts.is_some() {
+            out.push_str(
+                r"
+    fn shortcut(&mut self, mods: byard_platform::aot::KeyModifiers, key: &str) -> Option<byard_platform::aot::Update> {
+        let bits = u8::from(mods.shift)
+            | (u8::from(mods.ctrl) << 1)
+            | (u8::from(mods.alt) << 2)
+            | (u8::from(mods.meta) << 3);
+        View::shortcut(self, bits, key).map(|update| byard_platform::aot::Update {
+            changed: update.changed,
+            overflow: update.overflow,
+        })
+    }
+    fn shortcut_key_up(&mut self, key: &str) {
+        View::shortcut_key_up(self, key);
+    }
+    fn clear_shortcut_held(&mut self) {
+        View::clear_shortcut_held(self);
+    }
+",
+            );
+        }
         if controllers {
             lower.calls.window(&mut out);
         }
@@ -2187,6 +2460,12 @@ const WINDOW: &str = r"
                 hint: props.hint,
                 selection: props.selection,
                 indicator: props.indicator,
+                fit: match props.fit {
+                    ImageFit::Fill => host::ImageFit::Fill,
+                    ImageFit::Contain => host::ImageFit::Contain,
+                    ImageFit::Cover => host::ImageFit::Cover,
+                    ImageFit::None => host::ImageFit::None,
+                },
             }
         }
         fn event(event: Event) -> host::Event {
@@ -2212,6 +2491,7 @@ const WINDOW: &str = r"
                 Event::Drag => host::Event::Drag,
                 Event::DragEnd => host::Event::DragEnd,
                 Event::KeyDown => host::Event::KeyDown,
+                Event::Chord => host::Event::Chord,
                 Event::KeyUp => host::Event::KeyUp,
                 Event::Dismiss => host::Event::Dismiss,
             }
@@ -2316,18 +2596,26 @@ const WINDOW: &str = r"
             Node::CanvasText { text, x, y, align, size, weight, family, tracking, color, opacity } => {
                 column.canvas_text(text, host::CanvasText { x, y, align, size, weight, family, tracking, color, opacity });
             }
+            Node::CanvasVector { slot, field, fill, opacity } => {
+                column.canvas_vector(slot, field, fill, opacity);
+            }
             Node::Shadows { cast, moves } => {
                 let moves = moves.map(|(id, how)| (id, curve(how)));
                 column.shadows(moves, cast.iter().map(shadow));
             }
-            Node::Scroll { id, along } => {
+            Node::Scroll { id, along, snap } => {
                 let along = along.map(|along| match along {
                     Along::Still => host::Along::Still,
                     Along::Own => host::Along::Own,
                     Along::At(at) => host::Along::At(at),
                     Along::Kept(at, control) => host::Along::Kept(at, control),
                 });
-                column.scroll(&host::Scroll { id, along });
+                let snap = match snap {
+                    Snap::None => host::Snap::None,
+                    Snap::Page => host::Snap::Page,
+                    Snap::Item => host::Snap::Item,
+                };
+                column.scroll(&host::Scroll { id, along, snap });
             }
             Node::Turning { id, how, turn, back } => {
                 let how = match how {
@@ -2349,6 +2637,21 @@ const WINDOW: &str = r"
                 Anchor::Start => host::Anchor::Start,
                 Anchor::End => host::Anchor::End,
             }),
+            Node::AnchorName(id) => column.anchor_name(id),
+            Node::AnchorTo { to, edge, align, gap, flip, match_width, dismiss } => {
+                let edge = match edge {
+                    AnchorEdge::Above => host::AnchorEdge::Above,
+                    AnchorEdge::Below => host::AnchorEdge::Below,
+                    AnchorEdge::Before => host::AnchorEdge::Before,
+                    AnchorEdge::After => host::AnchorEdge::After,
+                };
+                let align = match align {
+                    AnchorAlign::Start => host::AnchorAlign::Start,
+                    AnchorAlign::Center => host::AnchorAlign::Center,
+                    AnchorAlign::End => host::AnchorAlign::End,
+                };
+                column.anchor_to(host::AnchorTo { to, edge, align, gap, flip, match_width, dismiss });
+            }
             Node::Enter { id, first } => *first = column.enter(id),
             Node::Leaving { id } => column.leaving(id),
             Node::Left => column.left(),
@@ -2370,6 +2673,7 @@ const WINDOW: &str = r"
                     id: area.id,
                     measured: area.measured,
                     enabled: area.enabled,
+                    focused: area.focused,
                     tracked: area.tracked,
                     through: area.through,
                     apart: area.apart,
@@ -2392,6 +2696,7 @@ const WINDOW: &str = r"
             Node::Open { props } => column.open(&style(props)),
             Node::Close => column.close(),
             Node::Vector {slot, field, props, ..} => column.vector(slot,field,&style(props)),
+            Node::Image { src, props } => column.image(src, &style(props)),
             Node::Spacer { props } => column.spacer(&style(props)),
             Node::Text { label, props, .. } => column.text(label, &style(props)),
             Node::Button { label, action, enabled, props } => {

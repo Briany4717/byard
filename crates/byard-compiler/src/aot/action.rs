@@ -67,6 +67,7 @@ impl<'a> Lower<'a> {
             };
             let expected = ty
                 .as_ref()
+                .filter(|t| super::expr::bare_list_optional(t).is_none())
                 .map(|ty| self.expressions.val_type_from_type(ty))
                 .transpose()?;
             if let Some(back_code) = self.try_nav_back_expr(value, local) {
@@ -264,10 +265,10 @@ impl<'a> Lower<'a> {
                 {
                     let binding = format!("_first_{}", value.code);
                     let mut local = env.child();
+                    let elem_k = self.expressions.elem_to_kind(elem);
                     local.values.push_first(
                         list_name,
-                        self.expressions
-                            .place(elem.to_kind(), format!("(*{binding})")),
+                        self.expressions.place(elem_k, format!("(*{binding})")),
                     );
                     narrowed_first = Some((value, local, binding));
                 }
@@ -310,34 +311,88 @@ impl<'a> Lower<'a> {
                 body,
                 ..
             } => {
-                let list = self.expressions.compile_in(iter, &env.values, None)?;
-                let Kind::List(elem) = list.kind else {
-                    return Err((iter.span(), "expected a list to loop over"));
-                };
-                if list.optional {
+                let iter_val = self.expressions.compile_in(iter, &env.values, None)?;
+                if iter_val.optional {
                     return Err((iter.span(), "expected a present list to loop over"));
                 }
                 let tmp = self.expressions.next_code();
-                let list_code = self.expressions.owned(list).into_owned();
+                let iter_code = self.expressions.owned(iter_val).into_owned();
                 let mut local = env.child();
                 local.writable.remove(var);
-                let item_val = if elem.optional {
-                    self.expressions
-                        .place_opt(elem.to_kind(), format!("(*_item_{tmp})"))
-                } else {
-                    self.expressions
-                        .place(elem.to_kind(), format!("(*_item_{tmp})"))
+                let header = match iter_val.kind {
+                    Kind::List(elem) => {
+                        let item_val = if elem.optional {
+                            self.expressions.place_opt(
+                                self.expressions.elem_to_kind(elem),
+                                format!("(*_item_{tmp})"),
+                            )
+                        } else {
+                            self.expressions.place(
+                                self.expressions.elem_to_kind(elem),
+                                format!("(*_item_{tmp})"),
+                            )
+                        };
+                        local.values.push_local(var, item_val);
+                        if let Some(idx) = index {
+                            local.writable.remove(idx);
+                            local.values.push_local(
+                                idx,
+                                self.expressions
+                                    .value(Kind::Int, format!("(_idx_{tmp} as i64)")),
+                            );
+                        }
+                        format!("for (_idx_{tmp}, _item_{tmp}) in ({iter_code}).iter().enumerate()")
+                    }
+                    Kind::Set(set_id) => {
+                        let item_ty = self.expressions.collections.set_type(set_id).item;
+                        let item_val = if item_ty.optional {
+                            self.expressions
+                                .place_opt(item_ty.kind, format!("(*_item_{tmp})"))
+                        } else {
+                            self.expressions
+                                .place(item_ty.kind, format!("(*_item_{tmp})"))
+                        };
+                        local.values.push_local(var, item_val);
+                        if let Some(idx) = index {
+                            local.writable.remove(idx);
+                            local.values.push_local(
+                                idx,
+                                self.expressions
+                                    .value(Kind::Int, format!("(_idx_{tmp} as i64)")),
+                            );
+                        }
+                        format!(
+                            "for (_idx_{tmp}, _item_{tmp}) in ({iter_code}).items().iter().enumerate()"
+                        )
+                    }
+                    Kind::Map(map_id) => {
+                        let map_ty = self.expressions.collections.map_type(map_id);
+                        let val_binding = if map_ty.val.optional {
+                            self.expressions
+                                .place_opt(map_ty.val.kind, format!("(*_entry_{tmp}).1"))
+                        } else {
+                            self.expressions
+                                .place(map_ty.val.kind, format!("(*_entry_{tmp}).1"))
+                        };
+                        local.values.push_local(var, val_binding);
+                        if let Some(key_sym) = index {
+                            local.writable.remove(key_sym);
+                            let key_binding = if map_ty.key.optional {
+                                self.expressions
+                                    .place_opt(map_ty.key.kind, format!("(*_entry_{tmp}).0"))
+                            } else {
+                                self.expressions
+                                    .place(map_ty.key.kind, format!("(*_entry_{tmp}).0"))
+                            };
+                            local.values.push_local(key_sym, key_binding);
+                        }
+                        format!(
+                            "for (_idx_{tmp}, _entry_{tmp}) in ({iter_code}).pairs().iter().enumerate()"
+                        )
+                    }
+                    _ => return Err((iter.span(), "expected a list to loop over")),
                 };
-                local.values.push_local(var, item_val);
-                if let Some(idx) = index {
-                    local.writable.remove(idx);
-                    local.values.push_local(
-                        idx,
-                        self.expressions
-                            .value(Kind::Int, format!("(_idx_{tmp} as i64)")),
-                    );
-                }
-                let read = self.refresh_for(list, env, iter.span())?;
+                let read = self.refresh_for(iter_val, env, iter.span())?;
                 // Each time round reads after what the time before wrote.
                 let start = self.flow.open();
                 let ahead = self.writes_ahead(body, env);
@@ -346,9 +401,7 @@ impl<'a> Lower<'a> {
                 let inner = self.action(body, &local, depth + 1)?;
                 let mut written = self.flow.other_branch(start);
                 self.flow.join(written.split_off(known));
-                Ok(format!(
-                    "{read}for (_idx_{tmp}, _item_{tmp}) in ({list_code}).iter().enumerate() {{ {inner} }}\n"
-                ))
+                Ok(format!("{read}{header} {{ {inner} }}\n"))
             }
             Expr::Call { callee, args, .. } => {
                 if let Some(code) = self.try_nav_action(callee, args, env)? {
@@ -377,7 +430,8 @@ impl<'a> Lower<'a> {
                         "push" | "removeAt" | "insertAt" | "updateAt"
                     )
                 {
-                    let elem_kind = elem.to_kind();
+                    let elem_val = self.expressions.elem_to_val(elem);
+                    let elem_kind = elem_val.kind;
                     if args.iter().any(|a| a.bind || a.name.is_some()) {
                         return Err(error);
                     }
@@ -386,9 +440,9 @@ impl<'a> Lower<'a> {
                             let item = self.expressions.compile_in(
                                 &arg.value,
                                 &env.values,
-                                Some(elem.to_val()),
+                                Some(elem_val),
                             )?;
-                            let item = self.expressions.coerce(item, Some(elem.to_val()));
+                            let item = self.expressions.coerce(item, Some(elem_val));
                             if item.kind != elem_kind || item.optional != elem.optional {
                                 return Err(error);
                             }
@@ -428,9 +482,9 @@ impl<'a> Lower<'a> {
                             let item = self.expressions.compile_in(
                                 &item_arg.value,
                                 &env.values,
-                                Some(elem.to_val()),
+                                Some(elem_val),
                             )?;
-                            let item = self.expressions.coerce(item, Some(elem.to_val()));
+                            let item = self.expressions.coerce(item, Some(elem_val));
                             if item.kind != elem_kind || item.optional != elem.optional {
                                 return Err(error);
                             }
@@ -456,9 +510,9 @@ impl<'a> Lower<'a> {
                             let item = self.expressions.compile_in(
                                 &item_arg.value,
                                 &env.values,
-                                Some(elem.to_val()),
+                                Some(elem_val),
                             )?;
-                            let item = self.expressions.coerce(item, Some(elem.to_val()));
+                            let item = self.expressions.coerce(item, Some(elem_val));
                             if item.kind != elem_kind || item.optional != elem.optional {
                                 return Err(error);
                             }
@@ -514,8 +568,8 @@ impl<'a> Lower<'a> {
                 let one_val = self.expressions.value(Kind::Int, "1i64");
                 self.assign_place(&place, slot_kind, op, one_val, expr)
             }
-            Expr::Ident(name, span) if env.values.callback(name).is_some() => Err((
-                *span,
+            expr if super::callback::lookup_callback(expr, &env.values).is_some() => Err((
+                expr.span(),
                 "an action or a callback runs when it is called: write `()` after its name",
             )),
             _ if self.in_callback => self.dropped_value(expr, env),
@@ -627,6 +681,33 @@ impl<'a> Lower<'a> {
         if slot.optional || !env.writable.contains(root) {
             return Err(error);
         }
+        if let Kind::Map(id) = slot.kind {
+            if !fields.is_empty() || op != AssignOp::Assign {
+                return Err(error);
+            }
+            let ty = self.expressions.collections.map_type(id);
+            let mut operand = |arg: &Expr, expected: ValType| {
+                let raw = self
+                    .expressions
+                    .compile_in(arg, &env.values, Some(expected))?;
+                let val = self.expressions.coerce(raw, Some(expected));
+                if val.kind != expected.kind || val.optional != expected.optional {
+                    return Err((arg.span(), "map key or value type does not match"));
+                }
+                Ok(self.expressions.owned(val).into_owned())
+            };
+            let key = operand(index_expr, ty.key)?;
+            let val = operand(value, ty.val)?;
+            let code = format!("({}).set({key}, {val})", self.expressions.code(slot));
+            let next = self.expressions.value(slot.kind, code);
+            return self.assign_place(
+                &Place::Slot(slot),
+                ValType::plain(slot.kind),
+                op,
+                next,
+                expr,
+            );
+        }
         let Kind::List(elem) = slot.kind else {
             return Err(error);
         };
@@ -638,7 +719,7 @@ impl<'a> Lower<'a> {
         if index.kind != Kind::Int || index.optional {
             return Err((index_expr.span(), "expected an integer list index"));
         }
-        let mut cur = elem.to_val();
+        let mut cur = self.expressions.elem_to_val(elem);
         let mut suffix = String::new();
         for segment in fields {
             let ValType {
@@ -780,7 +861,12 @@ impl<'a> Lower<'a> {
         if slot_kind.optional
             || matches!(
                 slot_kind.kind,
-                Kind::Str | Kind::Record(_) | Kind::List(_) | Kind::Enum(_)
+                Kind::Str
+                    | Kind::Record(_)
+                    | Kind::List(_)
+                    | Kind::Map(_)
+                    | Kind::Set(_)
+                    | Kind::Enum(_)
             )
         {
             if op != AssignOp::Assign {

@@ -19,6 +19,8 @@ version = "0.1.0"
 
 ```byld
 // src/lib.byd: a view with a parameter, for other projects to use.
+View Main() { Card(label: "A card") }
+
 View Card(label: Str) {
     Box #[bg: 0x262636, radius: 12, p: 14, border: 0x3C3C52] {
         Text(label) #[color: 0xE6E1E5, size: 15]

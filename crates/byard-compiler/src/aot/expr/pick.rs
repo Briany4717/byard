@@ -81,7 +81,12 @@ impl Expressions<'_> {
         let kind = last.kind;
         if matches!(
             kind,
-            Kind::None | Kind::Theme | Kind::Window | Kind::Details(_)
+            Kind::None
+                | Kind::Theme
+                | Kind::Window
+                | Kind::Details(_)
+                | Kind::Map(_)
+                | Kind::Set(_)
         ) || values.iter().any(|v| v.kind != kind || v.optional)
         {
             return Ok(None);

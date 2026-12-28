@@ -325,27 +325,7 @@ fn compare_replies(name: &str, script: &str) {
     use byard_core::frame::RenderFrame;
     let dir = suite_dir().join(name);
     let mut manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
-    let mut interp = Interpreter::new();
-    interp.load_views(&program.views);
-    let preview = &program.previews[0];
-    interp.use_preview(preview);
-    let tree = interp.lower_view(&preview.root, &["Main"]);
-    let mut expected = String::new();
-    for ms in [0, 100, 200] {
-        interp.set_now_ms(ms);
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 400., 400.);
-        for label in frame.texts() {
-            writeln!(expected, "{}", label.text).unwrap();
-        }
-    }
-    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     let project = super::Project::new(name);
-    fs::write(project.0.join("byard.toml"), "").unwrap();
-    fs::write(project.0.join("main.byd"), "").unwrap();
     let host = [
         r#"
 #[allow(dead_code)]
@@ -360,15 +340,31 @@ fn main() {
         "}",
     ]
     .concat();
-    let actual = project.printed(module.as_bytes(), &host, "2027");
-    assert_eq!(actual, expected);
-    manifest.edition = byard_compiler::edition::Edition::E2026;
-    let (old, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    assert!(
-        byard_compiler::aot::emit_rust(&old, &manifest.theme)
-            .unwrap_err()
-            .contains("error[aot]: native controller calls require edition 2027")
-    );
+    for edition in byard_compiler::edition::Edition::ALL {
+        fs::write(project.0.join("byard.toml"), "").unwrap();
+        fs::write(project.0.join("main.byd"), "").unwrap();
+        manifest.edition = edition;
+        let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+        let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
+        let mut interp = Interpreter::new();
+        interp.load_views(&program.views);
+        let preview = &program.previews[0];
+        interp.use_preview(preview);
+        let tree = interp.lower_view(&preview.root, &["Main"]);
+        let mut expected = String::new();
+        for ms in [0, 100, 200] {
+            interp.set_now_ms(ms);
+            interp.tick();
+            let mut frame = RenderFrame::new();
+            interp.render(&tree, &mut frame, 400., 400.);
+            for label in frame.texts() {
+                writeln!(expected, "{}", label.text).unwrap();
+            }
+        }
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        let actual = project.printed(module.as_bytes(), &host, edition.as_str());
+        assert_eq!(actual, expected, "{name} in {}", edition.as_str());
+    }
 }
 
 #[test]

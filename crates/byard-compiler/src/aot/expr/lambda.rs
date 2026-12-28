@@ -275,10 +275,11 @@ impl Expressions<'_> {
     fn lambda_item(&mut self, elem: ElemKind) -> (String, Value) {
         let name = format!("_it{}", self.codes.len());
         let code = format!("(*{name})");
+        let kind = self.elem_to_kind(elem);
         let place = if elem.optional {
-            self.place_opt(elem.to_kind(), code)
+            self.place_opt(kind, code)
         } else {
-            self.place(elem.to_kind(), code)
+            self.place(kind, code)
         };
         (name, place)
     }
@@ -305,9 +306,10 @@ impl Expressions<'_> {
         let source = self.compile_source(None, call.base, scope)?;
         let holds = self.compile_predicate(body, &within(scope, param, source.place))?;
         let elem = source.elem;
+        let elem_kind = self.elem_to_kind(elem);
         // `all` holds when no item kept by the filters fails.
         let (start, not, end) = match call.method {
-            "find" => match (elem.optional, self.needs_copy(elem.to_kind())) {
+            "find" => match (elem.optional, self.needs_copy(elem_kind)) {
                 (true, _) => ("_xs.iter().find(|&", "", ".and_then(ByldCopy::byld_copy)"),
                 (false, true) => ("_xs.iter().find(|&", "", ".map(ByldCopy::byld_copy)"),
                 (false, false) => ("_xs.iter().find(|&", "", ".copied()"),
@@ -330,10 +332,10 @@ impl Expressions<'_> {
         let _ = write!(text, "){end} }}");
         Ok(match call.method {
             "find" => {
-                if elem.optional || self.needs_copy(elem.to_kind()) {
+                if elem.optional || self.needs_copy(elem_kind) {
                     self.mark_traits();
                 }
-                self.value_opt(elem.to_kind(), text)
+                self.value_opt(elem_kind, text)
             }
             "any" | "all" => self.value(Kind::Bool, text),
             _ => self.value(Kind::Int, text),
@@ -353,7 +355,7 @@ impl Expressions<'_> {
         // The type wanted of the whole list says what an item is.
         let wanted = match expected.map(|ty| ty.kind) {
             Some(Kind::List(_)) if flat && writes_a_list(body) => expected,
-            Some(Kind::List(elem)) => Some(elem.to_val()),
+            Some(Kind::List(elem)) => Some(self.elem_to_val(elem)),
             _ => None,
         };
         let source = self.compile_source(None, call.base, scope)?;
@@ -386,8 +388,9 @@ impl Expressions<'_> {
         if given.kind == Kind::None {
             return Err((body.span(), "list of only none needs a type annotation"));
         }
-        let elem = ElemKind::from_val(given.kind, given.optional)
-            .ok_or((body.span(), "nested lists are not supported"))?;
+        let elem = self
+            .list_elem_from_val(given.kind, given.optional)
+            .ok_or((body.span(), "unsupported list element type"))?;
         let _ = write!(
             text,
             "std::borrow::Cow::<[{}]>::Owned(",
@@ -428,6 +431,8 @@ impl Expressions<'_> {
             Kind::Enum(_)
             | Kind::Record(_)
             | Kind::List(_)
+            | Kind::Map(_)
+            | Kind::Set(_)
             | Kind::Theme
             | Kind::Window
             | Kind::Details(_) => {

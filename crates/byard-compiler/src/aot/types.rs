@@ -126,6 +126,7 @@ pub(super) fn emit(x: &Expressions<'_>, out: &mut String) {
     for (id, info) in x.enums().iter().enumerate() {
         enumeration(x, id, info, out);
     }
+    super::collections::emit(x, out);
 }
 
 fn record(x: &Expressions<'_>, id: usize, fields: &[(&str, Kind, bool)], out: &mut String) {

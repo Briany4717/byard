@@ -33,6 +33,7 @@ pub(super) enum Kind {
     Container,
     Canvas,
     Vector(usize),
+    Image,
     Spacer,
     Text,
     Button {
@@ -99,6 +100,49 @@ pub(super) struct Item {
     pub leaves: u32,
 }
 
+/// Which side of an anchor element an overlay child sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorEdge {
+    /// Above the anchor.
+    Above,
+    /// Below the anchor.
+    Below,
+    /// Before (to the left of) the anchor.
+    Before,
+    /// After (to the right of) the anchor.
+    After,
+}
+
+/// How an anchored overlay child lines up along the anchor's cross axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorAlign {
+    /// Near edge alignment.
+    Start,
+    /// Center alignment.
+    Center,
+    /// Far edge alignment.
+    End,
+}
+
+/// Placement of an overlay child relative to a named anchor element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnchorTo {
+    /// Anchor identity declared by `as <name>`.
+    pub to: usize,
+    /// Side of the anchor to place on.
+    pub edge: AnchorEdge,
+    /// Cross-axis alignment relative to the anchor.
+    pub align: AnchorAlign,
+    /// Gap in logical pixels between the anchor and overlay child.
+    pub gap: f32,
+    /// Whether to flip to the opposite edge when overflowing the viewport.
+    pub flip: bool,
+    /// Optional anchor id whose width this child matches.
+    pub match_width: Option<usize>,
+    /// Optional action id run on light dismiss (outside click or Escape).
+    pub dismiss: Option<usize>,
+}
+
 /// What an element draws besides its box.
 #[derive(Default)]
 pub(super) struct Extra {
@@ -120,12 +164,19 @@ pub(super) struct Extra {
     pub overlay: Option<Overlay>,
     /// Where in the window it is put, directly in a layer.
     pub anchor: Option<Anchor>,
+    /// The anchor identity this element declares with `as <name>`.
+    pub anchor_name: Option<usize>,
+    /// Anchor-driven placement of this element inside an overlay layer.
+    pub anchor_to: Option<AnchorTo>,
+    /// Translation of a floating child from its layout position.
+    pub anchor_shift: [f32; 2],
 }
 
 /// One item painted inside a canvas in written order.
 pub(super) enum CanvasItem {
     Path(Range<usize>, super::CanvasPaint),
     Text(Words, super::CanvasText),
+    Vector(usize, [f32; 4], f32),
 }
 
 /// The elements of one visit, each container before what is in it.
@@ -307,6 +358,16 @@ impl Column<'_> {
         self.extra().anchor = Some(anchor);
     }
 
+    /// Tag the element that comes next with its anchor identity (`as <name>`).
+    pub fn anchor_name(&mut self, id: usize) {
+        self.extra().anchor_name = Some(id);
+    }
+
+    /// Place the overlay child that comes next relative to an anchor element.
+    pub fn anchor_to(&mut self, spec: AnchorTo) {
+        self.extra().anchor_to = Some(spec);
+    }
+
     /// Whether the element that comes next was not in the last frame, whose values are
     /// others in the first. `id` is the same from one visit to the next.
     pub fn enter(&mut self, id: usize) -> bool {
@@ -442,6 +503,21 @@ impl Column<'_> {
         paths.end = i + 1;
     }
 
+    /// Draw a baked MSDF vector path filling the next canvas.
+    pub fn canvas_vector(&mut self, slot: u32, field: &'static [u8], fill: [f32; 4], opacity: f32) {
+        let index = self.tree.vectors.len();
+        self.tree.vectors.push((slot, field));
+        let i = self.tree.paths.len();
+        self.tree
+            .paths
+            .push(CanvasItem::Vector(index, fill, opacity));
+        let paths = &mut self.extra().paths;
+        if paths.start == paths.end {
+            paths.start = i;
+        }
+        paths.end = i + 1;
+    }
+
     /// Start a grid. Store templates in the same frame buffer as text.
     pub fn open_grid(&mut self, style: &Style, columns: &str, rows: &str) {
         let cols = self.tree.say(format_args!("{columns}"));
@@ -510,6 +586,12 @@ impl Column<'_> {
         let index = self.tree.vectors.len();
         self.tree.vectors.push((slot, field));
         self.control(style, Kind::Vector(index));
+    }
+
+    /// Draw a raster image or icon handle.
+    pub fn image(&mut self, src: Arguments<'_>, style: &Style) {
+        let src = self.tree.say(src);
+        self.push(style, Kind::Image, src, Words::default());
     }
 
     /// Add a flexible gap.
@@ -808,7 +890,134 @@ impl Scene {
                 }
             }
         }
+        self.apply_anchors(size, viewport)?;
         Ok(())
+    }
+
+    fn apply_anchors(&mut self, size: (f32, f32), viewport: Viewport) -> Result<(), AtlasError> {
+        let mut has_anchor_to = false;
+        let mut anchors: Vec<(usize, [f32; 4])> = Vec::new();
+        for item in &self.tree.items {
+            if let Some(extra) = item.extra.and_then(|idx| self.tree.extras.get(idx)) {
+                if let Some(id) = extra.anchor_name {
+                    anchors.push((id, item.rect));
+                }
+                if extra.anchor_to.is_some() {
+                    has_anchor_to = true;
+                }
+            }
+        }
+        if !has_anchor_to {
+            return Ok(());
+        }
+
+        // Two-pass width matching (`width: match(anchor)`).
+        let mut width_changed = false;
+        for (at, item) in self.tree.items.iter().enumerate() {
+            let Some(spec) = item
+                .extra
+                .and_then(|idx| self.tree.extras.get(idx))
+                .and_then(|extra| extra.anchor_to)
+            else {
+                continue;
+            };
+            let Some(match_id) = spec.match_width else {
+                continue;
+            };
+            let Some((_, anchor_rect)) = anchors.iter().rev().find(|(id, _)| *id == match_id)
+            else {
+                continue;
+            };
+            let Some(node) = self.nodes.get(at).copied().flatten() else {
+                continue;
+            };
+            if self.atlas.set_fixed_width(node, anchor_rect[2])? {
+                width_changed = true;
+            }
+        }
+        if width_changed {
+            let measurer = self.measurer.get_or_insert_with(TextMeasurer::new);
+            self.atlas.recompute_dirty_with_text(viewport, measurer)?;
+            for (item, node) in self.tree.items.iter_mut().zip(&self.nodes) {
+                if let Some(node) = node
+                    && let Some(rect) = self.atlas.resolved_rect(*node)?
+                {
+                    item.rect = [rect.x, rect.y, rect.width, rect.height];
+                    let extra = item.extra.map(|extra| &mut self.tree.extras[extra]);
+                    if let Some(placed) = extra.and_then(|extra| extra.scroll.as_mut())
+                        && let Some((width, height)) = self.atlas.content_size(*node)?
+                    {
+                        placed.content = [width, height];
+                        placed.fit([rect.width, rect.height], &mut self.offsets);
+                    }
+                }
+            }
+            anchors.clear();
+            for item in &self.tree.items {
+                if let Some(id) = item
+                    .extra
+                    .and_then(|idx| self.tree.extras.get(idx))
+                    .and_then(|extra| extra.anchor_name)
+                {
+                    anchors.push((id, item.rect));
+                }
+            }
+        }
+
+        self.shift_anchors(size, &mut anchors);
+        Ok(())
+    }
+
+    fn shift_anchors(&mut self, size: (f32, f32), anchors: &mut [(usize, [f32; 4])]) {
+        // Shift anchored overlay children in tree order so nested overlays see
+        // the shifted positions of anchors inside their parent overlay.
+        for at in 0..self.tree.items.len() {
+            let Some(spec) = self.tree.extra(at).and_then(|extra| extra.anchor_to) else {
+                continue;
+            };
+            let Some((_, anchor_rect)) = anchors.iter().rev().find(|(id, _)| *id == spec.to) else {
+                continue;
+            };
+            let own = self.tree.items[at].rect;
+            let (tx, ty) = anchor_placement_flipped(
+                *anchor_rect,
+                (own[2], own[3]),
+                spec.edge,
+                spec.align,
+                spec.gap,
+                spec.flip,
+                size,
+            );
+            let (dx, dy) = (tx - own[0], ty - own[1]);
+            if dx == 0.0 && dy == 0.0 {
+                continue;
+            }
+            if let Some(extra) = self.tree.items[at].extra {
+                self.tree.extras[extra].anchor_shift = [dx, dy];
+            }
+            let end = self.tree.items[at].end;
+            let mut idx = at;
+            while idx < end {
+                if idx != at && self.tree.is_layer(idx) {
+                    idx = self.tree.items[idx].end;
+                    continue;
+                }
+                let item = &self.tree.items[idx];
+                if let Some(id) = item
+                    .extra
+                    .and_then(|e| self.tree.extras.get(e))
+                    .and_then(|e| e.anchor_name)
+                {
+                    let mut shifted = item.rect;
+                    shifted[0] += dx;
+                    shifted[1] += dy;
+                    if let Some((_, rect)) = anchors.iter_mut().rev().find(|(k, _)| *k == id) {
+                        *rect = shifted;
+                    }
+                }
+                idx += 1;
+            }
+        }
     }
 
     /// Where the element at `at` is in the one it is inside of.
@@ -886,8 +1095,12 @@ impl Build<'_> {
     /// from `first` on where it says.
     fn layer(&mut self, open: usize, first: usize) -> Result<(), AtlasError> {
         for (i, child) in (first..self.pending.len()).zip(self.tree.flow(open)) {
-            let anchor = self.tree.extra(child).and_then(|extra| extra.anchor);
-            let around = overlay::around(anchor);
+            let extra = self.tree.extra(child);
+            let around = if extra.is_some_and(|extra| extra.anchor_to.is_some()) {
+                overlay::loose()
+            } else {
+                overlay::around(extra.and_then(|extra| extra.anchor))
+            };
             self.pending[i] = self.atlas.add_container(around, &[self.pending[i]])?;
         }
         let over = ContainerStyle::default().with_absolute(true);
@@ -1011,6 +1224,7 @@ fn leaf(
     let spans = style.width.is_none() && style.align_self == Some(Align::Stretch);
     match item.kind {
         Kind::Vector(_) => atlas.add_leaf(LeafSize::new(style.text.size, style.text.size)),
+        Kind::Image => atlas.add_leaf(sized(100.0, 100.0)),
         Kind::Canvas | Kind::Gap => atlas.add_leaf(sized(0.0, 0.0)),
         Kind::Spacer => atlas.add_flex_leaf(style.grow, style.basis.unwrap_or(0.0)),
         Kind::Toggle { .. } => atlas.add_leaf(sized(50.0, 30.0)),
@@ -1133,6 +1347,76 @@ fn text_leaf(
     atlas.add_text_leaf_cow(leaf, boxed)
 }
 
+fn anchor_placement(
+    anchor: [f32; 4],
+    size: (f32, f32),
+    edge: AnchorEdge,
+    align: AnchorAlign,
+    gap: f32,
+) -> (f32, f32) {
+    let [ax, ay, aw, ah] = anchor;
+    let (w, h) = size;
+    let across = |start: f32, anchor_len: f32, own_len: f32| match align {
+        AnchorAlign::End => start + anchor_len - own_len,
+        AnchorAlign::Center => start + (anchor_len - own_len) / 2.0,
+        AnchorAlign::Start => start,
+    };
+    match edge {
+        AnchorEdge::Above => (across(ax, aw, w), ay - gap - h),
+        AnchorEdge::Before => (ax - gap - w, across(ay, ah, h)),
+        AnchorEdge::After => (ax + aw + gap, across(ay, ah, h)),
+        AnchorEdge::Below => (across(ax, aw, w), ay + ah + gap),
+    }
+}
+
+fn flipped_edge(edge: AnchorEdge) -> AnchorEdge {
+    match edge {
+        AnchorEdge::Above => AnchorEdge::Below,
+        AnchorEdge::Before => AnchorEdge::After,
+        AnchorEdge::After => AnchorEdge::Before,
+        AnchorEdge::Below => AnchorEdge::Above,
+    }
+}
+
+fn clamp_into(pos: (f32, f32), size: (f32, f32), viewport: (f32, f32)) -> (f32, f32) {
+    let (w, h) = size;
+    let (vw, vh) = viewport;
+    (pos.0.min(vw - w).max(0.0), pos.1.min(vh - h).max(0.0))
+}
+
+fn anchor_placement_flipped(
+    anchor: [f32; 4],
+    size: (f32, f32),
+    edge: AnchorEdge,
+    align: AnchorAlign,
+    gap: f32,
+    flip: bool,
+    viewport: (f32, f32),
+) -> (f32, f32) {
+    let (w, h) = size;
+    let (vw, vh) = viewport;
+    let fits = |(x, y): (f32, f32)| x >= 0.0 && y >= 0.0 && x + w <= vw && y + h <= vh;
+    let first = anchor_placement(anchor, size, edge, align, gap);
+    if !flip || fits(first) {
+        return clamp_into(first, size, viewport);
+    }
+    let other = anchor_placement(anchor, size, flipped_edge(edge), align, gap);
+    if fits(other) {
+        return other;
+    }
+    let visible = |(x, y): (f32, f32)| {
+        let vx = (x + w).min(vw) - x.max(0.0);
+        let vy = (y + h).min(vh) - y.max(0.0);
+        vx.max(0.0) * vy.max(0.0)
+    };
+    let best = if visible(other) > visible(first) {
+        other
+    } else {
+        first
+    };
+    clamp_into(best, size, viewport)
+}
+
 #[cfg(test)]
 mod grid_tests {
     use super::*;
@@ -1164,5 +1448,152 @@ mod grid_tests {
             assert!((rect[0] - x).abs() < 0.01, "{rect:?}");
             assert!((rect[2] - 100.0).abs() < 0.01, "{rect:?}");
         }
+    }
+
+    #[test]
+    fn anchor_placement_positions_below_above_and_flips() {
+        let below = anchor_placement_flipped(
+            [40.0, 20.0, 100.0, 30.0],
+            (80.0, 25.0),
+            AnchorEdge::Below,
+            AnchorAlign::Start,
+            6.0,
+            true,
+            (400.0, 300.0),
+        );
+        assert_eq!(below, (40.0, 56.0));
+
+        // Near bottom of viewport: flips above the anchor.
+        let flipped = anchor_placement_flipped(
+            [40.0, 260.0, 100.0, 30.0],
+            (80.0, 40.0),
+            AnchorEdge::Below,
+            AnchorAlign::Center,
+            6.0,
+            true,
+            (400.0, 300.0),
+        );
+        assert_eq!(flipped, (50.0, 214.0));
+    }
+
+    #[test]
+    fn scene_places_anchored_overlay_and_matches_width() {
+        let mut scene = Scene::default();
+        scene.update((400.0, 300.0), |column| {
+            column.anchor_name(7);
+            column.open(&Style {
+                width: Some(180.0),
+                height: Some(36.0),
+                ..Style::default()
+            });
+            column.close();
+
+            column.overlay(Overlay {
+                modal: false,
+                outside: false,
+                scrim: None,
+            });
+            column.open(&Style::default());
+            column.anchor_to(AnchorTo {
+                to: 7,
+                edge: AnchorEdge::Below,
+                align: AnchorAlign::Start,
+                gap: 8.0,
+                flip: true,
+                match_width: Some(7),
+                dismiss: None,
+            });
+            column.open(&Style {
+                height: Some(50.0),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        });
+        let mut panel = scene.tree.items[2].rect;
+        let delta = scene.tree.extra(2).unwrap().anchor_shift;
+        panel[0] += delta[0];
+        panel[1] += delta[1];
+        assert!((panel[0] - 0.0).abs() < 0.01, "{panel:?}");
+        assert!((panel[1] - 44.0).abs() < 0.01, "{panel:?}");
+        assert!((panel[2] - 180.0).abs() < 0.01, "{panel:?}");
+        assert!((panel[3] - 50.0).abs() < 0.01, "{panel:?}");
+    }
+
+    #[test]
+    fn scene_shifts_nested_overlay_relative_to_shifted_anchor() {
+        let mut scene = Scene::default();
+        scene.update((400.0, 300.0), |column| {
+            column.anchor_name(1);
+            column.open(&Style {
+                width: Some(100.0),
+                height: Some(30.0),
+                ..Style::default()
+            });
+            column.close();
+
+            column.overlay(Overlay {
+                modal: false,
+                outside: false,
+                scrim: None,
+            });
+            column.open(&Style::default());
+            column.anchor_to(AnchorTo {
+                to: 1,
+                edge: AnchorEdge::Below,
+                align: AnchorAlign::Start,
+                gap: 10.0,
+                flip: true,
+                match_width: None,
+                dismiss: None,
+            });
+            column.open(&Style {
+                width: Some(120.0),
+                height: Some(60.0),
+                ..Style::default()
+            });
+            column.anchor_name(2);
+            column.open(&Style {
+                width: Some(120.0),
+                height: Some(24.0),
+                ..Style::default()
+            });
+            column.close();
+            column.overlay(Overlay {
+                modal: false,
+                outside: false,
+                scrim: None,
+            });
+            column.open(&Style::default());
+            column.anchor_to(AnchorTo {
+                to: 2,
+                edge: AnchorEdge::After,
+                align: AnchorAlign::Start,
+                gap: 6.0,
+                flip: true,
+                match_width: None,
+                dismiss: None,
+            });
+            column.open(&Style {
+                width: Some(80.0),
+                height: Some(40.0),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+            column.close();
+            column.close();
+        });
+        let mut menu = scene.tree.items[2].rect;
+        let delta = scene.tree.extra(2).unwrap().anchor_shift;
+        menu[0] += delta[0];
+        menu[1] += delta[1];
+        let mut submenu = scene.tree.items[5].rect;
+        let delta = scene.tree.extra(5).unwrap().anchor_shift;
+        submenu[0] += delta[0];
+        submenu[1] += delta[1];
+        assert!((menu[1] - 40.0).abs() < 0.01, "{menu:?}");
+        assert!((submenu[0] - 126.0).abs() < 0.01, "{submenu:?}");
+        assert!((submenu[1] - 40.0).abs() < 0.01, "{submenu:?}");
     }
 }

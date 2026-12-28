@@ -96,6 +96,10 @@ impl Interpreter {
                 let captured = self.env.capture(self.env.len());
                 Value::Fn(self.register_callback(params, body, captured))
             }
+            Expr::Member { base, field, .. } => match self.context_field(base, field) {
+                Some(callback @ Value::Fn(_)) => callback,
+                _ => Value::Unit,
+            },
             Expr::Ident(name, span) => match self.env.lookup(name).cloned() {
                 Some(value @ (Value::Fn(_) | Value::Unit)) => value,
                 _ => Value::Fn(self.noop_callback(arity, *span)),

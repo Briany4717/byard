@@ -1,6 +1,7 @@
 //! What an element draws besides its box, where it is moved to, and the values
 //! that go to others over time.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -1039,6 +1040,11 @@ impl<'a> Lower<'a> {
         mover: Option<&Mover<'a>>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
+        if let Expr::Ident(name, _) = expr
+            && let Some(&bound) = env.shadows.get(name)
+        {
+            return self.shadows(bound, mover, env);
+        }
         if let Expr::Ternary {
             cond, then, els, ..
         } = expr
@@ -1127,11 +1133,137 @@ impl<'a> Lower<'a> {
     }
 }
 
+/// Whether `expr` is a shadow literal or reference that cannot be compiled as
+/// a normal native value: a tuple, a list of shadow tuples, a reference to an
+/// existing shadow binding, or a conditional choosing between them.
+pub(super) fn is_shadow_expr(expr: &Expr, shadows: &HashMap<&Symbol, &Expr>) -> bool {
+    match expr {
+        Expr::Tuple(args, _) => args.is_empty() || is_shadow_tuple(args),
+        Expr::Array(items, _) => {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| matches!(item, Expr::Tuple(args, _) if is_shadow_tuple(args)))
+        }
+        Expr::Ident(name, _) => shadows.contains_key(name),
+        Expr::Ternary { then, els, .. } => {
+            is_shadow_expr(then, shadows) && is_shadow_expr(els, shadows)
+        }
+        _ => false,
+    }
+}
+
+fn is_shadow_tuple(args: &[Arg]) -> bool {
+    let named = args.iter().any(|arg| arg.name.is_some());
+    args.iter()
+        .enumerate()
+        .all(|(at, arg)| match arg.name.as_ref().map(Symbol::as_str) {
+            Some("x" | "dx" | "y" | "dy" | "blur" | "spread" | "color") => true,
+            None => !named && at < 5,
+            _ => false,
+        })
+}
+
 /// Whether a colour is written as several.
 fn is_ramp(expr: &Expr) -> bool {
     match expr {
         Expr::Tuple(..) => true,
         Expr::Ternary { then, els, .. } => is_ramp(then) || is_ramp(els),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::is_shadow_expr;
+    use crate::Span;
+    use crate::parser::ast::{Arg, Expr};
+    use crate::symbol::Symbol;
+
+    fn arg(name: Option<&str>, value: Expr) -> Arg {
+        Arg {
+            name: name.map(Symbol::intern),
+            value,
+            bind: false,
+            span: Span::new(0, 0),
+        }
+    }
+
+    fn shadow_tuple(named: bool) -> Expr {
+        let args = if named {
+            vec![
+                arg(Some("y"), Expr::IntLit(1, Span::new(0, 0))),
+                arg(Some("blur"), Expr::IntLit(3, Span::new(0, 0))),
+                arg(Some("color"), Expr::IntLit(0x3300_0000, Span::new(0, 0))),
+            ]
+        } else {
+            vec![
+                arg(None, Expr::IntLit(0, Span::new(0, 0))),
+                arg(None, Expr::IntLit(2, Span::new(0, 0))),
+                arg(None, Expr::IntLit(4, Span::new(0, 0))),
+            ]
+        };
+        Expr::Tuple(args, Span::new(0, 0))
+    }
+
+    #[test]
+    fn is_shadow_expr_accepts_tuples_lists_bindings_and_ternaries() {
+        let rest_name = Symbol::intern("rest");
+        let raised_name = Symbol::intern("raised");
+        let other_name = Symbol::intern("other");
+        let rest = Expr::Array(vec![shadow_tuple(true)], Span::new(0, 0));
+        let raised = Expr::Array(
+            vec![shadow_tuple(true), shadow_tuple(false)],
+            Span::new(0, 0),
+        );
+        let mut shadows = HashMap::new();
+        assert!(is_shadow_expr(
+            &Expr::Tuple(vec![], Span::new(0, 0)),
+            &shadows
+        ));
+        assert!(is_shadow_expr(&shadow_tuple(true), &shadows));
+        assert!(is_shadow_expr(&shadow_tuple(false), &shadows));
+        assert!(is_shadow_expr(&rest, &shadows));
+        assert!(is_shadow_expr(&raised, &shadows));
+
+        shadows.insert(&rest_name, &rest);
+        shadows.insert(&raised_name, &raised);
+        let rest_ref = Expr::Ident(Symbol::intern("rest"), Span::new(0, 0));
+        let raised_ref = Expr::Ident(Symbol::intern("raised"), Span::new(0, 0));
+        let other_ref = Expr::Ident(other_name, Span::new(0, 0));
+        assert!(is_shadow_expr(&rest_ref, &shadows));
+        assert!(is_shadow_expr(
+            &Expr::Ternary {
+                cond: Box::new(Expr::Ident(Symbol::intern("lifted"), Span::new(0, 0))),
+                then: Box::new(raised_ref),
+                els: Box::new(rest_ref.clone()),
+                span: Span::new(0, 0),
+            },
+            &shadows,
+        ));
+        assert!(!is_shadow_expr(&other_ref, &shadows));
+        assert!(!is_shadow_expr(
+            &Expr::Array(vec![], Span::new(0, 0)),
+            &shadows
+        ));
+        assert!(!is_shadow_expr(
+            &Expr::Tuple(
+                vec![arg(Some("angle"), Expr::IntLit(90, Span::new(0, 0)))],
+                Span::new(0, 0),
+            ),
+            &shadows,
+        ));
+        assert!(!is_shadow_expr(&Expr::IntLit(4, Span::new(0, 0)), &shadows));
+        assert!(!is_shadow_expr(
+            &Expr::Ternary {
+                cond: Box::new(Expr::Ident(Symbol::intern("lifted"), Span::new(0, 0))),
+                then: Box::new(rest_ref),
+                els: Box::new(other_ref),
+                span: Span::new(0, 0),
+            },
+            &shadows,
+        ));
     }
 }

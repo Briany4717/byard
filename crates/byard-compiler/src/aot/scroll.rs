@@ -28,6 +28,22 @@ pub enum Along {
 }
 ";
 
+/// How a `ScrollView` settles when scrolling ends.
+pub(super) const SNAP: &str = "
+/// Where a scroll settles once it stops.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Snap {
+    /// Free scrolling: never snaps.
+    #[default]
+    None,
+    /// Settle to the nearest viewport-sized page.
+    Page,
+    /// Settle to the nearest child boundary.
+    Item,
+}
+";
+
 /// Which axes a `ScrollView` written with `attrs` scrolls along.
 pub(super) fn axes(attrs: &[&Attr]) -> Result<[bool; 2], Failure> {
     let Some(attr) = attrs.iter().find(|attr| attr.name.as_str() == "axis") else {
@@ -158,6 +174,19 @@ impl<'a> Lower<'a> {
         }))
     }
 
+    /// What `snap` says of a `ScrollView`: free scrolling, pages, or items.
+    fn snap(&mut self, attrs: &[&'a Attr], env: &Bindings<'a>) -> Result<String, Failure> {
+        const SNAP_WORDS: &[(&str, &str)] = &[
+            ("none", "Snap::None"),
+            ("page", "Snap::Page"),
+            ("item", "Snap::Item"),
+        ];
+        let Some(attr) = attrs.iter().find(|attr| attr.name.as_str() == "snap") else {
+            return Ok("Snap::None".to_owned());
+        };
+        self.word(attr, SNAP_WORDS, env)
+    }
+
     /// The node that says how an element written with `attrs` scrolls. What it
     /// says is taken out of them.
     pub(super) fn scroll(
@@ -166,6 +195,7 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let scrolls = axes(attrs)?;
+        let snap = self.snap(attrs, env)?;
         let mut along = [const { String::new() }; 2];
         for (i, name) in ["x", "y"].into_iter().enumerate() {
             along[i] = match offset(attrs, i, name)? {
@@ -174,10 +204,10 @@ impl<'a> Lower<'a> {
                 None => "Along::Still".to_owned(),
             };
         }
-        attrs.retain(|attr| attr.name.as_str() != "offset");
+        attrs.retain(|attr| !matches!(attr.name.as_str(), "offset" | "snap"));
         let id = self.motion_id();
         Ok(format!(
-            "send(Node::Scroll {{ id: {id}, along: [{}] }});\n",
+            "send(Node::Scroll {{ id: {id}, along: [{}], snap: {snap} }});\n",
             along.join(", ")
         ))
     }

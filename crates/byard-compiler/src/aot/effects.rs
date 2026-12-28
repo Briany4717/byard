@@ -153,7 +153,15 @@ pub struct Effects {
     pub gradient: Option<Ramp>,
     /// How far those have run.
     pub gradient_offset: f32,
-    /// A color over all of its surface.
+    /// Radius of the blur behind the element, in logical pixels.
+    pub blur: f32,
+    /// Colour blended over the backdrop, in linear RGBA.
+    pub backdrop_tint: Option<[f32; 4]>,
+    /// Saturation of the blurred image.
+    pub blur_saturation: f32,
+    /// Resolution tier (0 automatic, 1 low, 2 high).
+    pub blur_quality: u32,
+    /// Colour over the surface.
     pub overlay: Option<[f32; 4]>,
     /// Colors there.
     pub veil: Option<Ramp>,
@@ -173,6 +181,10 @@ impl Effects {
         origin: [0.5; 2],
         gradient: None,
         gradient_offset: 0.0,
+        blur: 0.0,
+        backdrop_tint: None,
+        blur_saturation: 1.8,
+        blur_quality: 0,
         overlay: None,
         veil: None,
         outline: None,
@@ -868,6 +880,10 @@ impl<'a> Lower<'a> {
             "origin",
             "gradient",
             "gradient_offset",
+            "blur",
+            "blur_saturation",
+            "blur_quality",
+            "backdrop_tint",
             "overlay",
             "outline",
             "outline_width",
@@ -881,11 +897,24 @@ impl<'a> Lower<'a> {
                 fields.push((field, rest.to_owned()));
             }
         }
-        let (value, mover) = self.said(attr, course)?;
-        let mover = mover.as_deref();
         let mut put = |field: &'static str, body: String| {
             put_while(fields, field, body, cond, default_of(field));
         };
+        if axis.is_none() {
+            match name {
+                "blur" | "blur_saturation" => {
+                    put(name, self.amount_or(attr, course, env, &default_of(name))?);
+                    return Ok(true);
+                }
+                "backdrop_tint" => {
+                    put(name, self.color(attr, course, env)?);
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
+        let (value, mover) = self.said(attr, course)?;
+        let mover = mover.as_deref();
         match (name, axis) {
             ("translate" | "scale", Some(axis @ ("x" | "y"))) => {
                 let field = match (name, axis) {
@@ -925,6 +954,10 @@ impl<'a> Lower<'a> {
             ("overlay", None) if is_ramp(value) => {
                 put("veil", self.ramps(value, mover, env)?);
                 put("overlay", "None".to_owned());
+            }
+            ("blur_quality", None) => {
+                let tiers = &[("auto", "0u32"), ("low", "1u32"), ("high", "2u32")];
+                put(name, self.word(attr, tiers, env)?);
             }
             ("overlay" | "outline", None) => {
                 let color = self.packed(value, mover, env)?;

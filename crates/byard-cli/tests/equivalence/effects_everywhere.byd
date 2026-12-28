@@ -15,6 +15,7 @@ View Main() {
     Column #[gap: 16, p: 16, align: start] {
         NavStack(path: path) #[
             transition: none,
+            blur: 4,
             scale: 0.9,
             rotate: 3deg,
             bg: 0xEEF2FF,

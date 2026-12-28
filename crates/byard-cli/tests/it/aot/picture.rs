@@ -255,6 +255,10 @@ impl Words<'_> {
             outline: self.color(),
             outline_width: self.read(),
             outline_offset: self.read(),
+            blur: self.read(),
+            backdrop_tint: self.color(),
+            blur_saturation: self.read(),
+            blur_quality: self.read(),
         });
     }
 
@@ -1044,6 +1048,22 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
             clip(at)
         );
         pieces.push((depth, line));
+    }
+    for (pane, &at) in frame.backdrops().iter().zip(frame.backdrop_clips()) {
+        let line = format!(
+            "backdrop {:?} {:?} radii={:?} smooth={:?} turn={:?} clip={:?} opacity={:?} blur={:?} saturation={:?} quality={}",
+            place(pane.rect),
+            color(pane.tint),
+            place(pane.radii),
+            pane.smooth,
+            turn(pane.transform),
+            clip(at),
+            round([pane.opacity], 4),
+            round([pane.blur], 4),
+            round([pane.saturation], 4),
+            pane.quality
+        );
+        pieces.push((pane.depth, line));
     }
     let boxes = frame.decorated().iter().zip(frame.decorated_depths());
     for ((edge, &depth), &at) in boxes.zip(frame.decorated_clips()) {

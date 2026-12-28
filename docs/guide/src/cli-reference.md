@@ -444,7 +444,7 @@ A wrong shape runs `err` with kind `shape` and the place it is wrong at. Other u
 
 ### Native language support
 
-Native schema 16 accepts the following constructs.
+Native schema 17 accepts the following constructs.
 
 - A sized `Canvas` with circles, arcs, lines, rectangles, polygons, cubic
   Béziers and body paths. Paths accept `move`, `line`, `quad`, `cubic` and
@@ -662,7 +662,7 @@ Native schema 16 accepts the following constructs.
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
   says nothing of them. What a `let` makes of a list, by a `filter` or a `sortBy`,
-  is kept until a state it reads changes. Unsupported properties such as `blur` and `ripple` stop
+  is kept until a state it reads changes. Unsupported properties such as `cursor` and `ripple` stop
   the build with an `error[aot]` diagnostic.
 - A declared project font selected by a theme style or a literal `font`, with up to
   six axes in `variations`, which may change with state or move `with` a curve. A
@@ -670,6 +670,7 @@ Native schema 16 accepts the following constructs.
   The generated module embeds the used faces in `FONTS`. Custom hosts use
   `Props.family` as an index into that table for both layout and paint.
 - `translate`, `scale`, `rotate` and `origin`, `gradient` and `gradient_offset`,
+  `blur`, `blur_saturation`, `blur_quality`, `backdrop_tint`,
   `overlay`, `outline` with its width and offset, and `shadow`. They come right
   before the element in a `Node::Effects` and a `Node::Shadows`, which an element
   without any does not send.

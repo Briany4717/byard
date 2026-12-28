@@ -57,7 +57,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -535,7 +535,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -951,7 +951,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1411,7 +1411,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1602,7 +1602,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1817,7 +1817,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1923,7 +1923,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -2077,7 +2077,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2514,7 +2514,7 @@ fn unsupported_layout_properties_fail_strictly() {
     let project = Project::new("layout-reject");
     for (body, reason) in [
         (
-            "Row #[blur: 4.0] { Text(\"a\") }",
+            "Row #[cursor: pointer] { Text(\"a\") }",
             "unsupported native property",
         ),
         (
@@ -2649,7 +2649,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -3174,7 +3174,7 @@ fn buttons(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     let mut view = {init};
     let _ = collect(&view);
     {script}
@@ -4123,7 +4123,7 @@ fn toggles(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 16);
+    assert_eq!(native::SCHEMA, 17);
     let mut view = View::default();
     collect(&view);
     {script}
@@ -4490,7 +4490,7 @@ fn nav_rejects_unsupported_properties_and_words_that_are_not_written() {
             "max_depth",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, blur: 4] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, cursor: pointer] { route "/" { Text("a") } } }"#,
             "unsupported native property",
         ),
         (

@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 16;
+pub(super) const SCHEMA: u32 = 17;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -2259,6 +2259,10 @@ const WINDOW: &str = r"
                         .gradient
                         .as_ref()
                         .map(|colors| ramp(column, colors, effects.gradient_offset)),
+                    blur: effects.blur,
+                    backdrop_tint: effects.backdrop_tint,
+                    blur_saturation: effects.blur_saturation,
+                    blur_quality: effects.blur_quality,
                     overlay: effects.overlay,
                     veil: effects.veil.as_ref().map(|colors| ramp(column, colors, 0.0)),
                     outline: effects.outline,

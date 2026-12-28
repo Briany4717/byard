@@ -217,12 +217,6 @@ unsupported native event: `wheel`
 unsupported native expression
     docs/guide/src/styling.md#shadows-2
 
-unsupported native property: `backdrop_tint`
-    crates/byard-cli/examples/surfaces
-
-unsupported native property: `blur`
-    docs/guide/src/styling.md#frosted-glass-and-ripple
-
 unsupported native property: `cursor`
     docs/guide/src/events-and-actions.md#pointer-cursor
 
@@ -236,6 +230,7 @@ unsupported native property: `fuse`
     docs/guide/src/styling.md#joined-backgrounds
 
 unsupported native property: `ripple`
+    crates/byard-cli/examples/surfaces
     docs/guide/src/styling.md#frosted-glass-and-ripple-2
 
 unsupported native property: `snap`

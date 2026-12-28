@@ -466,7 +466,7 @@ impl<'a> Lower<'a> {
     }
 
     /// A keyword property, by the words it may be.
-    fn word(
+    pub(super) fn word(
         &mut self,
         attr: &'a Attr,
         words: Words,
@@ -530,7 +530,7 @@ impl<'a> Lower<'a> {
 
     /// An [`amount`](Self::amount) that is as if it was not written, `unsaid`, when
     /// what it reads is nothing.
-    fn amount_or(
+    pub(super) fn amount_or(
         &mut self,
         attr: &'a Attr,
         course: &Course<'a>,
@@ -568,7 +568,7 @@ impl<'a> Lower<'a> {
         Ok(format!("Some({})", self.one(value, mover.as_deref(), env)?))
     }
 
-    fn color(
+    pub(super) fn color(
         &mut self,
         attr: &'a Attr,
         course: &Course<'a>,

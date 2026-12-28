@@ -22,7 +22,15 @@ pub struct Effects {
     pub origin: [f32; 2],
     /// Colours over its fill.
     pub gradient: Option<Gradient>,
-    /// A colour over all of its surface.
+    /// Radius of the blur behind the element, in logical pixels.
+    pub blur: f32,
+    /// Colour blended over the backdrop, in linear RGBA.
+    pub backdrop_tint: Option<[f32; 4]>,
+    /// Saturation of the blurred image.
+    pub blur_saturation: f32,
+    /// Resolution tier (0 automatic, 1 low, 2 high).
+    pub blur_quality: u32,
+    /// Colour over the surface.
     pub overlay: Option<[f32; 4]>,
     /// Colours there.
     pub veil: Option<Gradient>,
@@ -42,6 +50,10 @@ impl Default for Effects {
             rotate: 0.0,
             origin: [0.5; 2],
             gradient: None,
+            blur: 0.0,
+            backdrop_tint: None,
+            blur_saturation: 1.8,
+            blur_quality: 0,
             overlay: None,
             veil: None,
             outline: None,
@@ -64,8 +76,35 @@ impl Effects {
         }
     }
 
-    /// Draws the overlay and the ring of a box of the shape of `base`.
+    /// Draws the backdrop, overlay and ring over the fill of `base`.
     pub(super) fn draw(&self, frame: &mut RenderFrame, base: BoxInstance, opacity: f32) {
+        let blur = self.blur.clamp(0.0, byard_core::frame::BLUR_MAX_RADIUS);
+        let tint = self.backdrop_tint.unwrap_or_default();
+        if blur > 0.0 {
+            frame.push_backdrop(byard_core::frame::BackdropInstance {
+                rect: base.rect,
+                radii: base.radii,
+                smooth: base.smooth,
+                transform: base.transform,
+                opacity,
+                blur,
+                tint,
+                saturation: self.blur_saturation.max(0.0),
+                quality: self.blur_quality,
+                depth: 0.0,
+            });
+        } else if tint[3] > 0.0 {
+            // A wash without blur needs no off-screen pass.
+            frame.push_decorated(DecoratedBox {
+                base: BoxInstance {
+                    color: tint,
+                    ..base
+                },
+                opacity,
+                dirty: true,
+                ..DecoratedBox::default()
+            });
+        }
         let veil = self.veil.filter(|veil| veil.stops.is_visible());
         let tint = self.overlay.filter(|tint| tint[3] > 0.0);
         if veil.is_some() || tint.is_some() {

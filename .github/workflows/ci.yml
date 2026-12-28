@@ -42,10 +42,9 @@ jobs:
   check:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # A test that hangs fails its job here, with its log, rather than holding
-    # a runner for GitHub's six hours. The slowest takes 27 minutes when the
-    # lockfile changed and every dependency is built again.
-    timeout-minutes: 60
+    # Windows can spend 53 minutes on the workspace tests alone. Leave
+    # time for the three memory measurements after a cold build.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:

@@ -38,17 +38,7 @@ pub(super) struct ActiveRipple {
     /// latch ([`Interpreter::ripple_spawned`]) is the only reader of gesture
     /// identity, and a launched ripple's lifecycle is purely time-based.
     elem: u32,
-    /// Tap point relative to the element rect's origin (RFC-0023 §1),
-    /// relative, so the ink stays anchored if layout shifts the element.
-    center_rel: [f32; 2],
-    /// Ink colour, resolved at spawn.
-    color: [f32; 4],
-    /// Engine time at activation.
-    pub(super) start_ms: u32,
-    /// Total expand/fade duration in ms (`ripple_duration`, default 300).
-    pub(super) duration_ms: f32,
-    /// `ripple_radius` override; `None` auto-expands to the farthest corner.
-    max_radius: Option<f32>,
+    pub(super) ink: byard_core::frame::RippleMotion,
 }
 
 impl ActiveRipple {
@@ -2851,7 +2841,7 @@ impl Interpreter {
         scroll_shift: (f32, f32),
         frame: &mut byard_core::frame::RenderFrame,
     ) {
-        use byard_core::frame::{Motion, MotionCurve, RippleInstance};
+        use byard_core::frame::{BoxInstance, RippleMotion};
 
         let Some(color) = self.eval_color_prop(attrs, "ripple") else {
             return;
@@ -2876,16 +2866,18 @@ impl Interpreter {
                         .map(|v| v as f32);
                     self.ripples.push(ActiveRipple {
                         elem,
-                        center_rel: [
-                            (pos.0 - scroll_shift.0 - rect.x).clamp(0.0, rect.w),
-                            (pos.1 - scroll_shift.1 - rect.y).clamp(0.0, rect.h),
-                        ],
-                        // Alpha auto-detect (lexer tag or magnitude), ripple
-                        // ink is typically translucent.
-                        color: super::intrinsics::color_rgba_auto(color),
-                        start_ms: self.now_ms,
-                        duration_ms,
-                        max_radius,
+                        ink: RippleMotion {
+                            center_rel: [
+                                (pos.0 - scroll_shift.0 - rect.x).clamp(0.0, rect.w),
+                                (pos.1 - scroll_shift.1 - rect.y).clamp(0.0, rect.h),
+                            ],
+                            // Alpha auto-detect (lexer tag or magnitude), ripple
+                            // ink is typically translucent.
+                            color: super::intrinsics::color_rgba_auto(color),
+                            start_ms: self.now_ms,
+                            duration_ms,
+                            max_radius,
+                        },
                     });
                 }
             }
@@ -2900,47 +2892,14 @@ impl Interpreter {
             if r.elem != elem {
                 continue;
             }
-            // Auto max radius: the distance from the tap point to the farthest
-            // element corner, so the ink always covers the whole surface
-            // (RFC-0023 §"Ripple properties").
-            let max_r = r.max_radius.unwrap_or_else(|| {
-                let dx = r.center_rel[0].max(rect.w - r.center_rel[0]);
-                let dy = r.center_rel[1].max(rect.h - r.center_rel[1]);
-                dx.hypot(dy)
-            });
-            let curve = |kind: u32| MotionCurve {
-                kind,
-                params: [r.duration_ms, 0.0, 0.0],
-            };
-            let expand = Motion {
-                from: 0.0,
-                to: max_r,
-                start_ms: r.start_ms,
-                curve: curve(MotionCurve::EASE_OUT),
-            };
-            let fade = Motion {
-                from: 1.0,
-                to: 0.0,
-                start_ms: r.start_ms,
-                curve: curve(MotionCurve::LINEAR),
-            };
-            frame.push_ripple(RippleInstance {
+            let base = BoxInstance {
                 rect: [rect.x, rect.y, rect.w, rect.h],
-                params: [
-                    rect.x + r.center_rel[0],
-                    rect.y + r.center_rel[1],
-                    expand.sample(now),
-                    fade.sample(now) * opacity,
-                ],
-                color: r.color,
+                color: [0.0; 4],
                 radii,
                 smooth,
-                t_translate: transform.translate,
-                t_scale: transform.scale,
-                t_rotate: transform.rotate,
-                t_origin: transform.origin,
-                depth: 0.0, // stamped by `push_ripple`
-            });
+                transform,
+            };
+            frame.push_ripple(r.ink.sample(now, base, opacity));
             emitted_any = true;
         }
         if emitted_any {

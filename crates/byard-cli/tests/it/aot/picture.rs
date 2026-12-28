@@ -259,6 +259,10 @@ impl Words<'_> {
             backdrop_tint: self.color(),
             blur_saturation: self.read(),
             blur_quality: self.read(),
+            ripple: self.color(),
+            ripple_active: self.read(),
+            ripple_radius: self.maybe(),
+            ripple_duration: self.read(),
         });
     }
 
@@ -1022,6 +1026,48 @@ pub(super) fn asks(again: bool) -> String {
     format!("asks for another frame: {again}")
 }
 
+/// Compare each pane and press at its depth relative to fills and text.
+fn surface_effects(
+    frame: &RenderFrame,
+    pieces: &mut Vec<(f32, String)>,
+    clip: impl Fn(Option<u16>) -> Option<([f32; 4], [f32; 4])>,
+) {
+    let place = |v| round(v, 2);
+    let color = |v| round(v, 4);
+    for (ink, &at) in frame.ripples().iter().zip(frame.ripple_clips()) {
+        let line = format!(
+            "ripple {:?} {:?} {:?} radii={:?} smooth={:?} translate={:?} scale={:?} rotate={:?} origin={:?} clip={:?}",
+            place(ink.rect),
+            color(ink.color),
+            round(ink.params, 4),
+            place(ink.radii),
+            ink.smooth,
+            ink.t_translate,
+            ink.t_scale,
+            ink.t_rotate,
+            ink.t_origin,
+            clip(at)
+        );
+        pieces.push((ink.depth, line));
+    }
+    for (pane, &at) in frame.backdrops().iter().zip(frame.backdrop_clips()) {
+        let line = format!(
+            "backdrop {:?} {:?} radii={:?} smooth={:?} turn={:?} clip={:?} opacity={:?} blur={:?} saturation={:?} quality={}",
+            place(pane.rect),
+            color(pane.tint),
+            place(pane.radii),
+            pane.smooth,
+            turn(pane.transform),
+            clip(at),
+            round([pane.opacity], 4),
+            round([pane.blur], 4),
+            round([pane.saturation], 4),
+            pane.quality
+        );
+        pieces.push((pane.depth, line));
+    }
+}
+
 /// What a frame shows, back to front, a line for each piece. Places are told
 /// to a hundredth of a pixel, which two ways to add the same lengths up share.
 pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
@@ -1049,22 +1095,7 @@ pub(super) fn described(frame: &RenderFrame) -> Vec<String> {
         );
         pieces.push((depth, line));
     }
-    for (pane, &at) in frame.backdrops().iter().zip(frame.backdrop_clips()) {
-        let line = format!(
-            "backdrop {:?} {:?} radii={:?} smooth={:?} turn={:?} clip={:?} opacity={:?} blur={:?} saturation={:?} quality={}",
-            place(pane.rect),
-            color(pane.tint),
-            place(pane.radii),
-            pane.smooth,
-            turn(pane.transform),
-            clip(at),
-            round([pane.opacity], 4),
-            round([pane.blur], 4),
-            round([pane.saturation], 4),
-            pane.quality
-        );
-        pieces.push((pane.depth, line));
-    }
+    surface_effects(frame, &mut pieces, clip);
     let boxes = frame.decorated().iter().zip(frame.decorated_depths());
     for ((edge, &depth), &at) in boxes.zip(frame.decorated_clips()) {
         let base = &edge.base;

@@ -473,13 +473,14 @@ macro_rules! mounted {
                     Node::Effects(effects) => {
                         let Effects {
                             translate, scale, rotate, origin, gradient, gradient_offset, overlay,
-                            veil, outline, outline_width, outline_offset, blur, backdrop_tint, blur_saturation, blur_quality,
+                            veil, outline, outline_width, outline_offset, blur, backdrop_tint, blur_saturation, blur_quality, ripple, ripple_active, ripple_radius, ripple_duration,
                         } = effects;
                         let said = none().say(*translate).say(*scale).say(*rotate).say(*origin);
                         let said = ramp(said, gradient.as_ref()).say(*gradient_offset);
                         let said = ramp(said.say(*overlay), veil.as_ref());
                         let said = said.say(*outline).say(*outline_width).say(*outline_offset);
                         let said = said.say(*blur).say(*backdrop_tint).say(*blur_saturation).say(*blur_quality);
+                        let said = said.say(*ripple).say(*ripple_active).say(*ripple_radius).say(*ripple_duration);
                         screen.sent("effects", &said);
                     }
                     Node::Light(glow) => {

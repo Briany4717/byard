@@ -154,7 +154,7 @@ pub(super) struct Press {
     /// The element it began on, while there is one.
     pub on: Option<Target>,
     pub pos: (f32, f32),
-    time_ms: u64,
+    pub(super) time_ms: u64,
     clock_ms: u64,
     /// Whether it went far enough to be a drag.
     far: bool,

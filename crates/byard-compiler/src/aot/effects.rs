@@ -161,6 +161,14 @@ pub struct Effects {
     pub blur_saturation: f32,
     /// Resolution tier (0 automatic, 1 low, 2 high).
     pub blur_quality: u32,
+    /// Ink captured at the start of a press.
+    pub ripple: Option<[f32; 4]>,
+    /// Whether a fresh press starts ink.
+    pub ripple_active: bool,
+    /// Final radius, or the farthest corner if absent.
+    pub ripple_radius: Option<f32>,
+    /// Time to expand and fade in milliseconds.
+    pub ripple_duration: f32,
     /// Colour over the surface.
     pub overlay: Option<[f32; 4]>,
     /// Colors there.
@@ -185,6 +193,10 @@ impl Effects {
         backdrop_tint: None,
         blur_saturation: 1.8,
         blur_quality: 0,
+        ripple: None,
+        ripple_active: false,
+        ripple_radius: None,
+        ripple_duration: 300.0,
         overlay: None,
         veil: None,
         outline: None,
@@ -884,6 +896,10 @@ impl<'a> Lower<'a> {
             "blur_saturation",
             "blur_quality",
             "backdrop_tint",
+            "ripple",
+            "ripple_active",
+            "ripple_radius",
+            "ripple_duration",
             "overlay",
             "outline",
             "outline_width",
@@ -902,11 +918,15 @@ impl<'a> Lower<'a> {
         };
         if axis.is_none() {
             match name {
-                "blur" | "blur_saturation" => {
+                "blur" | "blur_saturation" | "ripple_duration" => {
                     put(name, self.amount_or(attr, course, env, &default_of(name))?);
                     return Ok(true);
                 }
-                "backdrop_tint" => {
+                "ripple_active" => {
+                    put(name, self.switch(attr, env)?);
+                    return Ok(true);
+                }
+                "backdrop_tint" | "ripple" => {
                     put(name, self.color(attr, course, env)?);
                     return Ok(true);
                 }
@@ -954,6 +974,10 @@ impl<'a> Lower<'a> {
             ("overlay", None) if is_ramp(value) => {
                 put("veil", self.ramps(value, mover, env)?);
                 put("overlay", "None".to_owned());
+            }
+            ("ripple_radius", None) => {
+                let radius = self.one(value, mover, env)?;
+                put(name, format!("Some({radius})"));
             }
             ("blur_quality", None) => {
                 let tiers = &[("auto", "0u32"), ("low", "1u32"), ("high", "2u32")];

@@ -2518,7 +2518,7 @@ fn unsupported_layout_properties_fail_strictly() {
             "unsupported native property",
         ),
         (
-            "Box #[ripple: 0xFF0000] { Text(\"a\") }",
+            "Box #[cursor: grab] { Text(\"a\") }",
             "unsupported native property",
         ),
         (
@@ -3072,7 +3072,7 @@ fn unsupported_controls_and_invalid_binds_fail_strictly() {
             "Int or Float",
         ),
         (
-            "View Main() { var on = false\n Column { Toggle #[bind: on, ripple: 0xFF0000] } }",
+            "View Main() { var on = false\n Column { Toggle #[bind: on, cursor: grab] } }",
             "unsupported native property",
         ),
         (

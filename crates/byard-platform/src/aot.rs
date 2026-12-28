@@ -430,6 +430,7 @@ impl<V: View> Runtime<V> {
             || self.view.animates()
             || self.scene.motions.active()
             || self.scene.turns.active()
+            || self.scene.ripples.active()
             || glows.travels()
             || glows.is_endless()
     }
@@ -459,6 +460,12 @@ impl<V: View> Runtime<V> {
         if let Some(frame) = frame.as_deref_mut() {
             let now = u32::try_from(self.now_ms).unwrap_or(u32::MAX);
             self.scene.glows.begin(self.seq, Some(now), calm);
+            let press = self
+                .press
+                .as_ref()
+                .filter(|_| !calm)
+                .map(|press| press.time_ms);
+            self.scene.ripples.begin(now, press);
             let [r, g, b, _] = look.ground;
             if !self.scene.tree.fonts.faces().is_empty() {
                 frame.set_fonts(std::sync::Arc::clone(&self.scene.tree.fonts));
@@ -470,6 +477,7 @@ impl<V: View> Runtime<V> {
             tree: &self.scene.tree,
             meshes: &mut self.scene.meshes,
             glows: &mut self.scene.glows,
+            ripples: &mut self.scene.ripples,
             reach,
             measurer: &mut self.scene.measurer,
             look,

@@ -609,7 +609,7 @@ impl<'a> Lower<'a> {
         self.moved(mover.as_deref(), Parts::Quad, corners, env)
     }
 
-    fn switch(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn switch(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
         let value = self
             .expressions
             .compile_in(prop(attr)?, &env.values, None)?;

@@ -229,10 +229,6 @@ unsupported native property: `focused`
 unsupported native property: `fuse`
     docs/guide/src/styling.md#joined-backgrounds
 
-unsupported native property: `ripple`
-    crates/byard-cli/examples/surfaces
-    docs/guide/src/styling.md#frosted-glass-and-ripple-2
-
 unsupported native property: `snap`
     crates/byard-cli/examples/scrolling
 

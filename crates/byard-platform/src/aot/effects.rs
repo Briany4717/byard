@@ -30,6 +30,14 @@ pub struct Effects {
     pub blur_saturation: f32,
     /// Resolution tier (0 automatic, 1 low, 2 high).
     pub blur_quality: u32,
+    /// Ink captured at the start of a press.
+    pub ripple: Option<[f32; 4]>,
+    /// Whether a fresh press starts ink.
+    pub ripple_active: bool,
+    /// Final radius, or the farthest corner if absent.
+    pub ripple_radius: Option<f32>,
+    /// Time to expand and fade in milliseconds.
+    pub ripple_duration: f32,
     /// Colour over the surface.
     pub overlay: Option<[f32; 4]>,
     /// Colours there.
@@ -54,6 +62,10 @@ impl Default for Effects {
             backdrop_tint: None,
             blur_saturation: 1.8,
             blur_quality: 0,
+            ripple: None,
+            ripple_active: false,
+            ripple_radius: None,
+            ripple_duration: 300.0,
             overlay: None,
             veil: None,
             outline: None,

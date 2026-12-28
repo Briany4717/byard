@@ -1332,6 +1332,84 @@ pub struct RippleInstance {
     pub smooth: f32,
 }
 
+/// Ink captured when a press starts. The current box supplies its position
+/// and clip each frame so the ink follows layout changes.
+#[derive(Clone, Copy, Debug)]
+pub struct RippleMotion {
+    /// Tap point relative to the element rect's origin (RFC-0023 §1),
+    /// relative, so the ink stays anchored if layout shifts the element.
+    pub center_rel: [f32; 2],
+    /// Ink colour, resolved at spawn.
+    pub color: [f32; 4],
+    /// Engine time at activation.
+    pub start_ms: u32,
+    /// Total expand/fade duration in ms (`ripple_duration`, default 300).
+    pub duration_ms: f32,
+    /// `ripple_radius` override; `None` auto-expands to the farthest corner.
+    pub max_radius: Option<f32>,
+}
+
+impl RippleMotion {
+    /// Whether this press still contributes ink.
+    #[must_use]
+    pub fn active(&self, now: u32) -> bool {
+        f64::from(now.saturating_sub(self.start_ms)) < f64::from(self.duration_ms)
+    }
+
+    /// Expands to the farthest corner by default and fades linearly.
+    #[must_use]
+    pub fn sample(&self, now: u32, base: BoxInstance, opacity: f32) -> RippleInstance {
+        let BoxInstance {
+            rect: [x, y, w, h],
+            radii,
+            smooth,
+            transform,
+            ..
+        } = base;
+        // Auto max radius: the distance from the tap point to the farthest
+        // element corner, so the ink always covers the whole surface
+        // (RFC-0023 §"Ripple properties").
+        let max_r = self.max_radius.unwrap_or_else(|| {
+            let dx = self.center_rel[0].max(w - self.center_rel[0]);
+            let dy = self.center_rel[1].max(h - self.center_rel[1]);
+            dx.hypot(dy)
+        });
+        let curve = |kind: u32| MotionCurve {
+            kind,
+            params: [self.duration_ms, 0.0, 0.0],
+        };
+        let expand = Motion {
+            from: 0.0,
+            to: max_r,
+            start_ms: self.start_ms,
+            curve: curve(MotionCurve::EASE_OUT),
+        };
+        let fade = Motion {
+            from: 1.0,
+            to: 0.0,
+            start_ms: self.start_ms,
+            curve: curve(MotionCurve::LINEAR),
+        };
+        RippleInstance {
+            rect: [x, y, w, h],
+            params: [
+                x + self.center_rel[0],
+                y + self.center_rel[1],
+                expand.sample(now),
+                fade.sample(now) * opacity,
+            ],
+            color: self.color,
+            radii,
+            smooth,
+            t_translate: transform.translate,
+            t_scale: transform.scale,
+            t_rotate: transform.rotate,
+            t_origin: transform.origin,
+            depth: 0.0, // stamped by `push_ripple`
+        }
+    }
+}
+
 /// [`BackdropInstance::quality`] tier: auto-select from the GPU capability
 /// probed at startup (RFC-0023 resolved question "Blur quality tiers"). The
 /// kernel is always the two-pass separable Gaussian, the tiers differ only

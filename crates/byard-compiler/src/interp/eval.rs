@@ -2830,8 +2830,7 @@ impl Interpreter {
         // across renders, so this runs before the walk, ink whose element no
         // longer renders (hot reload, `when` unmount) ages out here too.
         let now = self.now_ms;
-        self.ripples
-            .retain(|r| (now.saturating_sub(r.start_ms) as f32) < r.duration_ms);
+        self.ripples.retain(|r| r.ink.active(now));
         // One monotonic tick per render, the clock-independent basis for the
         // RFC-0021 "scroll has gone quiet" snap settle.
         if shared.is_none() {

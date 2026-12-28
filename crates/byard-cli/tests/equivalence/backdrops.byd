@@ -4,9 +4,19 @@
 View Main() {
     var changed = false
     Column {
-        Box #[width: 130, height: 60, radius: 9, smooth: 0.5, opacity: 0.8,
-              bg: 0xFF556677, blur: changed ? 0 : 65, blur_quality: high,
-              blur_saturation: 0.4, backdrop_tint: 0x66336699, overlay: 0x22001122] {
+        Box #[
+            width: 130,
+            height: 60,
+            radius: 9,
+            smooth: 0.5,
+            opacity: 0.8,
+            bg: 0xFF556677,
+            blur: changed ? 0 : 65,
+            blur_quality: high,
+            blur_saturation: 0.4,
+            backdrop_tint: 0x66336699,
+            overlay: 0x22001122,
+        ] {
             Text("Glass")
         }
         Box #[width: 60, height: 30, blur: 6, blur_quality: low, blur_saturation: -1]

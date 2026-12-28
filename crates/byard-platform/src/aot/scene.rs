@@ -704,6 +704,7 @@ pub(super) struct Scene {
     pub offsets: Offsets,
     pub turns: Turns,
     pub glows: Glows,
+    pub ripples: super::paint::Ripples,
     atlas: LayoutAtlas,
     /// The window the atlas was last computed for.
     size: Option<(f32, f32)>,

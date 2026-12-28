@@ -236,6 +236,7 @@ impl Under {
         Self {
             transform: Transform::IDENTITY,
             pressed: Transform::IDENTITY,
+            shift: [0.0; 2],
             opacity: 1.0,
             parent: [0.0, 0.0, size.0, size.1],
             through: false,

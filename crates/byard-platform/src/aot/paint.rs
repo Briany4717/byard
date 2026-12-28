@@ -34,6 +34,8 @@ pub(super) struct Under {
     /// Where a press on it lands: where it is drawn, but for its own size and
     /// turn, which a pointer at its edge would go in and out of (RFC-0011).
     pub pressed: Transform,
+    /// Scroll displacement between the window and this element.
+    pub shift: [f32; 2],
     pub opacity: f32,
     /// The box of the one it is directly inside of.
     pub parent: [f32; 4],
@@ -70,10 +72,67 @@ impl Reach {
     }
 }
 
+/// Ink is owned by the target across frames, even after release.
+#[derive(Default)]
+pub(super) struct Ripples {
+    live: Vec<(Target, byard_core::frame::RippleMotion)>,
+    now: u32,
+    press: Option<u64>,
+    launched: Option<(Target, u64)>,
+    drawn: bool,
+}
+
+impl Ripples {
+    pub(super) fn begin(&mut self, now: u32, press: Option<u64>) {
+        self.live.retain(|(_, ink)| ink.active(now));
+        self.now = now;
+        self.press = press;
+        self.drawn = false;
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.drawn
+    }
+
+    fn start(
+        &mut self,
+        target: Target,
+        center_rel: [f32; 2],
+        color: [f32; 4],
+        effects: &super::effects::Effects,
+    ) {
+        let Some(press) = self.press else { return };
+        if self.launched == Some((target, press)) {
+            return;
+        }
+        self.launched = Some((target, press));
+        self.live.push((
+            target,
+            byard_core::frame::RippleMotion {
+                center_rel,
+                color,
+                start_ms: self.now,
+                duration_ms: effects.ripple_duration.max(1.0),
+                max_radius: effects.ripple_radius,
+            },
+        ));
+    }
+
+    fn paint(&mut self, target: Target, shape: BoxInstance, opacity: f32, frame: &mut RenderFrame) {
+        for (owner, ink) in &self.live {
+            if *owner == target {
+                frame.push_ripple(ink.sample(self.now, shape, opacity));
+                self.drawn = true;
+            }
+        }
+    }
+}
+
 /// Paints a placed scene and records what the runtime hit-tests.
 pub(super) struct Painter<'a> {
     pub tree: &'a Tree,
     pub meshes: &'a mut super::canvas::Meshes,
+    pub ripples: &'a mut Ripples,
     pub glows: &'a mut Glows,
     pub reach: Reach,
     pub measurer: &'a mut Option<TextMeasurer>,
@@ -384,7 +443,7 @@ impl Painter<'_> {
         );
         self.untell(scope);
         let accent = self.accent(&self.tree.items[at].style);
-        self.veil(at, spot);
+        self.veil(at, spot, under);
         if let Some(frame) = self.frame.as_deref_mut() {
             controls::toggle(frame, spot, checked, accent);
         }
@@ -424,7 +483,7 @@ impl Painter<'_> {
         );
         self.untell(scope);
         let accent = self.accent(&self.tree.items[at].style);
-        self.veil(at, spot);
+        self.veil(at, spot, under);
         if let Some(frame) = self.frame.as_deref_mut() {
             #[allow(clippy::cast_possible_truncation)]
             let along = controls::along(value as f32, min as f32, max as f32);
@@ -460,7 +519,7 @@ impl Painter<'_> {
         if grouped {
             spot.opacity = 1.0;
         }
-        self.surface(at, &spot);
+        self.surface(at, &spot, under);
         let scrolls = item
             .extra
             .and_then(|extra| tree.extras[extra].scroll.as_ref());
@@ -597,6 +656,7 @@ impl Painter<'_> {
             .extra
             .and_then(|extra| tree.extras[extra].scroll.as_ref());
         let mut transform = spot.transform;
+        let mut shift = under.shift;
         let (mut seen, mut scroller) = (under.seen, under.scroller);
         let turned = item.extra.and_then(|extra| tree.extras[extra].turned);
         if turned.is_some() {
@@ -609,6 +669,7 @@ impl Painter<'_> {
             seen = Some(shown);
             for (i, at) in placed.at.into_iter().enumerate() {
                 transform.translate[i] -= at * transform.scale[i];
+                shift[i] -= at;
             }
             let most = most(placed, item);
             if let Some(new) = Scroller::new(placed, most, [view, shown], scroller)
@@ -621,6 +682,7 @@ impl Painter<'_> {
         Under {
             transform,
             pressed: transform,
+            shift,
             seen,
             scroller,
             turned,
@@ -663,15 +725,15 @@ impl Painter<'_> {
     }
 
     /// The box of an item, and what goes over it and under what is in it.
-    fn surface(&mut self, at: usize, spot: &Spot) {
+    fn surface(&mut self, at: usize, spot: &Spot, under: &Under) {
         if let Some(frame) = self.frame.as_deref_mut() {
             surface(frame, spot, &self.tree.items[at], self.tree);
         }
-        self.veil(at, spot);
+        self.veil(at, spot, under);
     }
 
     /// What goes over the box of an item and under what is in it.
-    fn veil(&mut self, at: usize, spot: &Spot) {
+    fn veil(&mut self, at: usize, spot: &Spot, under: &Under) {
         let tree = self.tree;
         let item = &tree.items[at];
         let Some(extra) = item.extra.map(|extra| &tree.extras[extra]) else {
@@ -682,9 +744,9 @@ impl Painter<'_> {
         };
         let shape = shape(spot, &item.style);
         extra.effects.draw(frame, shape, spot.opacity);
-        let Some(glow) = &extra.glow else {
+        if extra.glow.is_none() && extra.effects.ripple.is_none() {
             return;
-        };
+        }
         let area = item.area.map(|area| &tree.areas[area]);
         let (target, enabled) = match item.kind {
             Kind::TextField {
@@ -712,16 +774,32 @@ impl Painter<'_> {
         } else {
             Hand::default()
         };
-        let look = &self.look;
-        let scheme = Scheme {
-            dark: look.dark,
-            colors: |shine| match shine {
-                Shine::Hand => look.light,
-                Shine::Aurora => look.aurora,
-            },
-        };
-        self.glows
-            .paint(glow, shape, spot.opacity, &hand, &scheme, frame);
+        if let Some(glow) = &extra.glow {
+            let look = &self.look;
+            let scheme = Scheme {
+                dark: look.dark,
+                colors: |shine| match shine {
+                    Shine::Hand => look.light,
+                    Shine::Aurora => look.aurora,
+                },
+            };
+            self.glows
+                .paint(glow, shape, spot.opacity, &hand, &scheme, frame);
+        }
+        if let (Some(target), Some(color)) = (target, extra.effects.ripple) {
+            if !self.inert
+                && extra.effects.ripple_active
+                && let Some((x, y)) = hand.from
+            {
+                let [left, top, w, h] = shape.rect;
+                let center = [
+                    (x - under.shift[0] - left).clamp(0.0, w),
+                    (y - under.shift[1] - top).clamp(0.0, h),
+                ];
+                self.ripples.start(target, center, color, &extra.effects);
+            }
+            self.ripples.paint(target, shape, spot.opacity, frame);
+        }
     }
 
     fn cursor(&self) -> LayerMark {
@@ -1043,7 +1121,7 @@ impl Painter<'_> {
         let ours = self.look.on_accent.filter(|_| style.bg.is_none());
         let ink = style.text.color.or(ours);
         let accent = self.accent(style);
-        self.veil(at, spot);
+        self.veil(at, spot, under);
         if let Some(frame) = self.frame.as_deref_mut() {
             controls::checkbox(frame, spot, mark, accent, border, ink);
         }
@@ -1079,7 +1157,7 @@ impl Painter<'_> {
             self.radios.push((place, group));
         }
         let accent = self.accent(&self.tree.items[at].style);
-        self.veil(at, spot);
+        self.veil(at, spot, under);
         if let Some(frame) = self.frame.as_deref_mut() {
             controls::radio(frame, spot, picked, accent);
         }
@@ -1262,7 +1340,7 @@ impl Painter<'_> {
         if let Some(elem) = key.filter(|_| !focused && !self.edit.is_empty()) {
             self.edit.touch(elem, self.seq);
         }
-        self.surface(at, spot);
+        self.surface(at, spot, under);
         let Some(frame) = self.frame.as_deref_mut() else {
             // Its selection stays while it is on screen, drawn or not.
             if let Some(elem) = key.filter(|_| focused) {

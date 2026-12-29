@@ -769,6 +769,14 @@ The following constructs are supported.
 - `context` declarations and `provide`, read and written from any depth, and
   the theme of the project: `theme.*` tokens, `t.dark`, colours by name and the
   sizes of `typo`.
+- Explicit `Window` roots can appear in a `when` or a keyed loop. They share
+  application variables and keep their own input and layout. A `close`
+  handler decides when to remove its window. Without one, closing the
+  window ends the program. See [several windows](windows.md).
+  In a custom Rust entry point use `APP.run_windows(program(), registry)`.
+  A standalone module exposes `View::windows` to enumerate mounted windows
+  and `View::select_window` to choose one before visiting it. Re-enumerate
+  after an action because a removed window's key expires.
 - What the window is like, by its fields: `window.width`, `window.height`,
   `window.focused`, `window.system_dark`, `window.reduced_motion` and
   `window.safe_insets`. The latter exposes `top`, `left`, `bottom` and `right`

@@ -39,6 +39,10 @@ pub type Answer = Option<(bool, Option<Range<u32>>)>;
 /// A mounted view of any compiled module.
 pub trait Mounted {
     fn draw(&self, screen: &mut Screen);
+    fn surfaces(&self) -> String {
+        String::new()
+    }
+    fn select(&mut self, _key: usize) {}
     /// The colours it is painted with where it names none.
     fn look(&self) -> Said;
     fn fonts(&self) -> Said;
@@ -310,8 +314,22 @@ impl Screen {
 /// Answers for one compiled module, whose types are its own.
 #[macro_export]
 macro_rules! mounted {
-    ($module:ident) => {
+    ($module:ident $(, $roots:ident)?) => {
         impl $crate::host::Mounted for $crate::$module::View {
+            $(
+            fn surfaces(&self) -> String {
+                use std::fmt::Write as _;
+                let mut result = String::new();
+                self.$roots(|spec| {
+                    let _ = writeln!(result, "{} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {} {}",
+                        spec.key, spec.name.unwrap_or(&spec.title), spec.title, spec.size, spec.position,
+                        spec.min_size, spec.max_size, spec.titlebar_buttons_offset, spec.hidden,
+                        spec.resizable, spec.decorations, spec.transparent, spec.handles_close);
+                });
+                result
+            }
+            fn select(&mut self, key:usize) { self.select_window(key); }
+            )?
             fn fonts(&self)->$crate::host::Said {
                 let mut said=$crate::host::Said::default();
                 for &(name,family,data) in $crate::$module::FONTS{
@@ -897,6 +915,11 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
     let view = &mut open.view;
     Ok(match verb {
         "draw" => open.draw(),
+        "surfaces" => view.surfaces(),
+        "select" => {
+            view.select(number(words.next())?);
+            String::new()
+        }
         "report" => open.report(),
         "look" => view.look().0,
         "fonts" => view.fonts().0,

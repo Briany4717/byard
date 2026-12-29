@@ -849,15 +849,116 @@ fn difference(
 
 // ── Running it all ──────────────────────────────────────────────────────────
 
+struct WindowFrame {
+    spec: String,
+    size: (f32, f32),
+    drawn: Vec<String>,
+}
+
+enum Checks {
+    Single(Vec<Expected>),
+    Windows(Vec<WindowFrame>),
+}
+
+fn window_frames(
+    program: &ResolvedProgram,
+    theme: Theme,
+    icons: Vec<(String, MsdfGlyph)>,
+) -> Result<Checks, String> {
+    let mut session = Session::open_with(program, theme);
+    for (name, field) in icons {
+        session.interp.provide_vector(name, field);
+    }
+    session.interp.set_wall_clock(CLOCK).unwrap();
+    session.interp.enable_surfaces();
+    session.interp.tick();
+    let mut out = Vec::new();
+    session.interp.render_surfaces(
+        &session.tree,
+        &mut || {
+            let mut frame = byard_core::frame::RenderFrame::new();
+            frame.set_access_wanted(true);
+            frame
+        },
+        &mut out,
+    );
+    session.assert_only_unmatched_routes();
+    let mut frames = Vec::new();
+    for id in session.interp.surface_ids() {
+        let s = session
+            .interp
+            .surface_spec(id)
+            .ok_or("missing surface description")?;
+        let (_, frame) = out
+            .iter()
+            .find(|(got, _)| *got == id)
+            .ok_or("missing initial frame")?;
+        frames.push(WindowFrame {
+            spec: format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {} {}",
+                s.name,
+                s.title,
+                s.size,
+                s.position,
+                s.min_size,
+                s.max_size,
+                s.titlebar_buttons_offset,
+                s.titlebar == byard_core::Titlebar::Hidden,
+                s.resizable,
+                s.decorations,
+                s.transparent,
+                s.handles_close
+            ),
+            size: s.size,
+            drawn: described(frame),
+        });
+    }
+    Ok(Checks::Windows(frames))
+}
+
+fn compare_windows(expected: &[WindowFrame], views: &Views, entry: &str) -> Option<String> {
+    let actual = views.surfaces(entry);
+    if actual.len() != expected.len() {
+        return Some(format!(
+            "expected {} windows, got {actual:?}",
+            expected.len()
+        ));
+    }
+    let mut keys = HashSet::new();
+    for (line, expected) in actual.iter().zip(expected) {
+        let Some((key, spec)) = line.split_once(' ') else {
+            return Some(format!("invalid window {line:?}"));
+        };
+        if !keys.insert(key) || spec != expected.spec {
+            return Some(format!("expected {}, got {line}", expected.spec));
+        }
+        let mut host = views.attach(&format!("select {key}"), expected.size);
+        let mut drawn = host.draw(&[], 0, 1);
+        let (did, _) = host.report();
+        if let Some(fault) = did.fault {
+            return Some(fault);
+        }
+        drawn.pop();
+        if drawn != expected.drawn {
+            let at = (0..drawn.len().max(expected.drawn.len()))
+                .find(|&i| drawn.get(i) != expected.drawn.get(i))
+                .unwrap();
+            return Some(format!(
+                "window {spec}, frame item {at}: interpreter {:?}, native {:?}",
+                expected.drawn.get(at),
+                drawn.get(at)
+            ));
+        }
+    }
+    None
+}
+
 /// What became of a program in one edition.
 enum Outcome {
     /// Refused, for this reason.
     Refused(String),
     /// Compiled, with what the interpreter shows for its script.
-    Compiled {
-        module: String,
-        expected: Vec<Expected>,
-    },
+    Compiled { module: String, expected: Checks },
     /// Neither, which fails the test.
     Failed(String),
 }
@@ -934,9 +1035,9 @@ fn outcome(entry: &Entry, edition: Edition) -> Outcome {
             // Guide snippets are self-contained apart from their example assets.
             _ => Ok(include_bytes!("../../../examples/dev_loop/src/icon.svg").to_vec()),
         })
-        .map(|view| (view.module(), view.into_vector_fields()))
+        .map(|view| (view.has_windows(), view.module(), view.into_vector_fields()))
     }));
-    let (module, icons) = match made {
+    let (windows, module, icons) = match made {
         Ok(Ok(module)) => module,
         Ok(Err(refusal)) => {
             return reason(&program, &refusal).map_or_else(
@@ -949,13 +1050,19 @@ fn outcome(entry: &Entry, edition: Edition) -> Outcome {
         }
     };
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if windows {
+            if !entry.steps.is_empty() {
+                return Err("window script requires surface-qualified steps".to_owned());
+            }
+            return window_frames(&program, theme, icons);
+        }
         let mut reference = Reference::mount(&program, theme, icons);
         for step in &entry.steps {
             reference.run(step)?;
         }
         reference.explore()?;
         reference.quiet()?;
-        Ok::<_, String>(reference.shown)
+        Ok::<_, String>(Checks::Single(reference.shown))
     }));
     match ran {
         Ok(Ok(expected)) => Outcome::Compiled { module, expected },
@@ -969,7 +1076,7 @@ struct Built<'a> {
     entry: &'a Entry,
     edition: Edition,
     module: String,
-    expected: Vec<Expected>,
+    expected: Checks,
 }
 
 impl Built<'_> {
@@ -1005,7 +1112,12 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     for (i, program) in programs.iter().enumerate() {
         let name = program.module_name(i);
         fs::write(dir.join(format!("{name}.rs")), &program.module).unwrap();
-        let _ = writeln!(main, "pub mod {name};\nmounted!({name});");
+        let roots = if matches!(&program.expected, Checks::Windows(_)) {
+            ", windows"
+        } else {
+            ""
+        };
+        let _ = writeln!(main, "pub mod {name};\nmounted!({name}{roots});");
         let _ = writeln!(
             table,
             "    host::Entry {{ name: {name:?}, edition: {name}::EDITION, schema: {name}::SCHEMA, mount: |clock| {name}::View::with_wall_clock(clock).map(|v| Box::new(v) as _) }},"
@@ -1026,7 +1138,11 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
     let mut problems = Vec::new();
     for (name, program) in names.iter().zip(programs) {
         let entry = format!("{name} {} {CLOCK}", program.edition.as_str());
-        if let Some(what) = difference(&program.expected, &views, &entry, program.edition) {
+        let problem = match &program.expected {
+            Checks::Single(expected) => difference(expected, &views, &entry, program.edition),
+            Checks::Windows(expected) => compare_windows(expected, &views, &entry),
+        };
+        if let Some(what) = problem {
             problems.push(format!(
                 "{} (edition {}): {what}",
                 program.entry,

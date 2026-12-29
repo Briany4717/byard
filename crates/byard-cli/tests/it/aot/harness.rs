@@ -123,7 +123,7 @@ pub(super) const WINDOW: (f32, f32) = (800.0, 8000.0);
 pub(super) struct Session {
     pub(super) interp: Interpreter,
     pub(super) size: (f32, f32),
-    tree: Vec<RenderNode>,
+    pub(super) tree: Vec<RenderNode>,
     app_ms: u64,
     /// The time of the last input. Each comes well after the one before, so
     /// two presses are never a double press.

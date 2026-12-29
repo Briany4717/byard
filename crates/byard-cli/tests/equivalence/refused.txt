@@ -34,17 +34,12 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
     docs/guide/src/rust-native-views.md#commands
 
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Probe`
+    examples/platform_view_probe
+
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
     docs/guide/src/foreign-content.md#a-platform-view
     docs/guide/src/rust-platform-views.md#using-it
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Window`
-    crates/byard-cli/examples/windows
-    docs/guide/src/windows.md#a-window-for-every-item
-    docs/guide/src/windows.md#several-windows
-    docs/guide/src/windows.md#the-title-bar
-    docs/guide/src/windows.md#window-is-the-windows-own
-    examples/platform_view_probe
 
 this may be nothing, and the callback takes a value: say what it is then, with `??`: `highs`
     examples/aura_weather

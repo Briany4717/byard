@@ -171,3 +171,136 @@ impl<'a> Lower<'a> {
         out.push_str("Some(update)\n}\n");
     }
 }
+use crate::parser::ast::{AttrKind, ElementNode, Expr};
+
+/// A window is an addressable root. Its action id includes the enclosing
+/// branch or keyed row token, so titles can change without remounting it.
+impl<'a> Lower<'a> {
+    pub(super) fn native_window(
+        &mut self,
+        el: &'a ElementNode,
+        env: &Bindings<'a>,
+    ) -> Result<(), Failure> {
+        use super::layout::{prop, token};
+        if !el.content.is_empty() || el.action.is_some() {
+            return Err((el.span, "Window expects attributes and a body"));
+        }
+        self.model.windows = true;
+        let mut setup = String::new();
+        let mut close = None;
+        for attr in &el.attrs {
+            let name = attr.name.as_str();
+            match name {
+                "title" => {
+                    let title = self
+                        .expressions
+                        .compile_in(prop(attr)?, &env.values, None)?;
+                    if title.kind != Kind::Str {
+                        return Err((attr.span, "expected a window title"));
+                    }
+                    let code = self.expressions.code(title);
+                    if title.optional {
+                        let _ = writeln!(
+                            setup,
+                            "if let Some(title) = ({code}).as_deref() {{ _spec.title = title.to_owned(); _spec.explicit_title = true; }}"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            setup,
+                            "_spec.title = ({code}).to_string(); _spec.explicit_title = true;"
+                        );
+                    }
+                }
+                "width" | "height" | "min_width" | "min_height" | "max_width" | "max_height" => {
+                    let value = self.number(prop(attr)?, env)?;
+                    let axis = usize::from(name.ends_with("height"));
+                    let (target, value) = if name.starts_with("min_") {
+                        ("min_size", format!("Some({value})"))
+                    } else if name.starts_with("max_") {
+                        ("max_size", format!("Some({value})"))
+                    } else {
+                        ("size", value)
+                    };
+                    let _ = writeln!(setup, "_spec.{target}.{axis} = {value};");
+                }
+                "resizable" | "transparent" | "decorations" => {
+                    let value = self.compile_bool_prop(attr, env)?;
+                    let _ = writeln!(setup, "_spec.{name} = {value};");
+                }
+                "titlebar" => {
+                    let hidden = self.choose(prop(attr)?, env, &mut |_, e| match token(e) {
+                        Some("visible") => Ok("false".into()),
+                        Some("hidden") => Ok("true".into()),
+                        _ => Err((e.span(), "expected a visible or hidden title bar")),
+                    })?;
+                    let _ = writeln!(setup, "_spec.hidden = {hidden};");
+                }
+                "position" | "titlebar_buttons_offset" => {
+                    let Expr::Tuple(pair, _) = prop(attr)? else {
+                        return Err((attr.span, "expected a pair of coordinates"));
+                    };
+                    let [x, y] = pair.as_slice() else {
+                        return Err((attr.span, "expected two coordinates"));
+                    };
+                    let x = self.number(&x.value, env)?;
+                    let y = self.number(&y.value, env)?;
+                    let wrap = if name == "position" { "Some" } else { "" };
+                    let _ = writeln!(setup, "_spec.{name} = {wrap}(({x},{y}));");
+                }
+                "close" => {
+                    let AttrKind::Event {
+                        action,
+                        payload: None,
+                    } = &attr.kind
+                    else {
+                        return Err((attr.span, "close takes an action"));
+                    };
+                    close = Some(self.handler(action, env)?);
+                }
+                _ => return Err((attr.span, "unsupported native Window attribute")),
+            }
+        }
+        let id = self.run_by(close.as_deref().unwrap_or(""), env);
+        let name = el
+            .anchor_name
+            .as_ref()
+            .map_or_else(|| "None".to_owned(), |n| format!("Some({:?})", n.as_str()));
+        let code = &mut self.scopes[self.cur_scope].visit_body;
+        let _ = writeln!(
+            code,
+            "if _active.is_none() {{ let mut _spec = NativeWindow::new({id}, {name}, {}); {setup} _found(_spec); }} else if _active == Some({id}) {{",
+            close.is_some()
+        );
+        self.branch_members(&el.children, &mut env.child(), None, false)?;
+        self.scopes[self.cur_scope].visit_body.push_str("}\n");
+        Ok(())
+    }
+}
+
+pub(super) const SPEC: &str = r#"
+/// One mounted window. Its key also routes its close action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeWindow {
+    pub key: usize,
+    pub name: Option<&'static str>,
+    pub title: String,
+    pub explicit_title: bool,
+    pub size: (f32, f32),
+    pub min_size: (Option<f32>,Option<f32>),
+    pub max_size: (Option<f32>,Option<f32>),
+    pub position: Option<(f32,f32)>,
+    pub titlebar_buttons_offset: (f32,f32),
+    pub hidden: bool,
+    pub resizable: bool,
+    pub decorations: bool,
+    pub transparent: bool,
+    pub handles_close: bool,
+}
+impl NativeWindow {
+    fn new(key: usize, name: Option<&'static str>, handles_close: bool) -> Self {
+        Self { key, name, handles_close, title: String::new(), explicit_title:false, size:(1280.0,720.0),
+            min_size:(None,None), max_size:(None,None), position:None,
+            titlebar_buttons_offset:(0.0,0.0),hidden:false,resizable:true,decorations:true,transparent:false }
+    }
+}
+"#;

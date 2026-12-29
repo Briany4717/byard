@@ -1086,13 +1086,23 @@ impl Views {
 
     /// Opens the view `named`, by its name, its edition and the time of day,
     /// in a window of `size`.
+    pub(super) fn surfaces(&self, named: &str) -> Vec<String> {
+        let mut program = self.0.lock().unwrap();
+        program.ask(&format!("open {named}"));
+        program.ask("surfaces")
+    }
+
     pub(super) fn open(&self, named: &str, size: (f32, f32)) -> Host {
+        self.attach(&format!("open {named}"), size)
+    }
+
+    pub(super) fn attach(&self, command: &str, size: (f32, f32)) -> Host {
         let mut shared = Shared {
             program: Arc::clone(&self.0),
             did: Did::default(),
             lines: Vec::new(),
         };
-        shared.word(&format!("open {named}"));
+        shared.word(command);
         let shared = Arc::new(Mutex::new(shared));
         let mut runtime = Runtime::new(Remote(Arc::clone(&shared)), size);
         runtime.set_now_ms(0);

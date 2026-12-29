@@ -570,7 +570,7 @@ impl<'a> Lower<'a> {
     }
 
     /// Keeps an action that does `body`, and gives its number.
-    fn run_by(&mut self, body: &str, env: &Bindings<'a>) -> String {
+    pub(super) fn run_by(&mut self, body: &str, env: &Bindings<'a>) -> String {
         let code = self.build_action_code(body, env);
         let number = self.action_id_expr(self.model.actions.len());
         self.model.actions.push(code);

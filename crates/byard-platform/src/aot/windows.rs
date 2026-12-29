@@ -40,6 +40,15 @@ pub trait WindowProgram {
 
     /// Apply controller deliveries before input. Advance the revision on change.
     fn answer(&mut self, _batch: Vec<Delivery>) {}
+
+    /// Milliseconds since the program started, including time without windows.
+    fn next_wake(&self) -> Option<u64> {
+        None
+    }
+    /// Advance the shared clock once per tick, independently of window count.
+    fn advance(&mut self, _ms: u64) -> bool {
+        false
+    }
 }
 
 struct Live<P: WindowProgram> {
@@ -55,6 +64,7 @@ struct Live<P: WindowProgram> {
 /// Drives native windows through the engine's multi-surface relay.
 pub struct WindowRuntime<P: WindowProgram> {
     program: P,
+    epoch: Instant,
     live: Vec<Live<P>>,
     revision: Option<u64>,
     next: u64,
@@ -70,6 +80,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
     pub fn new(program: P) -> Self {
         Self {
             program,
+            epoch: Instant::now(),
             live: Vec::new(),
             revision: None,
             next: 0,
@@ -286,11 +297,20 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
         self.live
             .iter()
             .filter_map(|window| window.runtime.next_wake())
+            .chain(
+                self.program
+                    .next_wake()
+                    .and_then(|ms| self.epoch.checked_add(std::time::Duration::from_millis(ms))),
+            )
             .min()
     }
 
     fn advance_timers(&mut self, now: Instant) -> bool {
-        let mut changed = false;
+        let elapsed = now.saturating_duration_since(self.epoch).as_millis();
+        let mut changed = self
+            .program
+            .advance(u64::try_from(elapsed).unwrap_or(u64::MAX));
+        self.dispatch();
         for window in &mut self.live {
             changed |= window.runtime.advance_timers(now);
         }

@@ -7172,3 +7172,69 @@ fn main() {
         assert!(!early.status.success());
     }
 }
+
+#[test]
+fn window_actions_share_the_model_and_remount_with_a_fresh_key() {
+    let project = Project::new("conditional-windows");
+    let source = r#"
+View Main() {
+    var count = 0
+    var open = true
+    Window #[title: "Main"] {
+        Column {
+            Button("Add") => count += 1
+            Button("Show") => open = true
+        }
+    }
+    when open {
+        Window #[title: "Count {count}", close => open = false] {
+            Text("Shared {count}")
+        }
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::{NativeWindow, Node, View};
+fn roots(view:&View) -> Vec<NativeWindow> {
+    let mut roots = Vec::new();
+    view.windows(|window| roots.push(window));
+    roots
+}
+fn main() {
+    let mut view = View::default();
+    let first = roots(&view);
+    assert_eq!(first.len(), 2);
+    let inspector = first[1].key;
+    assert!(first[1].handles_close);
+    view.select_window(first[0].key);
+    let mut actions = Vec::new();
+    view.visit(|node| if let Node::Button{action,..}=node {actions.push(action)});
+    view.tap(actions[0]).unwrap();
+    assert_eq!(roots(&view)[1].title, "Count 1");
+    assert_eq!(roots(&view)[1].key, inspector);
+    view.select_window(inspector);
+    let mut labels = Vec::new();
+    view.visit(|node| if let Node::Text{label,..}=node {labels.push(label.to_string())});
+    assert_eq!(labels, ["Shared 1"]);
+    view.tap(inspector).unwrap();
+    assert_eq!(roots(&view).len(), 1);
+    view.select_window(first[0].key);
+    view.tap(actions[1]).unwrap();
+    assert_ne!(roots(&view)[1].key, inspector);
+    assert!(view.tap(inspector).is_none());
+    assert_eq!(roots(&view).len(), 2);
+}
+"#,
+        );
+    }
+}

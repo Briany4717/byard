@@ -77,8 +77,15 @@ impl App<'_> {
             out.push_str("));\n");
         }
         out.push_str("    registry\n}\n");
+        if lower.model.windows {
+            out.push_str(WINDOW_MODEL);
+        }
         if lower.calls.own.is_none() {
-            out.push_str(MAIN);
+            out.push_str(if lower.model.windows {
+                WINDOWS_MAIN
+            } else {
+                MAIN
+            });
         }
     }
 }
@@ -86,6 +93,41 @@ impl App<'_> {
 const MAIN: &str = "
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     APP.run(View::with_clock(byard_platform::aot::local_now), services())?;
+    Ok(())
+}
+";
+const WINDOW_MODEL: &str = r"
+impl byard_platform::aot::WindowModel for View {
+    fn roots(&self, mut visit: impl FnMut(usize, byard_platform::aot::SurfaceSpec)) {
+        use byard_platform::aot::{SurfaceSpec,Titlebar};
+        self.windows(|window| {
+            let mut spec = SurfaceSpec::window(if window.explicit_title {window.title} else {APP.title.to_owned()});
+            if let Some(name) = window.name {name.clone_into(&mut spec.name);}
+            spec.size = window.size;
+            spec.position = window.position;
+            spec.min_size = window.min_size;
+            spec.max_size = window.max_size;
+            spec.transparent = window.transparent;
+            spec.resizable = window.resizable;
+            spec.decorations = window.decorations;
+            spec.titlebar_buttons_offset = window.titlebar_buttons_offset;
+            spec.titlebar = if window.hidden {Titlebar::Hidden} else {Titlebar::Visible};
+            spec.handles_close = window.handles_close;
+            visit(window.key, spec);
+        });
+    }
+    fn select(&mut self, key: usize) { self.select_window(key); }
+}
+
+/// The shared model for all declared windows.
+pub fn program() -> byard_platform::aot::SharedProgram<View> {
+    byard_platform::aot::SharedProgram::new(View::with_clock(byard_platform::aot::local_now))
+}
+";
+
+const WINDOWS_MAIN: &str = r"
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    APP.run_windows(program(), services())?;
     Ok(())
 }
 ";

@@ -1488,6 +1488,9 @@ pub type Str = std::borrow::Cow<'static, str>;
 ",
     );
     out.push_str(super::window::WINDOW);
+    if model.windows {
+        out.push_str(super::window::SPEC);
+    }
     out.push_str(super::area::AREA);
     out.push_str(super::effects::EFFECTS);
     out.push_str(super::light::GLOW);
@@ -1671,6 +1674,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         "type ByldState = [i64; {}];\n/// State for one mounted application.\n#[allow(dead_code)]\npub struct View {{ state: ByldState,",
         model.integers.len()
     );
+    if model.windows {
+        out.push_str("selected: Option<usize>,");
+    }
     if controllers {
         out.push_str("bridge: Bridge,");
     }
@@ -1745,6 +1751,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
+        if model.windows {
+            out.push_str("selected: None,");
+        }
         for slot in &lower.scopes[0].header_fractions {
             let _ = writeln!(out, "fraction_{slot}: std::cell::Cell::new(0.0),");
         }
@@ -1833,6 +1842,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
+        if model.windows {
+            out.push_str("selected: None,");
+        }
         for slot in &lower.scopes[0].header_fractions {
             let _ = writeln!(out, "fraction_{slot}: std::cell::Cell::new(0.0),");
         }
@@ -1945,6 +1957,21 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     pub fn visit(&self, mut send: impl FnMut(Node<'_>)) {
 ",
     );
+    if model.windows {
+        out.push_str(r"
+        self.visit_surface(self.selected, &mut send, |_| {});
+    }
+    /// Enumerate currently mounted window roots without visiting their contents.
+    pub fn windows(&self, found: impl FnMut(NativeWindow)) {
+        self.visit_surface(None, |_| {}, found);
+    }
+    /// Select the root for subsequent visits and input.
+    pub fn select_window(&mut self, key: usize) { self.selected = Some(key); }
+
+    #[allow(unused_mut,unused_variables,unused_assignments,unused_parens,clippy::double_parens,clippy::cast_precision_loss,clippy::cast_possible_truncation)]
+    fn visit_surface(&self, _active: Option<usize>, mut send: impl FnMut(Node<'_>), mut _found: impl FnMut(NativeWindow)) {
+");
+    }
     if !model.integers.is_empty() {
         out.push_str("let _rstate = &self.state;\n");
     }

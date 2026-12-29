@@ -276,6 +276,7 @@ struct Model {
     scroll_controls: HashMap<(usize, String), usize>,
     has_controlled_sliders: bool,
     has_drag_out: bool,
+    windows: bool,
     effects: Vec<EffectMeta>,
     collect_effects_fns: String,
     collect_effects_root: String,
@@ -517,6 +518,12 @@ impl CompiledView<'_> {
     pub fn module(&self) -> String {
         rust::emit(&self.0, None)
     }
+    /// Whether the program declares explicit windows.
+    #[must_use]
+    pub fn has_windows(&self) -> bool {
+        self.0.model.windows
+    }
+
     /// Generate the view for the platform's window, with `APP` and `services()`. A
     /// program with controllers of its own supplies its own main.
     #[must_use]
@@ -2373,6 +2380,7 @@ impl<'a> Lower<'a> {
             {
                 self.container(el, env)?;
             }
+            Member::Element(el) if el.name.as_str() == "Window" => self.native_window(el, env)?,
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
             Member::Element(el) if el.name.as_str() == "Image" => self.image(el, env)?,
             Member::Element(el) if el.name.as_str() == "VectorIcon" => {
@@ -4289,7 +4297,8 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
                 || area::is_own(&el.attrs, own_styles)
                 || matches!(
                     el.name.as_str(),
-                    "TextField"
+                    "Window"
+                        | "TextField"
                         | "Toggle"
                         | "Checkbox"
                         | "RadioButton"

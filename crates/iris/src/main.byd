@@ -468,7 +468,7 @@ View Main() {
         tabs: compact ? 38 : 44,
         row: compact ? 24 : 28,
         status: compact ? 26 : 30,
-        line: (prefs.codeSize * prefs.lineHeight).round(),
+        line: (prefs.codeSize * prefs.lineHeight).round() ?? 23,
     )
     // Whether it is asked if the program is to end.
     var leaving = false

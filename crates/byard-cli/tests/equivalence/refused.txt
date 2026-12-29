@@ -46,9 +46,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/windows.md#window-is-the-windows-own
     examples/platform_view_probe
 
-expected a writable state slot of the same type: `t`
-    docs/guide/src/theming.md#colours-chosen-while-the-app-runs
-
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
 
@@ -65,12 +62,10 @@ this may be nothing, and the field takes a value: say what it is then, with `??`
     examples/web_shell
 
 unknown native binding: `screens`
+    crates/byard-cli/examples/desk_bar
     crates/byard-cli/examples/shell
     docs/guide/src/desktop.md#one-state-for-every-screen
     docs/guide/src/panels.md#a-bar-on-every-screen
-
-unknown record field: `file`
-    crates/byard-cli/examples/desk_bar
 
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop

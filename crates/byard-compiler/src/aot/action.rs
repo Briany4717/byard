@@ -17,13 +17,16 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
         depth: usize,
     ) -> Result<String, Failure> {
+        // An if-let and its enclosing block have the same span. Reserve
+        // the decode before descending into the conditional and its body.
+        let prefix = self.begins.take_if(|(at, _)| *at == expr.span());
         let was_in_action = self.expressions.set_in_action(true);
         let result = self
             .assign_called(expr, env, depth)
             .unwrap_or_else(|| self.written(expr, env, depth));
         self.expressions.set_in_action(was_in_action);
         let mut code = result?;
-        if let Some((_, first)) = self.begins.take_if(|(at, _)| *at == expr.span()) {
+        if let Some((_, first)) = prefix {
             code.insert_str(0, &first);
         }
         // A `return` stops the whole action, from whatever callback it is in.
@@ -233,20 +236,39 @@ impl<'a> Lower<'a> {
                 let read = self.refresh_for(test, env, cond.span())?;
                 let mut narrowed = None;
                 let mut narrowed_first = None;
+                // An immutable local stays present throughout the true branch.
+                // Only the leading conjunct is guaranteed to run unconditionally.
+                let mut guard = cond.as_ref();
+                while let Expr::Binary {
+                    op: crate::parser::ast::BinOp::And,
+                    lhs,
+                    ..
+                } = guard
+                {
+                    guard = lhs.as_ref();
+                }
+                let mut suffix = String::new();
                 if let Expr::Binary {
                     op: crate::parser::ast::BinOp::Ne,
                     lhs,
                     rhs,
                     span,
-                } = cond.as_ref()
+                } = guard
                     && let (Expr::Ident(name, left), Expr::Ident(none, right)) =
                         (lhs.as_ref(), rhs.as_ref())
-                    && left == span
-                    && right == span
+                    && ((left == span && right == span) || !env.writable.contains(name))
                     && none.as_str() == "none"
                     && let Some(&value) = env.values.get(name)
                     && value.optional
                 {
+                    if !std::ptr::eq(guard, cond.as_ref()) {
+                        let code = self.expressions.code(test);
+                        suffix = if test.optional {
+                            format!(" && matches!({code}, Some(true))")
+                        } else {
+                            format!(" && ({code})")
+                        };
+                    }
                     let binding = format!("_present_{}", value.code);
                     let code = format!("(*{binding})");
                     let mut local = env.child();
@@ -282,7 +304,7 @@ impl<'a> Lower<'a> {
                 )?;
                 if let Some((value, _, binding)) = narrowed {
                     return Ok(format!(
-                        "{read}if let Some({binding}) = &({}) {{ {yes} }} else {{ {no} }}\n",
+                        "{read}if let Some({binding}) = &({}){suffix} {{ {yes} }} else {{ {no} }}\n",
                         self.expressions.code(value)
                     ));
                 }
@@ -538,6 +560,14 @@ impl<'a> Lower<'a> {
                 };
                 if let Some(index_expr) = index_expr {
                     return self.assign_list_item(env, root, index_expr, &fields, *op, value, expr);
+                }
+                if let [field @ ("lightColors" | "darkColors")] = fields.as_slice()
+                    && let Some(&slot) = env.values.get(root)
+                    && slot.kind == Kind::Theme
+                    && env.writable.contains(root)
+                    && *op == AssignOp::Assign
+                {
+                    return self.write_palette(slot, *field == "darkColors", value, env);
                 }
                 let (place, slot_kind) = self.resolve_place(env, root, &fields, expr.span())?;
                 let expected = if *op == AssignOp::Assign {

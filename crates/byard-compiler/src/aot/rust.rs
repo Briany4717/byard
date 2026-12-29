@@ -1603,7 +1603,7 @@ pub struct Look {
     out.push_str("];\n");
     out.push_str(COLOR_HELPER);
     if model.theme.is_some() {
-        super::theme::emit(theme, &mut out);
+        super::theme::emit(&lower.expressions, &mut out);
     }
     lower
         .expressions
@@ -1946,6 +1946,10 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     }
     if let Some(id) = faded {
         let _ = writeln!(out, "_rvars.f{id}.draw(self.now_ms);");
+    } else if let Some(id) = model.theme
+        && lower.expressions.has_palette()
+    {
+        let _ = writeln!(out, "_rvars.f{id}.draw(0);");
     }
     out.push_str(&model.visit);
     out.push_str("}\n");

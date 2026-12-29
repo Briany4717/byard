@@ -6462,3 +6462,221 @@ fn main() {
     println!("ok");
 }
 "#;
+#[test]
+fn controller_maps_in_records_keep_keys_and_project_nested_values() {
+    let project = Project::new("controller-map");
+    let descriptors = project.0.join("controllers");
+    fs::create_dir(&descriptors).unwrap();
+    fs::write(
+        descriptors.join("Settings.json"),
+        r#"{
+        "format":[1,0], "name":"Settings",
+        "types":{
+            "Options":{"record":{"languages":"Map<Str, Prefs>", "keys":"Map<Str, Str>"}},
+            "Prefs":{"record":{"size":"Int"}}
+        },
+        "methods":{"load":{"params":[], "ok":"Options"}}
+    }"#,
+    )
+    .unwrap();
+    let source = r#"
+type Prefs = { size: Int }
+type Options = { languages: Map<Str, Prefs>, keys: Map<Str, Str> }
+View Main() {
+    inject Settings as settings
+    var size = 0
+    var key = ""
+    on mount => {
+        settings.load() ok reply => {
+            let options = reply as Options
+            size = options.languages["es"]?.size ?? 0
+            key = options.keys["save"] ?? ""
+        }
+    }
+    Text("{size}/{key}")
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::*;
+fn main() {
+    let mut view=View::default();
+    assert_eq!(view.take_orders().len(),1);
+    let reply=Payload0 {
+        f0:vec![("en".into(),Payload0T1{f0:17}),("es".into(),Payload0T1{f0:21})],
+        f1:vec![("save".into(),"ctrl+s".into())]
+    };
+    assert!(view.answer(vec![(1,Answer::M0(Ok(reply)))]).unwrap().changed);
+    let mut labels=Vec::new();
+    view.visit(|node| if let Node::Text{label,..}=node {labels.push(label.to_string())});
+    assert_eq!(labels,["21/ctrl+s"]);
+}
+"#,
+        );
+    }
+}
+
+#[test]
+fn controller_dynamic_field_decodes_after_prior_writes_in_if_let() {
+    let project = Project::new("controller-checked-if-let");
+    let descriptors = project.0.join("controllers");
+    fs::create_dir(&descriptors).unwrap();
+    fs::write(
+        descriptors.join("Files.json"),
+        r#"{
+        "format":[1,0], "name":"Files",
+        "types":{"File":{"record":{"value":"Any","problem":"Str?"}}},
+        "methods":{"watch":{"params":[], "each":"File"}}
+    }"#,
+    )
+    .unwrap();
+    let source = r#"
+type Config = { height: Int? }
+View Main() {
+    inject Files as files
+    var problem = ""
+    var height = 0
+    on mount => {
+        files.watch() each file => {
+            problem = file.problem ?? ""
+            if let config = file.value as Config? {
+                height = config.height ?? 44
+            }
+        }
+    }
+    Text("{problem}/{height}")
+}
+"#;
+    let output = project.emit("2027", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    project.run(&output.stdout,r#"
+pub mod native;
+use native::*;
+fn main(){
+    let mut view=View::default();
+    assert_eq!(view.take_orders().len(),1);
+    let value=Data::Record(vec![("height".into(),Data::Int(72))]);
+    for (value,msg,expected) in [(value,"first","first/72"),(Data::Unit,"missing","missing/72"),(Data::Bool(false),"invalid","invalid/72")] {
+        let reply=Payload0{f0:value,f1:Some(msg.into())};
+        view.answer(vec![(1,Answer::M0(Step::Item(reply)))]);
+        let mut labels=Vec::new();
+        view.visit(|node| if let Node::Text{label,..}=node {labels.push(label.to_string())});
+        assert_eq!(labels,[expected]);
+    }
+}
+"#);
+}
+
+#[test]
+fn native_theme_replaces_and_clears_each_palette() {
+    compare::assert_equivalent(
+        "palette-writes",
+        r##"
+//# tap: Sand
+//# tap: Sand
+//# tap: Night
+//# tap: Flip
+//# tap: Clear
+//# tap: Flip
+View Main() {
+    inject Theme as t
+    Column #[bg: t.surface] {
+        Text("{t.surface} {t.onSurface}") #[color: t.onSurface]
+        Button("Sand") => t.lightColors = ["surface": "#abc", "on_surface": "broken"]
+        Button("Night") => t.darkColors = ["surface": 123456, "onSurface": -1]
+        Button("Flip") => t.dark = !t.dark
+        Button("Clear") => t.darkColors = [:]
+    }
+}
+"##,
+    );
+}
+
+#[test]
+fn native_optional_guard_keeps_the_rest_of_the_condition() {
+    compare::assert_equivalent(
+        "guarded-frame",
+        r#"
+//# tap: Show
+//# tap: Next
+//# tap: Show
+//# tap: Next
+//# tap: Show
+type Frame = {file: Str, id: Int}
+fn pickFrame(files: List<Frame>, index: Int) -> Frame? => files.filter(f => f.id == index).first()
+fn showFile(path: Str) -> Str => path
+View Main() {
+    var files = [{file: "", id: 0}, {file: "main.byd", id: 1}]
+    var index = 0
+    var shown = ""
+    Column {
+        Button("Show") => {
+            let at = pickFrame(files, index)
+            if at != none && at.file != "" { shown = showFile(at.file) } else { shown = "unknown" }
+        }
+        Button("Next") => index += 1
+        Text(shown)
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn iris_launch_projects_preferences_from_the_shipping_contract() {
+    let project = Project::new("iris-launch");
+    let descriptors = project.0.join("controllers");
+    fs::create_dir(&descriptors).unwrap();
+    fs::write(
+        descriptors.join("Iris.json"),
+        include_bytes!("../../../iris/controllers/Iris.json"),
+    )
+    .unwrap();
+    let source = r#"
+type Prefs = { language: Str }
+type SettingsNow = { languages: Map<Str, Prefs>, keys: Map<Str, Str> }
+type Launch = { now: SettingsNow }
+View Main() {
+    inject Iris as iris
+    var language = ""
+    on mount => {
+        iris.launch() ok reply => {
+            let launch = reply as Launch
+            language = launch.now.languages["es"]?.language ?? ""
+        }
+    }
+    Text(language)
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+fn main() {
+    let mut view = native::View::default();
+    assert_eq!(view.take_orders().len(), 1);
+}
+"#,
+        );
+    }
+}

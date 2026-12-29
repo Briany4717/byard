@@ -68,9 +68,14 @@ impl Interpreter {
     pub fn record_layout(&mut self, on: bool) {
         self.layout_records = on.then(Log::default);
         self.ctx.watch_changes(on);
-        // A program writes the scheme as it writes a `var`.
+        // A program writes the scheme and both palettes as it writes a `var`.
         if let Some(scheme) = self.theme_scheme {
             self.ctx.watch_store_signal(scheme);
+        }
+        if let Some(colors) = self.theme_colors {
+            for signal in colors {
+                self.ctx.watch_store_signal(signal);
+            }
         }
     }
 

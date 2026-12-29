@@ -425,6 +425,8 @@ fn byld_url(text: &str) -> Str {
 pub(super) struct Expressions<'a> {
     pub(super) root: &'a ViewDecl,
     pub(super) theme: &'a Theme,
+    pub(super) palette_types: [Option<usize>; 2],
+    pub(super) tokens: std::cell::OnceCell<Vec<&'a str>>,
     /// What a refusal says when it names something of the program's.
     pub(super) reason: Option<String>,
     pub(super) colors: super::color::Used,
@@ -468,6 +470,8 @@ impl<'a> Expressions<'a> {
         Self {
             root,
             theme,
+            tokens: Default::default(),
+            palette_types: [None; 2],
             reason: None,
             colors: super::color::Used::default(),
             window: super::window::Reads::default(),

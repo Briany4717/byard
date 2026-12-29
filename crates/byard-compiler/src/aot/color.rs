@@ -74,7 +74,7 @@ pub(super) struct Used {
 impl Expressions<'_> {
     /// Writes the helpers the view calls. Its theme mixes when a flip fades.
     pub(super) fn emit_colors(&self, themed: bool, out: &mut String) {
-        if self.colors.towards || (themed && theme::fades(self.theme)) {
+        if self.colors.towards || (themed && (theme::fades(self.theme) || self.has_palette())) {
             out.push_str(MIX);
         }
         if self.colors.towards {

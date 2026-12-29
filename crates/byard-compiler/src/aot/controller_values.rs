@@ -1,6 +1,6 @@
 //! The owned public reply and the projection into the view's storage.
 use super::controller::scalar;
-use super::expr::RecordFieldInfo;
+use super::expr::{RecordFieldInfo, ValType};
 use super::{Expr, Failure, Kind, Lower, Span};
 use crate::parser::ast::Type as Written;
 use byard_core::bridge::contract::{Interface, Shape, Type};
@@ -174,6 +174,17 @@ impl<'a> Lower<'a> {
             (ty, false)
         };
         let kind = match inner {
+            Type::Map(key, val) => {
+                let (kind, optional) = self.field_kind(api, key, span)?;
+                let key = ValType { kind, optional };
+                let (kind, optional) = self.field_kind(api, val, span)?;
+                self.expressions.mark_traits();
+                Kind::Map(
+                    self.expressions
+                        .collections
+                        .intern_map(key, ValType { kind, optional }),
+                )
+            }
             Type::List(elem) => {
                 let (ekind, eopt) = self.field_kind(api, elem, span)?;
                 let elem_kind = self
@@ -261,6 +272,16 @@ impl<'a> Lower<'a> {
                     };
                     this.project_record(api, fields, rec, v, span)
                 }
+                (Type::Map(key, val), Kind::Map(id)) => {
+                    let map = this.expressions.collections.map_type(id);
+                    let k =
+                        this.project_value(api, key, map.key.kind, map.key.optional, "_key", span)?;
+                    let value =
+                        this.project_value(api, val, map.val.kind, map.val.optional, "_val", span)?;
+                    Ok(format!(
+                        "ByldMap::from_pairs(({v}).into_iter().map(|(_key,_val)| ({k},{value})).collect())"
+                    ))
+                }
                 (Type::List(inner), Kind::List(elem)) => {
                     let elem_kind = this.expressions.elem_to_kind(elem);
                     let item_expr =
@@ -329,6 +350,11 @@ fn payload_rust_type(
             "Option<{}>",
             payload_rust_type(api, inner, mid, emitted, declaration, span)?
         )),
+        Type::Map(key, val) => Ok(format!(
+            "Vec<({}, {})>",
+            payload_rust_type(api, key, mid, emitted, declaration, span)?,
+            payload_rust_type(api, val, mid, emitted, declaration, span)?
+        )),
         Type::List(inner) => Ok(format!(
             "Vec<{}>",
             payload_rust_type(api, inner, mid, emitted, declaration, span)?
@@ -392,6 +418,10 @@ fn supported_field(api: &Interface, ty: &Type, depth: u8, allow_any: bool) -> bo
         Type::Optional(inner) => {
             !matches!(**inner, Type::Optional(_)) && supported_field(api, inner, depth, false)
         }
+        Type::Map(key, val) => {
+            supported_field(api, key, depth + 1, false)
+                && supported_field(api, val, depth + 1, false)
+        }
         Type::List(inner) => supported_field(api, inner, depth + 1, false),
         Type::Named(idx) => match &api.types[*idx].1 {
             Shape::Enum(cases) => cases.iter().all(|c| c.fields.is_empty()),
@@ -425,6 +455,22 @@ pub(super) fn decode(api: &Interface, t: &Type, mid: usize, out: &mut String) {
             out.push_str("let v = match v { HostValue::Unit => None, v => { ");
             decode(api, inner, mid, out);
             out.push_str("Some(v) } };");
+        }
+        Type::Map(key, val) => {
+            // Maps cross the bridge as ordered records. Resolve fields by name
+            // so the controller can send the two members in either order.
+            out.push_str(r#"let HostValue::List(items)=v else {return None}; let v=items.into_iter().map(|entry| {
+                let HostValue::Record(mut pair)=entry else {return None};
+                let at=pair.iter().position(|(k,_)| k=="key")?;
+                let v=pair.swap_remove(at).1;"#);
+            decode(api, key, mid, out);
+            out.push_str(
+                r#"let key=v;
+                let at=pair.iter().position(|(k,_)| k=="value")?;
+                let v=pair.swap_remove(at).1;"#,
+            );
+            decode(api, val, mid, out);
+            out.push_str("Some((key,v))}).collect::<Option<Vec<_>>>()?;");
         }
         Type::List(inner) => {
             out.push_str("let HostValue::List(items)=v else {return None}; let v=items.into_iter().map(|v| {");
@@ -503,8 +549,7 @@ pub(super) fn error_fields<'a>(
 }
 
 impl Lower<'_> {
-    /// Decode before the first statement only. A later cast might have
-    /// writes before it that must survive a failure.
+    /// Decode a leading cast immediately and defer a guarded or later cast.
     ///
     /// `fields` are those of a reply that is a record, one of which may be the data.
     pub(super) fn checked_reply(
@@ -516,48 +561,33 @@ impl Lower<'_> {
             Expr::Lambda { body, .. } => body.as_ref(),
             body => body,
         };
-        let first = match body {
-            Expr::Block(stmts, _) => stmts.first()?,
-            stmt => stmt,
+        let statements = match body {
+            Expr::Block(stmts, _) => stmts.as_slice(),
+            stmt => std::slice::from_ref(stmt),
         };
-        let (first, branch) = match first {
-            Expr::If {
-                then, els: None, ..
-            } => match then.as_ref() {
-                Expr::Block(stmts, _) => (stmts.first()?, Some(then.span())),
-                stmt => (stmt, Some(then.span())),
-            },
-            other => (other, None),
-        };
-        let (Expr::Assign { value, .. } | Expr::Let { value, .. }) = first else {
+        let ((cast, field, member), branch) =
+            statements.iter().enumerate().find_map(|(i, stmt)| {
+                let (candidate, branch) = match stmt {
+                    // An if-let is a block with a leading let. Decode at the
+                    // block boundary so earlier writes survive a failed cast.
+                    Expr::Block(inner, _) => (inner.first()?, Some(stmt.span())),
+                    Expr::If {
+                        then, els: None, ..
+                    } => {
+                        let first = match then.as_ref() {
+                            Expr::Block(inner, _) => inner.first()?,
+                            inner => inner,
+                        };
+                        (first, Some(then.span()))
+                    }
+                    Expr::Assign { .. } => (stmt, (i > 0).then(|| stmt.span())),
+                    Expr::Let { .. } if i == 0 => (stmt, None),
+                    _ => return None,
+                };
+                Some((reply_cast(candidate, &arm.binding, fields)?, branch))
+            })?;
+        let Expr::Cast { ty, span, .. } = cast else {
             return None;
-        };
-        let cast_expr = match value.as_ref() {
-            Expr::Cast { .. } => value.as_ref(),
-            Expr::Member { base, .. } if matches!(base.as_ref(), Expr::Cast { .. }) => {
-                base.as_ref()
-            }
-            _ => return None,
-        };
-        let Expr::Cast { value, ty, span } = cast_expr else {
-            return None;
-        };
-        let (field, member) = match (value.as_ref(), fields) {
-            (Expr::Ident(name, _), None) if *name == arm.binding => (None, None),
-            (Expr::Member { base, field, .. }, None) if matches!(base.as_ref(), Expr::Ident(name, _) if *name == arm.binding) => {
-                (None, Some(field.as_str()))
-            }
-            (Expr::Member { base, field, .. }, Some(fields)) if matches!(base.as_ref(), Expr::Ident(name, _) if *name == arm.binding) => {
-                (
-                    Some(
-                        fields
-                            .iter()
-                            .position(|f| *f.name == *field.as_str() && f.ty == Type::Any)?,
-                    ),
-                    None,
-                )
-            }
-            _ => return None,
         };
         let vt = self.expressions.val_type_from_type(ty).ok()?;
         let mut projection = String::from(
@@ -676,6 +706,43 @@ impl Lower<'_> {
         let _ = write!(out, "{end}}}}}}}");
         Some(())
     }
+}
+
+/// Locate the cast of this reply or one of its dynamic fields.
+fn reply_cast<'a>(
+    candidate: &'a Expr,
+    binding: &crate::symbol::Symbol,
+    fields: Option<&[byard_core::bridge::contract::Field]>,
+) -> Option<(&'a Expr, Option<usize>, Option<&'a str>)> {
+    let (Expr::Assign { value, .. } | Expr::Let { value, .. }) = candidate else {
+        return None;
+    };
+    let cast_expr = match value.as_ref() {
+        Expr::Cast { .. } => value.as_ref(),
+        Expr::Member { base, .. } if matches!(base.as_ref(), Expr::Cast { .. }) => base.as_ref(),
+        _ => return None,
+    };
+    let Expr::Cast { value, .. } = cast_expr else {
+        return None;
+    };
+    let (field, member) = match (value.as_ref(), fields) {
+        (Expr::Ident(name, _), None) if name == binding => (None, None),
+        (Expr::Member { base, field, .. }, None) if matches!(base.as_ref(), Expr::Ident(name, _) if name == binding) => {
+            (None, Some(field.as_str()))
+        }
+        (Expr::Member { base, field, .. }, Some(fields)) if matches!(base.as_ref(), Expr::Ident(name, _) if name == binding) => {
+            (
+                Some(
+                    fields
+                        .iter()
+                        .position(|f| *f.name == *field.as_str() && f.ty == Type::Any)?,
+                ),
+                None,
+            )
+        }
+        _ => return None,
+    };
+    Some((cast_expr, field, member))
 }
 
 fn decode_scalar(kind: Kind, out: &mut String) -> Option<()> {

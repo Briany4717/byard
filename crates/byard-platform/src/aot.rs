@@ -265,6 +265,7 @@ struct Composition {
 /// directly to drive the same model and frame builder without a window.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Runtime<V> {
+    surface: SurfaceId,
     controllers: Option<controllers::Controllers>,
     view: V,
     size: (f32, f32),
@@ -320,11 +321,18 @@ pub struct Runtime<V> {
 impl<V: View> Runtime<V> {
     /// Set the initial viewport in logical pixels.
     pub fn new(view: V, size: (f32, f32)) -> Self {
-        Self::within(view, size, Window::default())
+        Self::for_surface(view, size, SurfaceId::MAIN)
+    }
+
+    /// Drive one compiled view from a batch shared by several surfaces.
+    /// Only the named surface receives its local input. System appearance
+    /// and reduced motion apply to every surface.
+    pub fn for_surface(view: V, size: (f32, f32), surface: SurfaceId) -> Self {
+        Self::within(view, size, Window::default(), surface)
     }
 
     /// [`new`](Self::new), with what is known already of what is around it.
-    fn within(mut view: V, size: (f32, f32), window: Window) -> Self {
+    fn within(mut view: V, size: (f32, f32), window: Window, surface: SurfaceId) -> Self {
         let window = Window {
             width: f64::from(size.0),
             height: f64::from(size.1),
@@ -336,6 +344,7 @@ impl<V: View> Runtime<V> {
         view.turns(!window.reduced_motion);
         let scene = Scene::with_fonts(view.fonts());
         Self {
+            surface,
             controllers: None,
             vectors: vectors::Uploads::default(),
             view,
@@ -1058,13 +1067,24 @@ impl<V: View> Runtime<V> {
         let mut saw_access = false;
         // A wheel that says how far in pixels comes as a scroll too, for what
         // still listens to that.
-        let precise = events.iter().any(|event| {
-            matches!(
-                event.payload,
-                Some(InputPayload::Wheel { precise: true, .. })
-            )
+        let surface = self.surface;
+        let local = events.iter().filter(|event| {
+            event.surface == surface
+                || matches!(
+                    event.kind,
+                    EventKind::SystemScheme | EventKind::ReducedMotion
+                )
         });
-        for event in events {
+        let precise = events.iter().any(|event| {
+            event.surface == surface
+                && matches!(
+                    event.payload,
+                    Some(InputPayload::Wheel { precise: true, .. })
+                )
+        });
+        let mut received = false;
+        for event in local {
+            received = true;
             if precise && event.kind == EventKind::Scroll {
                 continue;
             }
@@ -1083,7 +1103,7 @@ impl<V: View> Runtime<V> {
             || self.scrolling.is_settling()
             || frame.ground()[3] <= 0.0;
         if !needs_draw {
-            if !events.is_empty() {
+            if received {
                 frame.set_pointer_cursor(self.scene.cursors.resolve(self.pointer, captured));
             }
             self.sizes.told = false;
@@ -1420,7 +1440,7 @@ impl<V: View> PlatformHost for Host<V> {
         self.vector_acks = Some(crossbeam_channel::Sender::clone(&tx));
         engine.set_vector_ack_sender(tx);
         engine.start_logic_from_view(move |_| {
-            let mut runtime = Runtime::within(view, logical(size), asked);
+            let mut runtime = Runtime::within(view, logical(size), asked, SurfaceId::MAIN);
             runtime.vectors.acks = Some(rx);
             runtime.controllers = dispatcher.map(controllers::Controllers::new);
             runtime.dispatch();

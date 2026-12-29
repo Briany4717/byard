@@ -5,6 +5,7 @@
 //! relinking all of them was most of the time an edit spent before a test
 //! could run.
 
+mod aot_surfaces;
 mod backdrop_readback;
 mod border_gap_readback;
 mod canvas_fill_readback;

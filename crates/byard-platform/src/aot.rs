@@ -311,6 +311,7 @@ pub struct Runtime<V> {
     /// Where the pointer was last seen.
     pointer: Option<(f32, f32)>,
     drop_hover: Option<Target>,
+    window_origin: (f32, f32),
     last_tap: LastTap,
     hovered: Option<Target>,
     /// What the view was last told of these.
@@ -380,6 +381,7 @@ impl<V: View> Runtime<V> {
             held: None,
             pointer: None,
             drop_hover: None,
+            window_origin: (0.0, 0.0),
             last_tap: None,
             hovered: None,
             touch: Touch::default(),
@@ -821,6 +823,7 @@ impl<V: View> Runtime<V> {
             }
         }
         match event.kind {
+            EventKind::WindowPosition => self.window_origin = event.pos,
             EventKind::SafeInsets => {
                 if let Some(InputPayload::Insets(edges)) = &event.payload {
                     self.tell(Window {
@@ -1512,6 +1515,17 @@ impl<V: View> PlatformHost for Host<V> {
             .as_ref()
             .and_then(|engine| engine.latest_frame_for(surface))
             .is_some_and(|frame| frame.starts_window_drag(x, y))
+    }
+
+    fn on_window_moved(&mut self, surface: SurfaceId, x: f64, y: f64) {
+        #[allow(clippy::cast_possible_truncation)]
+        let pos = (x as f32, y as f32);
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::WindowPosition,
+            pos,
+            ..Default::default()
+        });
     }
 
     fn on_safe_insets(&mut self, surface: SurfaceId, insets: byard_core::SafeInsets) {

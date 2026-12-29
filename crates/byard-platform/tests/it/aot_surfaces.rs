@@ -377,3 +377,69 @@ fn title_bar_moves_the_window_only_outside_controls_until_disabled() {
     assert!(frame.drag_regions().is_empty());
     assert!(!frame.starts_window_drag(188.0, 16.0));
 }
+
+#[derive(Default)]
+struct Release(String);
+
+impl View for Release {
+    fn draw(&self, column: &mut Column<'_>) {
+        use byard_platform::aot::{Area, Event};
+        column.area(
+            &Area {
+                id: Some(1),
+                ..Area::default()
+            },
+            [(Event::DragEnd, 1)],
+        );
+        column.open(&Style {
+            width: Some(80.0),
+            height: Some(40.0),
+            ..Style::default()
+        });
+        column.text(format_args!("end{}", self.0), &Style::default());
+        column.close();
+    }
+    fn activate(&mut self, action: usize, d: &Details<'_>) -> Option<std::ops::Range<u32>> {
+        assert_eq!(action, 1);
+        self.0 = format!(" {} {} {} {}", d.outside, d.screen_x, d.screen_y, d.dx);
+        None
+    }
+}
+
+#[test]
+fn drag_end_uses_the_owning_windows_origin_and_the_release_point() {
+    let surface = SurfaceId::new(4);
+    let mut runtime = Runtime::for_surface(Release::default(), (160.0, 120.0), surface);
+    let event = |kind, x| InputEvent {
+        surface,
+        kind,
+        pos: (x, 10.0),
+        button: (kind != EventKind::PointerMove).then_some(byard_core::PointerButton::Left),
+        ..Default::default()
+    };
+    let moved = |surface, x| InputEvent {
+        surface,
+        kind: EventKind::WindowPosition,
+        pos: (x, 43.5),
+        ..Default::default()
+    };
+    assert_eq!(read(&mut runtime, &[]), "end");
+    for (x, expected) in [
+        (160.0, "end false -40 53.5 150"),
+        (161.0, "end true -39 53.5 151"),
+    ] {
+        assert_eq!(
+            read(
+                &mut runtime,
+                &[
+                    event(EventKind::PointerDown, 10.0),
+                    event(EventKind::PointerMove, 180.0),
+                    moved(surface, -200.0),
+                    moved(SurfaceId::MAIN, 600.0),
+                    event(EventKind::PointerUp, x)
+                ]
+            ),
+            expected
+        );
+    }
+}

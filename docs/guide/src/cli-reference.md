@@ -738,8 +738,10 @@ The following constructs are supported.
   `height`, a drag also `dx` and `dy`, and a key event the key. The `wheel` event carries
   `dx`, `dy`, `phase` and `precise`. The `pinch`, `rotate` and `swipe` events carry
   a phase and respectively `scale`, `angle` or `direction` and `progress`.
-  A `smart_zoom` reports `at.x` and `at.y`. The events `secondary`, `chord`, and the `outside` and `screen`
-  of a `drag_end` stop the build.
+  A `smart_zoom` reports `at.x` and `at.y`. A `drag_end` adds `outside`,
+  `screen.x` and `screen.y` at release. The screen position includes the
+  window origin where the desktop provides it. The `secondary` and `chord`
+  events stop the build.
 - A container can offer a file, URL or text with `drag_out`. An incoming drag
   must match a kind in `drop_accept`. The `drag_over` and `drop` handlers can
   read `files`, `urls`, optional `text`, optional `image` bytes and local

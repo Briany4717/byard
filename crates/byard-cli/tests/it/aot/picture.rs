@@ -985,15 +985,23 @@ impl View for Remote {
             urls,
             text,
             image,
+            screen_x,
+            screen_y,
+            outside,
         } = with;
-        for part in [x, y, width, height, dx, dy, amount] {
+        for part in [x, y, width, height, dx, dy, amount, screen_x, screen_y] {
             let _ = write!(what, " {part:?}");
         }
         what.push_str(" x");
         for byte in key.bytes() {
             let _ = write!(what, "{byte:02x}");
         }
-        let _ = write!(what, " {precise} {} {}", word(phase), word(direction));
+        let _ = write!(
+            what,
+            " {precise} {outside} {} {}",
+            word(phase),
+            word(direction)
+        );
         for list in [*files, *urls] {
             let _ = write!(what, " {}", list.len());
             for value in list {

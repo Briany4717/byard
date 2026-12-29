@@ -7132,3 +7132,43 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn native_drag_end_exposes_screen_coordinates_only_at_release() {
+    let project = Project::new("drag-end");
+    let source = r#"
+View Main() {
+    var status = "inside"
+    Box #[width: 80, height: 40, drag_end(e) => {
+        if e.outside { status = "{e.screen.x}/{e.screen.y}/{e.dx}" }
+    }] { Text(status) }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout, r#"
+pub mod native;
+use native::{Details, Event, Node, View};
+fn main() {
+    let mut view = View::default();
+    let mut action = None;
+    view.visit(|node| if let Node::Area(area) = node {
+        action = area.on.iter().find(|(event, _)| *event == Event::DragEnd).map(|(_, id)| *id);
+    });
+    for (outside, expected) in [(false, "inside"), (true, "-33.5/64.5/-12.5")] {
+        view.act(action.unwrap(), &Details { outside, screen_x: -33.5, screen_y: 64.5, dx: -12.5, ..Details::default() }).unwrap();
+        let mut actual = String::new();
+        view.visit(|node| if let Node::Text {label, ..} = node {actual = label.to_string();});
+        assert_eq!(actual, expected);
+    }
+}
+"#);
+        let early = project.emit(edition, &source.replace("drag_end(e)", "drag(e)"));
+        assert!(!early.status.success());
+    }
+}

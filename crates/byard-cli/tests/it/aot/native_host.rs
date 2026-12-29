@@ -18,10 +18,10 @@ pub enum Act<'a> {
     /// An action, with the numbers and the key its event hands over.
     Act(
         usize,
-        [f64; 7],
+        [f64; 9],
         &'a str,
         [&'static str; 2],
-        bool,
+        [bool; 2],
         [&'a [String]; 2],
         Option<&'a str>,
         Option<&'a [u8]>,
@@ -686,9 +686,9 @@ macro_rules! mounted {
                 use $crate::host::Act;
                 use $crate::$module::Input;
                 let update = match act {
-                    Act::Act(action, [x, y, width, height, dx, dy, amount], key, [phase, direction], precise, [files, urls], text, image) => {
+                    Act::Act(action, [x, y, width, height, dx, dy, amount, screen_x, screen_y], key, [phase, direction], [precise, outside], [files, urls], text, image) => {
                         use $crate::$module::Details;
-                        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image })
+                        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image, screen_x, screen_y, outside })
                     }
                     Act::Tap(action) => self.tap(action),
                     Act::Text(control, value) => self.input(Input::Text { control, value }),
@@ -942,12 +942,12 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
             let (files, urls, dropped, image);
             let act = match verb {
                 "act" => {
-                    let mut with = [0.0; 7];
+                    let mut with = [0.0; 9];
                     for part in &mut with {
                         *part = number(words.next())?;
                     }
                     text = unhexed(words.next())?;
-                    let precise = number(words.next())?;
+                    let flags = [number(words.next())?, number(words.next())?];
                     let mut word = || {
                         let word = words.next().unwrap_or("-");
                         [
@@ -991,7 +991,7 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
                         with,
                         &text,
                         gesture,
-                        precise,
+                        flags,
                         [&files, &urls],
                         dropped.as_deref(),
                         image.as_deref(),

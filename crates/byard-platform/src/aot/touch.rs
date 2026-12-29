@@ -17,6 +17,10 @@ use super::{Input, Runtime, View};
 pub(super) const CONTROL_ID_BASE: u32 = 1 << 30;
 pub(super) const BUTTON_ID_BASE: u32 = 1 << 31;
 
+fn outside_surface((w, h): (f32, f32), (x, y): (f32, f32)) -> bool {
+    w > 0.0 && h > 0.0 && (x < 0.0 || y < 0.0 || x > w || y > h)
+}
+
 /// Advance once, wrapping to the first stop on entry or at the end.
 fn adjacent(mut stops: impl Iterator<Item = Target>, focus: Option<Target>) -> Option<Target> {
     let first = stops.next()?;
@@ -382,7 +386,13 @@ impl<V: View> Runtime<V> {
             (Use::Radio { .. }, _) if what == Event::Tap => {}
             _ => {
                 if let Some(action) = self.action(item, what) {
-                    let with = self.details(item);
+                    let mut with = self.details(item);
+                    if what == Event::DragEnd {
+                        let at = self.pointer.unwrap_or_default();
+                        with.outside = outside_surface(self.size, at);
+                        with.screen_x = f64::from(at.0 + self.window_origin.0);
+                        with.screen_y = f64::from(at.1 + self.window_origin.1);
+                    }
                     self.run(action, &with);
                 }
             }
@@ -658,13 +668,8 @@ impl<V: View> Runtime<V> {
             let begins = !press.far && press.on.is_some() && dx.hypot(dy) > TAP_SLOP;
             press.far |= dx.hypot(dy) > TAP_SLOP;
             let dragged = press.on.filter(|_| press.far);
-            let (x, y) = event.pos;
-            let (w, h) = self.size;
-            let offer = dragged.is_some()
-                && !press.offered
-                && w > 0.0
-                && h > 0.0
-                && (x < 0.0 || y < 0.0 || x > w || y > h);
+            let offer =
+                dragged.is_some() && !press.offered && outside_surface(self.size, event.pos);
             press.offered |= offer;
             self.happen_at(event.pos, Event::Move);
             if begins {

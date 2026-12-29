@@ -2936,8 +2936,8 @@ const WINDOW: &str = r"
     }
 
     fn activate(&mut self, action: usize, with: &byard_platform::aot::Details<'_>) -> Option<std::ops::Range<u32>> {
-        let byard_platform::aot::Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image } = *with;
-        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image }).and_then(|update| update.overflow)
+        let byard_platform::aot::Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image, screen_x, screen_y, outside } = *with;
+        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image, screen_x, screen_y, outside }).and_then(|update| update.overflow)
     }
 
     fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {

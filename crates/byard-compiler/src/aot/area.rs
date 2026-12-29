@@ -106,6 +106,12 @@ pub struct Details<'a> {
     pub direction: &'static str,
     /// The pinch scale, rotation in degrees or swipe progress.
     pub amount: f64,
+    /// The drag ended outside the window.
+    pub outside: bool,
+    /// Horizontal release position in logical screen pixels.
+    pub screen_x: f64,
+    /// Vertical release position in logical screen pixels.
+    pub screen_y: f64,
     /// Paths from an incoming drag.
     pub files: &'a [String],
     /// Links from an incoming drag.
@@ -301,6 +307,8 @@ pub(super) enum Hands {
     Pointer,
     /// That, and how far it went since the press.
     Drag,
+    DragEnd,
+    Screen,
     Wheel,
     Pinch,
     Rotate,
@@ -317,6 +325,11 @@ impl Hands {
     /// The field of a [`Details`](AREA) that `name` reads.
     pub(super) fn field(self, name: &str) -> Option<&'static str> {
         Some(match (self, name) {
+            (Self::DragEnd, "outside") => "outside",
+            (Self::DragEnd, "screen") => "screen",
+            (Self::DragEnd, _) => return Self::Drag.field(name),
+            (Self::Screen, "x") => "screen_x",
+            (Self::Screen, "y") => "screen_y",
             (Self::Pointer | Self::Drag | Self::Size | Self::Point, "x") => "x",
             (Self::Pointer | Self::Drag | Self::Size | Self::Point, "y") => "y",
             (Self::Pointer | Self::Drag, "width") | (Self::Size, "w") => "width",
@@ -364,7 +377,7 @@ fn event(name: &str) -> Option<(&'static str, Hands)> {
         "drop" => ("Drop", Hands::Drop),
         "drag_start" => ("DragStart", Hands::Drag),
         "drag" => ("Drag", Hands::Drag),
-        "drag_end" => ("DragEnd", Hands::Drag),
+        "drag_end" => ("DragEnd", Hands::DragEnd),
         "key_down" => ("KeyDown", Hands::Key),
         "chord" => ("Chord", Hands::Key),
         "key_up" => ("KeyUp", Hands::Key),

@@ -112,6 +112,12 @@ pub struct Details<'a> {
     pub direction: &'static str,
     /// The pinch scale, rotation in degrees or swipe progress.
     pub amount: f64,
+    /// The drag ended outside the window.
+    pub outside: bool,
+    /// Horizontal release position in logical screen pixels.
+    pub screen_x: f64,
+    /// Vertical release position in logical screen pixels.
+    pub screen_y: f64,
     /// Paths from an incoming drag.
     pub files: &'a [String],
     /// Links from an incoming drag.

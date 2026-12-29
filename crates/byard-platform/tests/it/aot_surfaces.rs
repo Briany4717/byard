@@ -443,3 +443,232 @@ fn drag_end_uses_the_owning_windows_origin_and_the_release_point() {
         );
     }
 }
+
+mod windows {
+    use super::*;
+    use byard_core::relay::Relay;
+    use byard_core::{SurfaceChange, SurfaceSpec};
+    use byard_platform::aot::{WindowProgram, WindowRuntime};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    // The low two bits select the windows. Each click advances the shared value.
+    use byard_core::bridge::{ControllerRegistry, Dispatcher, HostValue};
+    use byard_platform::aot::{Delivery, Order, Reply};
+
+    struct Startup {
+        phase: u64,
+        pending: Option<u64>,
+    }
+
+    impl WindowProgram for Startup {
+        type Key = ();
+        type Content = Counter;
+        fn revision(&self) -> u64 {
+            self.phase
+        }
+        fn windows(&self, mut visit: impl FnMut((), SurfaceSpec)) {
+            if self.phase == 1 {
+                let mut spec = SurfaceSpec::window("Editor");
+                spec.handles_close = true;
+                visit((), spec);
+            }
+        }
+        fn mount(&self, (): &()) -> Counter {
+            Counter::default()
+        }
+        fn close(&mut self, (): &()) {
+            self.pending = Some(2);
+        }
+        fn take_orders(&mut self) -> Vec<Order> {
+            let Some(id) = self.pending.take() else {
+                return Vec::new();
+            };
+            vec![Order::Start {
+                id,
+                slot: 0,
+                controller: "Json",
+                method: "parse",
+                args: vec![HostValue::Str(id.to_string().into())],
+                stream: false,
+            }]
+        }
+        fn answer(&mut self, batch: Vec<Delivery>) {
+            let [(id, 0, Reply::Value(HostValue::Int(value)))] = batch.as_slice() else {
+                panic!("expected one JSON integer");
+            };
+            assert_eq!(i64::try_from(*id), Ok(*value));
+            self.phase = *id;
+        }
+    }
+
+    #[test]
+    fn controller_replies_open_the_first_window_and_finish_a_deferred_close() {
+        let relay = Relay::new().unwrap();
+        let mut registry = ControllerRegistry::new();
+        registry.insert(Arc::new(byard_core::cap::Json));
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let mut runtime = WindowRuntime::new(Startup {
+            phase: 0,
+            pending: Some(1),
+        })
+        .with_dispatcher(dispatcher);
+        let reply = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(result) = relay.try_recv_io_result() {
+                    return vec![result];
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "controller did not reply"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        assert_eq!(runtime.evaluate_surfaces(&relay, &[]).painted, 0);
+        assert!(!runtime.quit_requested());
+        assert!(runtime.apply_io_results(reply()));
+        assert_eq!(runtime.evaluate_surfaces(&relay, &[]).painted, 1);
+        runtime.evaluate_surfaces(&relay, &[close(SurfaceId::MAIN)]);
+        assert!(!runtime.quit_requested());
+        assert!(relay.current_for(SurfaceId::MAIN).is_some());
+        assert!(runtime.apply_io_results(reply()));
+        runtime.evaluate_surfaces(&relay, &[]);
+        assert!(runtime.quit_requested());
+        assert!(relay.current_for(SurfaceId::MAIN).is_none());
+    }
+
+    struct Program(Arc<AtomicU64>);
+    struct Content(Arc<AtomicU64>, u64);
+
+    impl View for Content {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.button(
+                format_args!("{}:{}", self.1, self.0.load(Relaxed) >> 2),
+                true,
+                1,
+                &Style {
+                    width: Some(100.0),
+                    height: Some(40.0),
+                    ..Style::default()
+                },
+            );
+        }
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            self.0.fetch_add(4, Relaxed);
+            None
+        }
+    }
+
+    impl WindowProgram for Program {
+        type Key = u64;
+        type Content = Content;
+        fn revision(&self) -> u64 {
+            self.0.load(Relaxed)
+        }
+        fn windows(&self, mut visit: impl FnMut(u64, SurfaceSpec)) {
+            let rev = self.revision();
+            for key in [1, 2] {
+                if rev & key == 0 {
+                    continue;
+                }
+                let mut spec = SurfaceSpec::window(format!("Page {}", rev >> 2));
+                spec.handles_close = key == 2;
+                spec.size = if rev < 4 {
+                    (300.0, 200.0)
+                } else {
+                    (600.0, 300.0)
+                };
+                visit(key, spec);
+            }
+        }
+        fn mount(&self, key: &u64) -> Content {
+            Content(Arc::clone(&self.0), *key)
+        }
+        fn close(&mut self, key: &u64) {
+            assert_eq!(*key, 2);
+            self.0.fetch_and(!key, Relaxed);
+        }
+    }
+
+    fn close(surface: SurfaceId) -> InputEvent {
+        InputEvent {
+            surface,
+            kind: EventKind::CloseRequest,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn wait_for_first_window_replace_without_quitting_and_ignore_stale_close() {
+        let relay = Relay::new().unwrap();
+        let state = Arc::new(AtomicU64::new(0));
+        let mut runtime = WindowRuntime::new(Program(Arc::clone(&state)));
+        assert!(runtime.multi_surface());
+        assert_eq!(runtime.evaluate_surfaces(&relay, &[]).painted, 0);
+        assert!(!runtime.quit_requested());
+        state.store(1, Relaxed);
+        assert_eq!(runtime.evaluate_surfaces(&relay, &[]).painted, 1);
+        assert_eq!(relay.drain_surface_changes().count(), 1);
+        state.store(2, Relaxed);
+        assert_eq!(runtime.evaluate_surfaces(&relay, &[]).painted, 1);
+        let changes = relay.drain_surface_changes().collect::<Vec<_>>();
+        let new = SurfaceId::new(1);
+        assert!(
+            matches!(changes.as_slice(),[SurfaceChange::Create{id,..}, SurfaceChange::Destroy{id:SurfaceId::MAIN}] if *id == new)
+        );
+        assert!(relay.current_for(SurfaceId::MAIN).is_none());
+        assert!(!runtime.quit_requested());
+        assert_eq!(
+            runtime
+                .evaluate_surfaces(&relay, &[close(SurfaceId::MAIN)])
+                .painted,
+            0
+        );
+        assert!(relay.current_for(new).is_some());
+        runtime.evaluate_surfaces(&relay, &[close(new)]);
+        assert!(runtime.quit_requested());
+        assert_eq!(relay.extra_surface_count(), 0);
+        assert_eq!(
+            relay.drain_surface_changes().collect::<Vec<_>>(),
+            [SurfaceChange::Destroy { id: new }]
+        );
+    }
+
+    #[test]
+    fn input_updates_both_windows_before_paint_and_unhandled_close_ends_the_program() {
+        let relay = Relay::new().unwrap();
+        let state = Arc::new(AtomicU64::new(3));
+        let mut runtime = WindowRuntime::new(Program(Arc::clone(&state)));
+        assert_eq!(runtime.evaluate_surfaces(&relay, &[]).painted, 2);
+        assert_eq!(relay.drain_surface_changes().count(), 2);
+        assert_eq!(runtime.evaluate_surfaces(&relay, &[]).painted, 0);
+        let second = SurfaceId::new(1);
+        let tap = [EventKind::PointerDown, EventKind::PointerUp].map(|kind| InputEvent {
+            surface: second,
+            kind,
+            pos: (25.0, 20.0),
+            button: Some(byard_core::PointerButton::Left),
+            ..Default::default()
+        });
+        assert_eq!(runtime.evaluate_surfaces(&relay, &tap).painted, 2);
+        assert_eq!(state.load(Relaxed), 7);
+        for (id, label) in [(SurfaceId::MAIN, "1:1"), (second, "2:1")] {
+            assert_eq!(relay.current_for(id).unwrap().texts()[0].text, label);
+        }
+        let changes = relay.drain_surface_changes().collect::<Vec<_>>();
+        assert_eq!(changes.len(), 2);
+        assert!(
+            changes
+                .iter()
+                .all(|c| matches!(c,SurfaceChange::Configure{spec,..}
+            if spec.title=="Page 1" && spec.size==(300.0,200.0)))
+        );
+        runtime.evaluate_surfaces(&relay, &[close(SurfaceId::MAIN)]);
+        assert!(runtime.quit_requested());
+        assert_eq!(relay.drain_surface_changes().count(), 2);
+        assert!(relay.current_for(SurfaceId::MAIN).is_none());
+        assert!(relay.current_for(second).is_none());
+    }
+}

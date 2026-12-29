@@ -34,6 +34,7 @@ mod scroll;
 mod style;
 mod touch;
 mod vectors;
+mod windows;
 pub use app::{App, services};
 pub use area::{Area, Details, Event, Target, Touch};
 pub use byard_core::CursorIcon;
@@ -56,6 +57,7 @@ pub use style::{
     Align, Flow, GridItemPlacement, ImageFit, Justify, Lettering, StackAlign, Style, TextAlign,
 };
 use touch::{Item, LastTap, Press, Use};
+pub use windows::{WindowProgram, WindowRuntime};
 
 /// Typed input delivered to a compiled control.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1234,11 +1236,19 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 }
 
+type StartWindows =
+    Box<dyn FnOnce(Window, byard_core::bridge::Dispatcher) -> Box<dyn LogicRuntime> + Send>;
+
+enum Launch<V> {
+    Single(Option<V>),
+    Windows(Option<StartWindows>),
+}
+
 struct Host<V> {
     vector_acks: Option<crossbeam_channel::Sender<u64>>,
     registry: ControllerRegistry,
     engine: Option<Engine>,
-    view: Option<V>,
+    launch: Launch<V>,
     /// What the system said, before there is a window as well.
     asked: Window,
     mods: KeyModifiers,
@@ -1259,6 +1269,25 @@ fn logical(size: WindowSize) -> (f32, f32) {
 }
 
 impl<V> Host<V> {
+    fn deliver_launch_events(&mut self) {
+        for id in std::mem::take(&mut self.pending_notification_clicks) {
+            self.send(InputEvent {
+                surface: SurfaceId::MAIN,
+                kind: EventKind::NotificationClick,
+                payload: Some(InputPayload::NotificationClick(id)),
+                ..Default::default()
+            });
+        }
+        for url in std::mem::take(&mut self.pending_deep_links) {
+            self.send(InputEvent {
+                surface: SurfaceId::MAIN,
+                kind: EventKind::Open,
+                payload: Some(InputPayload::Open(byard_core::OpenItem::url(url))),
+                ..Default::default()
+            });
+        }
+    }
+
     fn send(&self, mut event: InputEvent) {
         if let Some(engine) = &self.engine {
             let ms = self.started.elapsed().as_millis();
@@ -1269,6 +1298,121 @@ impl<V> Host<V> {
 }
 
 impl<V: View> PlatformHost for Host<V> {
+    fn is_multi_surface(&self) -> bool {
+        matches!(self.launch, Launch::Windows(_))
+    }
+
+    fn on_start(&mut self, waker: byard_core::relay::FrameWaker) -> Result<(), ByardError> {
+        let Launch::Windows(start) = &mut self.launch else {
+            return Ok(());
+        };
+        let Some(start) = start.take() else {
+            return Ok(());
+        };
+        let mut engine = Engine::without_surface()?;
+        engine.set_frame_waker(waker);
+        let defaults = self.asked;
+        let dispatcher = engine.dispatcher(std::mem::take(&mut self.registry));
+        engine.start_logic_from_view(move |_| start(defaults, dispatcher))?;
+        self.engine = Some(engine);
+        Ok(())
+    }
+
+    fn take_surface_changes(&mut self) -> Vec<byard_core::SurfaceChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_surface_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_surface_created(
+        &mut self,
+        instance: &wgpu::Instance,
+        surface: SurfaceId,
+        target: wgpu::Surface<'static>,
+        size: WindowSize,
+        transparent: bool,
+    ) -> Result<(), ByardError> {
+        let Some(engine) = &mut self.engine else {
+            return Ok(());
+        };
+        if engine.has_surface() {
+            engine.add_surface(
+                surface,
+                target,
+                size.width,
+                size.height,
+                size.scale_factor,
+                transparent,
+            )?;
+        } else {
+            pollster::block_on(engine.attach_first_surface(
+                instance,
+                surface,
+                target,
+                (size.width, size.height, size.scale_factor),
+                transparent,
+            ))?;
+        }
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::SurfaceResized,
+            pos: logical(size),
+            ..Default::default()
+        });
+        Ok(())
+    }
+
+    fn on_surface_close(&mut self, surface: SurfaceId) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::CloseRequest,
+            ..Default::default()
+        });
+    }
+
+    fn on_surface_destroyed(&mut self, surface: SurfaceId) {
+        if let Some(engine) = &mut self.engine {
+            engine.drop_surface(surface);
+        }
+    }
+
+    fn on_redraw_round(&mut self, surfaces: &[SurfaceId]) -> Result<(), ByardError> {
+        self.deliver_launch_events();
+        if let Some(engine) = &mut self.engine {
+            engine.render_surfaces(surfaces)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    fn redraw_with_hook(
+        &mut self,
+        ids: &[SurfaceId],
+        hook: &mut dyn FnMut(SurfaceId),
+    ) -> Result<(), ByardError> {
+        self.deliver_launch_events();
+        if let Some(engine) = &mut self.engine {
+            engine.render_with_hook(ids, hook)?;
+        }
+        Ok(())
+    }
+
+    fn take_presented(&mut self) -> Option<Vec<SurfaceId>> {
+        self.engine.as_mut().map(Engine::take_presented)
+    }
+
+    fn frame_version(&self, surface: SurfaceId) -> Option<u64> {
+        Some(self.engine.as_ref()?.latest_frame_for(surface)?.version())
+    }
+
+    fn cursor(&self, surface: SurfaceId) -> byard_core::CursorIcon {
+        self.engine
+            .as_ref()
+            .and_then(|e| e.latest_frame_for(surface))
+            .map_or(byard_core::CursorIcon::Default, |f| f.pointer_cursor())
+    }
+
     fn wants_frames(&self) -> bool {
         false
     }
@@ -1466,7 +1610,10 @@ impl<V: View> PlatformHost for Host<V> {
         size: WindowSize,
         waker: byard_core::relay::FrameWaker,
     ) -> Result<(), ByardError> {
-        let Some(view) = self.view.take() else {
+        let Launch::Single(view) = &mut self.launch else {
+            return Ok(());
+        };
+        let Some(view) = view.take() else {
             return Ok(());
         };
         let mut engine = pollster::block_on(Engine::init(
@@ -1492,22 +1639,7 @@ impl<V: View> PlatformHost for Host<V> {
             Box::new(runtime)
         })?;
         self.engine = Some(engine);
-        for id in std::mem::take(&mut self.pending_notification_clicks) {
-            self.send(InputEvent {
-                surface: SurfaceId::MAIN,
-                kind: EventKind::NotificationClick,
-                payload: Some(InputPayload::NotificationClick(id)),
-                ..Default::default()
-            });
-        }
-        for url in std::mem::take(&mut self.pending_deep_links) {
-            self.send(InputEvent {
-                surface: SurfaceId::MAIN,
-                kind: EventKind::Open,
-                payload: Some(InputPayload::Open(byard_core::OpenItem::url(url))),
-                ..Default::default()
-            });
-        }
+        self.deliver_launch_events();
         Ok(())
     }
     fn window_drag_at(&self, surface: SurfaceId, x: f32, y: f32) -> bool {
@@ -1544,7 +1676,11 @@ impl<V: View> PlatformHost for Host<V> {
 
     fn on_resize(&mut self, surface: SurfaceId, size: WindowSize) {
         if let Some(engine) = &mut self.engine {
-            engine.on_resize(size.width, size.height, size.scale_factor);
+            if matches!(self.launch, Launch::Windows(_)) {
+                engine.resize_surface(surface, size.width, size.height, size.scale_factor);
+            } else {
+                engine.on_resize(size.width, size.height, size.scale_factor);
+            }
             engine.push_input(InputEvent {
                 kind: EventKind::SurfaceResized,
                 surface,
@@ -1553,9 +1689,13 @@ impl<V: View> PlatformHost for Host<V> {
             });
         }
     }
-    fn on_redraw(&mut self, _: SurfaceId) -> Result<(), ByardError> {
+    fn on_redraw(&mut self, surface: SurfaceId) -> Result<(), ByardError> {
         if let Some(engine) = &mut self.engine {
-            engine.render_latest()?;
+            if matches!(self.launch, Launch::Windows(_)) {
+                engine.render_surface(surface)?;
+            } else {
+                engine.render_latest()?;
+            }
         }
         Ok(())
     }
@@ -1655,8 +1795,22 @@ impl<V: View> PlatformHost for Host<V> {
             self.send(input);
         }
     }
-    fn text_input(&self, _surface: SurfaceId) -> Option<TextInputState> {
-        self.engine.as_ref()?.text_input()
+    fn text_input(&self, surface: SurfaceId) -> Option<TextInputState> {
+        let engine = self.engine.as_ref()?;
+        if self.is_multi_surface() {
+            engine.latest_frame_for(surface)?.text_input()
+        } else {
+            engine.text_input()
+        }
+    }
+    fn surrounding_text(
+        &self,
+        surface: SurfaceId,
+    ) -> Option<std::sync::Arc<byard_core::frame::SurroundingText>> {
+        self.engine
+            .as_ref()?
+            .latest_frame_for(surface)?
+            .surrounding()
     }
     fn on_system_scheme(&mut self, dark: bool) {
         self.asked.system_dark = dark;
@@ -2216,7 +2370,7 @@ mod tests {
             registry: ControllerRegistry::new(),
             vector_acks: None,
             engine: None,
-            view: None,
+            launch: Launch::Single(None),
             asked: Window::default(),
             mods: KeyModifiers::default(),
             started: std::time::Instant::now(),
@@ -2578,11 +2732,11 @@ mod tests {
             vector_acks: None,
             registry: ControllerRegistry::new(),
             engine: None,
-            view: Some(LifecycleEvents {
+            launch: Launch::Single(Some(LifecycleEvents {
                 pressure: Vec::new(),
                 clicks: Vec::new(),
                 draws: 0,
-            }),
+            })),
             asked: Window::default(),
             mods: KeyModifiers::default(),
             pending_notification_clicks: Vec::new(),
@@ -2662,11 +2816,11 @@ mod tests {
             vector_acks: None,
             registry: ControllerRegistry::new(),
             engine: None,
-            view: Some(DeepLinkEvents {
+            launch: Launch::Single(Some(DeepLinkEvents {
                 urls: Vec::new(),
                 draws: 0,
                 accept: true,
-            }),
+            })),
             asked: Window::default(),
             mods: KeyModifiers::default(),
             pending_notification_clicks: Vec::new(),

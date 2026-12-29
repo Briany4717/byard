@@ -1,0 +1,314 @@
+//! Conditional windows of one native program (RFC-0068). Input runs in arrival
+//! order before any window draws, so views can observe each other's writes.
+use super::{Delivery, Order, Runtime, View, Window, controllers::Controllers};
+use byard_core::bridge::{Dispatcher, contract::Interface};
+use byard_core::frame::{RenderFrame, TargetId};
+use byard_core::relay::{Relay, SurfaceTick};
+use byard_core::{
+    EventKind, InputEvent, InputPayload, LogicRuntime, SurfaceChange, SurfaceId, SurfaceSpec,
+};
+use std::time::Instant;
+
+/// One shared model and the views that present it. A key identifies a declaration
+/// and, inside a loop, its row. Titles and positions are not keys.
+pub trait WindowProgram {
+    /// Stable while this instance is mounted. Keys must be unique in a visit.
+    type Key: Eq;
+    /// Window-local view with access to the shared model.
+    type Content: View;
+
+    /// Changes when shared state affects any window's presence, attributes or content.
+    fn revision(&self) -> u64;
+    /// Visit every currently mounted window in declaration order.
+    fn windows(&self, visit: impl FnMut(Self::Key, SurfaceSpec));
+    /// Construct local state only on first appearance.
+    fn mount(&self, key: &Self::Key) -> Self::Content;
+    /// Run the declared close action. The program can leave the window open
+    /// while waiting for a decision or an asynchronous reply.
+    fn close(&mut self, key: &Self::Key);
+
+    /// Methods required by the entire program, checked before starting the host.
+    fn contracts(&self) -> Vec<Interface> {
+        Vec::new()
+    }
+
+    /// Drain the shared queue, including startup and close actions. Calls from
+    /// content views use this same queue and a program-wide continuation id.
+    fn take_orders(&mut self) -> Vec<Order> {
+        Vec::new()
+    }
+
+    /// Apply controller deliveries before input. Advance the revision on change.
+    fn answer(&mut self, _batch: Vec<Delivery>) {}
+}
+
+struct Live<P: WindowProgram> {
+    key: P::Key,
+    spec: SurfaceSpec,
+    runtime: Runtime<P::Content>,
+    access_hash: Option<u64>,
+    seen: bool,
+    received: bool,
+    precise: bool,
+}
+
+/// Drives native windows through the engine's multi-surface relay.
+pub struct WindowRuntime<P: WindowProgram> {
+    program: P,
+    live: Vec<Live<P>>,
+    revision: Option<u64>,
+    next: u64,
+    quit: bool,
+    defaults: Window,
+    desktop: bool,
+    controllers: Option<Controllers>,
+    changes: Vec<SurfaceChange>,
+}
+
+impl<P: WindowProgram> WindowRuntime<P> {
+    /// A program may start with no windows while it loads its initial state.
+    pub fn new(program: P) -> Self {
+        Self {
+            program,
+            live: Vec::new(),
+            revision: None,
+            next: 0,
+            quit: false,
+            defaults: Window::default(),
+            desktop: false,
+            controllers: None,
+            changes: Vec::new(),
+        }
+    }
+
+    /// Attach a dispatcher after checking the program's contracts. Startup
+    /// calls run even if the program has not yet requested a window.
+    #[must_use]
+    pub fn with_dispatcher(mut self, dispatcher: Dispatcher) -> Self {
+        self.controllers = Some(Controllers::new(dispatcher));
+        self.dispatch();
+        self
+    }
+
+    fn dispatch(&mut self) {
+        if let Some(controllers) = &mut self.controllers {
+            controllers.dispatch(self.program.take_orders());
+        }
+    }
+
+    pub(super) fn desktop(program: P, defaults: Window, dispatcher: Dispatcher) -> Self {
+        Self {
+            defaults,
+            desktop: true,
+            ..Self::new(program)
+        }
+        .with_dispatcher(dispatcher)
+    }
+
+    /// True after an unhandled close or the last window goes away.
+    pub fn quit_requested(&self) -> bool {
+        self.quit
+    }
+
+    fn reconcile(&mut self) {
+        let revision = self.program.revision();
+        if self.revision == Some(revision) {
+            return;
+        }
+        self.revision = Some(revision);
+        for window in &mut self.live {
+            window.seen = false;
+        }
+        let program = &self.program;
+        program.windows(|key, mut spec| {
+            if let Some(window) = self.live.iter_mut().find(|w| w.key == key) {
+                window.seen = true;
+                window.runtime.dirty = true;
+                // Opening attributes never undo a user resize or move.
+                spec.size = window.spec.size;
+                spec.position = window.spec.position;
+                spec.transparent = window.spec.transparent;
+                spec.handles_close = window.spec.handles_close;
+                if spec != window.spec {
+                    window.spec.clone_from(&spec);
+                    self.changes.push(SurfaceChange::Configure {
+                        id: window.runtime.surface,
+                        spec,
+                    });
+                }
+                return;
+            }
+            // Never recycle a closed id. Late events must not reach a remount.
+            let Ok(index) = u32::try_from(self.next) else {
+                self.quit = true;
+                return;
+            };
+            self.next += 1;
+            let id = SurfaceId::new(index);
+            let mut runtime = Runtime::within(program.mount(&key), spec.size, self.defaults, id);
+            if self.desktop {
+                runtime.set_clipboard(Box::new(super::SystemClipboard::new()));
+            }
+            self.changes.push(SurfaceChange::Create {
+                id,
+                spec: spec.clone(),
+            });
+            self.live.push(Live {
+                key,
+                spec,
+                runtime,
+                access_hash: None,
+                seen: true,
+                received: false,
+                precise: false,
+            });
+        });
+        self.live.retain(|window| {
+            if !window.seen {
+                self.changes.push(SurfaceChange::Destroy {
+                    id: window.runtime.surface,
+                });
+            }
+            window.seen
+        });
+        self.quit |= self.next != 0 && self.live.is_empty();
+    }
+
+    fn route(&mut self, events: &[InputEvent]) {
+        for window in &mut self.live {
+            window.precise = events.iter().any(|e| {
+                e.surface == window.runtime.surface
+                    && matches!(e.payload, Some(InputPayload::Wheel { precise: true, .. }))
+            });
+        }
+        for event in events {
+            let global = matches!(
+                event.kind,
+                EventKind::SystemScheme | EventKind::ReducedMotion
+            );
+            if let Some(InputPayload::Bool(value)) = event.payload {
+                match event.kind {
+                    EventKind::SystemScheme => self.defaults.system_dark = value,
+                    EventKind::ReducedMotion => self.defaults.reduced_motion = value,
+                    _ => {}
+                }
+            }
+            for window in &mut self.live {
+                let rt = &mut window.runtime;
+                if !global && rt.surface != event.surface {
+                    continue;
+                }
+                if event.kind == EventKind::CloseRequest {
+                    if window.spec.handles_close {
+                        self.program.close(&window.key);
+                    } else {
+                        self.quit = true;
+                        return;
+                    }
+                } else if !(window.precise && event.kind == EventKind::Scroll) {
+                    rt.input_event(event);
+                    rt.dispatch();
+                    window.received = true;
+                }
+                if !global {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
+    fn multi_surface(&self) -> bool {
+        true
+    }
+
+    fn evaluate_tick(&mut self, _: &mut RenderFrame, _: &[InputEvent], _: &[TargetId]) {
+        unreachable!("window programs use evaluate_surfaces")
+    }
+
+    fn evaluate_surfaces(&mut self, relay: &Relay, events: &[InputEvent]) -> SurfaceTick {
+        let mut tick = SurfaceTick::default();
+        if self.quit {
+            return tick;
+        }
+        self.route(events);
+        if self.quit {
+            for window in self.live.drain(..) {
+                self.changes.push(SurfaceChange::Destroy {
+                    id: window.runtime.surface,
+                });
+            }
+        } else {
+            self.reconcile();
+        }
+        for window in &mut self.live {
+            let rt = &mut window.runtime;
+            if !std::mem::take(&mut window.received) && !rt.dirty && !rt.wants_another_frame() {
+                continue;
+            }
+            let mut frame = relay.acquire_recycled();
+            rt.evaluate_tick_inner(&mut frame, &[]);
+            let hash = frame
+                .access()
+                .map(byard_core::access::AccessTree::content_hash);
+            tick.access_changed |= hash.is_some() && window.access_hash != hash;
+            window.access_hash = hash;
+            relay.publish_to(rt.surface, frame);
+            tick.painted += 1;
+        }
+        self.dispatch();
+        for change in self.changes.drain(..) {
+            let gone = matches!(change, SurfaceChange::Destroy { .. }).then(|| change.id());
+            relay.push_surface_change(change);
+            if let Some(id) = gone {
+                relay.remove_surface(id);
+            }
+        }
+        tick
+    }
+
+    fn apply_io_results(&mut self, results: Vec<byard_core::relay::IoResult>) -> bool {
+        let Some(controllers) = &mut self.controllers else {
+            return false;
+        };
+        let replies = controllers.replies(results);
+        if replies.is_empty() || self.quit {
+            return false;
+        }
+        let before = self.program.revision();
+        self.program.answer(replies);
+        self.dispatch();
+        before != self.program.revision()
+    }
+
+    fn next_wake(&self) -> Option<Instant> {
+        self.live
+            .iter()
+            .filter_map(|window| window.runtime.next_wake())
+            .min()
+    }
+
+    fn advance_timers(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for window in &mut self.live {
+            changed |= window.runtime.advance_timers(now);
+        }
+        changed
+    }
+
+    fn wants_another_frame(&self) -> bool {
+        !self.quit
+            && (self.revision != Some(self.program.revision())
+                || self
+                    .live
+                    .iter()
+                    .any(|window| window.runtime.wants_another_frame()))
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.live
+            .iter_mut()
+            .find_map(|window| window.runtime.take_drag_out())
+    }
+}

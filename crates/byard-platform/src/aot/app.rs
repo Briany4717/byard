@@ -1,5 +1,7 @@
 //! A compiled program as an app: its window and what it is known by.
-use super::{ControllerRegistry, Host, View, Window, controllers};
+use super::{
+    ControllerRegistry, Host, Launch, View, Window, WindowProgram, WindowRuntime, controllers,
+};
 use crate::WinitHost;
 use byard_core::{ByardError, KeyModifiers};
 use std::borrow::Cow;
@@ -52,13 +54,38 @@ impl App {
     /// A controller the view needs is not in `registry` or is another version, or the
     /// platform, the GPU or the event loop fails.
     pub fn run(self, view: impl View, registry: ControllerRegistry) -> Result<(), ByardError> {
-        controllers::check(&view, &registry)?;
+        controllers::check(view.contracts(), &registry)?;
+        self.launch(Launch::Single(Some(view)), registry)
+    }
+
+    /// Run a native program that owns the set of open windows. The first
+    /// surface is created only when the program declares one.
+    ///
+    /// # Errors
+    /// Returns a platform, GPU or event loop error if startup or rendering fails.
+    pub fn run_windows<P: WindowProgram + Send + 'static>(
+        self,
+        program: P,
+        registry: ControllerRegistry,
+    ) -> Result<(), ByardError> {
+        controllers::check(program.contracts(), &registry)?;
+        let launch = Launch::<P::Content>::Windows(Some(Box::new(move |defaults, dispatcher| {
+            Box::new(WindowRuntime::desktop(program, defaults, dispatcher))
+        })));
+        self.launch(launch, registry)
+    }
+
+    fn launch<V: View>(
+        self,
+        launch: Launch<V>,
+        registry: ControllerRegistry,
+    ) -> Result<(), ByardError> {
         byard_core::telemetry::limit_heap_arenas();
         let (width, height) = self.size;
         let host = Host {
             vector_acks: None,
             engine: None,
-            view: Some(view),
+            launch,
             registry,
             asked: Window::default(),
             mods: KeyModifiers::default(),

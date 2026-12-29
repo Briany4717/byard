@@ -1,5 +1,4 @@
 //! Adapter between a compiled view and the engine's controller dispatcher.
-use super::View;
 use byard_core::bridge::{
     CallHandle, ControllerRegistry, ControllerReply, Dispatcher, HostValue, Message, StreamEnd,
     StreamError, StreamItem,
@@ -43,9 +42,12 @@ pub enum Reply {
 /// A call id, generated method index and delivery.
 pub type Delivery = (u64, usize, Reply);
 
-pub(super) fn check(view: &impl View, registry: &ControllerRegistry) -> Result<(), ByardError> {
+pub(super) fn check(
+    contracts: Vec<Interface>,
+    registry: &ControllerRegistry,
+) -> Result<(), ByardError> {
     let mut mismatches = Vec::new();
-    for need in view.contracts() {
+    for need in contracts {
         let controller = registry.id_of(&need.name).and_then(|id| registry.get(id));
         let descriptor = controller.and_then(|c| c.descriptor()).ok_or_else(|| {
             ByardError::Platform(format!(

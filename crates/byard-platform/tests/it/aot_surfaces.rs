@@ -204,3 +204,96 @@ fn a_drag_offers_once_per_press_only_after_crossing_its_surface() {
         assert!(runtime.take_drag_out().is_none());
     }
 }
+
+#[derive(Default)]
+struct Receiver(String);
+
+impl View for Receiver {
+    fn draw(&self, column: &mut Column<'_>) {
+        use byard_platform::aot::{Area, Event};
+        column.area(
+            &Area {
+                id: Some(1),
+                drop_accept: [true, false, false, false],
+                ..Area::default()
+            },
+            [
+                (Event::DragOver, 1),
+                (Event::Drop, 2),
+                (Event::DragLeave, 3),
+            ],
+        );
+        column.open(&Style {
+            width: Some(120.0),
+            height: Some(60.0),
+            ..Style::default()
+        });
+        column.text(format_args!("log{}", self.0), &Style::default());
+        column.close();
+    }
+
+    fn activate(&mut self, action: usize, details: &Details<'_>) -> Option<std::ops::Range<u32>> {
+        if action != 3 {
+            assert_eq!((details.x, details.y), (22.0, 18.0));
+            assert_eq!(details.files, ["a b", "niño"]);
+            assert_eq!(details.text, Some("note"));
+        }
+        self.0.push_str(match action {
+            1 => " over",
+            2 => " drop",
+            3 => " leave",
+            _ => unreachable!(),
+        });
+        None
+    }
+}
+
+#[test]
+fn incoming_drops_filter_kinds_and_leave_once_on_the_receiving_surface() {
+    let id = SurfaceId::new(2);
+    let mut runtime = Runtime::for_surface(Receiver::default(), (200.0, 100.0), id);
+    let offer = |surface, kind, files: bool| InputEvent {
+        surface,
+        kind,
+        pos: (22.0, 18.0),
+        payload: Some(InputPayload::Drop(byard_core::DropData {
+            files: if files {
+                vec!["a b".into(), "niño".into()]
+            } else {
+                vec![]
+            },
+            text: Some("note".into()),
+            at: (22.0, 18.0),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let over = |files| offer(id, EventKind::DragOver, files);
+    assert_eq!(read(&mut runtime, &[]), "log");
+    assert_eq!(
+        read(
+            &mut runtime,
+            &[offer(SurfaceId::new(1), EventKind::Drop, true), over(false)]
+        ),
+        "log"
+    );
+    assert_eq!(
+        read(&mut runtime, &[over(true), over(false)]),
+        "log over leave"
+    );
+    assert_eq!(
+        read(
+            &mut runtime,
+            &[
+                over(true),
+                offer(id, EventKind::Drop, true),
+                InputEvent {
+                    surface: id,
+                    kind: EventKind::DragLeave,
+                    ..Default::default()
+                }
+            ]
+        ),
+        "log over leave over drop leave"
+    );
+}

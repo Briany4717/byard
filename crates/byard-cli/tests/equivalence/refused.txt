@@ -57,6 +57,3 @@ unknown native binding: `screens`
     crates/byard-cli/examples/shell
     docs/guide/src/desktop.md#one-state-for-every-screen
     docs/guide/src/panels.md#a-bar-on-every-screen
-
-unsupported native event: `drag_over`
-    docs/guide/src/events-and-actions.md#drag-and-drop

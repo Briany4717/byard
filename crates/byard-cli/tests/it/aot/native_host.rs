@@ -16,7 +16,16 @@ use std::ops::Range;
 #[derive(Clone, Copy)]
 pub enum Act<'a> {
     /// An action, with the numbers and the key its event hands over.
-    Act(usize, [f64; 7], &'a str, [&'static str; 2], bool),
+    Act(
+        usize,
+        [f64; 7],
+        &'a str,
+        [&'static str; 2],
+        bool,
+        [&'a [String]; 2],
+        Option<&'a str>,
+        Option<&'a [u8]>,
+    ),
     Tap(usize),
     Text(usize, &'a str),
     Submit(usize),
@@ -41,7 +50,7 @@ pub trait Mounted {
     /// Tells it what is hovered, pressed and focused, each a control or not and
     /// its number, whether the last one shows it and whether the second is
     /// dragged.
-    fn touch(&mut self, on: [Option<(bool, usize)>; 3], is: [bool; 2]) -> bool;
+    fn touch(&mut self, on: [Option<(bool, usize)>; 4], is: [bool; 2]) -> bool;
     /// Tells it `[width, height]` and `[focused, dark, less motion]`.
     fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> Answer;
     fn turns(&mut self, moves: bool);
@@ -560,10 +569,11 @@ macro_rules! mounted {
                     }
                     Node::Area(area) => {
                         let &Area {
-                            id, on, measured, enabled, focused, tracked, through, apart, role, hidden, label, description,
+                            id, on, measured, enabled, focused, tracked, drop_accept, through, apart, role, hidden, label, description,
                             value, checked, mixed, selected, expanded, disabled, live, range,
                         } = area;
                         let said = none().say(id).say(measured).say(enabled).say(tracked).say(through);
+                        let said = drop_accept.into_iter().fold(said, |out, flag| out.say(flag));
                         let said = said.say(apart).say(focused).word(role);
                         let said = said.say(hidden).words(label).words(description).words(value);
                         let said = said.say(checked).say(mixed).say(selected).say(expanded);
@@ -676,9 +686,9 @@ macro_rules! mounted {
                 use $crate::host::Act;
                 use $crate::$module::Input;
                 let update = match act {
-                    Act::Act(action, [x, y, width, height, dx, dy, amount], key, [phase, direction], precise) => {
+                    Act::Act(action, [x, y, width, height, dx, dy, amount], key, [phase, direction], precise, [files, urls], text, image) => {
                         use $crate::$module::Details;
-                        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount })
+                        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image })
                     }
                     Act::Tap(action) => self.tap(action),
                     Act::Text(control, value) => self.input(Input::Text { control, value }),
@@ -701,15 +711,15 @@ macro_rules! mounted {
                 Self::animates(self)
             }
 
-            fn touch(&mut self, on: [Option<(bool, usize)>; 3], is: [bool; 2]) -> bool {
+            fn touch(&mut self, on: [Option<(bool, usize)>; 4], is: [bool; 2]) -> bool {
                 use $crate::$module::{Target, Touch};
-                let [hovered, pressed, focused] = on.map(|on| {
+                let [hovered, pressed, focused, drop_target] = on.map(|on| {
                     on.map(|(control, id)| {
                         if control { Target::Control(id) } else { Target::Action(id) }
                     })
                 });
                 let [focus_visible, dragging] = is;
-                let touch = Touch { hovered, pressed, focused, focus_visible, dragging };
+                let touch = Touch { hovered, pressed, focused, focus_visible, dragging, drop_target };
                 Self::touch(self, touch)
             }
 
@@ -892,7 +902,7 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
         "fonts" => view.fonts().0,
         "animates" => view.animates().to_string(),
         "touch" => {
-            let on = [(); 3].map(|()| {
+            let on = [(); 4].map(|()| {
                 let word = words.next()?;
                 let id = word.get(1..)?.parse().ok()?;
                 Some((word.starts_with('c'), id))
@@ -924,6 +934,7 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
         _ => {
             let id = number(words.next())?;
             let text;
+            let (files, urls, dropped, image);
             let act = match verb {
                 "act" => {
                     let mut with = [0.0; 7];
@@ -951,7 +962,35 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
                         .filter(|&w| w != "-")
                         .unwrap_or_default()
                     };
-                    Act::Act(id, with, &text, [word(), word()], precise)
+                    let gesture = [word(), word()];
+                    let mut list = || -> Result<Vec<String>, String> {
+                        let count: usize = number(words.next())?;
+                        (0..count).map(|_| unhexed(words.next())).collect()
+                    };
+                    files = list()?;
+                    urls = list()?;
+                    image = match words.next() {
+                        Some("-") => None,
+                        count => {
+                            let count: usize = number(count)?;
+                            Some(
+                                (0..count)
+                                    .map(|_| number::<u8>(words.next()))
+                                    .collect::<Result<Vec<_>, _>>()?,
+                            )
+                        }
+                    };
+                    dropped = words.next().map(|s| unhexed(Some(s))).transpose()?;
+                    Act::Act(
+                        id,
+                        with,
+                        &text,
+                        gesture,
+                        precise,
+                        [&files, &urls],
+                        dropped.as_deref(),
+                        image.as_deref(),
+                    )
                 }
                 "tap" => Act::Tap(id),
                 "submit" => Act::Submit(id),

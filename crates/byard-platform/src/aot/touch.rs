@@ -114,6 +114,7 @@ pub(super) struct Item {
     pub focusable: bool,
     /// Whether it is drawn another way under the pointer or a press.
     pub tracked: bool,
+    pub drop_accept: [bool; 4],
     /// Whether the pointer goes through it.
     pub through: bool,
     /// The keys that press it.
@@ -284,6 +285,59 @@ impl<V: View> Runtime<V> {
         }
     }
 
+    pub(super) fn receive_drop(&mut self, event: &InputEvent) {
+        use byard_core::DropKind::{Files, Image, Text, Urls};
+        use byard_core::{EventKind, InputPayload};
+        let data = match &event.payload {
+            Some(InputPayload::Drop(data)) if event.kind != EventKind::DragLeave => Some(data),
+            _ => None,
+        };
+        let index = data.and_then(|data| {
+            let offered = [Files, Urls, Text, Image].map(|kind| data.has(kind));
+            self.topmost(event.pos, |item| {
+                item.drop_accept
+                    .into_iter()
+                    .zip(offered)
+                    .any(|(want, has)| want && has)
+            })
+        });
+        let target = index.map(|i| self.items[i].target);
+        if target != self.drop_hover {
+            self.happen_to(self.drop_hover, Event::DragLeave);
+            self.drop_hover = target;
+            self.touched();
+        }
+        let what = if event.kind == EventKind::Drop {
+            Event::Drop
+        } else {
+            Event::DragOver
+        };
+        if let (Some(i), Some(data)) = (index, data)
+            && self.items[i].enabled
+            && let Some(action) = self.action(&self.items[i], what)
+        {
+            let item = &self.items[i];
+            let (x, y) = item.local(event.pos);
+            self.run(
+                action,
+                &Details {
+                    x: f64::from(x - item.rect[0]),
+                    y: f64::from(y - item.rect[1]),
+                    files: &data.files,
+                    urls: &data.urls,
+                    text: data.text.as_deref(),
+                    image: data.image.as_deref(),
+                    ..Details::default()
+                },
+            );
+        }
+        if what == Event::Drop {
+            let old = self.drop_hover.take();
+            self.happen_to(old, Event::DragLeave);
+            self.touched();
+        }
+    }
+
     /// Does what `what` does to the item at `index`, if it takes input.
     pub(super) fn happen(&mut self, index: usize, what: Event) {
         let Some(item) = self.items.get(index).filter(|item| item.enabled) else {
@@ -386,6 +440,7 @@ impl<V: View> Runtime<V> {
     pub(super) fn touch_now(&self) -> Touch {
         Touch {
             hovered: self.hovered,
+            drop_target: self.drop_hover,
             pressed: self.press.as_ref().and_then(|press| press.on).or(self.held),
             focused: self.focus,
             focus_visible: self.focus_visible,

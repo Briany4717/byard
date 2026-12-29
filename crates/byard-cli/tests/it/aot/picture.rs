@@ -146,6 +146,7 @@ impl Words<'_> {
     fn area(&mut self, column: &mut Column<'_>) {
         let (id, measured) = (self.maybe(), self.maybe());
         let (enabled, tracked, through) = (self.read(), self.read(), self.read());
+        let drop_accept = [(); 4].map(|()| self.read());
         let apart = self.read();
         let focused = self.maybe();
         let role = self.word();
@@ -189,6 +190,9 @@ impl Words<'_> {
                 "Drag" => Event::Drag,
                 "DragEnd" => Event::DragEnd,
                 "DragOut" => Event::DragOut,
+                "Drop" => Event::Drop,
+                "DragLeave" => Event::DragLeave,
+                "DragOver" => Event::DragOver,
                 "KeyDown" => Event::KeyDown,
                 "Chord" => Event::Chord,
                 "KeyUp" => Event::KeyUp,
@@ -203,6 +207,7 @@ impl Words<'_> {
                 measured,
                 enabled,
                 tracked,
+                drop_accept,
                 through,
                 apart,
                 focused,
@@ -927,7 +932,12 @@ impl View for Remote {
 
     fn touched(&mut self, touch: Touch) -> bool {
         let mut what = String::from("touch");
-        for on in [touch.hovered, touch.pressed, touch.focused] {
+        for on in [
+            touch.hovered,
+            touch.pressed,
+            touch.focused,
+            touch.drop_target,
+        ] {
             let _ = match on {
                 Some(Target::Action(id)) => write!(what, " a{id}"),
                 Some(Target::Control(id)) => write!(what, " c{id}"),
@@ -968,6 +978,10 @@ impl View for Remote {
             phase,
             precise,
             direction,
+            files,
+            urls,
+            text,
+            image,
         } = with;
         for part in [x, y, width, height, dx, dy, amount] {
             let _ = write!(what, " {part:?}");
@@ -977,6 +991,29 @@ impl View for Remote {
             let _ = write!(what, "{byte:02x}");
         }
         let _ = write!(what, " {precise} {} {}", word(phase), word(direction));
+        for list in [*files, *urls] {
+            let _ = write!(what, " {}", list.len());
+            for value in list {
+                what.push_str(" x");
+                for byte in value.bytes() {
+                    let _ = write!(what, "{byte:02x}");
+                }
+            }
+        }
+        if let Some(bytes) = image {
+            let _ = write!(what, " {}", bytes.len());
+            for byte in *bytes {
+                let _ = write!(what, " {byte}");
+            }
+        } else {
+            what.push_str(" -");
+        }
+        if let Some(value) = text {
+            what.push_str(" x");
+            for byte in value.bytes() {
+                let _ = write!(what, "{byte:02x}");
+            }
+        }
         self.act(&what)?.overflow
     }
 

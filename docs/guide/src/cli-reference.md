@@ -444,7 +444,11 @@ A wrong shape runs `err` with kind `shape` and the place it is wrong at. Other u
 
 ### Native language support
 
-Native schema 19 accepts the following constructs.
+Native schema 20 adds incoming and outgoing drag events. Hosts using struct
+literals should supply the new fields in `Area`, `Details` and `Touch` or use
+their defaults. Regenerate native modules together with their host.
+
+The following constructs are supported.
 
 - `VectorIcon("assets/check.svg")` with a literal project-relative path.
   The build embeds one distance field per distinct path. Size (24 by default),
@@ -712,16 +716,19 @@ Native schema 19 accepts the following constructs.
   `hover`, `pressed`, `focused`, `focus_visible`, `disabled`, `selected`,
   `invalid`, a window size and any of these together, on a container, a `Text`
   or a `Button`, and with `checked` and `indeterminate` on a value control.
-  `dragging` is on an element a press moves. The states `focus_within`,
-  `drop_target` and those of another element stop the build.
+  `dragging` is on an element a press moves. An accepted incoming drag sets
+  `drop_target`. A named element can supply hover, press, focus, focus visibility,
+  dragging and drop state in the same view. `focus_within` stops the build.
 - `on enter` and `on leave`, on what a `when` or its `else` shows. `Node::Enter`
   asks the host whether the element that comes next is new, and one that writes
   nothing has it start at its own values. What leaves is drawn between a
   `Node::Leaving` and a `Node::Left`, with what it said last, until the host
   tells the view that nothing of it moves with `View::leave(&[id])`; its effects
   end as it begins to leave. A list in the departing branch keeps the rows it had
-  when the branch closed. An `on leave` on individual rows or in the branch
-  of a `when let`, and a navigation container inside what leaves, stop the build.
+  when the branch closed. Keyed rows in a nonvirtual list can
+  leave individually. A returning key keeps its row until the host acknowledges
+  removal. A `when let` branch, row lifecycle handlers and nested navigation
+  still restrict exit animations.
 - The events `tap` (or `click`), `double_tap`, `long_press`, `pointer_enter`,
   `pointer_exit`, `pointer_down`, `pointer_up`, `pointer_move`, `drag_start`,
   `drag`, `drag_end`, `key_down`, `key_up`, `focus`, `blur`, `focus_in` and
@@ -731,8 +738,13 @@ Native schema 19 accepts the following constructs.
   `height`, a drag also `dx` and `dy`, and a key event the key. The `wheel` event carries
   `dx`, `dy`, `phase` and `precise`. The `pinch`, `rotate` and `swipe` events carry
   a phase and respectively `scale`, `angle` or `direction` and `progress`.
-  A `smart_zoom` reports `at.x` and `at.y`. The events `secondary`, `chord`, drops, and the `outside` and `screen`
+  A `smart_zoom` reports `at.x` and `at.y`. The events `secondary`, `chord`, and the `outside` and `screen`
   of a `drag_end` stop the build.
+- A container can offer a file, URL or text with `drag_out`. An incoming drag
+  must match a kind in `drop_accept`. The `drag_over` and `drop` handlers can
+  read `files`, `urls`, optional `text`, optional `image` bytes and local
+  `at.x` and `at.y`. The host sends `drag_leave` when the offer moves away,
+  stops matching or is released.
 - `on measure` in a container, with `it.w`, `it.h`, `it.x` and `it.y`. The host
   runs the action in `Area::measured` when the element is given another place or
   size, and what it writes is drawn at the next frame. An animation that was

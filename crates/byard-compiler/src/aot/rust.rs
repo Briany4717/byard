@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 19;
+pub(super) const SCHEMA: u32 = 20;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -2579,6 +2579,9 @@ const WINDOW: &str = r"
                 Event::Drag => host::Event::Drag,
                 Event::DragEnd => host::Event::DragEnd,
                 Event::DragOut => host::Event::DragOut,
+                Event::Drop => host::Event::Drop,
+                Event::DragLeave => host::Event::DragLeave,
+                Event::DragOver => host::Event::DragOver,
                 Event::KeyDown => host::Event::KeyDown,
                 Event::Chord => host::Event::Chord,
                 Event::KeyUp => host::Event::KeyUp,
@@ -2801,7 +2804,7 @@ const WINDOW: &str = r"
                     measured: area.measured,
                     enabled: area.enabled,
                     focused: area.focused,
-                    tracked: area.tracked,
+                    tracked: area.tracked, drop_accept: area.drop_accept,
                     through: area.through,
                     apart: area.apart,
                     role: area.role,
@@ -2894,6 +2897,7 @@ const WINDOW: &str = r"
             focused: touch.focused.map(target),
             focus_visible: touch.focus_visible,
             dragging: touch.dragging,
+            drop_target: touch.drop_target.map(target),
         })
     }
 
@@ -2931,8 +2935,8 @@ const WINDOW: &str = r"
     }
 
     fn activate(&mut self, action: usize, with: &byard_platform::aot::Details<'_>) -> Option<std::ops::Range<u32>> {
-        let byard_platform::aot::Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount } = *with;
-        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount }).and_then(|update| update.overflow)
+        let byard_platform::aot::Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image } = *with;
+        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image }).and_then(|update| update.overflow)
     }
 
     fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {

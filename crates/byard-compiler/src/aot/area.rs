@@ -65,6 +65,12 @@ pub enum Event {
     DragEnd,
     /// The active drag crossed the window boundary for the first time.
     DragOut,
+    /// A compatible offer moved over the element.
+    DragOver,
+    /// The offer left or was released.
+    DragLeave,
+    /// An accepted offer was released.
+    Drop,
     /// A key went down while it has the keyboard.
     KeyDown,
     /// A whole key chord went down while it has the keyboard.
@@ -100,6 +106,14 @@ pub struct Details<'a> {
     pub direction: &'static str,
     /// The pinch scale, rotation in degrees or swipe progress.
     pub amount: f64,
+    /// Paths from an incoming drag.
+    pub files: &'a [String],
+    /// Links from an incoming drag.
+    pub urls: &'a [String],
+    /// Plain text from an incoming drag.
+    pub text: Option<&'a str>,
+    /// The image bytes while handling a drag.
+    pub image: Option<&'a [u8]>,
     /// The key.
     pub key: &'a str,
 }
@@ -126,12 +140,14 @@ pub struct Touch {
     pub focus_visible: bool,
     /// Whether the press that is held is a drag.
     pub dragging: bool,
+    /// The element under a compatible incoming drag.
+    pub drop_target: Option<Target>,
 }
 #[allow(dead_code)]
 impl Touch {
     /// Whether an element is hovered, pressed, focused, shows that last one,
-    /// and is dragged. One that takes no input is none of these.
-    fn on(&self, target: Target, enabled: bool) -> [bool; 5] {
+    /// is dragged or accepts a drop. One that takes no input is none of these.
+    fn on(&self, target: Target, enabled: bool) -> [bool; 6] {
         let is = |on: Option<Target>| enabled && on == Some(target);
         let (focused, pressed) = (is(self.focused), is(self.pressed));
         [
@@ -139,7 +155,7 @@ impl Touch {
             pressed,
             focused,
             focused && self.focus_visible,
-            pressed && self.dragging,
+            pressed && self.dragging, is(self.drop_target),
         ]
     }
 }
@@ -159,6 +175,8 @@ pub struct Area<'a> {
     pub focused: Option<bool>,
     /// Whether it is drawn another way under the pointer or a press.
     pub tracked: bool,
+    /// Accepted drop kinds in order of files, URLs, text and image.
+    pub drop_accept: [bool; 4],
     /// Whether the pointer goes through it and all that is in it.
     pub through: bool,
     /// Whether what is in it is told on its own, though its role is one that is
@@ -197,7 +215,7 @@ impl Area<'_> {
         measured: None,
         enabled: true,
         focused: None,
-        tracked: false,
+        tracked: false, drop_accept: [false; 4],
         through: false,
         apart: false,
         role: None,
@@ -286,6 +304,7 @@ pub(super) enum Hands {
     Rotate,
     Swipe,
     SmartZoom,
+    Drop,
     Point,
     Key,
     /// Where an element is, and its size.
@@ -308,7 +327,11 @@ impl Hands {
             (Self::Pinch, "scale") | (Self::Rotate, "angle") | (Self::Swipe, "progress") => {
                 "amount"
             }
-            (Self::SmartZoom, "at") => "at",
+            (Self::SmartZoom | Self::Drop, "at") => "at",
+            (Self::Drop, "files") => "files",
+            (Self::Drop, "urls") => "urls",
+            (Self::Drop, "text") => "text",
+            (Self::Drop, "image") => "image",
             _ => return None,
         })
     }
@@ -334,6 +357,9 @@ fn event(name: &str) -> Option<(&'static str, Hands)> {
         "swipe" => ("Swipe", Hands::Swipe),
         "smart_zoom" => ("SmartZoom", Hands::SmartZoom),
         "pointer_move" => ("Move", Hands::Pointer),
+        "drag_over" => ("DragOver", Hands::Drop),
+        "drag_leave" => ("DragLeave", Hands::Nothing),
+        "drop" => ("Drop", Hands::Drop),
         "drag_start" => ("DragStart", Hands::Drag),
         "drag" => ("Drag", Hands::Drag),
         "drag_end" => ("DragEnd", Hands::Drag),
@@ -550,6 +576,7 @@ impl<'a> Lower<'a> {
                 StyleStateKind::Focused => 2,
                 StyleStateKind::FocusVisible => 3,
                 StyleStateKind::Dragging => 4,
+                StyleStateKind::DropTarget => 5,
                 _ => return Err((remote.span, "unsupported state selector of another element")),
             };
             if let Some(anchor) = self.lookup_anchor(&remote.name) {
@@ -613,7 +640,8 @@ impl<'a> Lower<'a> {
                     Some(code) => code,
                     None => return Ok(None),
                 },
-                StyleStateKind::FocusWithin | StyleStateKind::DropTarget => {
+                StyleStateKind::DropTarget => format!("{}[5]", states.on),
+                StyleStateKind::FocusWithin => {
                     return Err((
                         block.span,
                         "this state of an element is not supported in native views",
@@ -659,6 +687,7 @@ impl<'a> Lower<'a> {
         let mut focused = None;
         let mut focus_attr = None;
         let mut drag_out = None;
+        let mut drop_accept = [false; 4];
         if let Some(held) = held {
             control = Some(held.number);
             states.disabled = held.disabled.map(str::to_owned);
@@ -714,6 +743,23 @@ impl<'a> Lower<'a> {
                         "a control is disabled by an attribute of its own in native views",
                     ));
                 }
+                (AttrKind::Prop { value }, "drop_accept") if control.is_none() && !layer => {
+                    use byard_core::DropKind;
+                    let Expr::Array(items, _) = value else {
+                        return Err((value.span(), "drop_accept takes a list of drop kinds"));
+                    };
+                    for item in items {
+                        let index =
+                            match super::layout::token(item).and_then(DropKind::from_keyword) {
+                                Some(DropKind::Files) => 0,
+                                Some(DropKind::Urls) => 1,
+                                Some(DropKind::Text) => 2,
+                                Some(DropKind::Image) => 3,
+                                None => return Err((item.span(), "unknown drop kind")),
+                            };
+                        drop_accept[index] = true;
+                    }
+                }
                 (AttrKind::Prop { value }, "drag_out") if control.is_none() && !layer => {
                     drag_out = Some(value);
                 }
@@ -762,6 +808,7 @@ impl<'a> Lower<'a> {
             StyleStateKind::Focused,
             StyleStateKind::FocusVisible,
             StyleStateKind::Dragging,
+            StyleStateKind::DropTarget,
         ]);
         // A layer and anchored Box/Column are known from one frame to the next by their number.
         let anchored_container =
@@ -770,6 +817,7 @@ impl<'a> Lower<'a> {
             && (button
                 || layer
                 || drag_out.is_some()
+                || drop_accept.contains(&true)
                 || anchored_container
                 || touched
                 || !on.is_empty()
@@ -853,6 +901,7 @@ impl<'a> Lower<'a> {
         }
 
         let plain = drag_out.is_none()
+            && !drop_accept.contains(&true)
             && button
             && !child_button
             && area.is_empty()
@@ -893,6 +942,9 @@ impl<'a> Lower<'a> {
             }
             if let Some(focused) = &focused {
                 let _ = write!(area, "focused: Some({focused}), ");
+            }
+            if drop_accept.contains(&true) {
+                let _ = write!(area, "drop_accept: {drop_accept:?}, ");
             }
             if tracked {
                 area.push_str("tracked: true, ");

@@ -53,6 +53,12 @@ pub enum Event {
     DragEnd,
     /// The active drag crossed the window boundary for the first time.
     DragOut,
+    /// A compatible offer moved over the element.
+    DragOver,
+    /// The offer left or was released.
+    DragLeave,
+    /// An accepted offer was released.
+    Drop,
     /// A key went down while it has the keyboard.
     KeyDown,
     /// A whole key chord went down while it has the keyboard.
@@ -106,6 +112,14 @@ pub struct Details<'a> {
     pub direction: &'static str,
     /// The pinch scale, rotation in degrees or swipe progress.
     pub amount: f64,
+    /// Paths from an incoming drag.
+    pub files: &'a [String],
+    /// Links from an incoming drag.
+    pub urls: &'a [String],
+    /// Plain text from an incoming drag.
+    pub text: Option<&'a str>,
+    /// The image bytes while handling a drag.
+    pub image: Option<&'a [u8]>,
     /// The key.
     pub key: &'a str,
 }
@@ -132,6 +146,8 @@ pub struct Touch {
     pub focus_visible: bool,
     /// Whether the press that is held is a drag.
     pub dragging: bool,
+    /// The element under a compatible incoming drag.
+    pub drop_target: Option<Target>,
 }
 
 /// What comes with an element, given right before it. The words of the
@@ -149,6 +165,8 @@ pub struct Area<'a> {
     pub focused: Option<bool>,
     /// Whether it is drawn another way under the pointer or a press.
     pub tracked: bool,
+    /// Accepted drop kinds in order of files, URLs, text and image.
+    pub drop_accept: [bool; 4],
     /// Whether the pointer goes through it and all that is in it.
     pub through: bool,
     /// Whether what is in it is told on its own, though its role is one that is
@@ -188,6 +206,7 @@ impl Default for Area<'_> {
             enabled: true,
             focused: None,
             tracked: false,
+            drop_accept: [false; 4],
             through: false,
             apart: false,
             role: None,
@@ -216,6 +235,8 @@ pub(super) struct Kept {
     pub enabled: bool,
     pub focused: Option<bool>,
     pub tracked: bool,
+    /// Accepted drop kinds in order of files, URLs, text and image.
+    pub drop_accept: [bool; 4],
     pub through: bool,
     pub apart: bool,
     pub role: Option<AccessRole>,
@@ -273,6 +294,7 @@ impl Tree {
             enabled: area.enabled,
             focused: area.focused,
             tracked: area.tracked,
+            drop_accept: area.drop_accept,
             through: area.through,
             apart: area.apart,
             role: area.role.and_then(AccessRole::from_keyword),

@@ -306,6 +306,7 @@ pub struct Runtime<V> {
     held: Option<Target>,
     /// Where the pointer was last seen.
     pointer: Option<(f32, f32)>,
+    drop_hover: Option<Target>,
     last_tap: LastTap,
     hovered: Option<Target>,
     /// What the view was last told of these.
@@ -374,6 +375,7 @@ impl<V: View> Runtime<V> {
             press: None,
             held: None,
             pointer: None,
+            drop_hover: None,
             last_tap: None,
             hovered: None,
             touch: Touch::default(),
@@ -781,6 +783,13 @@ impl<V: View> Runtime<V> {
 
     #[allow(clippy::too_many_lines)]
     fn input_event(&mut self, event: &InputEvent) {
+        if matches!(
+            event.kind,
+            EventKind::DragOver | EventKind::Drop | EventKind::DragLeave
+        ) {
+            self.receive_drop(event);
+            return;
+        }
         if event.kind == EventKind::Wheel || event.kind.is_gesture() {
             self.gesture(event);
         }
@@ -1520,6 +1529,31 @@ impl<V: View> PlatformHost for Host<V> {
             button: Some(button),
             pointer,
             pos: (x, y),
+            ..Default::default()
+        });
+    }
+    fn on_drag_entered(&mut self, surface: SurfaceId, data: byard_core::DropData) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::DragOver,
+            pos: data.at,
+            payload: Some(InputPayload::Drop(data)),
+            ..Default::default()
+        });
+    }
+    fn on_drag_left(&mut self, surface: SurfaceId) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::DragLeave,
+            ..Default::default()
+        });
+    }
+    fn on_drop(&mut self, surface: SurfaceId, data: byard_core::DropData) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::Drop,
+            pos: data.at,
+            payload: Some(InputPayload::Drop(data)),
             ..Default::default()
         });
     }

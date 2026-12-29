@@ -1093,6 +1093,7 @@ impl Painter<'_> {
                 on: area.on.start..area.on.end,
                 focusable,
                 tracked: !text && area.tracked,
+                drop_accept: area.drop_accept,
                 through: false,
                 layer: 0,
                 group: match area.role {
@@ -1170,6 +1171,7 @@ impl Painter<'_> {
                 on: area.map_or(0..0, |area| area.on.start..area.on.end),
                 focusable: true,
                 tracked: area.is_some_and(|area| area.tracked),
+                drop_accept: area.map_or([false; 4], |a| a.drop_accept),
                 through: false,
                 layer: 0,
                 group: None,

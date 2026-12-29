@@ -57,7 +57,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -539,7 +539,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -945,7 +945,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1385,7 +1385,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1576,7 +1576,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1791,7 +1791,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1897,7 +1897,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -2036,7 +2036,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2699,7 +2699,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -3224,7 +3224,7 @@ fn buttons(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     let mut view = {init};
     let _ = collect(&view);
     {script}
@@ -4174,7 +4174,7 @@ fn toggles(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 19);
+    assert_eq!(native::SCHEMA, 20);
     let mut view = View::default();
     collect(&view);
     {script}
@@ -5766,7 +5766,7 @@ fn vector_fields_survive_removal_of_the_source_asset() {
     let host = r#"
 mod native;
 fn main() {
-    assert_eq!((native::SCHEMA,native::EDITION),(19,"2027"));
+    assert_eq!((native::SCHEMA,native::EDITION),(20,"2027"));
     let mut view=native::View::default();
     assert!(view.tap(0).map(|u|(u.changed,u.overflow)).is_none());
     let mut seen=Vec::new();
@@ -6975,5 +6975,110 @@ fn main() {
     }
 }
 "#);
+    }
+}
+
+#[test]
+fn incoming_drop_reads_paths_then_links_then_optional_text() {
+    let project = Project::new("incoming-drop");
+    let source = r#"
+View Main() {
+    var status = "start"
+    Box #[width: 120, height: 40, drop_accept: [.files, .urls, .text],
+        drop(d) => status = d.files[0] ?? d.urls[0] ?? d.text ?? "empty"
+    ] { on drop_target { bg: 0xFFAABB } Text(status) }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::{Details, Event, Node, View};
+fn main() {
+    let mut view = View::default();
+    let mut action = None;
+    view.visit(|node| if let Node::Area(area) = node {
+        assert_eq!(area.drop_accept, [true, true, true, false]);
+        action = area.on.iter().find(|(event, _)| *event == Event::Drop).map(|(_,id)| *id);
+    });
+    let files = ["a b".to_owned()];
+    let urls = ["https://example.org".to_owned()];
+    let mut data = Details { files: &files, urls: &urls, text: Some("niño"), ..Details::default() };
+    for expected in ["a b", "https://example.org", "niño", "empty"] {
+        view.act(action.unwrap(), &data).unwrap();
+        let mut out = String::new();
+        view.visit(|node| if let Node::Text {label,..} = node { out = label.to_string(); });
+        assert_eq!(out, expected);
+        if !data.files.is_empty() { data.files = &[]; }
+        else if !data.urls.is_empty() { data.urls = &[]; }
+        else { data.text = None; }
+    }
+}
+"#,
+        );
+    }
+}
+
+#[test]
+fn incoming_drop_highlights_the_target_and_preserves_image_bytes() {
+    let project = Project::new("image-drop");
+    let source = r#"
+View Main() {
+    var pixels: List<Int> = []
+    Box #[width: 120, height: 60, drop_accept: [.image],
+           drop(d) => pixels = d.image ?? []] {
+        on drop_target { bg: 0xFFAABB }
+        Text("{pixels[0] ?? 0}")
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::{Details, Event, Node, Target, Touch, View};
+fn read(view: &View) -> (bool, String) {
+    let mut highlighted = false;
+    let mut label = String::new();
+    view.visit(|node| match node {
+        Node::Open {props} => highlighted = props.bg.is_some(),
+        Node::Text {label: text,..} => label = text.to_string(),
+        _ => {}
+    });
+    (highlighted, label)
+}
+fn main() {
+    let mut view = View::default();
+    let mut action = None;
+    view.visit(|node| if let Node::Area(area) = node {
+        assert_eq!(area.drop_accept, [false, false, false, true]);
+        action = area.on.iter().find(|(event, _)| *event == Event::Drop).map(|(_,id)| *id);
+    });
+    let id = action.unwrap();
+    assert_eq!(read(&view), (false, "0".into()));
+    assert!(view.touch(Touch { drop_target: Some(Target::Action(id)), ..Touch::default() }));
+    assert_eq!(read(&view), (true, "0".into()));
+    view.act(id, &Details { image: Some(&[255, 0, 128]), ..Details::default() }).unwrap();
+    assert!(view.touch(Touch::default()));
+    assert_eq!(read(&view), (false, "255".into()));
+    view.act(id, &Details::default()).unwrap();
+    assert_eq!(read(&view), (false, "0".into()));
+}
+"#,
+        );
     }
 }

@@ -743,7 +743,7 @@ impl Interpreter {
     }
 
     /// Whether the program asked to end: a window closed that has no
-    /// `close =>`, or the last window closed (RFC-0068 §2).
+    /// `close =>`, or the last window of a program without panels closed (RFC-0068 §2).
     #[must_use]
     pub fn quit_requested(&self) -> bool {
         self.surfaces.as_ref().is_some_and(|s| s.quit)
@@ -1587,7 +1587,7 @@ impl Interpreter {
                     i = 0;
                 }
             }
-            if s.live.is_empty() && s.had_any {
+            if s.live.is_empty() && s.had_any && !self.shell_entry {
                 // The last window closed, and a program of windows alone has
                 // nothing left to show.
                 s.quit = true;

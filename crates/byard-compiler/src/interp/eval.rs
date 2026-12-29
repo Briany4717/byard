@@ -1453,6 +1453,8 @@ pub struct Interpreter {
     /// nothing else of this feature built, for every program that has one
     /// window.
     surfaces: Option<Box<surfaces::Surfaces>>,
+    /// The entry can create panels even when all screens are disconnected.
+    shell_entry: bool,
     /// The signals behind the `window` of each `Window` lowered, by the
     /// element's uid. Empty for a program with none.
     window_pairs: Vec<(u32, (SignalId, SignalId))>,
@@ -3417,6 +3419,10 @@ impl Interpreter {
     /// names), then lowers its top-level elements into a render tree, handling
     /// `when`/`for` structural members.
     pub fn lower_view(&mut self, view: &ViewDecl, known_views: &[&str]) -> Vec<RenderNode> {
+        // Determine this once per lowering, independent of the order in
+        // which the host loads the views and enables surface dispatch.
+        self.shell_entry = (!self.window_sites.is_empty() || self.has_surfaces())
+            && self.view_table.has_panel(view);
         self.action_cache.clear();
         // RFC-0032 §R4: another view is another tree, and last frame's build
         // order says nothing about it. The same view lowered again (the HUD's

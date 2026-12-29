@@ -76,6 +76,11 @@ pub struct ViewTable {
 }
 
 impl ViewTable {
+    /// A shell can be waiting for its first screen, with no mounted panel.
+    pub(super) fn has_panel(&self, entry: &ViewDecl) -> bool {
+        crate::surfaces::surface_shape_of(&self.decls, entry).has_panel
+    }
+
     /// Builds the table of `views`, returning it alongside the
     /// [`CompileError::IntrinsicShadowed`] diagnostics for any view that
     /// collides with an RFC-0005 intrinsic.

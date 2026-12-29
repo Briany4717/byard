@@ -108,6 +108,9 @@ pub struct Window {
     pub system_dark: bool,
     /// Whether the person asked the system for less motion.
     pub reduced_motion: bool,
+    /// Space reserved for system controls, in logical pixels, in the order
+    /// top, left, bottom, right. Zero when the controls cover no content.
+    pub safe_insets: [f64; 4],
 }
 
 impl Default for Window {
@@ -118,6 +121,7 @@ impl Default for Window {
             focused: true,
             system_dark: false,
             reduced_motion: false,
+            safe_insets: [0.0; 4],
         }
     }
 }
@@ -817,6 +821,15 @@ impl<V: View> Runtime<V> {
             }
         }
         match event.kind {
+            EventKind::SafeInsets => {
+                if let Some(InputPayload::Insets(edges)) = &event.payload {
+                    self.tell(Window {
+                        safe_insets: [edges.top, edges.left, edges.bottom, edges.right]
+                            .map(f64::from),
+                        ..self.window
+                    });
+                }
+            }
             EventKind::SurfaceResized => {
                 self.size = event.pos;
                 self.tell(Window {
@@ -1132,6 +1145,7 @@ impl<V: View> Runtime<V> {
         self.sync_focus();
         frame.set_pointer_cursor(self.scene.cursors.resolve(self.pointer, captured));
         self.paint.apply(frame);
+        self.publish_window_regions(frame);
         self.settle_offsets();
         self.sync_page_offsets();
         self.advance_snap_anims();
@@ -1493,6 +1507,27 @@ impl<V: View> PlatformHost for Host<V> {
         }
         Ok(())
     }
+    fn window_drag_at(&self, surface: SurfaceId, x: f32, y: f32) -> bool {
+        self.engine
+            .as_ref()
+            .and_then(|engine| engine.latest_frame_for(surface))
+            .is_some_and(|frame| frame.starts_window_drag(x, y))
+    }
+
+    fn on_safe_insets(&mut self, surface: SurfaceId, insets: byard_core::SafeInsets) {
+        if surface == SurfaceId::MAIN && self.engine.is_none() {
+            self.asked.safe_insets =
+                [insets.top, insets.left, insets.bottom, insets.right].map(f64::from);
+            return;
+        }
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::SafeInsets,
+            payload: Some(InputPayload::Insets(insets)),
+            ..Default::default()
+        });
+    }
+
     fn on_resize(&mut self, surface: SurfaceId, size: WindowSize) {
         if let Some(engine) = &mut self.engine {
             engine.on_resize(size.width, size.height, size.scale_factor);

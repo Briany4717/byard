@@ -146,6 +146,7 @@ impl Words<'_> {
     fn area(&mut self, column: &mut Column<'_>) {
         let (id, measured) = (self.maybe(), self.maybe());
         let (enabled, tracked, through) = (self.read(), self.read(), self.read());
+        let drag_region = self.read();
         let drop_accept = [(); 4].map(|()| self.read());
         let apart = self.read();
         let focused = self.maybe();
@@ -208,6 +209,7 @@ impl Words<'_> {
                 enabled,
                 tracked,
                 drop_accept,
+                drag_region,
                 through,
                 apart,
                 focused,
@@ -955,9 +957,10 @@ impl View for Remote {
             focused,
             system_dark,
             reduced_motion,
+            safe_insets: [top, left, bottom, right],
         } = window;
         self.act(&format!(
-            "window {width} {height} {focused} {system_dark} {reduced_motion}"
+            "window {width} {height} {focused} {system_dark} {reduced_motion} {top} {left} {bottom} {right}"
         ))
     }
 

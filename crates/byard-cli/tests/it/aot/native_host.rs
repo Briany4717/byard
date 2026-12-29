@@ -52,7 +52,7 @@ pub trait Mounted {
     /// dragged.
     fn touch(&mut self, on: [Option<(bool, usize)>; 4], is: [bool; 2]) -> bool;
     /// Tells it `[width, height]` and `[focused, dark, less motion]`.
-    fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> Answer;
+    fn window(&mut self, size: [f64; 2], is: [bool; 3], safe_insets: [f64; 4]) -> Answer;
     fn turns(&mut self, moves: bool);
     fn turn(&mut self, id: usize, turn: &str) -> Answer;
     fn leave(&mut self, gone: &[usize]) -> Answer;
@@ -569,10 +569,10 @@ macro_rules! mounted {
                     }
                     Node::Area(area) => {
                         let &Area {
-                            id, on, measured, enabled, focused, tracked, drop_accept, through, apart, role, hidden, label, description,
+                            id, on, measured, enabled, focused, tracked, drop_accept, drag_region, through, apart, role, hidden, label, description,
                             value, checked, mixed, selected, expanded, disabled, live, range,
                         } = area;
-                        let said = none().say(id).say(measured).say(enabled).say(tracked).say(through);
+                        let said = none().say(id).say(measured).say(enabled).say(tracked).say(through).say(drag_region);
                         let said = drop_accept.into_iter().fold(said, |out, flag| out.say(flag));
                         let said = said.say(apart).say(focused).word(role);
                         let said = said.say(hidden).words(label).words(description).words(value);
@@ -723,14 +723,14 @@ macro_rules! mounted {
                 Self::touch(self, touch)
             }
 
-            fn window(&mut self, size: [f64; 2], is: [bool; 3]) -> $crate::host::Answer {
+            fn window(&mut self, size: [f64; 2], is: [bool; 3], safe_insets: [f64; 4]) -> $crate::host::Answer {
                 let ([width, height], [focused, system_dark, reduced_motion]) = (size, is);
                 let window = $crate::$module::Window {
                     width,
                     height,
                     focused,
                     system_dark,
-                    reduced_motion,
+                    reduced_motion, safe_insets,
                 };
                 Self::window(self, window).map(|u| (u.changed, u.overflow))
             }
@@ -929,7 +929,12 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
         "window" => {
             let size = [number(words.next())?, number(words.next())?];
             let mut is = || words.next() == Some("true");
-            answered(view.window(size, [is(), is(), is()]))
+            let flags = [is(), is(), is()];
+            let mut edges = [0.0; 4];
+            for edge in &mut edges {
+                *edge = number(words.next())?;
+            }
+            answered(view.window(size, flags, edges))
         }
         _ => {
             let id = number(words.next())?;

@@ -768,7 +768,11 @@ The following constructs are supported.
   the theme of the project: `theme.*` tokens, `t.dark`, colours by name and the
   sizes of `typo`.
 - What the window is like, by its fields: `window.width`, `window.height`,
-  `window.focused`, `window.system_dark` and `window.reduced_motion`. A host of
+  `window.focused`, `window.system_dark`, `window.reduced_motion` and
+  `window.safe_insets`. The latter exposes `top`, `left`, `bottom` and `right`
+  in logical pixels. Native hosts pass those four values in that order in
+  `Window::safe_insets`. They default to zero. A container with
+  `drag_region: true` moves the window when pressed outside its controls. A host of
   your own tells the view with `View::window(Window { … })`.
 - Lifecycle effects (`on mount => …`, `on unmount => …`), timers (`every D => …`,
   `after D => …`) and the local clock (`now()`). Lifecycle blocks and timers

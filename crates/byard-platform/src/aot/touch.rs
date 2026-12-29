@@ -115,6 +115,7 @@ pub(super) struct Item {
     /// Whether it is drawn another way under the pointer or a press.
     pub tracked: bool,
     pub drop_accept: [bool; 4],
+    pub drag_region: bool,
     /// Whether the pointer goes through it.
     pub through: bool,
     /// The keys that press it.
@@ -244,12 +245,40 @@ impl<V: View> Runtime<V> {
 
     /// The element a press at `at` is the business of.
     pub(super) fn press_owner(&self, at: (f32, f32)) -> Option<usize> {
-        let presses = |item: &Item| {
-            let on = self.scene.tree.handlers.get(item.on.start..item.on.end);
-            !matches!(item.kind, Use::Actions)
-                || on.is_some_and(|on| on.iter().any(|(event, _)| event.is_press()))
-        };
-        self.topmost(at, presses).max(self.focusable_at(at))
+        self.topmost(at, |item| self.takes_press(item))
+            .max(self.focusable_at(at))
+    }
+
+    fn takes_press(&self, item: &Item) -> bool {
+        let on = self.scene.tree.handlers.get(item.on.start..item.on.end);
+        !matches!(item.kind, Use::Actions)
+            || on.is_some_and(|on| on.iter().any(|(event, _)| event.is_press()))
+    }
+
+    /// Publish in paint order so controls above a title bar keep their presses.
+    pub(super) fn publish_window_regions(&self, frame: &mut byard_core::frame::RenderFrame) {
+        if !self.scene.tree.has_drag_regions {
+            return;
+        }
+        for (order, item) in self.items.iter().enumerate().skip(self.layers.floor) {
+            if item.through {
+                continue;
+            }
+            let region = |[x, y, w, h]: [f32; 4]| {
+                let rect = Rect::new(x, y, w, h);
+                byard_core::frame::HitRegion {
+                    rect: item.seen.map_or(rect, |clip| rect.intersect(clip)),
+                    frame: (!item.drawn.is_identity()).then_some(item.drawn),
+                    order: u32::try_from(order).unwrap_or(u32::MAX),
+                }
+            };
+            if item.drag_region {
+                frame.push_drag_region(region(item.rect));
+            }
+            if item.tracked || item.focusable || self.takes_press(item) {
+                frame.push_press_region(region(item.area));
+            }
+        }
     }
 
     pub(super) fn find(&self, target: Target) -> Option<usize> {

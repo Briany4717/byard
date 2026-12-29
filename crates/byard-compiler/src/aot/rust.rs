@@ -2805,6 +2805,7 @@ const WINDOW: &str = r"
                     enabled: area.enabled,
                     focused: area.focused,
                     tracked: area.tracked, drop_accept: area.drop_accept,
+                drag_region: area.drag_region,
                     through: area.through,
                     apart: area.apart,
                     role: area.role,
@@ -2902,8 +2903,8 @@ const WINDOW: &str = r"
     }
 
     fn window(&mut self, window: byard_platform::aot::Window) -> Option<byard_platform::aot::Update> {
-        let byard_platform::aot::Window { width, height, focused, system_dark, reduced_motion } = window;
-        let window = Window { width, height, focused, system_dark, reduced_motion };
+        let byard_platform::aot::Window { width, height, focused, system_dark, reduced_motion, safe_insets } = window;
+        let window = Window { width, height, focused, system_dark, reduced_motion, safe_insets };
         View::window(self, window).map(|update| byard_platform::aot::Update {
             changed: update.changed,
             overflow: update.overflow,

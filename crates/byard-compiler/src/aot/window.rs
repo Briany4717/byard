@@ -24,17 +24,23 @@ pub struct Window {
     pub system_dark: bool,
     /// Whether the person asked the system for less motion.
     pub reduced_motion: bool,
+    /// Space reserved for system controls, in logical pixels, in the order
+    /// top, left, bottom, right. Zero when the controls cover no content.
+    pub safe_insets: [f64; 4],
 }
 impl Default for Window {
     fn default() -> Self {
-        Self { width: 0.0, height: 0.0, focused: true, system_dark: false, reduced_motion: false }
+        Self { width: 0.0, height: 0.0, focused: true, system_dark: false, reduced_motion: false, safe_insets: [0.0; 4] }
     }
 }
 ";
 
 /// Which of a window's fields a view reads.
 #[derive(Default)]
-pub(super) struct Reads([bool; FIELDS.len()]);
+pub(super) struct Reads {
+    fields: [bool; FIELDS.len()],
+    safe_insets: bool,
+}
 
 const FIELDS: [(&str, Kind); 5] = [
     ("width", Kind::Float),
@@ -47,11 +53,11 @@ const FIELDS: [(&str, Kind); 5] = [
 impl Reads {
     /// Notes that a view reads the field at `at`.
     pub(super) fn read(&mut self, at: usize) {
-        self.0[at] = true;
+        self.fields[at] = true;
     }
 
     fn any(&self) -> bool {
-        self.0.contains(&true)
+        self.safe_insets || self.fields.contains(&true)
     }
 }
 
@@ -63,6 +69,22 @@ impl Expressions<'_> {
         field: &str,
         span: Span,
     ) -> Result<Value, Failure> {
+        if field == "safe_insets" {
+            self.window.safe_insets = true;
+            let edges = ["top", "left", "bottom", "right"];
+            let shape = edges.map(|name| (name, Kind::Float, false));
+            let (id, _) = self.record_of(&shape, span)?;
+            // A declared record of the same shape may order its fields differently.
+            let mut code = format!("ByldRec{id} {{ ");
+            for (edge, name) in edges.iter().enumerate() {
+                let (slot, _) = self
+                    .record_field(id, name)
+                    .ok_or((span, "missing inset edge"))?;
+                let _ = write!(code, "f{slot}: ({}).safe_insets[{edge}], ", self.code(base));
+            }
+            code.push('}');
+            return Ok(self.value(Kind::Record(id), code));
+        }
         let Some(at) = FIELDS.iter().position(|(name, _)| *name == field) else {
             return Err((span, "native views are not told this of their window"));
         };
@@ -116,9 +138,12 @@ impl<'a> Lower<'a> {
         out.push_str(
             "let was = std::mem::replace(&mut self.vars.window, window);\nlet mut moved = false;\n",
         );
+        if self.expressions.window.safe_insets {
+            out.push_str("moved |= was.safe_insets != window.safe_insets;\n");
+        }
         for ((field, kind), _) in FIELDS
             .iter()
-            .zip(self.expressions.window.0)
+            .zip(self.expressions.window.fields)
             .filter(|(_, read)| *read)
         {
             let bits = if *kind == Kind::Float {

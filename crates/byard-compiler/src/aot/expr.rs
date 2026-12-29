@@ -4208,7 +4208,7 @@ impl<'a> Expressions<'a> {
 
     /// The type of a record that no declaration names, which is what it holds.
     /// One with the same fields in another order is of the first's.
-    fn record_of(
+    pub(super) fn record_of(
         &mut self,
         shape: &[(&str, Kind, bool)],
         span: Span,

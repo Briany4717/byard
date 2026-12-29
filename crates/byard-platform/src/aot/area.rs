@@ -167,6 +167,8 @@ pub struct Area<'a> {
     pub tracked: bool,
     /// Accepted drop kinds in order of files, URLs, text and image.
     pub drop_accept: [bool; 4],
+    /// A press on unoccupied space moves the window.
+    pub drag_region: bool,
     /// Whether the pointer goes through it and all that is in it.
     pub through: bool,
     /// Whether what is in it is told on its own, though its role is one that is
@@ -207,6 +209,7 @@ impl Default for Area<'_> {
             focused: None,
             tracked: false,
             drop_accept: [false; 4],
+            drag_region: false,
             through: false,
             apart: false,
             role: None,
@@ -237,6 +240,8 @@ pub(super) struct Kept {
     pub tracked: bool,
     /// Accepted drop kinds in order of files, URLs, text and image.
     pub drop_accept: [bool; 4],
+    /// A press on unoccupied space moves the window.
+    pub drag_region: bool,
     pub through: bool,
     pub apart: bool,
     pub role: Option<AccessRole>,
@@ -287,6 +292,7 @@ impl Tree {
         let from = self.handlers.len();
         self.handlers.extend(on);
         let on = from..self.handlers.len();
+        self.has_drag_regions |= area.drag_region;
         let kept = Kept {
             id: area.id,
             on,
@@ -295,6 +301,7 @@ impl Tree {
             focused: area.focused,
             tracked: area.tracked,
             drop_accept: area.drop_accept,
+            drag_region: area.drag_region,
             through: area.through,
             apart: area.apart,
             role: area.role.and_then(AccessRole::from_keyword),

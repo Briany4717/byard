@@ -177,6 +177,8 @@ pub struct Area<'a> {
     pub tracked: bool,
     /// Accepted drop kinds in order of files, URLs, text and image.
     pub drop_accept: [bool; 4],
+    /// A press on unoccupied space moves the window.
+    pub drag_region: bool,
     /// Whether the pointer goes through it and all that is in it.
     pub through: bool,
     /// Whether what is in it is told on its own, though its role is one that is
@@ -215,7 +217,7 @@ impl Area<'_> {
         measured: None,
         enabled: true,
         focused: None,
-        tracked: false, drop_accept: [false; 4],
+        tracked: false, drop_accept: [false; 4], drag_region: false,
         through: false,
         apart: false,
         role: None,
@@ -688,6 +690,7 @@ impl<'a> Lower<'a> {
         let mut focus_attr = None;
         let mut drag_out = None;
         let mut drop_accept = [false; 4];
+        let mut drag_region = None;
         if let Some(held) = held {
             control = Some(held.number);
             states.disabled = held.disabled.map(str::to_owned);
@@ -770,6 +773,9 @@ impl<'a> Lower<'a> {
                 }
                 (_, "selected") => states.selected = Some(self.compile_bool_prop(attr, env)?),
                 (_, "invalid") => states.invalid = Some(self.compile_bool_prop(attr, env)?),
+                (AttrKind::Prop { .. }, "drag_region") if !layer && control.is_none() => {
+                    drag_region = Some(self.compile_bool_prop(attr, env)?);
+                }
                 (_, "interactive") => through = Some(self.compile_bool_prop(attr, env)?),
                 _ => rest.push(attr),
             }
@@ -816,6 +822,7 @@ impl<'a> Lower<'a> {
         let numbered = control.is_none()
             && (button
                 || layer
+                || drag_region.is_some()
                 || drag_out.is_some()
                 || drop_accept.contains(&true)
                 || anchored_container
@@ -900,7 +907,8 @@ impl<'a> Lower<'a> {
             self.model.actions.push((false, String::new()));
         }
 
-        let plain = drag_out.is_none()
+        let plain = drag_region.is_none()
+            && drag_out.is_none()
             && !drop_accept.contains(&true)
             && button
             && !child_button
@@ -942,6 +950,9 @@ impl<'a> Lower<'a> {
             }
             if let Some(focused) = &focused {
                 let _ = write!(area, "focused: Some({focused}), ");
+            }
+            if let Some(drag) = drag_region {
+                let _ = write!(area, "drag_region: {drag}, ");
             }
             if drop_accept.contains(&true) {
                 let _ = write!(area, "drop_accept: {drop_accept:?}, ");

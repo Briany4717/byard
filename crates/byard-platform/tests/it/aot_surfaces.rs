@@ -19,8 +19,8 @@ impl View for Probe {
         let w = self.0;
         column.text(
             format_args!(
-                "{} {} {} {}",
-                w.width, w.focused, w.system_dark, w.reduced_motion
+                "{} {} {} {} {:?}",
+                w.width, w.focused, w.system_dark, w.reduced_motion, w.safe_insets
             ),
             &Style::default(),
         );
@@ -44,7 +44,19 @@ fn focus_and_size_are_local_but_system_preferences_reach_every_window() {
     let id = SurfaceId::new(7);
     let mut main = Runtime::new(Probe::default(), size);
     let mut other = Runtime::for_surface(Probe::default(), size, id);
+    let insets = |edges| InputEvent {
+        surface: id,
+        kind: EventKind::SafeInsets,
+        payload: Some(InputPayload::Insets(edges)),
+        ..Default::default()
+    };
     let events = [
+        insets(byard_core::SafeInsets {
+            top: 2.0,
+            left: 71.5,
+            bottom: 1.0,
+            right: 4.0,
+        }),
         InputEvent {
             surface: id,
             kind: EventKind::SurfaceResized,
@@ -73,8 +85,18 @@ fn focus_and_size_are_local_but_system_preferences_reach_every_window() {
             ..Default::default()
         },
     ];
-    assert_eq!(read(&mut main, &events), "400 false true true");
-    assert_eq!(read(&mut other, &events), "720 true true true");
+    assert_eq!(
+        read(&mut main, &events),
+        "400 false true true [0.0, 0.0, 0.0, 0.0]"
+    );
+    assert_eq!(
+        read(&mut other, &events),
+        "720 true true true [2.0, 71.5, 1.0, 4.0]"
+    );
+    assert_eq!(
+        read(&mut other, &[insets(byard_core::SafeInsets::ZERO)]),
+        "720 true true true [0.0, 0.0, 0.0, 0.0]"
+    );
 }
 
 #[derive(Default)]
@@ -296,4 +318,62 @@ fn incoming_drops_filter_kinds_and_leave_once_on_the_receiving_surface() {
         ),
         "log over leave over drop leave"
     );
+}
+
+struct TitleBar(bool);
+
+impl View for TitleBar {
+    fn draw(&self, column: &mut Column<'_>) {
+        use byard_platform::aot::Area;
+        column.area(
+            &Area {
+                id: Some(1),
+                drag_region: self.0,
+                ..Area::default()
+            },
+            [],
+        );
+        column.open(&Style {
+            width: Some(240.0),
+            height: Some(40.0),
+            ..Style::default()
+        });
+        column.button(
+            format_args!("Edit"),
+            true,
+            2,
+            &Style {
+                width: Some(65.0),
+                height: Some(36.0),
+                ..Style::default()
+            },
+        );
+        column.close();
+    }
+    fn activate(&mut self, action: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+        assert_eq!(action, 2);
+        self.0 = false;
+        None
+    }
+}
+
+#[test]
+fn title_bar_moves_the_window_only_outside_controls_until_disabled() {
+    let mut runtime = Runtime::new(TitleBar(true), (300.0, 120.0));
+    let mut frame = RenderFrame::new();
+    runtime.evaluate_tick(&mut frame, &[], &[]);
+    assert_eq!(frame.drag_regions().len(), 1);
+    assert!(frame.starts_window_drag(188.0, 16.0));
+    assert!(!frame.starts_window_drag(25.0, 16.0));
+    assert!(!frame.starts_window_drag(188.0, 41.0));
+    let tap = [EventKind::PointerDown, EventKind::PointerUp].map(|kind| InputEvent {
+        kind,
+        pos: (25.0, 16.0),
+        button: Some(byard_core::PointerButton::Left),
+        ..Default::default()
+    });
+    frame.clear();
+    runtime.evaluate_tick(&mut frame, &tap, &[]);
+    assert!(frame.drag_regions().is_empty());
+    assert!(!frame.starts_window_drag(188.0, 16.0));
 }

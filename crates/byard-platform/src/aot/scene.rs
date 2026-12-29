@@ -186,6 +186,7 @@ pub(super) struct Tree {
     pub vectors: Vec<(u32, &'static [u8])>,
     pub items: Vec<Item>,
     pub areas: Vec<Kept>,
+    pub has_drag_regions: bool,
     /// What the areas answer to, and the action of each.
     pub handlers: Vec<(Event, usize)>,
     pub extras: Vec<Extra>,
@@ -207,6 +208,7 @@ impl Tree {
         self.items.clear();
         self.vectors.clear();
         self.areas.clear();
+        self.has_drag_regions = false;
         self.handlers.clear();
         self.extras.clear();
         self.shadows.clear();

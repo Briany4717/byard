@@ -1094,6 +1094,7 @@ impl Painter<'_> {
                 focusable,
                 tracked: !text && area.tracked,
                 drop_accept: area.drop_accept,
+                drag_region: area.drag_region,
                 through: false,
                 layer: 0,
                 group: match area.role {
@@ -1172,6 +1173,7 @@ impl Painter<'_> {
                 focusable: true,
                 tracked: area.is_some_and(|area| area.tracked),
                 drop_accept: area.map_or([false; 4], |a| a.drop_accept),
+                drag_region: area.is_some_and(|a| a.drag_region),
                 through: false,
                 layer: 0,
                 group: None,

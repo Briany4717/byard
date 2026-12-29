@@ -7082,3 +7082,53 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn native_safe_insets_are_reactive_and_reset_in_full_screen() {
+    let project = Project::new("safe-insets");
+    let source = r#"
+View Main() {
+    let edges = window.safe_insets
+    Row #[drag_region: window.safe_insets.left > 0, p: (left: window.safe_insets.left)] {
+        Text("{edges.top}/{edges.left}/{edges.bottom}/{edges.right}")
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::{Node, View, Window};
+fn label(view: &View) -> (bool, String) {
+    let mut drag = None;
+    let mut result = String::new();
+    view.visit(|node| match node {
+        Node::Area(area) => drag = Some(area.drag_region),
+        Node::Text { label, .. } => result = label.to_string(),
+        _ => {}
+    });
+    (drag.unwrap(), result)
+}
+fn main() {
+    let mut view = View::default();
+    let plain = label(&view);
+    assert!(!plain.0);
+    let inset = Window { safe_insets: [2.5, 74.5, 1.5, 8.5], ..Window::default() };
+    assert!(view.window(inset).unwrap().changed);
+    assert_eq!(label(&view), (true, "2.5/74.5/1.5/8.5".into()));
+    assert!(view.window(inset).is_none());
+    assert!(view.window(Window { width: 400.0, ..inset }).is_none());
+    assert!(view.window(Window::default()).unwrap().changed);
+    assert_eq!(label(&view), plain);
+}
+"#,
+        );
+    }
+}

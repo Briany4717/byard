@@ -6680,3 +6680,72 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn native_palette_reverses_scheme_fades_and_restarts_from_a_repaint() {
+    let project = Project::new("palette-reversal");
+    fs::write(
+        project.0.join("byard.toml"),
+        "[project]\nname = \"palette\"\nentry = \"main.byd\"\nedition = \"2027\"\n",
+    )
+    .unwrap();
+    let source = r#"
+View Main() {
+    inject Theme as t
+    Column {
+        Text("{t.surface}")
+        Button("Flip") => t.dark = !t.dark
+        Button("Paint") => t.lightColors = ["surface": 0]
+    }
+}
+"#;
+    fs::write(project.0.join("main.byd"), source).unwrap();
+    let mut theme = byard_compiler::interp::theme::Theme::byard_base();
+    theme.active_dark = false;
+    theme.transition_ms = 100;
+    let module = byard_compiler::aot::emit_rust(&project.program(), &theme).unwrap();
+    project.run(
+        module.as_bytes(),
+        r#"
+pub mod native;
+use native::{Node, View};
+fn sample(v: &mut View, time: u64) -> i64 {
+    let _ = v.advance(time);
+    let mut result = None;
+    v.visit(|node| if let Node::Text {label,..} = node {
+        result = Some(label.to_string().parse().unwrap());
+    });
+    // Interpolated colours have an explicit alpha channel, unlike opaque tokens.
+    let hex: i64 = result.unwrap();
+    assert!(hex >> 24 == 0 || hex >> 24 == 0x1ff);
+    hex & 0xffffff
+}
+fn main() {
+    let mut v = View::default();
+    let light = sample(&mut v, 0);
+    assert!(!v.animates());
+    v.tap(0).unwrap();
+    assert_eq!(sample(&mut v, 0), light);
+    let quarter = sample(&mut v, 25);
+    assert_ne!(quarter, light);
+    assert!(v.animates());
+    v.tap(0).unwrap();
+    assert_eq!(sample(&mut v, 25), quarter);
+    assert_eq!(sample(&mut v, 50), light);
+    assert!(!v.animates());
+    v.tap(1).unwrap();
+    assert_eq!(sample(&mut v, 50), light);
+    let half = sample(&mut v, 100);
+    assert_ne!(half, light);
+    v.tap(0).unwrap();
+    assert_eq!(sample(&mut v, 100), half);
+    assert!(v.animates());
+    assert_ne!(sample(&mut v, 150), sample(&mut v, 200));
+    v.tap(0).unwrap();
+    sample(&mut v, 200);
+    assert_eq!(sample(&mut v, 300), 0);
+    assert!(!v.animates());
+}
+"#,
+    );
+}

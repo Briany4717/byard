@@ -5,6 +5,7 @@ struct ByldPalette {
     to: Vec<i64>,
     at: u64,
     mix: f32,
+    from_picture: bool,
     dark: bool,
     revision: u64,
 }
@@ -104,16 +105,24 @@ impl ByldTheme {
     fn draw(&self, now: u64) {
         let mut drawn = self.drawn.borrow_mut();
         if let Some(prev) = drawn.as_mut()
-            && prev.dark == self.dark
             && prev.revision == self.revision
+            && (prev.dark == self.dark || (prev.mix < 1.0 && !prev.from_picture))
         {
-            if prev.mix < 1.0 {
+            if prev.dark != self.dark {
+                // A plain scheme fade is symmetric. Reversing it needs only
+                // the elapsed portion of the transition, and no allocation.
+                std::mem::swap(&mut prev.from, &mut prev.to);
+                prev.dark = self.dark;
+                prev.at = now;
+                prev.mix = 1.0 - prev.mix;
+            } else if prev.mix < 1.0 {
                 prev.mix = (prev.mix + now.saturating_sub(prev.at) as f32 / BYLD_FADE_MS.max(1.0))
                     .min(1.0);
                 prev.at = now;
-                if prev.mix >= 1.0 {
-                    prev.from = Vec::new();
-                }
+            }
+            if prev.mix >= 1.0 && (!prev.from.is_empty() || prev.from_picture) {
+                prev.from = Vec::new();
+                prev.from_picture = false;
             }
             return;
         }
@@ -124,10 +133,21 @@ impl ByldTheme {
         };
         let mut from = Vec::new();
         let mut mix = 1.0;
+        let mut from_picture = false;
         if BYLD_FADE_MS > 0.0
-            && let Some(prev) = drawn.as_ref()
+            && let Some(prev) = drawn.as_mut()
         {
-            from = (0..to.len()).map(|i| prev.color(i)).collect();
+            from_picture = prev.revision != self.revision || prev.from_picture;
+            from = if prev.mix >= 1.0 {
+                std::mem::take(&mut prev.to)
+            } else {
+                // Each sample only depends on the matching source and target.
+                // Reuse the source table when interrupted during a repaint.
+                for i in 0..prev.from.len() {
+                    prev.from[i] = prev.color(i);
+                }
+                std::mem::take(&mut prev.from)
+            };
             mix = 0.0;
         }
         *drawn = Some(ByldPalette {
@@ -135,6 +155,7 @@ impl ByldTheme {
             to,
             at: now,
             mix,
+            from_picture,
             dark: self.dark,
             revision: self.revision,
         });

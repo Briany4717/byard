@@ -45,7 +45,7 @@ impl Project {
     }
 
     /// Builds `module` with `host` and gives back the program.
-    fn build(&self, module: &[u8], host: &str) -> PathBuf {
+    pub(super) fn build(&self, module: &[u8], host: &str) -> PathBuf {
         fs::write(self.0.join("native.rs"), module).unwrap();
         let main = self.0.join("main.rs");
         fs::write(&main, host).unwrap();

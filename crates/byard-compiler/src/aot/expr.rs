@@ -2165,7 +2165,17 @@ impl<'a> Expressions<'a> {
             }
             let mut left = self.compile_token(lhs, scope, expected)?;
             if left.kind == Kind::None {
-                return self.compile_in(rhs, scope, expected);
+                let fallback = self.compile_in(rhs, scope, expected)?;
+                let mut code = format!("{{ let _ = {}; ", self.code(left));
+                code.push_str(&self.owned(fallback));
+                code.push_str(" }");
+                return Ok(self.rewritten(
+                    Value {
+                        place: false,
+                        ..fallback
+                    },
+                    code,
+                ));
             }
             if !left.optional {
                 return Ok(left);
@@ -3760,6 +3770,22 @@ impl<'a> Expressions<'a> {
     }
 
     fn field_access(&mut self, base: Value, field: &str, span: Span) -> Result<Value, Failure> {
+        if base.kind == Kind::None {
+            // A plain member read faults when it runs. An optional read
+            // bypasses this path. Report once per site, even across frames.
+            let message = format!(
+                "warning[ReadOfNothing]: `.{field}` was read from nothing at bytes {}..{}",
+                span.start, span.end
+            );
+            return Ok(self.value_opt(
+                Kind::None,
+                format!(
+                    r#"{{ static WARN: std::sync::Once = std::sync::Once::new();
+                    WARN.call_once(|| eprintln!("{{}}", {message:?}));
+                    None::<()> }}"#
+                ),
+            ));
+        }
         if matches!(base.kind, Kind::List(_) | Kind::Map(_) | Kind::Set(_)) && field == "len" {
             return Ok(self.compile_collection_len(base));
         }
@@ -4283,6 +4309,10 @@ impl<'a> Expressions<'a> {
     ) -> Result<(), Failure> {
         let shows_collections = self.root.editions.at(expr.span()).saturates();
         let value = self.compile_token(expr, scope, None)?;
+        if value.kind == Kind::None {
+            let _ = write!(out, r#"{{ let _ = {}; "" }}"#, self.code(value));
+            return Ok(());
+        }
         if let Some(spec) = spec {
             self.write_format_arg(value, spec, out);
             return Ok(());

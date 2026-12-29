@@ -46,9 +46,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/windows.md#window-is-the-windows-own
     examples/platform_view_probe
 
-none state requires an optional type: `none`
-    crates/byard-compiler/errors.md#readofnothing
-
 this may be nothing, and the callback takes a value: say what it is then, with `??`: `highs`
     examples/aura_weather
 

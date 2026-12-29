@@ -655,6 +655,12 @@ impl<'a> Lower<'a> {
     ) -> Result<(Place, ValType), Failure> {
         let error = (span, "expected a writable state slot of the same type");
         let &slot = env.values.get(root).ok_or(error)?;
+        if slot.kind == Kind::None {
+            return Err((
+                span,
+                "writing a state initialized to none requires an optional type",
+            ));
+        }
         if !env.writable.contains(root) {
             return Err(error);
         }

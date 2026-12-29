@@ -2266,8 +2266,13 @@ impl<'a> Lower<'a> {
             .expressions
             .compile_in(init, &env.init_values, expected)?;
         let value = self.expressions.coerce(value, expected);
-        if value.kind == Kind::None {
-            return Err((init.span(), "none state requires an optional type"));
+        if value.kind == Kind::None && ty.is_none() {
+            // No value type to store yet. Keep the known absence in both
+            // environments. A write still requires a declared optional type.
+            env.writable.remove(name);
+            env.values.insert(name, value);
+            env.init_values.insert(name, value);
+            return Ok(());
         }
         self.expressions.check_val_type(value, ty, false)?;
         let value = if self.empty.contains(&init.span()) {

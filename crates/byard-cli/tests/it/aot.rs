@@ -1957,11 +1957,6 @@ fn rejects_unsupported_nested_and_conditional_forms() {
             "error[aot]",
             "duplicate row key",
         ),
-        (
-            "View Main() { var s = true\nColumn { when s { Bad() } } }\nView Bad() { var x = none\nText(\"b\") }",
-            "error[aot]",
-            "none state requires an optional type",
-        ),
     ];
     let optional_inner = "type Group = { id: Str, items: List<Str>? }\nView Main() { var gs: List<Group> = [{ id: \"g\", items: none }]\nColumn { for g in gs key g.id { for it in g.items key it { Text(it) } } } }";
     let project = Project::new("unsupported-structure");
@@ -6878,5 +6873,62 @@ fn main() {
 }
 "#,
         );
+    }
+}
+
+#[test]
+fn untyped_none_preserves_empty_text_and_reports_only_an_ordinary_read() {
+    compare::assert_equivalent(
+        "nested-none",
+        "View Main() { var s = true\nColumn { when s { Bad() } } }\nView Bad() { var x = none\nText(\"b\") }",
+    );
+    let project = Project::new("none-warning");
+    for edition in ["2026", "2027"] {
+        let output = project.emit(
+            edition,
+            r#"
+View Main() {
+    var user = none
+    Text("before{user.name}/{user?.alias}after")
+}
+"#,
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let exe = project.build(
+            &output.stdout,
+            r#"
+pub mod native;
+fn main() {
+    let view = native::View::default();
+    for _ in 0..2 {
+        view.visit(|n| if let native::Node::Text{label,..} = n {println!("{label}")});
+    }
+}
+"#,
+        );
+        let run = Command::new(exe).output().unwrap();
+        assert!(run.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            ["before/after"; 2]
+        );
+        let warnings = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(warnings.matches("ReadOfNothing").count(), 1, "{warnings}");
+        assert!(warnings.contains(".name") && !warnings.contains(".alias"));
+        let write = project.emit(
+            edition,
+            r#"View Main() {
+            var x = none
+            Button("Set") => x = 1
+        }"#,
+        );
+        assert!(!write.status.success());
+        assert!(write.stdout.is_empty());
     }
 }

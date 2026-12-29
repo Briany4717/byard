@@ -200,6 +200,7 @@ struct ScopeNode {
     children: Vec<usize>,
     navs: Vec<usize>,
     own_lets: Vec<usize>,
+    header_fractions: Vec<usize>,
     controlled_sliders: Vec<usize>,
     effects: Vec<usize>,
     has_effect_subtree: bool,
@@ -220,6 +221,7 @@ impl ScopeNode {
             children: Vec::new(),
             navs: Vec::new(),
             own_lets: Vec::new(),
+            header_fractions: Vec::new(),
             controlled_sliders: Vec::new(),
             effects: Vec::new(),
             has_effect_subtree: false,
@@ -863,6 +865,12 @@ impl<'a> Lower<'a> {
             if !self.scopes[id].vars.is_empty() {
                 let _ = writeln!(self.model.structs, "    vars: ByldVars{id},");
             }
+            for slot in &self.scopes[id].header_fractions {
+                let _ = writeln!(
+                    self.model.structs,
+                    "    fraction_{slot}: std::cell::Cell<f64>,"
+                );
+            }
             for slider in &self.scopes[id].controlled_sliders {
                 let _ = writeln!(
                     self.model.structs,
@@ -1279,6 +1287,9 @@ impl<'a> Lower<'a> {
                 let _ = write!(out, " {}: {},", var.field, var.local);
             }
             out.push_str(" },");
+        }
+        for slot in &self.scopes[id].header_fractions {
+            let _ = write!(out, " fraction_{slot}: std::cell::Cell::new(0.0),");
         }
         for slider in &self.scopes[id].controlled_sliders {
             let _ = write!(out, " slider_{slider}: std::cell::Cell::new(None),");
@@ -3074,10 +3085,12 @@ impl<'a> Lower<'a> {
         // The list of a view that shows only the rows in view takes this from it
         // right below.
         let mut rows = None;
+        let mut collapse_id = None;
         if shape == "ScrollView" {
             rows = self.rows(el, &mut parts.rest, env)?;
-            let scrolls = self.scroll(&mut parts.rest, env)?;
+            let (scrolls, frac_id) = self.scroll(&mut parts.rest, env)?;
             parts.before.push_str(&scrolls);
+            collapse_id = frac_id;
         }
         parts.before.push_str(&Self::anchor(&mut parts.rest)?);
         parts
@@ -3127,7 +3140,22 @@ impl<'a> Lower<'a> {
         if rows.is_some() {
             self.rows = rows;
         }
-        for (_, child) in el.children.iter().enumerate().filter(|&item| drawn(item)) {
+        let mut drawn_children = el.children.iter().enumerate().filter(|&item| drawn(item));
+        if let Some(frac_id) = collapse_id
+            && let Some((_, first)) = drawn_children.next()
+        {
+            let mut header_env = env.child_live();
+            let sym = scroll::scroll_fraction_sym();
+            let owner = self.scope_child_prefix(self.cur_scope);
+            let frac_val = self
+                .expressions
+                .place(Kind::Float, format!("{owner}fraction_{frac_id}.get()"));
+            header_env.writable.remove(sym);
+            header_env.values.insert(sym, frac_val);
+            header_env.init_values.insert(sym, frac_val);
+            self.member(first, &header_env)?;
+        }
+        for (_, child) in drawn_children {
             self.member(child, env)?;
         }
         self.scopes[self.cur_scope]

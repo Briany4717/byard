@@ -348,6 +348,12 @@ impl Words<'_> {
         let snap_spring = self.read::<bool>().then(|| self.curve());
         let page = self.maybe().map(|value| (value, self.read()));
         let page_count = self.maybe();
+        let end_threshold = self.maybe();
+        let end_reached = self.maybe();
+        let pull_refresh = self.read();
+        let refresh = self.maybe();
+        let collapse_header = self.read();
+        let collapse_min = self.maybe();
         column.scroll(&Scroll {
             id,
             along,
@@ -356,6 +362,12 @@ impl Words<'_> {
             snap_spring,
             page,
             page_count,
+            end_threshold,
+            end_reached,
+            pull_refresh,
+            refresh,
+            collapse_header,
+            collapse_min,
         });
     }
 
@@ -674,6 +686,10 @@ impl Program {
 impl Drop for Program {
     fn drop(&mut self) {
         self.ask = None;
+        // A failed draw can leave the writer blocked on a full reply pipe.
+        if std::thread::panicking() {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
@@ -834,7 +850,7 @@ impl View for Remote {
         // It asks for something in the middle, once it has said what comes
         // before.
         let asks = |line: &mut String| {
-            ["@move ", "@rows ", "@enter "]
+            ["@move ", "@rows ", "@enter ", "@scroll_fraction "]
                 .iter()
                 .any(|what| line.starts_with(what))
         };
@@ -847,6 +863,7 @@ impl View for Remote {
             let now = match words.word() {
                 "@move" => words.go(column),
                 "@enter" => column.enter(words.read()).to_string(),
+                "@scroll_fraction" => f64::from(column.scroll_fraction(words.read())).to_string(),
                 _ => {
                     let (row, room) = (words.maybe(), words.maybe());
                     let mut shown = words.read()..words.read();

@@ -6,13 +6,13 @@ use byard_core::controls::TAP_SLOP;
 use byard_core::controls::scroll::{
     OFFSET_SLACK, WHEEL_LINE_PX, can_scroll, into_view, offset_limit, scrolled,
 };
-use byard_core::frame::{Motion, MotionCurve, Rect};
-use byard_core::{EventKind, InputEvent, InputPayload, PointerId};
-use rustc_hash::FxHashMap;
+use byard_core::frame::{DecoratedBox, Motion, MotionCurve, Rect, RenderFrame, Transform};
+use byard_core::{BoxInstance, EventKind, InputEvent, InputPayload, PointerId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::area::{Event, Target};
 use super::touch::{Item, Use};
-use super::{Input, Runtime, View};
+use super::{Details, Input, Runtime, View};
 
 /// Where an element is along one axis, and what moves it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -69,7 +69,24 @@ pub struct Scroll {
     pub page: Option<(i64, usize)>,
     /// Declared page count, if any.
     pub page_count: Option<i64>,
+    /// Fraction of scrollable extent at which `end_reached` fires, if handled.
+    pub end_threshold: Option<f32>,
+    /// Action index fired when scrolling crosses `end_threshold`.
+    pub end_reached: Option<usize>,
+    /// Whether downward over-drag at the top drives pull-to-refresh.
+    pub pull_refresh: bool,
+    /// Action index fired when a pull-to-refresh drag releases past the threshold.
+    pub refresh: Option<usize>,
+    /// Whether the first child is a collapsing header pinned to the viewport top.
+    pub collapse_header: bool,
+    /// Minimum collapsed height of the header in logical pixels (default 56).
+    pub collapse_min: Option<f32>,
 }
+
+/// Default minimum collapsed header height in logical pixels.
+pub(super) const DEFAULT_COLLAPSE_MIN: f32 = 56.0;
+/// Tolerance for treating a recomputed `scroll_fraction` as unchanged.
+const COLLAPSE_FRAC_EPS: f32 = 1e-4;
 
 /// An element that scrolls, once it has a place.
 #[derive(Clone, Copy, Default)]
@@ -116,6 +133,8 @@ pub(super) struct Offsets {
     pending: Vec<(usize, usize, f32)>,
     ends: FxHashMap<usize, (f32, f32)>,
     kept: FxHashMap<usize, ([f32; 2], u64)>,
+    fractions: FxHashMap<usize, (f32, u64)>,
+    pub fraction_changed: bool,
 }
 
 impl Offsets {
@@ -123,6 +142,7 @@ impl Offsets {
         self.visit += 1;
         self.ends.clear();
         self.pending.clear();
+        self.fraction_changed = false;
     }
 
     /// Forgets the ones this visit did not have: one that comes back starts
@@ -130,6 +150,25 @@ impl Offsets {
     pub fn end(&mut self) {
         let visit = self.visit;
         self.kept.retain(|_, (_, seen)| *seen == visit);
+        self.fractions.retain(|_, (_, seen)| *seen == visit);
+    }
+
+    /// Current collapse fraction for `id`, or `0.0` before layout computes it.
+    pub fn fraction(&mut self, id: usize) -> f32 {
+        let entry = self.fractions.entry(id).or_insert((0.0, self.visit));
+        entry.1 = self.visit;
+        entry.0
+    }
+
+    /// Records the collapse fraction computed from layout for `id`, marking
+    /// `fraction_changed` when it differs past tolerance.
+    pub fn record_fraction(&mut self, id: usize, frac: f32) {
+        let entry = self.fractions.entry(id).or_insert((0.0, self.visit));
+        entry.1 = self.visit;
+        if (entry.0 - frac).abs() >= COLLAPSE_FRAC_EPS {
+            entry.0 = frac;
+            self.fraction_changed = true;
+        }
     }
 
     /// Where `scroll` is on each axis.
@@ -166,6 +205,10 @@ pub(super) struct Scroller {
     pub snap_spring: Option<MotionCurve>,
     pub page: Option<(i64, usize)>,
     pub page_count: Option<i64>,
+    pub end_threshold: Option<f32>,
+    pub end_reached: Option<usize>,
+    pub pull_refresh: bool,
+    pub refresh: Option<usize>,
     /// Sorted, clamped child start offsets per axis for [`Snap::Item`].
     item_bounds: [Vec<f32>; 2],
     /// Its box in the window, and what of it the ones around it show.
@@ -190,6 +233,57 @@ const DEFAULT_SNAP_SPRING: MotionCurve = MotionCurve {
     kind: MotionCurve::SPRING,
     params: [210.0, 20.0, 0.0],
 };
+/// Elastic pull-to-refresh asymptote (logical px), matching the interpreter.
+const PULL_MAX: f32 = 120.0;
+/// Pull-to-refresh release trigger threshold (logical px), matching the interpreter.
+pub(super) const PULL_THRESHOLD: f32 = 56.0;
+/// Position settle gate (px) for an in-flight pull spring.
+const PULL_EPS_POS: f32 = 0.5;
+/// Velocity settle gate (px/s) for an in-flight pull spring.
+const PULL_EPS_VEL: f32 = 2.0;
+
+/// An in-flight pull-region spring retracting or resting a `pull_refresh` view.
+#[derive(Clone, Copy)]
+struct PullAnim {
+    motion: Motion,
+}
+
+/// Elastic pull height for a raw downward over-drag in logical px.
+fn pull_elastic(raw: f32) -> f32 {
+    if raw <= 0.0 {
+        0.0
+    } else {
+        PULL_MAX * raw / (raw + PULL_MAX)
+    }
+}
+
+/// Draws the default pull-to-refresh ring centered in the revealed gap.
+pub(super) fn push_pull_indicator(
+    frame: &mut RenderFrame,
+    clip: Rect,
+    gap_px: f32,
+    progress: f32,
+    active: bool,
+) {
+    let r = (gap_px * 0.28).clamp(3.0, 11.0);
+    let cx = clip.x + clip.width / 2.0;
+    let cy = clip.y + gap_px / 2.0;
+    let opacity = if active { 1.0 } else { progress };
+    frame.push_decorated(DecoratedBox {
+        base: BoxInstance {
+            rect: [cx - r, cy - r, 2.0 * r, 2.0 * r],
+            color: [0.0; 4],
+            radii: [r; 4],
+            transform: Transform::IDENTITY,
+            smooth: 0.0,
+        },
+        border_width: 2.0,
+        border_color: [0.85, 0.84, 0.88, 1.0],
+        opacity,
+        dirty: true,
+        ..Default::default()
+    });
+}
 
 /// An in-flight spring snap glide for one `ScrollView`.
 #[derive(Clone, Copy)]
@@ -221,13 +315,17 @@ impl Scroller {
             })
         };
         let axes = [movable(0), movable(1)];
-        axes.iter().any(Option::is_some).then_some(Self {
+        (axes.iter().any(Option::is_some) || placed.scroll.pull_refresh).then_some(Self {
             id: placed.scroll.id,
             axes,
             snap: placed.scroll.snap,
             snap_spring: placed.scroll.snap_spring,
             page: placed.scroll.page,
             page_count: placed.scroll.page_count,
+            end_threshold: placed.scroll.end_threshold,
+            end_reached: placed.scroll.end_reached,
+            pull_refresh: placed.scroll.pull_refresh,
+            refresh: placed.scroll.refresh,
             item_bounds,
             view,
             seen,
@@ -351,6 +449,8 @@ pub(super) struct Drag {
     last_at: [f32; 2],
     /// Whether it is still a press on something that taps.
     pub waits: bool,
+    pull_refresh: bool,
+    refresh: Option<usize>,
 }
 
 /// What scrolls in the last frame, and what scrolls it.
@@ -361,6 +461,12 @@ pub(super) struct Scrolling {
     pub pending_snap: bool,
     /// In-flight spring snap animations keyed by scroller id.
     snap_anims: FxHashMap<usize, SnapAnim>,
+    /// Scroller ids currently past their `end_threshold` and already fired.
+    end_reached_fired: FxHashSet<usize>,
+    /// Current elastic pull-region height (logical px) keyed by scroller id.
+    pub(super) pull_distance: FxHashMap<usize, f32>,
+    /// In-flight pull-region retract springs keyed by scroller id.
+    pull_anims: FxHashMap<usize, PullAnim>,
     /// Last synced or reflected `page` value keyed by scroller id.
     page_last: FxHashMap<usize, i64>,
     frame_seq: u64,
@@ -379,9 +485,9 @@ pub(super) struct Scrolling {
 }
 
 impl Scrolling {
-    /// Whether a snapped view is waiting for quiet frames or gliding on a spring.
+    /// Whether a snapped or pull-refresh view is waiting to settle or animating.
     pub(super) fn is_settling(&self) -> bool {
-        self.pending_snap || !self.snap_anims.is_empty()
+        self.pending_snap || !self.snap_anims.is_empty() || !self.pull_anims.is_empty()
     }
 }
 
@@ -411,6 +517,7 @@ impl<V: View> Runtime<V> {
                 changed = true;
             }
         }
+        changed |= offsets.fraction_changed;
         // Keep this frame's layout until the next visit. The offset is
         // current, but labels and other readers still show the drawn value.
         self.dirty |= changed;
@@ -728,7 +835,7 @@ impl<V: View> Runtime<V> {
             return;
         }
         let under = |s: &&Scroller| s.seen.contains(event.pos.0, event.pos.1);
-        self.scrolling.drag = self
+        let drag = self
             .scrolling
             .scrollers
             .iter()
@@ -742,7 +849,13 @@ impl<V: View> Runtime<V> {
                 axes: s.axes,
                 last_at: std::array::from_fn(|i| s.axes[i].map_or(0.0, |a| a.at)),
                 waits: claimed,
+                pull_refresh: s.pull_refresh,
+                refresh: s.refresh,
             });
+        if let Some(d) = drag {
+            self.scrolling.pull_anims.remove(&d.id);
+        }
+        self.scrolling.drag = drag;
     }
 
     /// Moves what a press took hold of along with it.
@@ -805,8 +918,121 @@ impl<V: View> Runtime<V> {
                 .insert(drag.id, (offset, event.time_ms));
         }
         self.scroll_all(moves);
+        if drag.pull_refresh {
+            let start_y = drag.axes[1].map_or(0.0, |a| a.at);
+            let over = (by[1] - start_y).max(0.0);
+            if over > 0.0 {
+                self.scrolling.pull_anims.remove(&drag.id);
+                self.scrolling
+                    .pull_distance
+                    .insert(drag.id, pull_elastic(over));
+                self.dirty = true;
+            } else if self.scrolling.pull_distance.remove(&drag.id).is_some() {
+                self.dirty = true;
+            }
+        }
         if let Some((axis_idx, vp, binding, count)) = page_info {
             self.reflect_page(drag.id, binding, count, last_at[axis_idx], vp);
+        }
+    }
+
+    /// Releases a pull-to-refresh drag: past [`PULL_THRESHOLD`] fire `refresh`,
+    /// then retract the pull region to `0`.
+    pub(super) fn pull_release(&mut self, drag: Drag) {
+        if !drag.pull_refresh {
+            return;
+        }
+        let pull = self
+            .scrolling
+            .pull_distance
+            .get(&drag.id)
+            .copied()
+            .unwrap_or(0.0);
+        if pull >= PULL_THRESHOLD
+            && let Some(action) = drag.refresh
+        {
+            self.run(action, &Details::default());
+        }
+        self.begin_pull_settle(drag.id);
+    }
+
+    /// Retract the gap immediately when motion is reduced.
+    fn begin_pull_settle(&mut self, id: usize) {
+        let from = self
+            .scrolling
+            .pull_distance
+            .get(&id)
+            .copied()
+            .unwrap_or(0.0);
+        if from <= 0.0 || self.window.reduced_motion {
+            self.dirty |= from > 0.0;
+            self.scrolling.pull_anims.remove(&id);
+            self.scrolling.pull_distance.remove(&id);
+            return;
+        }
+        let now_ms = u32::try_from(self.now_ms).unwrap_or(u32::MAX);
+        self.scrolling.pull_anims.insert(
+            id,
+            PullAnim {
+                motion: Motion {
+                    from,
+                    to: 0.0,
+                    start_ms: now_ms,
+                    curve: DEFAULT_SNAP_SPRING,
+                },
+            },
+        );
+        self.dirty = true;
+    }
+
+    /// Advances every in-flight pull-region spring by one frame using `self.now_ms`.
+    pub(super) fn advance_pull_anims(&mut self) {
+        if self.scrolling.pull_anims.is_empty() {
+            return;
+        }
+        let now = u32::try_from(self.now_ms).unwrap_or(u32::MAX);
+        let distance = &mut self.scrolling.pull_distance;
+        self.scrolling.pull_anims.retain(|&id, anim| {
+            if anim
+                .motion
+                .is_settled_with_eps(now, PULL_EPS_POS, PULL_EPS_VEL)
+            {
+                distance.remove(&id);
+                false
+            } else {
+                distance.insert(id, anim.motion.sample(now).max(0.0));
+                true
+            }
+        });
+        self.dirty = true;
+    }
+
+    /// Fires `end_reached` once for any `ScrollView` whose visible bottom has
+    /// crossed `end_threshold` of its content, debounced until the fraction
+    /// falls back below the threshold (so appending items re-arms it).
+    pub(super) fn fire_end_reached(&mut self) {
+        let mut fired = Vec::new();
+        for s in &self.scrolling.scrollers {
+            let (Some(threshold), Some(action)) = (s.end_threshold, s.end_reached) else {
+                continue;
+            };
+            let Some((_, axis, vp)) = s.scrollable_axis() else {
+                continue;
+            };
+            if axis.most <= 0.0 {
+                continue;
+            }
+            let frac = (axis.at + vp) / (axis.most + vp);
+            if frac >= threshold {
+                if self.scrolling.end_reached_fired.insert(s.id) {
+                    fired.push(action);
+                }
+            } else {
+                self.scrolling.end_reached_fired.remove(&s.id);
+            }
+        }
+        for action in fired {
+            self.run(action, &Details::default());
         }
     }
 
@@ -995,6 +1221,12 @@ mod tests {
                 snap_spring: None,
                 page: None,
                 page_count,
+                end_threshold: None,
+                end_reached: None,
+                pull_refresh: false,
+                refresh: None,
+                collapse_header: false,
+                collapse_min: None,
             },
             at: [0.0, 0.0],
             content: [view.width + most[0], view.height + most[1]],

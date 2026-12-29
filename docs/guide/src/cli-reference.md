@@ -654,7 +654,10 @@ Native schema 19 accepts the following constructs.
   The window host can snap to a page or an item, with `snap_align` and
   `snap_spring`. Bind `page` to an integer state to read and change the
   selected page. `page_count` limits how far it can advance.
-  `pull_refresh`, `collapse_header` and scroll events stop the build.
+  Use `end_reached` with `end_threshold` to request more rows and
+  `pull_refresh: true` with `refresh` to reload them. With `collapse_header`,
+  the first child stays at the top and can read `scroll_fraction` as the
+  offset grows from zero to the header height minus `collapse_min`.
 - `Overlay` with `modal`, `dismiss_on_outside`, `scrim`, `dismiss =>`, `a11y_label` and
   `a11y_hidden`, and `anchor` by one of its words on a container directly in it. A
   `Node::Overlay` comes before the container that is the layer, and a `Node::Anchor`
@@ -676,8 +679,9 @@ Native schema 19 accepts the following constructs.
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
   says nothing of them. What a `let` makes of a list, by a `filter` or a `sortBy`,
-  is kept until a state it reads changes. Unsupported properties such as `fuse` stop
-  the build with an `error[aot]` diagnostic.
+  is kept until a state it reads changes. On a `Box`, `Column` or `Row`,
+  `fuse` joins the opaque backgrounds of its direct children. Children with
+  shadows, gradients or blur keep their own backgrounds.
 - A declared project font selected by a theme style or a literal `font`, with up to
   six axes in `variations`, which may change with state or move `with` a curve. A
   `wght` among them is the weight.

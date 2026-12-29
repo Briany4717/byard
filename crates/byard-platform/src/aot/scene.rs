@@ -23,7 +23,7 @@ use super::area::{Area, Event, Kept};
 use super::effects::{Effects, Motions, Moving, Plays, Start};
 use super::layers::Overlay;
 use super::screens::{Turned, Turning, Turns};
-use super::scroll::{Offsets, Placed, Scroll};
+use super::scroll::{DEFAULT_COLLAPSE_MIN, Offsets, Placed, Scroll};
 use super::style::{Flow, Style, spacing};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -329,6 +329,12 @@ impl Column<'_> {
             at,
             ..Placed::default()
         });
+    }
+
+    /// Current collapse fraction (`0.0..=1.0`) for the collapsing header `id`,
+    /// computed from the previous layout pass.
+    pub fn scroll_fraction(&mut self, id: usize) -> f32 {
+        self.offsets.fraction(id)
     }
 
     /// Say that the container that comes next is one of screens, of which there are
@@ -876,6 +882,7 @@ impl Scene {
         } else if self.atlas.root().is_some() {
             self.atlas.compute_with_text(viewport, measurer)?;
         }
+        let mut has_headers = false;
         for (item, node) in self.tree.items.iter_mut().zip(&self.nodes) {
             if let Some(node) = node
                 && let Some(rect) = self.atlas.resolved_rect(*node)?
@@ -885,13 +892,41 @@ impl Scene {
                 if let Some(placed) = extra.and_then(|extra| extra.scroll.as_mut())
                     && let Some((width, height)) = self.atlas.content_size(*node)?
                 {
+                    has_headers |= placed.scroll.collapse_header;
                     placed.content = [width, height];
                     placed.fit([rect.width, rect.height], &mut self.offsets);
                 }
             }
         }
         self.apply_anchors(size, viewport)?;
+        if has_headers {
+            self.update_collapse_fractions();
+        }
         Ok(())
+    }
+
+    /// Computes `scroll_fraction` (`0.0..=1.0`) for every `ScrollView` with
+    /// `collapse_header` enabled from its first child's resolved height and
+    /// clamped vertical scroll offset.
+    fn update_collapse_fractions(&mut self) {
+        for at in 0..self.tree.items.len() {
+            let Some(placed) = self.tree.items[at]
+                .extra
+                .and_then(|extra| self.tree.extras[extra].scroll)
+                .filter(|placed| placed.scroll.collapse_header)
+            else {
+                continue;
+            };
+            let h_max = self
+                .tree
+                .flow(at)
+                .next()
+                .map_or(0.0, |first| self.tree.items[first].rect[3]);
+            let c_min = placed.scroll.collapse_min.unwrap_or(DEFAULT_COLLAPSE_MIN);
+            let dist = (h_max - c_min).max(1.0);
+            let frac = (placed.at[1] / dist).clamp(0.0, 1.0);
+            self.offsets.record_fraction(placed.scroll.id, frac);
+        }
     }
 
     fn apply_anchors(&mut self, size: (f32, f32), viewport: Viewport) -> Result<(), AtlasError> {

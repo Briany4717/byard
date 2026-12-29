@@ -2474,13 +2474,104 @@ fn main() {
 }
 
 #[test]
+fn collapsed_headers_keep_their_fraction_for_actions_in_each_row() {
+    let project = Project::new("header-actions");
+    let source = r#"
+View Main() {
+    var saved = 0.0
+    Column {
+        for n in [1, 2] key n {
+            ScrollView #[collapse_header: true, height: 160] {
+                Box #[height: 120, tap => saved = scroll_fraction] {
+                    Text("{scroll_fraction}")
+                }
+                Box #[height: 400] {}
+            }
+        }
+        Text("{saved}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let mut actions = Vec::new();
+    let mut fractions = [0.25, 0.75].into_iter();
+    view.visit(|node| match node {
+        Node::Scroll { scroll_fraction: Some(value), .. } => *value = fractions.next().unwrap(),
+        Node::Area(area) => actions.push(area.on[0].1),
+        _ => {}
+    });
+    assert_eq!(actions.len(), 2);
+    for (action, expected) in actions.into_iter().zip(["0.25", "0.75"]) {
+        assert!(view.tap(action).is_some());
+        let mut labels = Vec::new();
+        let mut fractions = [0.25, 0.75].into_iter();
+        view.visit(|node| match node {
+            Node::Scroll { scroll_fraction: Some(value), .. } => *value = fractions.next().unwrap(),
+            Node::Text { label, .. } => labels.push(label.to_string()),
+            _ => {}
+        });
+        assert_eq!(labels, ["0.25", "0.75", expected]);
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout, host);
+    }
+}
+
+#[test]
+fn joined_backgrounds_fuse_emits_group_mode_3_and_runs() {
+    let project = Project::new("joined-backgrounds-fuse");
+    let source = r#"
+View Main() {
+    Column #[fuse: 24, gap: 6] {
+        Box #[bg: 0xF3F1EC, border: 0xCFCABD, border_width: 1, p: (10, 16)] {
+            Text("Now playing")
+        }
+        Box #[bg: 0xF3F1EC, width: 220, height: 80] {}
+        Box #[bg: 0xE8A300, width: 44, height: 44, radius: 22] {}
+    }
+}
+"#;
+    let output = project.emit("2026", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let host = r"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let view = View::default();
+    let mut fused = Vec::new();
+    view.visit(|node| {
+        if let Node::Open { props } = node
+            && props.group_mode == 3
+        {
+            fused.push(props.group_param);
+        }
+    });
+    assert_eq!(fused, vec![24.0]);
+}
+";
+    project.run(&output.stdout, host);
+}
+
+#[test]
 fn unsupported_layout_properties_fail_strictly() {
     let project = Project::new("layout-reject");
     for (body, reason) in [
-        (
-            "Row #[fuse: 4] { Text(\"a\") }",
-            "unsupported native property",
-        ),
         (
             "Box #[drag_out: { kind: .text, value: \"tab\" }] { Text(\"a\") }",
             "unsupported native property",

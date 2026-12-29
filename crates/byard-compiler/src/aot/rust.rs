@@ -959,7 +959,7 @@ pub struct Props<'a> {
     pub border_width: f32,
     /// Gap in the top edge of the border (`[start, length]`).
     pub border_gap: [f32; 2],
-    /// Canvas shape combine mode (0 none, 1 fuse, 2 morph).
+    /// Shape combine mode (0 none, 1 canvas fuse, 2 canvas morph, 3 fused element backgrounds).
     pub group_mode: u8,
     /// Canvas shape combine scalar (radius for fuse, phase for morph).
     pub group_param: f32,
@@ -1190,6 +1190,20 @@ pub enum Node<'a> {
         page: Option<(i64, usize)>,
         /// Declared page count, if any.
         page_count: Option<i64>,
+        /// Fraction of scrollable extent at which `end_reached` fires, if handled.
+        end_threshold: Option<f32>,
+        /// Action index fired when scrolling crosses `end_threshold`.
+        end_reached: Option<usize>,
+        /// Whether downward over-drag at the top drives pull-to-refresh.
+        pull_refresh: bool,
+        /// Action index fired when a pull-to-refresh drag releases past the threshold.
+        refresh: Option<usize>,
+        /// Whether the first child is a collapsing header pinned to the viewport top.
+        collapse_header: bool,
+        /// Minimum collapsed height of the header in logical pixels (default 56).
+        collapse_min: Option<f32>,
+        /// Where the host writes the current collapse fraction (`0.0..=1.0`).
+        scroll_fraction: Option<&'a mut f64>,
     },
     /// The shadows the element that comes next casts, the first over the rest.
     Shadows {
@@ -1692,6 +1706,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             lower.scopes[0].effects.len()
         );
     }
+    for slot in &lower.scopes[0].header_fractions {
+        let _ = writeln!(out, "fraction_{slot}: std::cell::Cell<f64>,");
+    }
     if model.has_controlled_sliders {
         out.push_str("pressed_slider: Option<usize>,");
         for id in &lower.scopes[0].controlled_sliders {
@@ -1721,6 +1738,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
+        for slot in &lower.scopes[0].header_fractions {
+            let _ = writeln!(out, "fraction_{slot}: std::cell::Cell::new(0.0),");
+        }
         if model.has_controlled_sliders {
             out.push_str("pressed_slider: None,");
             for id in &lower.scopes[0].controlled_sliders {
@@ -1806,6 +1826,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str(local);
         }
         out.push_str("],");
+        for slot in &lower.scopes[0].header_fractions {
+            let _ = writeln!(out, "fraction_{slot}: std::cell::Cell::new(0.0),");
+        }
         if model.has_controlled_sliders {
             out.push_str("pressed_slider: None,");
             for id in &lower.scopes[0].controlled_sliders {
@@ -2658,6 +2681,13 @@ const WINDOW: &str = r"
                 snap_spring,
                 page,
                 page_count,
+                end_threshold,
+                end_reached,
+                pull_refresh,
+                refresh,
+                collapse_header,
+                collapse_min,
+                scroll_fraction,
             } => {
                 let along = along.map(|along| match along {
                     Along::Still => host::Along::Still,
@@ -2684,7 +2714,16 @@ const WINDOW: &str = r"
                     snap_spring,
                     page,
                     page_count,
+                    end_threshold,
+                    end_reached,
+                    pull_refresh,
+                    refresh,
+                    collapse_header,
+                    collapse_min,
                 });
+                if let Some(fraction) = scroll_fraction {
+                    *fraction = f64::from(column.scroll_fraction(id));
+                }
             }
             Node::Turning { id, how, turn, back } => {
                 let how = match how {

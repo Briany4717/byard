@@ -161,7 +161,7 @@ pub struct Style {
     pub border_width: f32,
     /// Gap in the top edge of the border (`[start, length]`).
     pub border_gap: [f32; 2],
-    /// Canvas shape combine mode (0 none, 1 fuse, 2 morph).
+    /// Shape combine mode (0 none, 1 canvas fuse, 2 canvas morph, 3 fused element backgrounds).
     pub group_mode: u8,
     /// Canvas shape combine scalar (radius for fuse, phase for morph).
     pub group_param: f32,

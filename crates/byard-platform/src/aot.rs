@@ -535,6 +535,9 @@ impl<V: View> Runtime<V> {
             radios: &mut self.radios,
             labels: 0,
             seq: self.seq,
+            paint_level: 0,
+            fusions: Vec::new(),
+            fusion_members: Vec::new(),
         }
         .window(self.size);
         self.edit.sweep(self.seq);
@@ -1098,7 +1101,9 @@ impl<V: View> Runtime<V> {
         self.settle_offsets();
         self.sync_page_offsets();
         self.advance_snap_anims();
+        self.advance_pull_anims();
         self.settle_snaps();
+        self.fire_end_reached();
         // Measurement handlers may rebuild the tree. Settle focus for the
         // layers actually painted, before those handlers change their scopes.
         let moved = self.settle_layers() || previous_focus != self.focus;
@@ -2686,6 +2691,12 @@ mod tests {
                 snap_spring: self.spring,
                 page: Some((self.page, Self::PAGE_CTRL)),
                 page_count: Some(self.page_count),
+                end_threshold: None,
+                end_reached: None,
+                pull_refresh: false,
+                refresh: None,
+                collapse_header: false,
+                collapse_min: None,
             });
             column.open(&Style {
                 width: Some(300.0),
@@ -2811,5 +2822,355 @@ mod tests {
         assert!((runtime.view.offset - 300.0).abs() < f32::EPSILON);
         assert_eq!(runtime.view.page, 1);
         assert!(!runtime.scrolling.is_settling());
+    }
+
+    struct EndsView {
+        offset: f32,
+        content_height: f32,
+        end_fires: usize,
+        refresh_fires: usize,
+    }
+
+    impl EndsView {
+        const OFFSET_CTRL: usize = 0;
+        const END_ACTION: usize = 0;
+        const REFRESH_ACTION: usize = 1;
+    }
+
+    impl View for EndsView {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.scroll(&Scroll {
+                id: 9,
+                along: [Along::Still, Along::Kept(self.offset, Self::OFFSET_CTRL)],
+                end_threshold: Some(0.8),
+                end_reached: Some(Self::END_ACTION),
+                pull_refresh: true,
+                refresh: Some(Self::REFRESH_ACTION),
+                ..Scroll::default()
+            });
+            column.open(&Style {
+                width: Some(300.0),
+                height: Some(360.0),
+                scrolls: [false, true],
+                ..Style::default()
+            });
+            column.open(&Style {
+                width: Some(300.0),
+                height: Some(self.content_height),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        }
+
+        fn activate(&mut self, action: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            match action {
+                Self::END_ACTION => self.end_fires += 1,
+                Self::REFRESH_ACTION => self.refresh_fires += 1,
+                _ => {}
+            }
+            None
+        }
+
+        fn input(&mut self, input: Input<'_>) -> Option<std::ops::Range<u32>> {
+            if let Input::Slide {
+                control: Self::OFFSET_CTRL,
+                value,
+            } = input
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    self.offset = value as f32;
+                }
+            }
+            None
+        }
+    }
+
+    fn pointer_event(kind: EventKind, pos: (f32, f32)) -> InputEvent {
+        InputEvent {
+            kind,
+            pos,
+            button: (kind != EventKind::PointerMove).then_some(PointerButton::Left),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn end_reached_fires_once_and_rearms_when_content_grows() {
+        let mut runtime = Runtime::new(
+            EndsView {
+                offset: 0.0,
+                content_height: 460.0,
+                end_fires: 0,
+                refresh_fires: 0,
+            },
+            (300.0, 360.0),
+        );
+        // 360 / 460 = 0.7826 < 0.8: does not fire at the top.
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert_eq!(runtime.view.end_fires, 0);
+
+        // (20 + 360) / 460 = 0.826 >= 0.8: fires once.
+        runtime.view.offset = 20.0;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert_eq!(runtime.view.end_fires, 1);
+
+        // Stays debounced on subsequent ticks past the threshold.
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert_eq!(runtime.view.end_fires, 1);
+
+        // Appending items drops the fraction below 0.8 and re-arms.
+        runtime.view.content_height = 908.0;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert_eq!(runtime.view.end_fires, 1);
+
+        // Reaching the new end fires again.
+        runtime.view.offset = 500.0;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert_eq!(runtime.view.end_fires, 2);
+    }
+
+    #[test]
+    fn pull_refresh_triggers_past_threshold_and_retracts() {
+        let mut runtime = Runtime::new(
+            EndsView {
+                offset: 0.0,
+                content_height: 600.0,
+                end_fires: 0,
+                refresh_fires: 0,
+            },
+            (300.0, 360.0),
+        );
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+
+        // Short pull below threshold does not fire refresh and retracts.
+        runtime.evaluate_tick_inner(
+            &mut RenderFrame::new(),
+            &[
+                pointer_event(EventKind::PointerDown, (150.0, 50.0)),
+                pointer_event(EventKind::PointerMove, (150.0, 90.0)),
+                pointer_event(EventKind::PointerUp, (150.0, 90.0)),
+            ],
+        );
+        assert_eq!(runtime.view.refresh_fires, 0);
+        runtime.set_now_ms(1200);
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(runtime.scrolling.pull_distance.is_empty());
+
+        // Long pull past threshold fires refresh on release and retracts to rest.
+        runtime.evaluate_tick_inner(
+            &mut RenderFrame::new(),
+            &[
+                pointer_event(EventKind::PointerDown, (150.0, 50.0)),
+                pointer_event(EventKind::PointerMove, (150.0, 190.0)),
+            ],
+        );
+        assert!(
+            runtime
+                .scrolling
+                .pull_distance
+                .get(&9)
+                .copied()
+                .unwrap_or(0.0)
+                > 0.0
+        );
+        runtime.evaluate_tick_inner(
+            &mut RenderFrame::new(),
+            &[pointer_event(EventKind::PointerUp, (150.0, 190.0))],
+        );
+        assert_eq!(runtime.view.refresh_fires, 1);
+        assert!(runtime.scrolling.is_settling());
+
+        runtime.set_now_ms(2400);
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(runtime.scrolling.pull_distance.is_empty());
+        assert!(!runtime.scrolling.is_settling());
+    }
+
+    struct CollapsingHeaderView {
+        offset: f32,
+        collapse_header: bool,
+        collapse_min: Option<f32>,
+        header_height: f32,
+        seen_fraction: std::cell::Cell<f32>,
+    }
+
+    impl CollapsingHeaderView {
+        const SCROLL_ID: usize = 9;
+        const OFFSET_CTRL: usize = 0;
+        const HEADER_AREA_ID: usize = 10;
+    }
+
+    impl View for CollapsingHeaderView {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.scroll(&Scroll {
+                id: Self::SCROLL_ID,
+                along: [Along::Still, Along::Kept(self.offset, Self::OFFSET_CTRL)],
+                collapse_header: self.collapse_header,
+                collapse_min: self.collapse_min,
+                ..Scroll::default()
+            });
+            let frac = column.scroll_fraction(Self::SCROLL_ID);
+            self.seen_fraction.set(frac);
+            column.open(&Style {
+                width: Some(344.0),
+                height: Some(470.0),
+                scrolls: [false, true],
+                ..Style::default()
+            });
+            column.area(
+                &Area {
+                    id: Some(Self::HEADER_AREA_ID),
+                    ..Area::default()
+                },
+                [(Event::Tap, 0)],
+            );
+            column.open(&Style {
+                width: Some(344.0),
+                height: Some(self.header_height),
+                opacity: 1.0 - frac,
+                ..Style::default()
+            });
+            column.close();
+            column.open(&Style {
+                width: Some(344.0),
+                height: Some(900.0),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        }
+
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+
+        fn input(&mut self, input: Input<'_>) -> Option<std::ops::Range<u32>> {
+            if let Input::Slide {
+                control: Self::OFFSET_CTRL,
+                value,
+            } = input
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    self.offset = value as f32;
+                }
+            }
+            None
+        }
+    }
+
+    #[test]
+    fn collapse_header_drives_scroll_fraction_and_pins_header() {
+        let mut runtime = Runtime::new(
+            CollapsingHeaderView {
+                offset: 0.0,
+                collapse_header: true,
+                collapse_min: Some(70.0),
+                header_height: 150.0,
+                seen_fraction: std::cell::Cell::new(-1.0),
+            },
+            (344.0, 470.0),
+        );
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!((runtime.view.seen_fraction.get() - 0.0).abs() < 1e-4);
+        assert!(!runtime.scrolling.corrected);
+        assert_eq!(runtime.items.len(), 1);
+        assert!(
+            (runtime.items[0]
+                .drawn
+                .apply_point([0.0, runtime.items[0].rect[1]])[1]
+                - 0.0)
+                .abs()
+                < 1e-3
+        );
+
+        // Halfway through the 80px collapsible range (150 - 70).
+        runtime.view.offset = 40.0;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(runtime.scrolling.corrected);
+
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(!runtime.scrolling.corrected);
+        assert!((runtime.view.seen_fraction.get() - 0.5).abs() < 1e-4);
+        assert!(
+            (runtime.items[0]
+                .drawn
+                .apply_point([0.0, runtime.items[0].rect[1]])[1]
+                - 0.0)
+                .abs()
+                < 1e-3
+        );
+
+        // Scrolled past the header height: fraction clamps to 1.0 and header stays pinned.
+        runtime.view.offset = 200.0;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(runtime.scrolling.corrected);
+
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(!runtime.scrolling.corrected);
+        assert!((runtime.view.seen_fraction.get() - 1.0).abs() < 1e-4);
+        assert_eq!(runtime.items.len(), 1);
+        assert!(
+            (runtime.items[0]
+                .drawn
+                .apply_point([0.0, runtime.items[0].rect[1]])[1]
+                - 0.0)
+                .abs()
+                < 1e-3
+        );
+    }
+
+    #[test]
+    fn collapse_header_disabled_does_not_pin_or_drive_fraction() {
+        let mut runtime = Runtime::new(
+            CollapsingHeaderView {
+                offset: 100.0,
+                collapse_header: false,
+                collapse_min: Some(70.0),
+                header_height: 150.0,
+                seen_fraction: std::cell::Cell::new(-1.0),
+            },
+            (344.0, 470.0),
+        );
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(!runtime.scrolling.corrected);
+        assert!((runtime.view.seen_fraction.get() - 0.0).abs() < 1e-4);
+        assert_eq!(runtime.items.len(), 1);
+        assert!(
+            (runtime.items[0]
+                .drawn
+                .apply_point([0.0, runtime.items[0].rect[1]])[1]
+                - (-100.0))
+                .abs()
+                < 1e-3
+        );
+    }
+
+    #[test]
+    fn collapse_header_default_min_is_56() {
+        let mut runtime = Runtime::new(
+            CollapsingHeaderView {
+                offset: 25.0,
+                collapse_header: true,
+                collapse_min: None,
+                header_height: 156.0,
+                seen_fraction: std::cell::Cell::new(-1.0),
+            },
+            (344.0, 470.0),
+        );
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(runtime.scrolling.corrected);
+
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(!runtime.scrolling.corrected);
+        assert!((runtime.view.seen_fraction.get() - 0.25).abs() < 1e-4);
     }
 }

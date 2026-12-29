@@ -187,6 +187,12 @@ impl Screen {
         self.asks("enter", how, std::slice::from_mut(first));
     }
 
+    /// Has the window say how far a collapsing header has folded (`0.0..=1.0`).
+    pub fn scroll_fraction(&mut self, id: usize, fraction: &mut f64) {
+        let how = Said::default().say(id);
+        self.asks("scroll_fraction", how, std::slice::from_mut(fraction));
+    }
+
     /// Asks the window for `parts`, once it has what was drawn before.
     fn asks<T: Display + std::str::FromStr>(&mut self, what: &str, how: Said, parts: &mut [T]) {
         let mut asked = how.0;
@@ -506,6 +512,13 @@ macro_rules! mounted {
                         snap_spring,
                         page,
                         page_count,
+                        end_threshold,
+                        end_reached,
+                        pull_refresh,
+                        refresh,
+                        collapse_header,
+                        collapse_min,
+                        scroll_fraction,
                     } => {
                         use $crate::$module::{Along, Snap, SnapAlign};
                         let said = along.into_iter().fold(none().say(id), |said, along| match along {
@@ -532,8 +545,18 @@ macro_rules! mounted {
                             Some((value, control)) => said.say(Some(value)).say(control),
                             None => said.say(Option::<i64>::None),
                         };
-                        let said = said.say(page_count);
+                        let said = said
+                            .say(page_count)
+                            .say(end_threshold)
+                            .say(end_reached)
+                            .say(pull_refresh)
+                            .say(refresh)
+                            .say(collapse_header)
+                            .say(collapse_min);
                         screen.sent("scroll", &said);
+                        if let Some(fraction) = scroll_fraction {
+                            screen.scroll_fraction(id, fraction);
+                        }
                     }
                     Node::Area(area) => {
                         let &Area {

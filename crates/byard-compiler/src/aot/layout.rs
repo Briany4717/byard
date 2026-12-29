@@ -947,7 +947,7 @@ impl<'a> Lower<'a> {
                 base,
                 &over,
                 role,
-                el.name.as_str() == "Canvas",
+                el.name.as_str(),
                 env,
                 (&mut fields, &mut drawing),
             )?;
@@ -957,7 +957,7 @@ impl<'a> Lower<'a> {
                 Some(attr),
                 &[],
                 role,
-                el.name.as_str() == "Canvas",
+                el.name.as_str(),
                 &caller,
                 (&mut fields, &mut drawing),
             )?;
@@ -1007,7 +1007,7 @@ impl<'a> Lower<'a> {
         base: Option<&'a Attr>,
         over: &[(&str, &'a Attr)],
         role: Role,
-        is_canvas: bool,
+        el_name: &str,
         env: &Bindings<'a>,
         (fields, drawing): (&mut Vec<(&'static str, String)>, &mut Drawing),
     ) -> Result<(), Failure> {
@@ -1029,7 +1029,7 @@ impl<'a> Lower<'a> {
             {
                 continue;
             }
-            if is_canvas && matches!(name, "fuse" | "morph") {
+            if el_name == "Canvas" && matches!(name, "fuse" | "morph") {
                 let mode = if name == "fuse" { "1u8" } else { "2u8" };
                 let param = self.amount(attr, &course, env)?;
                 let param = if name == "fuse" {
@@ -1041,6 +1041,24 @@ impl<'a> Lower<'a> {
                     fields,
                     "group_mode",
                     mode.to_owned(),
+                    cond,
+                    "Props::DEFAULT.group_mode".to_owned(),
+                );
+                put_while(
+                    fields,
+                    "group_param",
+                    param,
+                    cond,
+                    "Props::DEFAULT.group_param".to_owned(),
+                );
+                continue;
+            }
+            if matches!(el_name, "Box" | "Column" | "Row") && name == "fuse" {
+                let param = self.amount(attr, &course, env)?;
+                put_while(
+                    fields,
+                    "group_mode",
+                    "3u8".to_owned(),
                     cond,
                     "Props::DEFAULT.group_mode".to_owned(),
                 );

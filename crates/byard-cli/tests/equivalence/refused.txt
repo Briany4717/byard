@@ -75,11 +75,5 @@ unknown record field: `file`
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop
 
-unsupported native event: `end_reached`
-    crates/byard-cli/examples/scrolling
-
 unsupported native property: `drag_out`
     docs/guide/src/events-and-actions.md#drag-and-drop-2
-
-unsupported native property: `fuse`
-    docs/guide/src/styling.md#joined-backgrounds

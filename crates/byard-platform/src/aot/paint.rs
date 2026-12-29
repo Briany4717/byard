@@ -9,8 +9,9 @@ use byard_core::access::{
 use byard_core::controls::{self, Field, Mark, Preedit, Spot};
 use byard_core::edit::{EditStore, FieldFont, access_runs};
 use byard_core::frame::{
-    BoxInstance, DecoratedBox, Gradient, LayerMark, Rect, RenderFrame, TextAlign, TextLine,
-    TextureSampler, Transform,
+    BoxInstance, DecoratedBox, FusionSlot, GROUP_FUSE_ALIKE, Gradient, LayerMark,
+    MAX_FUSED_ELEMENTS, Rect, RenderFrame, ShapeRecord, TextAlign, TextLine, TextureSampler,
+    Transform,
 };
 use byard_core::light::{Glows, Hand, Scheme, Shine};
 use byard_core::text::{TextMeasurer, TypeSpacing};
@@ -130,6 +131,19 @@ impl Ripples {
     }
 }
 
+/// Combine mode value on [`Style::group_mode`] for fused element backgrounds (RFC-0084).
+#[allow(clippy::cast_possible_truncation)]
+const FUSE_ALIKE_MODE: u8 = GROUP_FUSE_ALIKE as u8;
+
+/// An open fusing container being painted (RFC-0084 §5).
+#[derive(Clone, Copy)]
+pub(super) struct OpenFusion {
+    slot: FusionSlot,
+    k: f32,
+    level: u32,
+    start: usize,
+}
+
 /// Paints a placed scene and records what the runtime hit-tests.
 pub(super) struct Painter<'a> {
     pub tree: &'a Tree,
@@ -164,6 +178,12 @@ pub(super) struct Painter<'a> {
     /// How many there were so far that only a reader is told of.
     pub labels: u32,
     pub seq: u64,
+    /// Current node nesting depth for scoping fused-element containers (RFC-0084).
+    pub paint_level: u32,
+    /// Open fusing containers along the current paint stack.
+    pub fusions: Vec<OpenFusion>,
+    /// Accumulated member records for open fusing containers.
+    pub fusion_members: Vec<ShapeRecord>,
 }
 
 /// The font a field is set in, whose lines are the height its caret and its
@@ -328,7 +348,9 @@ impl Painter<'_> {
                 under.seen,
             );
         }
+        self.paint_level = self.paint_level.saturating_add(1);
         self.paint_item(at, spot, under);
+        self.paint_level = self.paint_level.saturating_sub(1);
     }
 
     fn image(&mut self, at: usize, spot: Spot, under: &Under) {
@@ -575,6 +597,57 @@ impl Painter<'_> {
         [r, g, b, 1.0]
     }
 
+    /// Draw the pinned header last so the body passes underneath it.
+    fn paint_children(&mut self, at: usize, inside: Under, stacked: bool, header_pin: Option<f32>) {
+        let tree = self.tree;
+        let start = self.cursor();
+        let mut before = None;
+        let mut children = tree.flow(at);
+        let pinned = header_pin.and_then(|pin| children.next().map(|child| (pin, child)));
+        for child in children {
+            let from = self.cursor();
+            if !self.scrolling.read && !self.out && self.is_out(child, &inside) {
+                // It is still there for the keyboard, and to be scrolled to.
+                let frame = self.frame.take();
+                self.out = true;
+                self.node(child, &inside);
+                self.out = false;
+                self.frame = frame;
+                continue;
+            }
+            self.node(child, &inside);
+            let place = tree.items[child].rect;
+            if from != start
+                && (stacked || before.is_some_and(|before| laid_over(before, place)))
+                && let Some(frame) = self.frame.as_deref_mut()
+            {
+                frame.layer_if_over(start, from);
+            }
+            before = Some(place);
+        }
+        if let Some((pin, header)) = pinned {
+            let mut header_inside = inside;
+            header_inside.transform.translate[1] += pin * header_inside.transform.scale[1];
+            header_inside.pressed.translate[1] += pin * header_inside.pressed.scale[1];
+            header_inside.shift[1] += pin;
+            let over = self.cursor();
+            if !self.scrolling.read && !self.out && self.is_out(header, &header_inside) {
+                let frame = self.frame.take();
+                self.out = true;
+                self.node(header, &header_inside);
+                self.out = false;
+                self.frame = frame;
+            } else {
+                self.node(header, &header_inside);
+                if over != start
+                    && let Some(frame) = self.frame.as_deref_mut()
+                {
+                    frame.layer_if_over(start, over);
+                }
+            }
+        }
+    }
+
     /// The box of a container and what is in it. What it holds is faded with
     /// it as one picture, so two things that cross are not each seen through
     /// the other (RFC-0011).
@@ -596,7 +669,7 @@ impl Painter<'_> {
         if grouped {
             spot.opacity = 1.0;
         }
-        self.surface(at, &spot, under);
+        self.surface(at, &spot, under, grouped);
         let scrolls = item
             .extra
             .and_then(|extra| tree.extras[extra].scroll.as_ref());
@@ -619,31 +692,20 @@ impl Painter<'_> {
         let mask = item.extra.and_then(|extra| tree.extras[extra].clip_mask);
         let masked = self.mask(&spot, mask);
         let inside = self.inside(at, &spot, under);
-        // What a stack holds is over one another, and so are two whose boxes
-        // meet, by a negative margin.
+        let fuse_k = (item.kind == Kind::Container
+            && item.end > at + 1
+            && item.style.group_mode == FUSE_ALIKE_MODE
+            && item.style.group_param.is_finite()
+            && item.style.group_param >= 0.0)
+            .then_some(item.style.group_param);
         let stacked = matches!(item.style.flow, Flow::Stack(_));
-        let start = self.cursor();
-        let mut before = None;
-        for child in tree.flow(at) {
-            let from = self.cursor();
-            if !self.scrolling.read && !self.out && self.is_out(child, &inside) {
-                // It is still there for the keyboard, and to be scrolled to.
-                let frame = self.frame.take();
-                self.out = true;
-                self.node(child, &inside);
-                self.out = false;
-                self.frame = frame;
-                continue;
-            }
-            self.node(child, &inside);
-            let place = tree.items[child].rect;
-            if from != start
-                && (stacked || before.is_some_and(|before| laid_over(before, place)))
-                && let Some(frame) = self.frame.as_deref_mut()
-            {
-                frame.layer_if_over(start, from);
-            }
-            before = Some(place);
+        let fusion = fuse_k.and_then(|k| self.open_fusion(k));
+        let header_pin = scrolls
+            .filter(|placed| placed.scroll.collapse_header)
+            .map(|placed| placed.at[1]);
+        self.paint_children(at, inside, stacked, header_pin);
+        if let Some(open) = fusion {
+            self.close_fusion(open);
         }
         if masked && let Some(frame) = self.frame.as_deref_mut() {
             frame.end_clip();
@@ -763,6 +825,25 @@ impl Painter<'_> {
                 transform.translate[i] -= at * transform.scale[i];
                 shift[i] -= at;
             }
+            let pull = self
+                .scrolling
+                .pull_distance
+                .get(&placed.scroll.id)
+                .copied()
+                .unwrap_or(0.0);
+            if pull > 0.0 {
+                transform.translate[1] += pull * transform.scale[1];
+                shift[1] += pull;
+                if let Some(frame) = self.frame.as_deref_mut() {
+                    super::scroll::push_pull_indicator(
+                        frame,
+                        shown,
+                        pull * spot.transform.scale[1],
+                        (pull / super::scroll::PULL_THRESHOLD).clamp(0.0, 1.0),
+                        false,
+                    );
+                }
+            }
             let most = most(placed, item);
             let item_bounds = if placed.scroll.snap == Snap::Item {
                 item_snap_bounds(tree, at, item.rect, most, placed.scroll.snap_align)
@@ -822,10 +903,76 @@ impl Painter<'_> {
         frame.is_some_and(|frame| frame.begin_group_rotated(opacity, turn, pivot))
     }
 
-    /// The box of an item, and what goes over it and under what is in it.
-    fn surface(&mut self, at: usize, spot: &Spot, under: &Under) {
+    /// Opens a fusing container's group before its children are walked.
+    fn open_fusion(&mut self, k: f32) -> Option<OpenFusion> {
+        let frame = self.frame.as_deref_mut()?;
+        let open = OpenFusion {
+            slot: frame.reserve_fusion(),
+            k,
+            level: self.paint_level.saturating_add(1),
+            start: self.fusion_members.len(),
+        };
+        self.fusions.push(open);
+        Some(open)
+    }
+
+    /// Closes a fusing container's group after its children have been walked.
+    fn close_fusion(&mut self, open: OpenFusion) {
+        let closed = self.fusions.pop();
+        debug_assert!(
+            closed.is_some_and(|c| c.slot == open.slot),
+            "fusing containers close in the order they open"
+        );
+        let start = open.start.min(self.fusion_members.len());
         if let Some(frame) = self.frame.as_deref_mut() {
-            surface(frame, spot, &self.tree.items[at], self.tree);
+            frame.fill_fusion(open.slot, open.k, &self.fusion_members[start..]);
+        }
+        self.fusion_members.truncate(start);
+    }
+
+    /// The box of an item, and what goes over it and under what is in it.
+    fn surface(&mut self, at: usize, spot: &Spot, under: &Under, grouped: bool) {
+        if self.frame.is_some() {
+            let item = &self.tree.items[at];
+            let style = &item.style;
+            let extra = item.extra.map(|extra| &self.tree.extras[extra]);
+            let gradient = extra.and_then(|extra| extra.effects.gradient);
+            let has_shadows = extra.is_some_and(|extra| extra.shadows.start != extra.shadows.end);
+            let has_blur = extra.is_some_and(|extra| extra.effects.blur > 0.0);
+            if style.bg.is_some() || style.border.is_some() || gradient.is_some() {
+                let bg = style.bg.unwrap_or_default();
+                let base = BoxInstance {
+                    color: bg,
+                    ..shape(spot, style)
+                };
+                let translucent = (spot.opacity - 1.0).abs() > f32::EPSILON
+                    || (style.bg.is_some() && bg[3] < 1.0);
+                let border_color = style.border.unwrap_or_default();
+                let border_width = style.border.map_or(0.0, |_| style.border_width);
+                let fused = !self.fusions.is_empty()
+                    && style.bg.is_some()
+                    && !translucent
+                    && !grouped
+                    && gradient.is_none()
+                    && !has_shadows
+                    && !is_turned(&spot.transform)
+                    && !has_blur
+                    && take_fusion_member(
+                        &self.fusions,
+                        &mut self.fusion_members,
+                        self.paint_level,
+                        fused_record(&base, border_color, border_width),
+                    );
+                if !fused && let Some(frame) = self.frame.as_deref_mut() {
+                    // The first of them is over the rest, so it is the last drawn.
+                    let cast = extra
+                        .map(|extra| &self.tree.shadows[extra.shadows.start..extra.shadows.end]);
+                    for shadow in cast.unwrap_or_default().iter().rev() {
+                        frame.push_decorated(shadow.cast(base, spot.opacity));
+                    }
+                    fill(frame, base, gradient, spot.opacity, style);
+                }
+            }
         }
         self.veil(at, spot, under);
     }
@@ -1448,7 +1595,7 @@ impl Painter<'_> {
         if let Some(elem) = key.filter(|_| !focused && !self.edit.is_empty()) {
             self.edit.touch(elem, self.seq);
         }
-        self.surface(at, spot, under);
+        self.surface(at, spot, under, false);
         let Some(frame) = self.frame.as_deref_mut() else {
             // Its selection stays while it is on screen, drawn or not.
             if let Some(elem) = key.filter(|_| focused) {
@@ -1593,23 +1740,42 @@ fn shape(spot: &Spot, style: &Style) -> BoxInstance {
     }
 }
 
-/// The shadows, the fill and the border of a box, and what goes over them.
-fn surface(frame: &mut RenderFrame, spot: &Spot, item: &Item, tree: &Tree) {
-    let style = &item.style;
-    let extra = item.extra.map(|extra| &tree.extras[extra]);
-    let gradient = extra.and_then(|extra| extra.effects.gradient);
-    if style.bg.is_some() || style.border.is_some() || gradient.is_some() {
-        let base = BoxInstance {
-            color: style.bg.unwrap_or_default(),
-            ..shape(spot, style)
-        };
-        // The first of them is over the rest, so it is the last drawn.
-        let cast = extra.map(|extra| &tree.shadows[extra.shadows.start..extra.shadows.end]);
-        for shadow in cast.unwrap_or_default().iter().rev() {
-            frame.push_decorated(shadow.cast(base, spot.opacity));
-        }
-        fill(frame, base, gradient, spot.opacity, style);
+/// Takes a child's background into the innermost open fusing container when it
+/// belongs directly to that container and the cap has not been reached.
+fn take_fusion_member(
+    fusions: &[OpenFusion],
+    members: &mut Vec<ShapeRecord>,
+    level: u32,
+    record: ShapeRecord,
+) -> bool {
+    let Some(open) = fusions.last().filter(|o| o.level == level) else {
+        return false;
+    };
+    if members.len() - open.start >= MAX_FUSED_ELEMENTS {
+        return false;
     }
+    members.push(record);
+    true
+}
+
+/// Converts a box's screen-space geometry, fill and border into a fused member record.
+fn fused_record(base: &BoxInstance, border: [f32; 4], border_width: f32) -> ShapeRecord {
+    let [left, top, width, height] = base.rect;
+    let start = base.transform.apply_point([left, top]);
+    let end = base.transform.apply_point([left + width, top + height]);
+    let (x0, x1) = (start[0].min(end[0]), start[0].max(end[0]));
+    let (y0, y1) = (start[1].min(end[1]), start[1].max(end[1]));
+    let scale = base.transform.scale[0]
+        .abs()
+        .min(base.transform.scale[1].abs());
+    ShapeRecord::fused_box(
+        [x0, y0, x1 - x0, y1 - y0],
+        base.radii.map(|r| r * scale),
+        base.smooth,
+        base.color,
+        border,
+        border_width * scale,
+    )
 }
 
 fn fill(
@@ -1777,5 +1943,231 @@ mod tests {
             item_snap_bounds(&tree, sv, tree.items[sv].rect, most, SnapAlign::End)[0],
             vec![0.0, 10.0, 220.0]
         );
+    }
+
+    struct FusedView<F>(F);
+
+    impl<F: Fn(&mut Column<'_>) + Send + 'static> View for FusedView<F> {
+        fn draw(&self, column: &mut Column<'_>) {
+            (self.0)(column);
+        }
+
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+    }
+
+    fn fused_frame(draw: impl Fn(&mut Column<'_>) + Send + 'static) -> RenderFrame {
+        let mut runtime = Runtime::new(FusedView(draw), (400.0, 300.0));
+        let mut frame = RenderFrame::new();
+        runtime.visit(Some(&mut frame));
+        frame
+    }
+
+    fn fusion_heads(frame: &RenderFrame) -> Vec<&byard_core::frame::CanvasShape> {
+        frame
+            .canvas_shapes()
+            .iter()
+            .filter(|s| s.group_mode == byard_core::frame::GROUP_FUSE_ALIKE)
+            .collect()
+    }
+
+    #[test]
+    fn fuse_container_groups_direct_child_backgrounds_and_borders() {
+        let frame = fused_frame(|column| {
+            column.open(&Style {
+                flow: crate::aot::Flow::Row,
+                gap: 8.0,
+                group_mode: super::FUSE_ALIKE_MODE,
+                group_param: 12.0,
+                ..Style::default()
+            });
+            column.open(&Style {
+                width: Some(60.0),
+                height: Some(40.0),
+                bg: Some([0.95, 0.94, 0.92, 1.0]),
+                border: Some([0.8, 0.78, 0.73, 1.0]),
+                border_width: 1.0,
+                ..Style::default()
+            });
+            column.text(format_args!("Hola"), &Style::default());
+            column.close();
+            column.open(&Style {
+                width: Some(60.0),
+                height: Some(40.0),
+                bg: Some([0.95, 0.94, 0.92, 1.0]),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        });
+        let heads = fusion_heads(&frame);
+        assert_eq!(heads.len(), 1);
+        let head = heads[0];
+        assert_eq!(head.group_count, 2);
+        assert!((head.group_param - 12.0).abs() < f32::EPSILON);
+        let records = &frame.shape_records()[head.group_first as usize..][..2];
+        let box_kind = byard_core::frame::ShapeRecord::fused_box(
+            [0.0; 4], [0.0; 4], 0.0, [0.0; 4], [0.0; 4], 0.0,
+        )
+        .misc[0];
+        assert!(
+            records
+                .iter()
+                .all(|r| (r.misc[0] - box_kind).abs() < f32::EPSILON)
+        );
+        assert!((records[0].misc[2] - 1.0).abs() < f32::EPSILON);
+        assert!(records[0].stroke_color[3] > 0.99);
+        assert!((records[1].misc[2]).abs() < f32::EPSILON);
+        assert!((records[1].params0[0] - 68.0).abs() < 0.5);
+        assert!(frame.instances().is_empty());
+        assert!(frame.decorated().is_empty());
+        assert!(frame.text_depths()[0] < frame.canvas_depths()[0]);
+    }
+
+    #[test]
+    fn fuse_skips_grandchildren_and_unfusables_and_caps_members() {
+        let frame = fused_frame(|column| {
+            column.open(&Style {
+                group_mode: super::FUSE_ALIKE_MODE,
+                group_param: 10.0,
+                ..Style::default()
+            });
+            // Eligible, with a grandchild that must draw on its own.
+            column.open(&Style {
+                width: Some(80.0),
+                height: Some(40.0),
+                bg: Some([1.0, 1.0, 1.0, 1.0]),
+                ..Style::default()
+            });
+            column.open(&Style {
+                width: Some(20.0),
+                height: Some(20.0),
+                bg: Some([0.1, 0.1, 0.1, 1.0]),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+            // Translucent fill.
+            column.open(&Style {
+                width: Some(40.0),
+                height: Some(40.0),
+                bg: Some([1.0, 1.0, 1.0, 0.5]),
+                ..Style::default()
+            });
+            column.close();
+            // Shadow.
+            column.shadows(
+                None,
+                [crate::aot::Shadow {
+                    dx: 0.0,
+                    dy: 2.0,
+                    blur: 6.0,
+                    spread: 0.0,
+                    color: [0.0, 0.0, 0.0, 0.3],
+                }],
+            );
+            column.open(&Style {
+                width: Some(40.0),
+                height: Some(40.0),
+                bg: Some([1.0, 1.0, 1.0, 1.0]),
+                ..Style::default()
+            });
+            column.close();
+            // Blur.
+            column.effects(crate::aot::Effects {
+                blur: 8.0,
+                ..crate::aot::Effects::default()
+            });
+            column.open(&Style {
+                width: Some(40.0),
+                height: Some(40.0),
+                bg: Some([1.0, 1.0, 1.0, 1.0]),
+                ..Style::default()
+            });
+            column.close();
+            // Rotated.
+            column.effects(crate::aot::Effects {
+                rotate: 0.25,
+                ..crate::aot::Effects::default()
+            });
+            column.open(&Style {
+                width: Some(40.0),
+                height: Some(40.0),
+                bg: Some([1.0, 1.0, 1.0, 1.0]),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        });
+        assert_eq!(fusion_heads(&frame)[0].group_count, 1);
+        assert!(!frame.instances().is_empty());
+        assert!(!frame.decorated().is_empty());
+
+        let capped = fused_frame(|column| {
+            column.open(&Style {
+                group_mode: super::FUSE_ALIKE_MODE,
+                group_param: 4.0,
+                ..Style::default()
+            });
+            for _ in 0..(byard_core::frame::MAX_FUSED_ELEMENTS + 2) {
+                column.open(&Style {
+                    width: Some(10.0),
+                    height: Some(10.0),
+                    bg: Some([1.0, 1.0, 1.0, 1.0]),
+                    ..Style::default()
+                });
+                column.close();
+            }
+            column.close();
+        });
+        assert_eq!(
+            fusion_heads(&capped)[0].group_count as usize,
+            byard_core::frame::MAX_FUSED_ELEMENTS
+        );
+        assert_eq!(capped.instances().len(), 2);
+    }
+
+    #[test]
+    fn fuse_allows_zero_and_ignores_negative_radius() {
+        let zero = fused_frame(|column| {
+            column.open(&Style {
+                group_mode: super::FUSE_ALIKE_MODE,
+                group_param: 0.0,
+                ..Style::default()
+            });
+            column.open(&Style {
+                width: Some(20.0),
+                height: Some(20.0),
+                bg: Some([1.0, 1.0, 1.0, 1.0]),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        });
+        assert_eq!(fusion_heads(&zero).len(), 1);
+        assert_eq!(fusion_heads(&zero)[0].group_count, 1);
+        assert!(zero.instances().is_empty());
+
+        let negative = fused_frame(|column| {
+            column.open(&Style {
+                group_mode: super::FUSE_ALIKE_MODE,
+                group_param: -5.0,
+                ..Style::default()
+            });
+            column.open(&Style {
+                width: Some(20.0),
+                height: Some(20.0),
+                bg: Some([1.0, 1.0, 1.0, 1.0]),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        });
+        assert_eq!(
+            fusion_heads(&negative),
+            [] as [&byard_core::frame::CanvasShape; 0]
+        );
+        assert_eq!(negative.instances().len(), 1);
     }
 }

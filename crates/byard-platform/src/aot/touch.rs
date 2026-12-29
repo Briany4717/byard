@@ -611,6 +611,7 @@ impl<V: View> Runtime<V> {
             && !drag.waits
         {
             self.snap_release(drag);
+            self.pull_release(drag);
         }
         self.swipe_end();
         if self

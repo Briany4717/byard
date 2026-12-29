@@ -3,6 +3,7 @@
 //! that.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use super::controls::{ControlCode, ControlKind, place_code};
 use super::effects::curve_code;
@@ -12,6 +13,12 @@ use super::{Bindings, Failure, Lower};
 use crate::interp::anim::resolve_curve_in;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member};
 use crate::symbol::Symbol;
+
+/// Interned symbol for the implicit collapsing-header `scroll_fraction` binding.
+pub(super) fn scroll_fraction_sym() -> &'static Symbol {
+    static SYM: LazyLock<Symbol> = LazyLock::new(|| Symbol::intern("scroll_fraction"));
+    &SYM
+}
 
 /// What a view says of an axis that scrolls.
 pub(super) const ALONG: &str = "
@@ -268,19 +275,117 @@ impl<'a> Lower<'a> {
         Ok(format!("Some(({}) as i64)", self.expressions.code(value)))
     }
 
+    /// What `end_threshold` says of a `ScrollView`: the fraction of scrollable
+    /// extent at which `end_reached` fires (default `0.8`).
+    fn end_threshold(
+        &mut self,
+        attrs: &[&'a Attr],
+        has_end: bool,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let value = match attrs
+            .iter()
+            .find(|attr| attr.name.as_str() == "end_threshold")
+        {
+            Some(attr) => Some(self.number(prop(attr)?, env)?),
+            None => None,
+        };
+        if !has_end {
+            return Ok("None".to_owned());
+        }
+        Ok(format!("Some({})", value.as_deref().unwrap_or("0.8_f32")))
+    }
+
+    /// What `pull_refresh` says of a `ScrollView`: whether downward over-drag
+    /// at the top drives pull-to-refresh.
+    fn pull_refresh(&mut self, attrs: &[&'a Attr], env: &Bindings<'a>) -> Result<String, Failure> {
+        let Some(attr) = attrs
+            .iter()
+            .find(|attr| attr.name.as_str() == "pull_refresh")
+        else {
+            return Ok("false".to_owned());
+        };
+        self.compile_bool_prop(attr, env)
+    }
+
+    /// Compiles a no-payload `ScrollView` event handler (`end_reached` or
+    /// `refresh`) into an action index.
+    fn scroll_action(
+        &mut self,
+        attrs: &[&'a Attr],
+        name: &str,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let Some(attr) = attrs
+            .iter()
+            .find(|attr| attr.name.as_str() == name && matches!(attr.kind, AttrKind::Event { .. }))
+        else {
+            return Ok("None".to_owned());
+        };
+        let AttrKind::Event { action, payload } = &attr.kind else {
+            return Ok("None".to_owned());
+        };
+        if payload.is_some() {
+            return Err((attr.span, "this event gives no value"));
+        }
+        let body = self.action(action, env, 0)?;
+        let code = self.build_action_code(&body, env);
+        let number = self.action_id_expr(self.model.actions.len());
+        self.model.actions.push(code);
+        Ok(format!("Some({number})"))
+    }
+
+    /// What `collapse_header` and `collapse_min` say of a `ScrollView`.
+    /// Returns `(collapse_header_expr, collapse_min_expr, binds_fraction)`.
+    fn collapse(
+        &mut self,
+        attrs: &[&'a Attr],
+        env: &Bindings<'a>,
+    ) -> Result<(String, String, bool), Failure> {
+        let header_attr = attrs
+            .iter()
+            .find(|attr| attr.name.as_str() == "collapse_header")
+            .copied();
+        let min_attr = attrs
+            .iter()
+            .find(|attr| attr.name.as_str() == "collapse_min")
+            .copied();
+        let collapse_min = match min_attr {
+            Some(attr) => format!("Some({})", self.number(prop(attr)?, env)?),
+            None => "None".to_owned(),
+        };
+        let Some(attr) = header_attr else {
+            return Ok(("false".to_owned(), collapse_min, false));
+        };
+        let expr = prop(attr)?;
+        match token(expr) {
+            Some("false") => return Ok(("false".to_owned(), collapse_min, false)),
+            Some("true") => return Ok(("true".to_owned(), collapse_min, true)),
+            _ => {}
+        }
+        let on = self.compile_bool_prop(attr, env)?;
+        Ok((on, collapse_min, true))
+    }
+
     /// The node that says how an element written with `attrs` scrolls. What it
-    /// says is taken out of them.
+    /// says is taken out of them. Returns the generated code and, when
+    /// `collapse_header` binds `scroll_fraction`, the scroll id.
     pub(super) fn scroll(
         &mut self,
         attrs: &mut Vec<&'a Attr>,
         env: &Bindings<'a>,
-    ) -> Result<String, Failure> {
+    ) -> Result<(String, Option<usize>), Failure> {
         let scrolls = axes(attrs)?;
         let snap = self.snap(attrs, env)?;
         let snap_align = self.snap_align(attrs, env)?;
         let snap_spring = self.snap_spring(attrs)?;
         let page = self.page_binding(attrs, env)?;
         let page_count = self.page_count(attrs, env)?;
+        let end_reached = self.scroll_action(attrs, "end_reached", env)?;
+        let end_threshold = self.end_threshold(attrs, end_reached != "None", env)?;
+        let pull_refresh = self.pull_refresh(attrs, env)?;
+        let refresh = self.scroll_action(attrs, "refresh", env)?;
+        let (collapse_header, collapse_min, binds_fraction) = self.collapse(attrs, env)?;
         let mut along = [const { String::new() }; 2];
         for (i, name) in ["x", "y"].into_iter().enumerate() {
             along[i] = match offset(attrs, i, name)? {
@@ -290,16 +395,42 @@ impl<'a> Lower<'a> {
             };
         }
         attrs.retain(|attr| {
-            !matches!(
-                attr.name.as_str(),
-                "offset" | "snap" | "snap_align" | "snap_spring" | "page" | "page_count"
-            )
+            let name = attr.name.as_str();
+            !(matches!(
+                name,
+                "offset"
+                    | "snap"
+                    | "snap_align"
+                    | "snap_spring"
+                    | "page"
+                    | "page_count"
+                    | "end_threshold"
+                    | "pull_refresh"
+                    | "collapse_header"
+                    | "collapse_min"
+            ) || (matches!(name, "end_reached" | "refresh")
+                && matches!(attr.kind, AttrKind::Event { .. })))
         });
+        let slot = self.motions;
         let id = self.motion_id();
-        Ok(format!(
-            "send(Node::Scroll {{ id: {id}, along: [{}], snap: {snap}, snap_align: {snap_align}, snap_spring: {snap_spring}, page: {page}, page_count: {page_count} }});\n",
+        // Handlers run after the visit. Keep the value on this mounted
+        // instance so a different row or route cannot overwrite it.
+        let (before, fraction, after) = if binds_fraction {
+            self.scopes[self.cur_scope].header_fractions.push(slot);
+            let owner = self.scope_child_prefix(self.cur_scope);
+            (
+                "let mut _fraction = 0.0_f64;\n",
+                "Some(&mut _fraction)",
+                format!("{owner}fraction_{slot}.set(_fraction);\n"),
+            )
+        } else {
+            ("", "None", String::new())
+        };
+        let code = format!(
+            "{before}send(Node::Scroll {{ id: {id}, along: [{}], snap: {snap}, snap_align: {snap_align}, snap_spring: {snap_spring}, page: {page}, page_count: {page_count}, end_threshold: {end_threshold}, end_reached: {end_reached}, pull_refresh: {pull_refresh}, refresh: {refresh}, collapse_header: {collapse_header}, collapse_min: {collapse_min}, scroll_fraction: {fraction} }});\n{after}",
             along.join(", ")
-        ))
+        );
+        Ok((code, binds_fraction.then_some(slot)))
     }
 
     /// Registers or reuses a slider write-back control for a scroll/page var.

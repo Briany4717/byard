@@ -619,6 +619,11 @@ impl<'a> Lower<'a> {
                         rest.push(attr);
                         continue;
                     }
+                    if matches!(name, "end_reached" | "refresh") && el.name.as_str() == "ScrollView"
+                    {
+                        rest.push(attr);
+                        continue;
+                    }
                     let Some((what, hands)) = event(name) else {
                         return Err((attr.span, "unsupported native event"));
                     };

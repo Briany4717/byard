@@ -49,9 +49,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
 
-rows that leave (`on leave`) are not supported in native views: put it in a `when`: `tags`
-    docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
-
 this may be nothing, and the callback takes a value: say what it is then, with `??`: `highs`
     examples/aura_weather
 

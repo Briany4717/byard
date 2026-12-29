@@ -34,6 +34,7 @@ impl ByldTexts {
 
     // Where what the next one says is: `now`, or what it said last once its branch
     // has gone.
+    #[allow(dead_code)] // A static label needs no saved formatting.
     fn say(&mut self, left: bool, now: std::fmt::Arguments<'_>) -> std::ops::Range<usize> {
         if !left {
             let _ = std::fmt::Write::write_fmt(&mut self.said, now);
@@ -93,12 +94,43 @@ impl Lower<'_> {
         )
     }
 
+    /// Draw live rows before the rows finishing their exit, in their old
+    /// relative order. Only the live rows participate in action lookup.
+    pub(super) fn draw_leaving_rows(&mut self, id: usize, parent: usize, prefix: &str) {
+        let rows = format!("{prefix}r_{id}");
+        let body = std::mem::take(&mut self.scopes[id].visit_body);
+        let outer = self
+            .going()
+            .map_or_else(String::new, |on| format!("{on} || "));
+        let vars = if self.scopes[id].vars.is_empty() {
+            String::new()
+        } else {
+            format!("let _v{id} = &_s{id}.vars;")
+        };
+        let _ = writeln!(
+            self.scopes[parent].visit_body,
+            "
+            for (_tok_{id}, _s{id}, _exiting_{id}) in {rows}.visible.iter().zip(&{rows}.state)
+                .map(|(&(_, t), s)| (t, s, false))
+                .chain({rows}.exiting.iter().map(|(_, t, s)| (*t, s, true))) {{
+                {vars}
+                let _item_{id} = &_s{id}.snap_item;
+                let _idx_{id} = _s{id}.snap_idx;
+                let _left_{id} = {outer}_exiting_{id};
+                _s{id}.texts.borrow_mut().begin(_left_{id});
+                if _exiting_{id} {{ send(Node::Leaving {{ id: _tok_{id} }}); }}
+                {body}
+                if _exiting_{id} {{ send(Node::Left); }}
+            }}"
+        );
+    }
+
     /// The branch around here that may go.
     fn goer(&self) -> Option<usize> {
         let mut around = Some(self.cur_scope);
         while let Some(id) = around {
             let scope = &self.scopes[id];
-            if matches!(scope.kind, ScopeKind::Branch) && scope.leaves {
+            if matches!(scope.kind, ScopeKind::Branch | ScopeKind::Row { .. }) && scope.leaves {
                 return Some(id);
             }
             around = scope.parent;
@@ -136,8 +168,7 @@ impl Lower<'_> {
 }
 
 /// Refuses what cannot go yet, at `failure`.
-pub(super) const ROWS: &str =
-    "rows that leave (`on leave`) are not supported in native views: put it in a `when`";
+pub(super) const ROWS: &str = "native rows with `on leave` need a keyed list without virtualization, navigation or lifecycle effects";
 pub(super) const LIST: &str =
     "a list in what leaves (`on leave`) has to be one that does not change, in native views";
 pub(super) const SCREENS: &str =

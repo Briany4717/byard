@@ -1,0 +1,89 @@
+/// Rows with an exit animation keep their last snapshot until acknowledged.
+/// A key that returns in the meantime gets its original token and state.
+struct LeavingRows<T> {
+    keys: Vec<OwnedKey>,
+    visible: Vec<(usize, usize)>,
+    state: Vec<T>,
+    exiting: Vec<(OwnedKey, usize, T)>,
+}
+
+impl<T> LeavingRows<T> {
+    fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            visible: Vec::new(),
+            state: Vec::new(),
+            exiting: Vec::new(),
+        }
+    }
+
+    fn sync<I>(
+        &mut self,
+        gone: &[usize],
+        next_token: &mut usize,
+        items: &[I],
+        key: impl Fn(usize, &I) -> Key<'_>,
+        mut init: impl FnMut(usize, &I, usize) -> T,
+    ) {
+        if !gone.is_empty() {
+            self.exiting.retain(|(_, token, _)| !gone.contains(token));
+        }
+        if self.keys.len() == items.len()
+            && self
+                .keys
+                .iter()
+                .zip(items)
+                .enumerate()
+                .all(|(at, (old, item))| old.borrowed() == key(at, item))
+        {
+            return;
+        }
+
+        // Preserve drawing order when several rows leave together. Duplicate
+        // keys have an input slot but only the first has a visible row.
+        let mut visible = self.visible.drain(..).zip(self.state.drain(..)).peekable();
+        let mut old: Vec<_> = self
+            .keys
+            .drain(..)
+            .enumerate()
+            .filter_map(|(i, k)| {
+                let &((at, _), _) = visible.peek()?;
+                if at != i {
+                    return None;
+                }
+                let ((_, token), row) = visible.next()?;
+                Some((k, Some((token, row))))
+            })
+            .collect();
+        drop(visible);
+        old.extend(self.exiting.drain(..).map(|(k, t, r)| (k, Some((t, r)))));
+        let mut previous: std::collections::HashMap<_, _> =
+            old.iter_mut().map(|(k, row)| (k.borrowed(), row)).collect();
+        let mut seen = std::collections::HashSet::new();
+        for (at, item) in items.iter().enumerate() {
+            let k = key(at, item);
+            if seen.insert(k) {
+                let (token, row) =
+                    previous
+                        .remove(&k)
+                        .and_then(Option::take)
+                        .unwrap_or_else(|| {
+                            let token = *next_token;
+                            *next_token += 1;
+                            (token, init(self.visible.len(), item, token))
+                        });
+                self.visible.push((at, token));
+                self.state.push(row);
+            }
+            self.keys.push(match k {
+                Key::Int(value) => OwnedKey::Int(value),
+                Key::Str(value) => OwnedKey::Str(value.into()),
+            });
+        }
+        drop(previous);
+        self.exiting.extend(
+            old.into_iter()
+                .filter_map(|(k, row)| row.map(|(t, r)| (k, t, r))),
+        );
+    }
+}

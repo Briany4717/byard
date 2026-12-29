@@ -863,6 +863,11 @@ impl<'a> Lower<'a> {
                     if (self.has_effects && self.scopes[id].has_effect_subtree) || self.has_nav {
                         let _ = writeln!(self.model.structs, "    token: usize,");
                     }
+                    if self.scopes[id].leaves {
+                        self.model
+                            .structs
+                            .push_str("    texts: std::cell::RefCell<ByldTexts>,\n");
+                    }
                     if self.needs_snapshot(id) {
                         let _ = writeln!(
                             self.model.structs,
@@ -1264,6 +1269,11 @@ impl<'a> Lower<'a> {
                 format!("WhenState<ByldBranch{id}>"),
                 "WhenState::new()".to_owned(),
             ),
+            ScopeKind::Row { .. } if self.scopes[id].leaves => (
+                format!("r_{id}"),
+                format!("LeavingRows<ByldRow{id}>"),
+                "LeavingRows::new()".to_owned(),
+            ),
             ScopeKind::Row { .. } => (
                 format!("r_{id}"),
                 format!("Rows<ByldRow{id}>"),
@@ -1488,9 +1498,10 @@ impl<'a> Lower<'a> {
         } else {
             false
         };
+        let (_, rows_ty, _) = self.scope_field_desc(id);
         let _ = writeln!(
             self.model.sync_fns,
-            "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_rows: &mut Rows<ByldRow{id}>, {params}) {{"
+            "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_rows: &mut {rows_ty}, {params}) {{"
         );
         for &lid in parent_lets {
             self.lets[lid].write_stmt(
@@ -1505,10 +1516,15 @@ impl<'a> Lower<'a> {
             self.expressions.code_by_id(iter_code)
         );
         let init_struct = self.scope_struct_init(id, false);
-        if self.has_effects || self.has_nav {
+        if self.has_effects || self.has_nav || self.scopes[id].leaves {
+            let gone = if self.scopes[id].leaves {
+                "&_rvars.gone, "
+            } else {
+                ""
+            };
             let _ = writeln!(
                 self.model.sync_fns,
-                "_rows.sync(_next_token, _items_{id}, |_at, item| {sync_key_tmp}, |_ri_{id}, _item_{id}, _tok| {{\nlet _idx_{id} = _ri_{id} as i64;"
+                "_rows.sync({gone}_next_token, _items_{id}, |_at, item| {sync_key_tmp}, |_ri_{id}, _item_{id}, _tok| {{\nlet _idx_{id} = _ri_{id} as i64;"
             );
         } else {
             let _ = writeln!(
@@ -2904,7 +2920,12 @@ impl<'a> Lower<'a> {
         } else {
             None
         };
-        leaving::refuse(self.any_leaves(body, env), iter.span(), leaving::ROWS)?;
+        let leaves = self.any_leaves(body, env);
+        leaving::refuse(
+            leaves && (rows.is_some() || key_expr.is_none()),
+            iter.span(),
+            leaving::ROWS,
+        )?;
         let changes = !literal.is_some_and(|list| list.fixed) && self.going().is_some();
         // A leaving branch stops syncing, but its input can already be empty.
         // Keep the last mounted items until the exit animation completes.
@@ -2921,7 +2942,7 @@ impl<'a> Lower<'a> {
             self.loop_key(elem_kind, key_expr, var, literal, &item_name, &idx_name)?;
         // How many rows there are is known before they are visited where the ones
         // that repeat are found as the list changes.
-        row_dyn |= changes || (rows.is_some() && !distinct);
+        row_dyn |= leaves || changes || (rows.is_some() && !distinct);
         if !row_dyn {
             let mut nested = env.child();
             let elem_k = self.expressions.elem_to_kind(elem_kind);
@@ -3007,13 +3028,14 @@ impl<'a> Lower<'a> {
         self.scopes.push(ScopeNode::new(
             Some(parent),
             ScopeKind::Row {
-                freeze: changes,
+                freeze: changes || leaves,
                 iter_code: iter_code_id,
                 elem: elem_k,
                 elem_ty,
                 sync_key,
             },
         ));
+        self.scopes[id].leaves = leaves;
         self.scopes[parent].children.push(id);
         let call_args = self.sync_call_args(parent);
         let parent_prefix = self.scope_child_prefix(parent);
@@ -3045,7 +3067,16 @@ impl<'a> Lower<'a> {
         self.rows_stack.pop();
         self.cur_scope = parent;
         self.propagate_effect_flags(id);
+        leaving::refuse(
+            leaves && (self.scopes[id].has_effect_subtree || !self.scopes[id].navs.is_empty()),
+            iter.span(),
+            leaving::ROWS,
+        )?;
         self.emit_sync_row(id, parent, &env.lets);
+        if leaves {
+            self.draw_leaving_rows(id, parent, &parent_prefix);
+            return Ok(());
+        }
         let visible = format!("{parent_prefix}r_{id}.visible");
         let (ask, some) = rows.map_or_else(Default::default, |rows| {
             let ask = rows.ask(tmp, &format!("{visible}.len()"));

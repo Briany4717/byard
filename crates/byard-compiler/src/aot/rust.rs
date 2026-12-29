@@ -1528,6 +1528,13 @@ pub struct Look {
         } else {
             out.push_str(ROWS);
         }
+        if lower
+            .scopes
+            .iter()
+            .any(|s| s.leaves && matches!(s.kind, super::ScopeKind::Row { .. }))
+        {
+            out.push_str(include_str!("leaving_rows.in"));
+        }
     }
     if lower.has_nav {
         out.push_str(NAV_HELPER);

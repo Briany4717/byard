@@ -3518,7 +3518,6 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
         "View Main() {\n var n = 0\n Column #[secondary => n += 1] { Text(\"{n}\") }\n}",
         // What leaves and has to be kept row by row, value by value or screen by screen
-        "View Main() {\n var xs = [1]\n Column {\n for x in xs key x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
         "View Main() {\n var x: Int? = 1\n Column {\n when let y = x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"{y}\")\n }\n }\n }\n}",
         // nowUtc()
         "View Main() {\n var t = \"\"\n on mount => t = nowUtc()\n Column { Text(\"{t}\") }\n}",
@@ -6779,4 +6778,105 @@ View Field(label: Str) {
 }
 "#,
     );
+}
+
+#[test]
+fn keyed_exit_keeps_the_last_values_until_the_host_releases_them() {
+    compare::assert_equivalent(
+        "row-exit-static",
+        "View Main() {\n var xs = [1]\n Column {\n for x in xs key x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
+    );
+    compare::assert_equivalent(
+        "row-exit",
+        r#"
+//# tap: Remove
+//# wait: 80
+//# wait: 160
+//# tap: Clear
+//# wait: 200
+View Main() {
+    var tags = ["Ada", "Bea", "Cal"]
+    Column {
+        Button("Remove") => tags = tags.filter(t => t != "Bea")
+        Button("Clear") => tags = []
+        for tag in tags key tag {
+            Box {
+                on leave { opacity: 0.0 with anim.ease(160ms) }
+                Text(tag)
+            }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn keyed_exit_revives_the_row_before_release_and_retires_stale_actions() {
+    let project = Project::new("row-revival");
+    let source = r#"
+View Main() {
+    var xs = ["A"]
+    Column {
+        Button("Toggle") => xs = xs.len == 0 ? ["A"] : []
+        for x in xs key x { Item(x) }
+    }
+}
+View Item(name: Str) {
+    var n = 0
+    Box {
+        on leave { opacity: 0.0 with anim.ease(160ms) }
+        Button("{name}/{n}") => n++
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::{Node,View};
+fn shown(view: &View) -> (Vec<(String,usize)>, Vec<usize>) {
+    let mut buttons = Vec::new();
+    let mut leaving = Vec::new();
+    view.visit(|n| match n {
+        Node::Button { label, action, .. } => buttons.push((label.to_string(),action)),
+        Node::Leaving { id } => leaving.push(id),
+        _ => {}
+    });
+    (buttons,leaving)
+}
+fn main() {
+    let mut view = View::default();
+    let buttons = shown(&view).0;
+    let (toggle, action) = (buttons[0].1,buttons[1].1);
+    view.tap(action).unwrap();
+    assert_eq!(shown(&view).0[1].0, "A/1");
+    view.tap(toggle).unwrap();
+    let (hidden, ids) = shown(&view);
+    assert_eq!(hidden[1].0, "A/1");
+    assert_eq!(ids.len(), 1);
+    assert!(view.tap(action).is_none());
+    view.tap(toggle).unwrap();
+    let (back, live) = shown(&view);
+    assert!(live.is_empty());
+    assert_eq!(back[1], hidden[1]);
+    view.tap(toggle).unwrap();
+    view.leave(&ids).unwrap();
+    assert_eq!(shown(&view).0.len(), 1);
+    view.tap(toggle).unwrap();
+    let new = shown(&view).0;
+    assert_ne!(new[1].1, action);
+    assert_eq!(new[1].0, "A/0");
+    assert!(view.tap(action).is_none());
+}
+"#,
+        );
+    }
 }

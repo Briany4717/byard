@@ -862,14 +862,19 @@ enum Outcome {
     Failed(String),
 }
 
-/// Runs `job` on each index below `count`, on as many threads as there are
-/// cores, each with room for the recursion of a debug build.
+/// Runs `job` on each index below `count`, with room for debug recursion.
+/// Limit concurrent rustc processes on smaller hosts without changing how
+/// many programs go in each crate or which programs get compared.
 fn in_parallel<T: Send>(count: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::with_capacity(count));
     let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let workers = std::env::var("BYARD_EQUIVALENCE_JOBS")
+        .ok()
+        .and_then(|s| s.parse::<std::num::NonZeroUsize>().ok())
+        .map_or(cores, |n| n.get().min(cores));
     std::thread::scope(|scope| {
-        for _ in 0..cores.min(count) {
+        for _ in 0..workers.min(count) {
             let work = || {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);

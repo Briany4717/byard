@@ -51,7 +51,7 @@ use scene::Scene;
 pub use scene::{AnchorAlign, AnchorEdge, AnchorTo, Column};
 pub use screens::{NavTransition, Turn, Turning};
 use scroll::Scrolling;
-pub use scroll::{Along, Scroll, Snap};
+pub use scroll::{Along, Scroll, Snap, SnapAlign};
 pub use style::{
     Align, Flow, GridItemPlacement, ImageFit, Justify, Lettering, StackAlign, Style, TextAlign,
 };
@@ -212,6 +212,15 @@ pub trait View: Send + 'static {
     }
     /// Deliver a clicked notification's `id` to mounted `on notification_click` handlers.
     fn notification_click(&mut self, _id: &str) -> Option<Update> {
+        None
+    }
+    /// Whether any navigation stack in this view accepts OS URL intents (`deep_link: true`).
+    fn accepts_deep_links(&self) -> bool {
+        false
+    }
+    /// Deliver an OS URL intent to mounted `deep_link: true` navigation stacks.
+    /// Returns `Some(update)` when at least one mounted stack accepted the link.
+    fn deep_link(&mut self, _url: &str) -> Option<Update> {
         None
     }
     /// Fire the innermost mounted, enabled shortcut matching `(mods, key)`.
@@ -774,6 +783,9 @@ impl<V: View> Runtime<V> {
                 *said = is;
                 if event.kind == EventKind::WindowFocus && !is {
                     self.view.clear_shortcut_held();
+                    if self.held.take().is_some() {
+                        self.touched();
+                    }
                 }
                 self.tell(window);
             }
@@ -817,6 +829,15 @@ impl<V: View> Runtime<V> {
             EventKind::NotificationClick => {
                 if let Some(InputPayload::NotificationClick(id)) = &event.payload
                     && let Some(update) = self.view.notification_click(id)
+                {
+                    Self::report_overflow(update.overflow);
+                    self.dirty |= update.changed;
+                }
+            }
+            EventKind::Open => {
+                if let Some(InputPayload::Open(item)) = &event.payload
+                    && let Some(url) = item.url.as_deref()
+                    && let Some(update) = self.view.deep_link(url)
                 {
                     Self::report_overflow(update.overflow);
                     self.dirty |= update.changed;
@@ -1056,7 +1077,7 @@ impl<V: View> Runtime<V> {
         let needs_draw = self.dirty
             || saw_access
             || self.moves()
-            || self.scrolling.pending_snap
+            || self.scrolling.is_settling()
             || frame.ground()[3] <= 0.0;
         if !needs_draw {
             if !events.is_empty() {
@@ -1075,6 +1096,8 @@ impl<V: View> Runtime<V> {
         frame.set_pointer_cursor(self.scene.cursors.resolve(self.pointer, captured));
         self.paint.apply(frame);
         self.settle_offsets();
+        self.sync_page_offsets();
+        self.advance_snap_anims();
         self.settle_snaps();
         // Measurement handlers may rebuild the tree. Settle focus for the
         // layers actually painted, before those handlers change their scopes.
@@ -1120,11 +1143,11 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 
     fn wants_another_frame(&self) -> bool {
-        self.sizes.told || self.scrolling.corrected || self.scrolling.pending_snap || self.moves()
+        self.sizes.told || self.scrolling.corrected || self.scrolling.is_settling() || self.moves()
     }
 
     fn at_rest(&self) -> Option<std::time::Duration> {
-        if self.dirty || self.moves() || self.scrolling.pending_snap {
+        if self.dirty || self.moves() || self.scrolling.is_settling() {
             return None;
         }
         let Some(at) = self.deadline() else {
@@ -1156,6 +1179,8 @@ struct Host<V> {
     mods: KeyModifiers,
     /// Notification clicks received before the engine starts (including launch args).
     pending_notification_clicks: Vec<String>,
+    /// Deep-link URLs received before the engine starts (including launch args).
+    pending_deep_links: Vec<String>,
     /// What the time of each event is counted from.
     started: std::time::Instant,
 }
@@ -1205,6 +1230,22 @@ impl<V: View> PlatformHost for Host<V> {
         if let Some(engine) = &mut self.engine {
             engine.release_idle_surfaces(now);
         }
+    }
+
+    fn on_open(&mut self, item: byard_core::OpenItem) {
+        let Some(url) = item.url else {
+            return;
+        };
+        if self.engine.is_none() {
+            self.pending_deep_links.push(url);
+            return;
+        }
+        self.send(InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::Open,
+            payload: Some(InputPayload::Open(byard_core::OpenItem::url(url))),
+            ..Default::default()
+        });
     }
 
     fn on_notification_click(&mut self, id: String) {
@@ -1387,6 +1428,14 @@ impl<V: View> PlatformHost for Host<V> {
                 surface: SurfaceId::MAIN,
                 kind: EventKind::NotificationClick,
                 payload: Some(InputPayload::NotificationClick(id)),
+                ..Default::default()
+            });
+        }
+        for url in std::mem::take(&mut self.pending_deep_links) {
+            self.send(InputEvent {
+                surface: SurfaceId::MAIN,
+                kind: EventKind::Open,
+                payload: Some(InputPayload::Open(byard_core::OpenItem::url(url))),
                 ..Default::default()
             });
         }
@@ -2037,6 +2086,7 @@ mod tests {
     fn host_stays_idle_without_timers_and_sets_no_deadline() {
         let host = Host::<TimerView> {
             pending_notification_clicks: Vec::new(),
+            pending_deep_links: Vec::new(),
             registry: ControllerRegistry::new(),
             vector_acks: None,
             engine: None,
@@ -2213,6 +2263,7 @@ mod tests {
                 id: 1,
                 along: [Along::Still, Along::Own],
                 snap: Snap::None,
+                ..Scroll::default()
             });
             column.open(&Style {
                 width: Some(100.0),
@@ -2409,6 +2460,7 @@ mod tests {
             asked: Window::default(),
             mods: KeyModifiers::default(),
             pending_notification_clicks: Vec::new(),
+            pending_deep_links: Vec::new(),
             started: std::time::Instant::now(),
         };
         host.on_notification_click("early-1".to_string());
@@ -2416,6 +2468,94 @@ mod tests {
         assert_eq!(
             host.pending_notification_clicks,
             vec!["early-1".to_string(), "early-2".to_string()]
+        );
+    }
+
+    struct DeepLinkEvents {
+        urls: Vec<String>,
+        draws: usize,
+        accept: bool,
+    }
+
+    impl View for DeepLinkEvents {
+        fn draw(&self, _: &mut Column<'_>) {}
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+        fn accepts_deep_links(&self) -> bool {
+            self.accept
+        }
+        fn deep_link(&mut self, url: &str) -> Option<Update> {
+            self.urls.push(url.to_string());
+            if !self.accept {
+                return None;
+            }
+            self.draws += 1;
+            Some(Update {
+                changed: true,
+                overflow: None,
+            })
+        }
+    }
+
+    #[test]
+    fn runtime_delivers_open_url_deep_links() {
+        let mut runtime = Runtime::new(
+            DeepLinkEvents {
+                urls: Vec::new(),
+                draws: 0,
+                accept: true,
+            },
+            (200.0, 100.0),
+        );
+        let events = [
+            InputEvent {
+                kind: EventKind::Open,
+                payload: Some(InputPayload::Open(byard_core::OpenItem::path(
+                    "/tmp/doc.txt",
+                ))),
+                ..Default::default()
+            },
+            InputEvent {
+                kind: EventKind::Open,
+                payload: Some(InputPayload::Open(byard_core::OpenItem::url(
+                    "byard://detail/7",
+                ))),
+                ..Default::default()
+            },
+        ];
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick(&mut frame, &events, &[]);
+        assert_eq!(runtime.view.urls, vec!["byard://detail/7".to_string()]);
+        assert_eq!(runtime.view.draws, 1);
+    }
+
+    #[test]
+    fn host_buffers_open_urls_before_engine_starts() {
+        let mut host = Host {
+            vector_acks: None,
+            registry: ControllerRegistry::new(),
+            engine: None,
+            view: Some(DeepLinkEvents {
+                urls: Vec::new(),
+                draws: 0,
+                accept: true,
+            }),
+            asked: Window::default(),
+            mods: KeyModifiers::default(),
+            pending_notification_clicks: Vec::new(),
+            pending_deep_links: Vec::new(),
+            started: std::time::Instant::now(),
+        };
+        host.on_open(byard_core::OpenItem::path("/tmp/doc.txt"));
+        host.on_open(byard_core::OpenItem::url("byard://detail/1"));
+        host.on_open(byard_core::OpenItem::url("https://app.example/detail/2"));
+        assert_eq!(
+            host.pending_deep_links,
+            vec![
+                "byard://detail/1".to_string(),
+                "https://app.example/detail/2".to_string(),
+            ]
         );
     }
 
@@ -2522,5 +2662,154 @@ mod tests {
         );
         assert_eq!(runtime.view.fired.len(), 0);
         assert_eq!(runtime.view.chords, vec!["mod+s".to_owned()]);
+    }
+
+    struct PagingView {
+        offset: f32,
+        page: i64,
+        page_count: i64,
+        spring: Option<MotionCurve>,
+    }
+
+    impl PagingView {
+        const OFFSET_CTRL: usize = 0;
+        const PAGE_CTRL: usize = 1;
+    }
+
+    impl View for PagingView {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.scroll(&Scroll {
+                id: 7,
+                along: [Along::Kept(self.offset, Self::OFFSET_CTRL), Along::Still],
+                snap: Snap::Page,
+                snap_align: SnapAlign::Start,
+                snap_spring: self.spring,
+                page: Some((self.page, Self::PAGE_CTRL)),
+                page_count: Some(self.page_count),
+            });
+            column.open(&Style {
+                width: Some(300.0),
+                height: Some(200.0),
+                scrolls: [true, false],
+                ..Style::default()
+            });
+            column.open(&Style {
+                width: Some(1200.0),
+                height: Some(200.0),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        }
+
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+        fn input(&mut self, input: Input<'_>) -> Option<std::ops::Range<u32>> {
+            match input {
+                #[allow(clippy::cast_possible_truncation)]
+                Input::Slide {
+                    control: Self::OFFSET_CTRL,
+                    value,
+                } => self.offset = value as f32,
+                #[allow(clippy::cast_possible_truncation)]
+                Input::Slide {
+                    control: Self::PAGE_CTRL,
+                    value,
+                } => self.page = value.round() as i64,
+                _ => {}
+            }
+            None
+        }
+    }
+
+    #[test]
+    fn paging_spring_settles_frame_by_frame_and_syncs_page() {
+        let spring = MotionCurve {
+            kind: MotionCurve::SPRING,
+            params: [320.0, 26.0, 0.0],
+        };
+        let mut runtime = Runtime::new(
+            PagingView {
+                offset: 0.0,
+                page: 0,
+                page_count: 4,
+                spring: Some(spring),
+            },
+            (300.0, 200.0),
+        );
+        // Initial frame seeds `page_last` to 0 at rest.
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(!runtime.scrolling.is_settling());
+
+        // Move off a page boundary and confirm a spring glide starts.
+        runtime.view.offset = 180.0;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(runtime.scrolling.is_settling());
+        // Destination page leads the glide.
+        assert_eq!(runtime.view.page, 1);
+        // Spring starts at the current offset rather than jumping immediately.
+        assert!((runtime.view.offset - 180.0).abs() < f32::EPSILON);
+
+        // Advance the clock mid-glide and confirm an intermediate frame.
+        runtime.set_now_ms(60);
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(runtime.view.offset > 180.0 && runtime.view.offset < 300.0);
+        assert!(runtime.scrolling.is_settling());
+
+        // Advance past settle time and confirm exact pin to page 1.
+        runtime.set_now_ms(1200);
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!((runtime.view.offset - 300.0).abs() < f32::EPSILON);
+        assert_eq!(runtime.view.page, 1);
+        assert!(!runtime.scrolling.is_settling());
+    }
+
+    #[test]
+    fn external_page_change_moves_offset_and_cancels_active_snap() {
+        let mut runtime = Runtime::new(
+            PagingView {
+                offset: 0.0,
+                page: 0,
+                page_count: 4,
+                spring: None,
+            },
+            (300.0, 200.0),
+        );
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        runtime.view.offset = 180.0;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!(runtime.scrolling.is_settling());
+
+        // Simulate tapping dot 3 (`tap => page = 3`).
+        runtime.view.page = 3;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!((runtime.view.offset - 900.0).abs() < f32::EPSILON);
+        assert_eq!(runtime.view.page, 3);
+        assert!(!runtime.scrolling.is_settling());
+    }
+
+    #[test]
+    fn reduced_motion_snaps_immediately() {
+        let mut runtime = Runtime::new(
+            PagingView {
+                offset: 0.0,
+                page: 0,
+                page_count: 4,
+                spring: None,
+            },
+            (300.0, 200.0),
+        );
+        runtime.window.reduced_motion = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        runtime.view.offset = 180.0;
+        runtime.dirty = true;
+        runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
+        assert!((runtime.view.offset - 300.0).abs() < f32::EPSILON);
+        assert_eq!(runtime.view.page, 1);
+        assert!(!runtime.scrolling.is_settling());
     }
 }

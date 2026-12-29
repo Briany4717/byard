@@ -1,4 +1,5 @@
 /// Data crossing a controller boundary.
+#[derive(Clone)]
 pub enum Data {
     /// Missing value.
     Unit,

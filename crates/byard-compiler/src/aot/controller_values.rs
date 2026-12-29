@@ -542,13 +542,19 @@ impl Lower<'_> {
         let Expr::Cast { value, ty, span } = cast_expr else {
             return None;
         };
-        let field = match (value.as_ref(), fields) {
-            (Expr::Ident(name, _), None) if *name == arm.binding => None,
+        let (field, member) = match (value.as_ref(), fields) {
+            (Expr::Ident(name, _), None) if *name == arm.binding => (None, None),
+            (Expr::Member { base, field, .. }, None) if matches!(base.as_ref(), Expr::Ident(name, _) if *name == arm.binding) => {
+                (None, Some(field.as_str()))
+            }
             (Expr::Member { base, field, .. }, Some(fields)) if matches!(base.as_ref(), Expr::Ident(name, _) if *name == arm.binding) => {
-                Some(
-                    fields
-                        .iter()
-                        .position(|f| *f.name == *field.as_str() && f.ty == Type::Any)?,
+                (
+                    Some(
+                        fields
+                            .iter()
+                            .position(|f| *f.name == *field.as_str() && f.ty == Type::Any)?,
+                    ),
+                    None,
                 )
             }
             _ => return None,
@@ -557,7 +563,15 @@ impl Lower<'_> {
         let mut projection = String::from(
             "(|| -> Result<_,Failure> {let path=|rest:&str|rest.to_owned();let v=_value;Ok(",
         );
-        self.decode_data(ty, &mut projection)?;
+        if let Some(key) = member {
+            projection.push_str(
+                "{let Data::Record(mut fields)=v else {return Err(v.mismatch(&path(\"\"),\"a record\"))};",
+            );
+            self.decode_member(key, ty, vt.optional, &mut projection)?;
+            projection.push('}');
+        } else {
+            self.decode_data(ty, &mut projection)?;
+        }
         projection.push_str(")})()");
         Some(Checked {
             kind: vt.kind,
@@ -618,31 +632,48 @@ impl Lower<'_> {
                         .fields
                         .iter()
                         .position(|f| f.name == key)?;
-                    let _ = write!(
-                        out,
-                        "f{at}:{{let field=fields.iter().position(|(name,_)|name=={key:?}).map(|i|fields.swap_remove(i).1);match field {{"
-                    );
-                    let (some, end) = if field.optional {
-                        out.push_str("None|Some(Data::Unit)=>None");
-                        ("Some(", ")")
-                    } else {
-                        let _ = write!(
-                            out,
-                            "None|Some(Data::Unit)=>return Err(Failure{{kind:\"shape\".into(),message:format!(\"`{{}}` has no `{key}`\",path({key:?}))}})"
-                        );
-                        ("", "")
-                    };
-                    let _ = write!(
-                        out,
-                        ",Some(v)=>{{let path=|rest:&str| path(&Data::at(format_args!({key:?}),rest));{some}"
-                    );
-                    self.decode_data(&field.ty, out)?;
-                    let _ = write!(out, "{end}}}}}}},");
+                    let _ = write!(out, "f{at}:");
+                    self.decode_member(key, &field.ty, field.optional, out)?;
+                    out.push(',');
                 }
                 out.push_str("}}");
             }
             kind => decode_scalar(kind, out)?,
         }
+        Some(())
+    }
+
+    fn decode_member(
+        &mut self,
+        key: &str,
+        ty: &Written,
+        optional: bool,
+        out: &mut String,
+    ) -> Option<()> {
+        let _ = write!(
+            out,
+            "{{let field=fields.iter().position(|(name,_)|name=={key:?}).map(|i|fields.swap_remove(i).1);match field {{"
+        );
+        let (some, end) = if optional {
+            out.push_str("None|Some(Data::Unit)=>None");
+            ("Some(", ")")
+        } else {
+            let _ = write!(
+                out,
+                "None|Some(Data::Unit)=>return Err(Failure{{kind:\"shape\".into(),message:format!(\"`{{}}` has no `{key}`\",path({key:?}))}})"
+            );
+            ("", "")
+        };
+        let _ = write!(
+            out,
+            ",Some(v)=>{{let path=|rest:&str| path(&Data::at(format_args!({key:?}),rest));{some}"
+        );
+        let inner = match (optional, ty) {
+            (true, Written::Optional { inner, .. }) => inner.as_ref(),
+            _ => ty,
+        };
+        self.decode_data(inner, out)?;
+        let _ = write!(out, "{end}}}}}}}");
         Some(())
     }
 }

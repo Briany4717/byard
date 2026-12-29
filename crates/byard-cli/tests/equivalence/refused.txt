@@ -10,15 +10,6 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
-a lambda is only supported in a list method
-    examples/aura_weather
-
-a list in what leaves (`on leave`) has to be one that does not change, in native views: `found`
-    crates/byard-cli/examples/overlays
-
-deep links are not supported in native views; remove `deep_link`: `deep_link`
-    crates/byard-cli/examples/navigation
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
     docs/guide/src/rust-platform-views.md#commands
 
@@ -61,15 +52,17 @@ expected a writable state slot of the same type: `t`
 none state requires an optional type: `none`
     crates/byard-compiler/errors.md#readofnothing
 
-persisted stores are not supported in native views: `inject`
-    docs/guide/src/language-reference.md#stores-2
-    examples/web_shell
-
 rows that leave (`on leave`) are not supported in native views: put it in a `when`: `tags`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
 
 states of another element require a prior anchor in the same view: `field`
     docs/guide/src/styling.md#states-of-another-element
+
+this may be nothing, and the callback takes a value: say what it is then, with `??`: `highs`
+    examples/aura_weather
+
+this may be nothing, and the field takes a value: say what it is then, with `??`: `titleOf`
+    examples/web_shell
 
 unknown native binding: `screens`
     crates/byard-cli/examples/shell
@@ -82,11 +75,11 @@ unknown record field: `file`
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop
 
+unsupported native event: `end_reached`
+    crates/byard-cli/examples/scrolling
+
 unsupported native property: `drag_out`
     docs/guide/src/events-and-actions.md#drag-and-drop-2
 
 unsupported native property: `fuse`
     docs/guide/src/styling.md#joined-backgrounds
-
-unsupported native property: `snap_spring`
-    crates/byard-cli/examples/scrolling

@@ -1136,16 +1136,13 @@ impl<'a> Expressions<'a> {
         self.register_record_index(decl_index, span)
     }
 
-    /// Registers a non-persisted local `store` declaration as a record type
-    /// and returns `(record_id, init_literal)`.
+    /// Registers a local `store` declaration as a record type and returns
+    /// `(record_id, init_literal)`.
     pub(super) fn register_store_record(
         &mut self,
         decl_index: usize,
         span: Span,
     ) -> Result<(usize, String), Failure> {
-        if self.root.records[decl_index].persist.is_some() {
-            return Err((span, "persisted stores are not supported in native views"));
-        }
         self.context_literal(decl_index, &[], &Scope::default(), span)
     }
 

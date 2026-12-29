@@ -250,6 +250,13 @@ impl<'a> Lower<'a> {
         {
             return Ok("Data::List(Vec::new())".into());
         }
+        // In an argument position the parser reads bare braces as an
+        // empty callback. A data parameter cannot take a callback.
+        let empty = matches!(expr, Expr::Record { fields, spread: None, .. } if fields.is_empty())
+            || matches!(expr, Expr::Lambda {params,body,..} if params.is_empty() && matches!(&**body, Expr::Block(stmts, _) if stmts.is_empty()));
+        if empty && matches!(plain(wanted.1), Some(Type::Any)) {
+            return Ok("Data::Record(Vec::new())".into());
+        }
         let value = self.expressions.compile_in(expr, &env.values, None)?;
         let code = self.expressions.code(value);
         let ty = ValType {
@@ -377,10 +384,23 @@ impl<'a> Lower<'a> {
             Expr::Call { .. } => (expr, None, None, None, None, false),
             _ => return Ok(None),
         };
-        let Expr::Call { args, span, .. } = call else {
+        let Expr::Call {
+            callee, args, span, ..
+        } = call
+        else {
             return Ok(None);
         };
-        let Some(site) = self.calls.sites.iter().find(|s| s.span == *span) else {
+        // The resolver gives all calls synthesized for a persisted store
+        // the declaration's span. Reads and writes still have distinct names.
+        let Expr::Member { field, .. } = &**callee else {
+            return Ok(None);
+        };
+        let Some(site) = self
+            .calls
+            .sites
+            .iter()
+            .find(|s| s.span == *span && s.method == field.as_str())
+        else {
             return Ok(None);
         };
         let table = self.program.source_map.controllers_at(*span);

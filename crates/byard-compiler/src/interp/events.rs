@@ -1868,13 +1868,14 @@ impl EventRouter {
     #[must_use]
     pub fn holds_elements(&self) -> bool {
         self.focused.is_some()
+            || self.activation_held.is_some()
             || self.down.is_some()
             || self.dragging.is_some()
             || self.hovered.is_some()
             || self.drop_hover.is_some()
     }
 
-    /// Moves the pointer's elements (the press, the drag, the hover, the last
+    /// Moves a held key and the pointer's elements (press, drag, hover, last
     /// tap) to where their elements are after a relayout. An element that is
     /// gone is let go of without an event, and what it was held with drags
     /// nothing else until it is pressed again.
@@ -1884,6 +1885,7 @@ impl EventRouter {
             d.gone |= d.elem.is_some() && now.is_none();
             d.elem = now;
         }
+        self.activation_held = self.activation_held.and_then(to);
         self.dragging = self.dragging.and_then(to);
         self.hovered = self.hovered.and_then(to);
         self.drop_hover = self.drop_hover.and_then(to);
@@ -3285,6 +3287,19 @@ mod tests {
 
     fn rect() -> Rect {
         Rect::new(0.0, 0.0, 100.0, 100.0)
+    }
+
+    #[test]
+    fn keyboard_press_follows_the_element_when_a_route_reuses_its_index() {
+        let mut router = EventRouter::new();
+        router.activation_held = Some(7);
+        assert!(router.holds_elements());
+        router.follow_pointer(&|i| (i == 7).then_some(12));
+        assert!(!router.style_state(7).contains(StyleState::PRESSED));
+        assert!(router.style_state(12).contains(StyleState::PRESSED));
+        router.follow_pointer(&|_| None);
+        assert!(!router.holds_elements());
+        assert!(!router.style_state(12).contains(StyleState::PRESSED));
     }
 
     #[test]

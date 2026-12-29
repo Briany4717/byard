@@ -21,7 +21,7 @@ use super::fields::Page;
 use super::layers::Layers;
 use super::scene::{Item, Kind, Tree};
 use super::screens::{Edge, Turned};
-use super::scroll::{Along, Placed, Reachable, Scroller, Scrolling, Snap};
+use super::scroll::{Along, Placed, Reachable, Scroller, Scrolling, Snap, SnapAlign};
 use super::style::{Flow, Lettering, Style};
 use super::touch::{Group, Item as Used, Use};
 use super::{Composition, Look};
@@ -765,7 +765,7 @@ impl Painter<'_> {
             }
             let most = most(placed, item);
             let item_bounds = if placed.scroll.snap == Snap::Item {
-                item_snap_bounds(tree, at, item.rect, most)
+                item_snap_bounds(tree, at, item.rect, most, placed.scroll.snap_align)
             } else {
                 [Vec::new(), Vec::new()]
             };
@@ -1536,9 +1536,16 @@ fn most(placed: &Placed, item: &Item) -> [f32; 2] {
     })
 }
 
-/// Child start offsets relative to `sv_rect`, sorted ascending per scrollable
-/// axis for `Snap::Item`. Mirrors the interpreter's single-wrapper descent.
-fn item_snap_bounds(tree: &Tree, at: usize, sv_rect: [f32; 4], most: [f32; 2]) -> [Vec<f32>; 2] {
+/// Child rest offsets relative to `sv_rect`, aligned per `snap_align` and
+/// sorted ascending per scrollable axis for `Snap::Item`. Mirrors the
+/// interpreter's single-wrapper descent.
+fn item_snap_bounds(
+    tree: &Tree,
+    at: usize,
+    sv_rect: [f32; 4],
+    most: [f32; 2],
+    align: SnapAlign,
+) -> [Vec<f32>; 2] {
     let direct: Vec<usize> = tree.flow(at).collect();
     let items: Vec<usize> = match direct.as_slice() {
         [only] => {
@@ -1551,9 +1558,20 @@ fn item_snap_bounds(tree: &Tree, at: usize, sv_rect: [f32; 4], most: [f32; 2]) -
         if most[i] <= 0.0 {
             return Vec::new();
         }
+        let vp = sv_rect[i + 2];
         let mut offsets: Vec<f32> = items
             .iter()
-            .map(|&child| (tree.items[child].rect[i] - sv_rect[i]).clamp(0.0, most[i]))
+            .map(|&child| {
+                let rect = tree.items[child].rect;
+                let start = rect[i] - sv_rect[i];
+                let extent = rect[i + 2];
+                let aligned = match align {
+                    SnapAlign::Start => start,
+                    SnapAlign::Center => start - (vp - extent) / 2.0,
+                    SnapAlign::End => start - (vp - extent),
+                };
+                aligned.clamp(0.0, most[i])
+            })
             .collect();
         offsets.sort_by(f32::total_cmp);
         offsets
@@ -1717,5 +1735,47 @@ mod tests {
         assert_eq!(image_nodes[0].name.as_deref(), Some("Hero"));
         assert_eq!(image_nodes[0].bounds.width, 120.0);
         assert_eq!(image_nodes[0].bounds.height, 80.0);
+    }
+
+    #[test]
+    fn item_snap_bounds_respect_snap_align() {
+        use super::{Item, Kind, SnapAlign, Tree, item_snap_bounds};
+        use crate::aot::scene::Words;
+        let mut tree = Tree::default();
+        let mut add = |rect, end| {
+            tree.items.push(Item {
+                rect,
+                end,
+                kind: Kind::Container,
+                style: Style::default(),
+                label: Words::default(),
+                placeholder: Words::default(),
+                area: None,
+                extra: None,
+                moves: false,
+                leaves: 0,
+            });
+        };
+        let sv = 0;
+        add([0.0, 0.0, 300.0, 100.0], 5);
+        add([0.0, 0.0, 520.0, 100.0], 5);
+        add([0.0, 0.0, 120.0, 100.0], 3);
+        add([130.0, 0.0, 180.0, 100.0], 4);
+        add([320.0, 0.0, 200.0, 100.0], 5);
+        let most = [220.0, 0.0];
+        assert_eq!(
+            item_snap_bounds(&tree, sv, tree.items[sv].rect, most, SnapAlign::Start)[0],
+            vec![0.0, 130.0, 220.0]
+        );
+        // Item 1: 130 - (300 - 180) / 2 = 70.
+        assert_eq!(
+            item_snap_bounds(&tree, sv, tree.items[sv].rect, most, SnapAlign::Center)[0],
+            vec![0.0, 70.0, 220.0]
+        );
+        // Item 1: 130 - (300 - 180) = 10.
+        assert_eq!(
+            item_snap_bounds(&tree, sv, tree.items[sv].rect, most, SnapAlign::End)[0],
+            vec![0.0, 10.0, 220.0]
+        );
     }
 }

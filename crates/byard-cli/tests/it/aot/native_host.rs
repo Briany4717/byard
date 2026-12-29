@@ -498,8 +498,16 @@ macro_rules! mounted {
                         }
                         screen.sent("light", &said.say(first));
                     }
-                    Node::Scroll { id, along, snap } => {
-                        use $crate::$module::{Along, Snap};
+                    Node::Scroll {
+                        id,
+                        along,
+                        snap,
+                        snap_align,
+                        snap_spring,
+                        page,
+                        page_count,
+                    } => {
+                        use $crate::$module::{Along, Snap, SnapAlign};
                         let said = along.into_iter().fold(none().say(id), |said, along| match along {
                             Along::Still => said.word(Some("still")),
                             Along::Own => said.word(Some("own")),
@@ -511,6 +519,20 @@ macro_rules! mounted {
                             Snap::Page => "page",
                             Snap::Item => "item",
                         }));
+                        let said = said.word(Some(match snap_align {
+                            SnapAlign::Start => "start",
+                            SnapAlign::Center => "center",
+                            SnapAlign::End => "end",
+                        }));
+                        let said = match snap_spring {
+                            Some(how) => curve(said.say(true), how),
+                            None => said.say(false),
+                        };
+                        let said = match page {
+                            Some((value, control)) => said.say(Some(value)).say(control),
+                            None => said.say(Option::<i64>::None),
+                        };
+                        let said = said.say(page_count);
                         screen.sent("scroll", &said);
                     }
                     Node::Area(area) => {

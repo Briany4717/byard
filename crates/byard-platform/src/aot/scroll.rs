@@ -6,7 +6,7 @@ use byard_core::controls::TAP_SLOP;
 use byard_core::controls::scroll::{
     OFFSET_SLACK, WHEEL_LINE_PX, can_scroll, into_view, offset_limit, scrolled,
 };
-use byard_core::frame::Rect;
+use byard_core::frame::{Motion, MotionCurve, Rect};
 use byard_core::{EventKind, InputEvent, InputPayload, PointerId};
 use rustc_hash::FxHashMap;
 
@@ -40,6 +40,18 @@ pub enum Snap {
     Item,
 }
 
+/// Where a snapped item aligns within the viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SnapAlign {
+    /// Item's leading edge at the viewport's leading edge (default).
+    #[default]
+    Start,
+    /// Item centred in the viewport.
+    Center,
+    /// Item's trailing edge at the viewport's trailing edge.
+    End,
+}
+
 /// How an element scrolls what is in it, given right before it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Scroll {
@@ -49,6 +61,14 @@ pub struct Scroll {
     pub along: [Along; 2],
     /// Where it settles once scrolling stops.
     pub snap: Snap,
+    /// Where a snapped item aligns within the viewport.
+    pub snap_align: SnapAlign,
+    /// Custom spring curve driving the snap glide, if any.
+    pub snap_spring: Option<MotionCurve>,
+    /// Reflected page index, and the control that writes it back.
+    pub page: Option<(i64, usize)>,
+    /// Declared page count, if any.
+    pub page_count: Option<i64>,
 }
 
 /// An element that scrolls, once it has a place.
@@ -143,6 +163,9 @@ pub(super) struct Scroller {
     id: usize,
     pub axes: [Option<Axis>; 2],
     pub snap: Snap,
+    pub snap_spring: Option<MotionCurve>,
+    pub page: Option<(i64, usize)>,
+    pub page_count: Option<i64>,
     /// Sorted, clamped child start offsets per axis for [`Snap::Item`].
     item_bounds: [Vec<f32>; 2],
     /// Its box in the window, and what of it the ones around it show.
@@ -154,10 +177,28 @@ pub(super) struct Scroller {
 
 /// Sub-pixel tolerance for "already on a snap boundary".
 const SNAP_EPS: f32 = 0.5;
+/// Position settle gate (px) for an in-flight snap spring.
+const SNAP_EPS_POS: f32 = 0.5;
+/// Velocity settle gate (px/s) for an in-flight snap spring.
+const SNAP_EPS_VEL: f32 = 2.0;
 /// Renders of quiet (no wheel/trackpad input) before a snapped view settles.
 const SETTLE_FRAMES: u64 = 4;
 /// Fling velocity (px/s) above which release projects one boundary ahead.
 const FLING_VELOCITY: f32 = 150.0;
+/// Default snap spring (`210 / 20`, zero initial velocity), matching the interpreter.
+const DEFAULT_SNAP_SPRING: MotionCurve = MotionCurve {
+    kind: MotionCurve::SPRING,
+    params: [210.0, 20.0, 0.0],
+};
+
+/// An in-flight spring snap glide for one `ScrollView`.
+#[derive(Clone, Copy)]
+struct SnapAnim {
+    axis: usize,
+    control: Option<usize>,
+    motion: Motion,
+    target: f32,
+}
 
 impl Scroller {
     pub fn new(
@@ -184,6 +225,9 @@ impl Scroller {
             id: placed.scroll.id,
             axes,
             snap: placed.scroll.snap,
+            snap_spring: placed.scroll.snap_spring,
+            page: placed.scroll.page,
+            page_count: placed.scroll.page_count,
             item_bounds,
             view,
             seen,
@@ -207,11 +251,28 @@ impl Scroller {
         })
     }
 
+    /// Page index corresponding to `offset` within viewport extent `vp`.
+    fn page_for_offset(&self, offset: f32, vp: f32) -> i64 {
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = (offset / vp).round() as i64;
+        match self.page_count {
+            Some(count) if count > 0 => raw.clamp(0, count - 1),
+            _ => raw.max(0),
+        }
+    }
+
     /// Nearest rest offset on axis `i` without fling projection.
     fn snap_target(&self, i: usize, cur: f32, most: f32, vp: f32) -> Option<f32> {
         match self.snap {
             Snap::None => None,
-            Snap::Page => (vp > 0.0).then(|| ((cur / vp).round() * vp).clamp(0.0, most)),
+            Snap::Page => {
+                if vp <= 0.0 {
+                    return None;
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let page = self.page_for_offset(cur, vp) as f32;
+                Some((page * vp).clamp(0.0, most))
+            }
             Snap::Item => self.item_bounds[i]
                 .iter()
                 .copied()
@@ -220,28 +281,29 @@ impl Scroller {
         }
     }
 
-    /// Ordered boundary offsets on axis `i`, for fling projection.
-    fn snap_bounds(&self, i: usize, most: f32, vp: f32) -> Option<std::borrow::Cow<'_, [f32]>> {
-        match self.snap {
-            Snap::None => None,
+    /// Target offset on release, projecting one boundary in the fling direction
+    /// when `|vel|` exceeds [`FLING_VELOCITY`].
+    fn snap_settle_target(&self, i: usize, cur: f32, most: f32, vp: f32, vel: f32) -> Option<f32> {
+        // A fling can advance at most one boundary from the nearest one.
+        // Include both neighbors of the two pages bracketing the offset.
+        let pages;
+        let bounds: &[f32] = match self.snap {
+            Snap::None => return None,
+            Snap::Item => &self.item_bounds[i],
             Snap::Page => {
                 if vp <= 0.0 {
                     return None;
                 }
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let last = (most / vp).ceil().max(0.0) as usize;
                 #[allow(clippy::cast_precision_loss)]
-                let pages = (0..=last).map(|p| ((p as f32) * vp).min(most)).collect();
-                Some(std::borrow::Cow::Owned(pages))
+                let last = self
+                    .page_count
+                    .filter(|&count| count > 0)
+                    .map_or(most, |count| most.min((count - 1) as f32 * vp));
+                let start = ((cur.clamp(0.0, last) / vp).floor() - 1.0).max(0.0);
+                pages = [0.0, 1.0, 2.0, 3.0].map(|delta| ((start + delta) * vp).min(last));
+                &pages
             }
-            Snap::Item => Some(std::borrow::Cow::Borrowed(&self.item_bounds[i])),
-        }
-    }
-
-    /// Target offset on release, projecting one boundary in the fling direction
-    /// when `|vel|` exceeds [`FLING_VELOCITY`].
-    fn snap_settle_target(&self, i: usize, cur: f32, most: f32, vp: f32, vel: f32) -> Option<f32> {
-        let bounds = self.snap_bounds(i, most, vp)?;
+        };
         if bounds.is_empty() {
             return None;
         }
@@ -297,6 +359,10 @@ pub(super) struct Scrolling {
     pub corrected: bool,
     /// Whether a snapped view is waiting for quiet renders to settle.
     pub pending_snap: bool,
+    /// In-flight spring snap animations keyed by scroller id.
+    snap_anims: FxHashMap<usize, SnapAnim>,
+    /// Last synced or reflected `page` value keyed by scroller id.
+    page_last: FxHashMap<usize, i64>,
     frame_seq: u64,
     quiet: FxHashMap<usize, u64>,
     vel: FxHashMap<usize, f32>,
@@ -310,6 +376,13 @@ pub(super) struct Scrolling {
     pub read: bool,
     /// The press that scrolls, or may.
     pub drag: Option<Drag>,
+}
+
+impl Scrolling {
+    /// Whether a snapped view is waiting for quiet frames or gliding on a spring.
+    pub(super) fn is_settling(&self) -> bool {
+        self.pending_snap || !self.snap_anims.is_empty()
+    }
 }
 
 /// Where axis `i` of the element `id` goes.
@@ -342,6 +415,210 @@ impl<V: View> Runtime<V> {
         // current, but labels and other readers still show the drawn value.
         self.dirty |= changed;
         self.scrolling.corrected = changed;
+    }
+
+    fn write_axis(&mut self, id: usize, axis: usize, control: Option<usize>, value: f32) {
+        match control {
+            Some(control) => self.send_input(Input::Slide {
+                control,
+                value: f64::from(value),
+            }),
+            None => {
+                if self.scene.offsets.set(id, axis, value) {
+                    self.dirty = true;
+                    self.refresh_rows();
+                }
+            }
+        }
+    }
+
+    /// Reflects `page` for `id` from `offset` and records it in `page_last`
+    /// so `sync_page_offsets` does not fight scrolling.
+    fn reflect_page(
+        &mut self,
+        id: usize,
+        page_binding: Option<(i64, usize)>,
+        page_count: Option<i64>,
+        offset: f32,
+        vp: f32,
+    ) {
+        let Some((current, control)) = page_binding else {
+            return;
+        };
+        if vp <= 0.0 {
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = (offset / vp).round() as i64;
+        let page = match page_count {
+            Some(count) if count > 0 => raw.clamp(0, count - 1),
+            _ => raw.max(0),
+        };
+        if page != current {
+            #[allow(clippy::cast_precision_loss)]
+            self.send_input(Input::Slide {
+                control,
+                value: page as f64,
+            });
+        }
+        self.scrolling.page_last.insert(id, page);
+    }
+
+    /// Edge-triggered reverse sync for `page`: when the view updates `page`,
+    /// jump the scroll offset to that page and cancel any running snap glide.
+    pub(super) fn sync_page_offsets(&mut self) {
+        let mut updates: Vec<(usize, usize, Option<usize>, f32, i64)> = Vec::new();
+        for s in &self.scrolling.scrollers {
+            let Some((page, _)) = s.page else {
+                continue;
+            };
+            if self.scrolling.page_last.get(&s.id) == Some(&page) {
+                continue;
+            }
+            if let Some((i, axis, vp)) = s.scrollable_axis()
+                && vp > 0.0
+            {
+                let clamped = match s.page_count {
+                    Some(count) if count > 0 => page.clamp(0, count - 1),
+                    _ => page.max(0),
+                };
+                #[allow(clippy::cast_precision_loss)]
+                let target = (clamped as f32 * vp).clamp(0.0, axis.most);
+                updates.push((s.id, i, axis.control, target, page));
+            } else {
+                self.scrolling.page_last.insert(s.id, page);
+            }
+        }
+        for (id, i, control, target, page) in updates {
+            self.scrolling.snap_anims.remove(&id);
+            self.scrolling.quiet.remove(&id);
+            self.scrolling.page_last.insert(id, page);
+            if let Some(axis) = self
+                .scrolling
+                .scrollers
+                .iter_mut()
+                .find(|s| s.id == id)
+                .and_then(|s| s.axes[i].as_mut())
+            {
+                axis.at = target;
+            }
+            self.write_axis(id, i, control, target);
+        }
+    }
+
+    /// Starts a spring glide from `cur` to `target`, or pins immediately under
+    /// reduced motion. Reflects `page` immediately so pagination leads the glide.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_snap(
+        &mut self,
+        id: usize,
+        i: usize,
+        axis: Axis,
+        vp: f32,
+        cur: f32,
+        target: f32,
+        curve: MotionCurve,
+        page_binding: Option<(i64, usize)>,
+        page_count: Option<i64>,
+    ) {
+        self.scrolling.vel.remove(&id);
+        self.scrolling.vel_last.remove(&id);
+        if (cur - target).abs() < SNAP_EPS {
+            self.scrolling.snap_anims.remove(&id);
+            return;
+        }
+        self.reflect_page(id, page_binding, page_count, cur, vp);
+        if self.window.reduced_motion {
+            self.finish_snap(id, i, axis.control, target, vp, page_binding, page_count);
+        } else {
+            let now_ms = u32::try_from(self.now_ms).unwrap_or(u32::MAX);
+            self.scrolling.snap_anims.insert(
+                id,
+                SnapAnim {
+                    axis: i,
+                    control: axis.control,
+                    motion: Motion {
+                        from: cur,
+                        to: target,
+                        start_ms: now_ms,
+                        curve,
+                    },
+                    target,
+                },
+            );
+        }
+    }
+
+    /// Pins `id` to the exact snap target and removes its active spring.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_snap(
+        &mut self,
+        id: usize,
+        i: usize,
+        control: Option<usize>,
+        target: f32,
+        vp: f32,
+        page_binding: Option<(i64, usize)>,
+        page_count: Option<i64>,
+    ) {
+        self.scrolling.snap_anims.remove(&id);
+        self.write_axis(id, i, control, target);
+        self.reflect_page(id, page_binding, page_count, target, vp);
+    }
+
+    /// Advances every in-flight snap spring by one frame using `self.now_ms`.
+    pub(super) fn advance_snap_anims(&mut self) {
+        if self.scrolling.snap_anims.is_empty() {
+            return;
+        }
+        let drag_id = self.scrolling.drag.filter(|d| !d.waits).map(|d| d.id);
+        let now = u32::try_from(self.now_ms).unwrap_or(u32::MAX);
+        let active: Vec<(usize, SnapAnim)> = self
+            .scrolling
+            .snap_anims
+            .iter()
+            .map(|(&id, &anim)| (id, anim))
+            .collect();
+        for (id, anim) in active {
+            if drag_id == Some(id) {
+                self.scrolling.snap_anims.remove(&id);
+                continue;
+            }
+            let Some((vp, page_binding, page_count)) = self
+                .scrolling
+                .scrollers
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| {
+                    (
+                        [s.view.width, s.view.height][anim.axis],
+                        s.page,
+                        s.page_count,
+                    )
+                })
+            else {
+                self.scrolling.snap_anims.remove(&id);
+                continue;
+            };
+            if anim
+                .motion
+                .is_settled_with_eps(now, SNAP_EPS_POS, SNAP_EPS_VEL)
+            {
+                self.finish_snap(
+                    id,
+                    anim.axis,
+                    anim.control,
+                    anim.target,
+                    vp,
+                    page_binding,
+                    page_count,
+                );
+            } else {
+                let sample = anim.motion.sample(now);
+                self.write_axis(id, anim.axis, anim.control, sample);
+                self.reflect_page(id, page_binding, page_count, sample, vp);
+            }
+        }
     }
 
     /// Moves each of these axes, if it is not there already.
@@ -390,11 +667,29 @@ impl<V: View> Runtime<V> {
         };
         let id = over.id;
         let snapped = over.snap != Snap::None;
+        let page_info = over
+            .scrollable_axis()
+            .map(|(i, _, vp)| (i, vp, over.page, over.page_count));
         let moves = over.axes.into_iter().zip(by).enumerate();
-        self.scroll_all(moves.filter_map(|(i, (axis, by))| {
-            let axis = axis?;
-            Some((id, i, axis, scrolled(axis.at, by, axis.most)))
-        }));
+        let computed: Vec<Move> = moves
+            .filter_map(|(i, (axis, by))| {
+                let axis = axis?;
+                Some((id, i, axis, scrolled(axis.at, by, axis.most)))
+            })
+            .collect();
+        let page_offset = page_info.and_then(|(i, vp, binding, count)| {
+            computed
+                .iter()
+                .find(|&&(_, ax, _, _)| ax == i)
+                .map(|&(_, _, _, to)| (to, vp, binding, count))
+        });
+        if snapped {
+            self.scrolling.snap_anims.remove(&id);
+        }
+        self.scroll_all(computed);
+        if let Some((offset, vp, binding, count)) = page_offset {
+            self.reflect_page(id, binding, count, offset, vp);
+        }
         if snapped {
             self.scrolling.quiet.insert(id, self.scrolling.frame_seq);
             self.scrolling.pending_snap = true;
@@ -485,13 +780,17 @@ impl<V: View> Runtime<V> {
         }
         drag.last_at = last_at;
         self.scrolling.drag = Some(drag);
-        if let Some(axis_idx) = self
+        self.scrolling.snap_anims.remove(&drag.id);
+        let page_info = self
             .scrolling
             .scrollers
             .iter()
             .find(|s| s.id == drag.id)
-            .and_then(|s| s.scrollable_axis().map(|(i, _, _)| i))
-        {
+            .and_then(|s| {
+                s.scrollable_axis()
+                    .map(|(i, _, vp)| (i, vp, s.page, s.page_count))
+            });
+        if let Some((axis_idx, _, _, _)) = page_info {
             let offset = last_at[axis_idx];
             if let Some((prev_off, prev_t)) = self.scrolling.vel_last.get(&drag.id).copied() {
                 let dt = event.time_ms.saturating_sub(prev_t);
@@ -506,43 +805,69 @@ impl<V: View> Runtime<V> {
                 .insert(drag.id, (offset, event.time_ms));
         }
         self.scroll_all(moves);
+        if let Some((axis_idx, vp, binding, count)) = page_info {
+            self.reflect_page(drag.id, binding, count, last_at[axis_idx], vp);
+        }
     }
 
-    /// Snaps `id` to its target boundary when a drag finishes.
+    /// Begins a spring snap on `id` toward its target boundary when a drag finishes.
     pub(super) fn snap_release(&mut self, drag: Drag) {
         let id = drag.id;
         let vel = self.scrolling.vel.remove(&id).unwrap_or(0.0);
         self.scrolling.vel_last.remove(&id);
-        let Some(s) = self.scrolling.scrollers.iter().find(|s| s.id == id) else {
-            return;
-        };
-        if s.snap == Snap::None {
-            return;
-        }
-        let Some((i, axis, vp)) = s.scrollable_axis() else {
+        let Some((i, axis, vp, target, curve, page_binding, page_count)) = self
+            .scrolling
+            .scrollers
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| {
+                if s.snap == Snap::None {
+                    return None;
+                }
+                let (i, axis, vp) = s.scrollable_axis()?;
+                let cur = drag.last_at[i];
+                let target = s.snap_settle_target(i, cur, axis.most, vp, vel)?;
+                Some((
+                    i,
+                    axis,
+                    vp,
+                    target,
+                    s.snap_spring.unwrap_or(DEFAULT_SNAP_SPRING),
+                    s.page,
+                    s.page_count,
+                ))
+            })
+        else {
             return;
         };
         let cur = drag.last_at[i];
-        let Some(target) = s.snap_settle_target(i, cur, axis.most, vp, vel) else {
-            return;
-        };
-        if (cur - target).abs() < SNAP_EPS {
-            return;
-        }
         self.scrolling.quiet.remove(&id);
-        self.scroll_all([(id, i, Axis { at: cur, ..axis }, target)]);
+        self.begin_snap(
+            id,
+            i,
+            axis,
+            vp,
+            cur,
+            target,
+            curve,
+            page_binding,
+            page_count,
+        );
     }
 
     /// Once a snapped view has gone quiet for [`SETTLE_FRAMES`] renders without
-    /// scroll input, settle it to its nearest boundary.
+    /// scroll input, start a spring glide to its nearest boundary.
     pub(super) fn settle_snaps(&mut self) {
         self.scrolling.frame_seq = self.scrolling.frame_seq.wrapping_add(1);
         self.scrolling.pending_snap = false;
         let drag_id = self.scrolling.drag.filter(|d| !d.waits).map(|d| d.id);
-        let mut moves: Vec<Move> = Vec::new();
+        let mut starts = Vec::new();
         let mut waiting = false;
         for s in &self.scrolling.scrollers {
-            if s.snap == Snap::None || drag_id == Some(s.id) {
+            if s.snap == Snap::None
+                || drag_id == Some(s.id)
+                || self.scrolling.snap_anims.contains_key(&s.id)
+            {
                 continue;
             }
             let Some((i, axis, vp)) = s.scrollable_axis() else {
@@ -565,14 +890,34 @@ impl<V: View> Runtime<V> {
                     self.scrolling.frame_seq.saturating_sub(*last)
                 });
             if quiet >= SETTLE_FRAMES {
-                moves.push((s.id, i, axis, boundary));
+                starts.push((
+                    s.id,
+                    i,
+                    axis,
+                    vp,
+                    axis.at,
+                    boundary,
+                    s.snap_spring.unwrap_or(DEFAULT_SNAP_SPRING),
+                    s.page,
+                    s.page_count,
+                ));
             } else {
                 waiting = true;
             }
         }
         self.scrolling.pending_snap = waiting;
-        if !moves.is_empty() {
-            self.scroll_all(moves);
+        for (id, i, axis, vp, cur, target, curve, page_binding, page_count) in starts {
+            self.begin_snap(
+                id,
+                i,
+                axis,
+                vp,
+                cur,
+                target,
+                curve,
+                page_binding,
+                page_count,
+            );
         }
     }
 
@@ -634,12 +979,22 @@ impl Offsets {
 mod tests {
     use super::*;
 
-    fn scroller(snap: Snap, most: [f32; 2], view: Rect, item_bounds: [Vec<f32>; 2]) -> Scroller {
+    fn scroller(
+        snap: Snap,
+        most: [f32; 2],
+        view: Rect,
+        item_bounds: [Vec<f32>; 2],
+        page_count: Option<i64>,
+    ) -> Scroller {
         let placed = Placed {
             scroll: Scroll {
                 id: 1,
                 along: [Along::Own, Along::Own],
                 snap,
+                snap_align: SnapAlign::Start,
+                snap_spring: None,
+                page: None,
+                page_count,
             },
             at: [0.0, 0.0],
             content: [view.width + most[0], view.height + most[1]],
@@ -654,6 +1009,7 @@ mod tests {
             [600.0, 0.0],
             Rect::new(0.0, 0.0, 300.0, 200.0),
             [Vec::new(), Vec::new()],
+            None,
         );
         assert_eq!(s.snap_target(0, 120.0, 600.0, 300.0), None);
         assert_eq!(s.snap_settle_target(0, 120.0, 600.0, 300.0, 500.0), None);
@@ -666,6 +1022,7 @@ mod tests {
             [900.0, 0.0],
             Rect::new(0.0, 0.0, 300.0, 200.0),
             [Vec::new(), Vec::new()],
+            None,
         );
         assert_eq!(s.snap_target(0, 120.0, 900.0, 300.0), Some(0.0));
         assert_eq!(s.snap_target(0, 180.0, 900.0, 300.0), Some(300.0));
@@ -692,12 +1049,38 @@ mod tests {
     }
 
     #[test]
+    fn snap_page_respects_page_count() {
+        let s = scroller(
+            Snap::Page,
+            [1200.0, 0.0],
+            Rect::new(0.0, 0.0, 300.0, 200.0),
+            [Vec::new(), Vec::new()],
+            Some(3),
+        );
+        assert_eq!(s.snap_target(0, 1000.0, 1200.0, 300.0), Some(600.0));
+        assert_eq!(
+            s.snap_settle_target(0, 1000.0, 1200.0, 300.0, FLING_VELOCITY + 1.0),
+            Some(600.0)
+        );
+        let mut s = s;
+        s.page_count = Some(i64::MAX);
+        assert_eq!(
+            s.snap_settle_target(0, 610.0, 750.0, 300.0, FLING_VELOCITY + 1.0),
+            Some(750.0)
+        );
+        s.page_count = Some(3);
+        assert_eq!(s.page_for_offset(1000.0, 300.0), 2);
+        assert_eq!(s.page_for_offset(-50.0, 300.0), 0);
+    }
+
+    #[test]
     fn snap_item_settles_to_child_boundaries_and_respects_fling() {
         let s = scroller(
             Snap::Item,
             [500.0, 0.0],
             Rect::new(0.0, 0.0, 300.0, 100.0),
             [vec![0.0, 140.0, 320.0, 500.0], Vec::new()],
+            None,
         );
         assert_eq!(s.snap_target(0, 100.0, 500.0, 300.0), Some(140.0));
         assert_eq!(

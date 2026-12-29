@@ -25,6 +25,10 @@ struct ByldNavs {
     asked: Option<(usize, Turn)>,
     // Whether the path of one was written back, and what reads it is to know.
     again: bool,
+    // Incoming deep-link path for the current sync pass.
+    deep_link: Option<String>,
+    // Whether any mounted deep_link stack matched the incoming path.
+    deep_link_accepted: bool,
 }
 #[allow(dead_code)]
 struct ByldNavEntry<B> {
@@ -116,6 +120,35 @@ fn byld_match_route<'a>(path: &'a str, pattern: &[&str]) -> Option<Vec<&'a str>>
         }
     }
     actual.next().is_none().then_some(params)
+}
+#[allow(dead_code)]
+fn byld_deep_link_path(url: &str) -> String {
+    let path = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = rest.split('/').next().unwrap_or("");
+            let has_host = matches!(scheme, "http" | "https")
+                || authority.contains('.')
+                || authority.contains(':');
+            if has_host {
+                rest.find('/').map_or("/", |i| &rest[i..])
+            } else {
+                rest
+            }
+        }
+        None => url.split_once(':').map_or(url, |(_, p)| p),
+    };
+    let path = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    if path.is_empty() {
+        String::from("/")
+    } else if path.starts_with('/') {
+        String::from(path)
+    } else {
+        format!("/{path}")
+    }
 }
 "#;
 
@@ -1149,6 +1182,14 @@ pub enum Node<'a> {
         along: [Along; 2],
         /// Where it settles once scrolling stops.
         snap: Snap,
+        /// Where a snapped item aligns within the viewport.
+        snap_align: SnapAlign,
+        /// Custom spring curve driving the snap glide, if any.
+        snap_spring: Option<Curve>,
+        /// Reflected page index, and the control that writes it back.
+        page: Option<(i64, usize)>,
+        /// Declared page count, if any.
+        page_count: Option<i64>,
     },
     /// The shadows the element that comes next casts, the first over the rest.
     Shadows {
@@ -1438,6 +1479,7 @@ pub type Str = std::borrow::Cow<'static, str>;
     out.push_str(super::light::GLOW);
     out.push_str(super::scroll::ALONG);
     out.push_str(super::scroll::SNAP);
+    out.push_str(super::scroll::SNAP_ALIGN);
     out.push_str(super::nav::TURN);
     out.push_str(super::overlay::ANCHOR);
     out.push_str(
@@ -2335,6 +2377,11 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 "    fn memory_pressure(&mut self, level: byard_platform::aot::MemoryPressure) -> Option<byard_platform::aot::Update> {\n        View::memory_pressure(self, level.as_str()).map(|update| byard_platform::aot::Update {\n            changed: update.changed,\n            overflow: update.overflow,\n        })\n    }\n",
             );
         }
+        if lower.has_deep_links() {
+            out.push_str(
+                "    fn accepts_deep_links(&self) -> bool {\n        View::accepts_deep_links(self)\n    }\n    fn deep_link(&mut self, url: &str) -> Option<byard_platform::aot::Update> {\n        View::deep_link(self, url).map(|update| byard_platform::aot::Update {\n            changed: update.changed,\n            overflow: update.overflow,\n        })\n    }\n",
+            );
+        }
         if notification_clicks.is_some() {
             out.push_str(
                 "    fn notification_click(&mut self, id: &str) -> Option<byard_platform::aot::Update> {\n        View::notification_click(self, id).map(|update| byard_platform::aot::Update {\n            changed: update.changed,\n            overflow: update.overflow,\n        })\n    }\n",
@@ -2603,7 +2650,15 @@ const WINDOW: &str = r"
                 let moves = moves.map(|(id, how)| (id, curve(how)));
                 column.shadows(moves, cast.iter().map(shadow));
             }
-            Node::Scroll { id, along, snap } => {
+            Node::Scroll {
+                id,
+                along,
+                snap,
+                snap_align,
+                snap_spring,
+                page,
+                page_count,
+            } => {
                 let along = along.map(|along| match along {
                     Along::Still => host::Along::Still,
                     Along::Own => host::Along::Own,
@@ -2615,7 +2670,21 @@ const WINDOW: &str = r"
                     Snap::Page => host::Snap::Page,
                     Snap::Item => host::Snap::Item,
                 };
-                column.scroll(&host::Scroll { id, along, snap });
+                let snap_align = match snap_align {
+                    SnapAlign::Start => host::SnapAlign::Start,
+                    SnapAlign::Center => host::SnapAlign::Center,
+                    SnapAlign::End => host::SnapAlign::End,
+                };
+                let snap_spring = snap_spring.map(curve);
+                column.scroll(&host::Scroll {
+                    id,
+                    along,
+                    snap,
+                    snap_align,
+                    snap_spring,
+                    page,
+                    page_count,
+                });
             }
             Node::Turning { id, how, turn, back } => {
                 let how = match how {

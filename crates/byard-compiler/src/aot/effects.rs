@@ -362,6 +362,33 @@ pub(super) fn apart(literal: &str, node: impl FnOnce(&str) -> String) -> String 
     }
 }
 
+/// Formats a resolved [`Curve`] as the generated AOT `Curve` expression.
+pub(super) fn curve_code(curve: Curve) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let for_ms = |ms: u32| number(ms as f32);
+    match curve {
+        Curve::Linear { ms } => format!("Curve::Linear({})", for_ms(ms)),
+        Curve::Ease { ms, kind } => {
+            let kind = match kind {
+                EaseKind::In => "EaseIn",
+                EaseKind::Out => "EaseOut",
+                EaseKind::InOut => "EaseInOut",
+            };
+            format!("Curve::{kind}({})", for_ms(ms))
+        }
+        Curve::Spring {
+            stiffness,
+            damping,
+            v0,
+        } => format!(
+            "Curve::Spring {{ stiffness: {}, damping: {}, velocity: {} }}",
+            number(stiffness),
+            number(damping),
+            number(v0)
+        ),
+    }
+}
+
 impl<'a> Lower<'a> {
     /// What moves a value by `anim`, under a number of its own or `id`.
     fn mover(&mut self, anim: &'a Expr, id: Option<&str>) -> Result<Mover<'a>, Failure> {
@@ -369,29 +396,7 @@ impl<'a> Lower<'a> {
         let theme = self.expressions.theme;
         let spec = resolve_motion_in(anim, Some(theme))
             .map_err(|_| (span, "this animation is not one of the language's"))?;
-        #[allow(clippy::cast_precision_loss)]
-        let for_ms = |ms: u32| number(ms as f32);
-        let curve = match spec.curve {
-            Curve::Linear { ms } => format!("Curve::Linear({})", for_ms(ms)),
-            Curve::Ease { ms, kind } => {
-                let kind = match kind {
-                    EaseKind::In => "EaseIn",
-                    EaseKind::Out => "EaseOut",
-                    EaseKind::InOut => "EaseInOut",
-                };
-                format!("Curve::{kind}({})", for_ms(ms))
-            }
-            Curve::Spring {
-                stiffness,
-                damping,
-                v0,
-            } => format!(
-                "Curve::Spring {{ stiffness: {}, damping: {}, velocity: {} }}",
-                number(stiffness),
-                number(damping),
-                number(v0)
-            ),
-        };
+        let curve = curve_code(spec.curve);
         let id = id.map_or_else(|| self.motion_id(), str::to_owned);
         let laid = self.laid;
         Ok(Mover {

@@ -3428,7 +3428,6 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         "View Main() {\n var n = 0\n Column #[secondary => n += 1] { Text(\"{n}\") }\n}",
         // What leaves and has to be kept row by row, value by value or screen by screen
         "View Main() {\n var xs = [1]\n Column {\n for x in xs key x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"hi\")\n }\n }\n }\n}",
-        "View Main() {\n var xs = [1]\n Column {\n Button(\"More\") => xs = xs.push(2)\n when xs.len > 0 {\n Box {\n on leave { opacity: 0.0 }\n for x in xs key x { Text(\"{x}\") }\n }\n }\n }\n}",
         "View Main() {\n var x: Int? = 1\n Column {\n when let y = x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"{y}\")\n }\n }\n }\n}",
         // nowUtc()
         "View Main() {\n var t = \"\"\n on mount => t = nowUtc()\n Column { Text(\"{t}\") }\n}",
@@ -3969,6 +3968,7 @@ enum NavStep<'a> {
     Type { field: usize, text: &'a str },
     Toggle { tap: usize, ctrl: usize },
     Advance(u64),
+    DeepLink { url: &'a str, accepted: bool },
 }
 
 /// The labels of a program before the first step and after each.
@@ -3986,6 +3986,10 @@ fn interpreted_nav(project: &Project, steps: &[NavStep<'_>], allow_unmatched: bo
                 session.retype(session.places(Handled::TextInput)[field], text);
             }
             NavStep::Advance(ms) => session.advance(ms),
+            NavStep::DeepLink { url, accepted } => {
+                assert_eq!(session.interp.apply_deep_link(url), accepted, "{url}");
+                session.interp.tick();
+            }
         }
         output.push_str(&session.labels());
     }
@@ -4022,6 +4026,12 @@ fn nav_host_source(steps: &[NavStep<'_>], extra_checks: &str) -> String {
             }
             NavStep::Advance(ms) => {
                 let _ = writeln!(script, "let _ = view.advance({ms});");
+            }
+            NavStep::DeepLink { url, accepted } => {
+                let _ = writeln!(
+                    script,
+                    "assert_eq!(view.deep_link({url:?}).is_some(), {accepted}, {url:?});"
+                );
             }
         }
         script.push_str("collect(&view);\n");
@@ -4414,6 +4424,115 @@ View Main() {
 }
 
 #[test]
+fn nav_deep_link_routes_and_reflects_path() {
+    let source = r#"
+View Main() {
+    var path = "/"
+    var plain = "/"
+    Column {
+        Text("path={path}")
+        Text("plain={plain}")
+        Button("Back") => back(path)
+        NavStack(path: path) #[transition: none, deep_link: true] {
+            route "/" {
+                Text("home")
+            }
+            route "/detail/:id" {|params|
+                Text("detail {params.id} at {route.path}")
+            }
+        }
+        NavStack(path: plain) #[transition: none, deep_link: false] {
+            route "/" {
+                Text("plain-home")
+            }
+            route "/detail/:id" {|params|
+                Text("plain-detail {params.id}")
+            }
+        }
+    }
+}
+"#;
+    let steps = [
+        NavStep::DeepLink {
+            url: "byard://detail/7",
+            accepted: true,
+        },
+        NavStep::DeepLink {
+            url: "https://app.example/detail/42?utm=x",
+            accepted: true,
+        },
+        NavStep::DeepLink {
+            url: "/detail/9/",
+            accepted: true,
+        },
+        NavStep::DeepLink {
+            url: "byard://nowhere",
+            accepted: false,
+        },
+        NavStep::Tap(0), // back(path) -> /detail/42
+    ];
+    parity_nav(
+        "nav_deep_link_routes",
+        source,
+        &steps,
+        false,
+        "assert!(view.accepts_deep_links());",
+    );
+}
+
+#[test]
+fn nav_deep_link_nested_in_nav_host_tab() {
+    let source = r#"
+View Main() {
+    var tab = 0
+    var library = "/"
+    var other = "/"
+    let tabs = ["Library", "Other"]
+    Column {
+        Text("lib={library} other={other}")
+        NavHost(active: tabs[tab]) #[transition: none] {
+            tab "Library" {
+                NavStack(path: library) #[transition: none, deep_link: true] {
+                    route "/" { Text("Library Home") }
+                    route "/detail/:id" {|params| Text("Book {params.id} {route.path}") }
+                }
+            }
+            tab "Other" {
+                NavStack(path: other) #[transition: none, deep_link: true] {
+                    route "/" { Text("Other Home") }
+                    route "/other/:id" {|params| Text("Other {params.id}") }
+                }
+            }
+        }
+        Button("Tab Other") => tab = 1
+    }
+}
+"#;
+    let steps = [
+        NavStep::DeepLink {
+            url: "byard://detail/7",
+            accepted: true,
+        },
+        NavStep::DeepLink {
+            url: "byard://other/3",
+            accepted: false, // Other tab has not been mounted yet
+        },
+        NavStep::Tap(0), // switch to Other tab; now Other stack is mounted
+        NavStep::DeepLink {
+            url: "byard://other/3",
+            accepted: true,
+        },
+    ];
+    parity_nav(
+        "nav_deep_link_nested",
+        source,
+        &steps,
+        false,
+        "assert!(view.accepts_deep_links());",
+    );
+}
+
+#[test]
 fn nav_rejects_unsupported_properties_and_words_that_are_not_written() {
     let project = Project::new("nav_reject");
     let cases = [
@@ -4430,7 +4549,11 @@ fn nav_rejects_unsupported_properties_and_words_that_are_not_written() {
             "write `true` or `false` here",
         ),
         (
-            r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, deep_link: true] { route "/" { Text("a") } } }"#,
+            r#"View Main() { var p = "/" var dl = true NavStack(path: p) #[transition: none, deep_link: dl] { route "/" { Text("a") } } }"#,
+            "write `true` or `false` here",
+        ),
+        (
+            r#"View Main() { var t = "a" NavHost(active: t) #[transition: none, deep_link: true] { tab "a" { Text("a") } } }"#,
             "deep_link",
         ),
         (
@@ -5955,3 +6078,296 @@ fn main() {
         assert_eq!(project.printed(&module.stdout, host, edition).trim(), "ok");
     }
 }
+
+#[test]
+fn persisted_store_roundtrips_defaults_diagnostics_and_mutations() {
+    let project = Project::new("persisted-store");
+    let source = r#"
+type User = { name: Str }
+store Settings persist "settings" { dark: Bool = false, size: Int = 14, user: User? = none }
+
+View Main() {
+    inject Settings as settings
+    Column {
+        Text("{settings.dark} {settings.size} {settings.user?.name ?? "nobody"}")
+        Button("Update") => {
+            settings.dark = !settings.dark
+            settings.size += 2
+            settings.user = { name: "Ada" }
+        }
+    }
+}
+"#;
+    let host = STORE_HOST;
+    for edition in ["2026", "2027"] {
+        let module = project.emit(edition, source);
+        assert!(
+            module.status.success(),
+            "{}",
+            String::from_utf8_lossy(&module.stderr)
+        );
+        assert_eq!(project.printed(&module.stdout, host, edition).trim(), "ok");
+    }
+}
+
+#[test]
+fn persisted_nested_store_like_web_shell_roundtrips() {
+    let project = Project::new("persisted-nested-store");
+    let source = r#"
+type Tab = {
+    id: Int,
+    title: Str,
+    history: List<Str>,
+    progress: Float,
+    sleeping: Bool,
+}
+
+store Shell persist "web_shell" {
+    nextId: Int = 3,
+    active: Int = 1,
+    tabs: List<Tab> = [
+        {
+            id: 1,
+            title: "example.com",
+            history: ["https://example.com/"],
+            progress: 1.0,
+            sleeping: false,
+        },
+    ],
+}
+
+View Main() {
+    inject Shell as shell
+    Column {
+        Text("{shell.nextId} {shell.active} {shell.tabs.len}")
+        Button("Add") => {
+            shell.tabs = shell.tabs.push({
+                id: shell.nextId,
+                title: "byard.dev",
+                history: ["https://byard.dev/"],
+                progress: 0.5,
+                sleeping: true,
+            })
+            shell.active = shell.nextId
+            shell.nextId += 1
+        }
+    }
+}
+"#;
+    let host = NESTED_STORE_HOST;
+    let module = project.emit("2027", source);
+    assert!(
+        module.status.success(),
+        "{}",
+        String::from_utf8_lossy(&module.stderr)
+    );
+    assert_eq!(project.printed(&module.stdout, host, "2027").trim(), "ok");
+}
+
+#[test]
+fn leaving_branch_keeps_the_rows_it_last_drew() {
+    compare::assert_equivalent(
+        "leaving-list",
+        r#"
+//# tap: More
+//# tap: Clear
+//# wait: 500
+View Main() {
+    var xs = [1]
+    Column {
+        Button("More") => xs = xs.push(2)
+        Button("Clear") => xs = []
+        when xs.len > 0 {
+            Box {
+                on leave { opacity: 0.0 }
+                for x in xs key x { Text("{x}") }
+            }
+        }
+    }
+}
+"#,
+    );
+}
+
+const STORE_HOST: &str = r#"
+pub mod native;
+use native::{Answer, Call, CONTRACTS, Data, Failure, Node, Order, View};
+
+fn text_of(view: &View) -> String {
+    let mut found = String::new();
+    view.visit(|node| {
+        if let Node::Text { label, .. } = node {
+            found = format!("{label}");
+        }
+    });
+    found
+}
+
+fn main() {
+    let mut view = View::default();
+    assert_eq!(CONTRACTS.len(), 1);
+    assert_eq!(CONTRACTS[0].name, "Store");
+    let orders = view.take_orders();
+    assert_eq!(orders.len(), 3);
+    let mut ids = Vec::new();
+    for order in orders {
+        match order {
+            Order::Start {
+                id,
+                call: Call::M0 { p0, p1: Data::Record(fields) },
+            } => {
+                assert_eq!(p0, "settings");
+                assert!(fields.is_empty());
+                ids.push(id);
+            }
+            _ => panic!("expected Store.get(\"settings\", {{}})"),
+        }
+    }
+    assert_eq!(text_of(&view), "false 14 nobody");
+
+    // Missing saved record keeps all defaults.
+    let empty: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, Answer::M0(Ok(Data::Record(Vec::new())))))
+        .collect();
+    assert!(view.answer(empty).is_some());
+    assert_eq!(text_of(&view), "false 14 nobody");
+
+    // Mutate and capture the persisted Store.set payload.
+    assert!(view.tap(0).is_some_and(|u| u.changed));
+    assert_eq!(text_of(&view), "true 16 Ada");
+    let orders = view.take_orders();
+    let saved = match orders.as_slice() {
+        [Order::Start { call: Call::M1 { p0, p1: Data::Record(fields) }, .. }] => {
+            assert_eq!(p0, "settings");
+            fields
+        }
+        _ => panic!("expected Store.set after mutation"),
+    };
+
+    // A fresh view restores the saved fields.
+    let mut restarted = View::default();
+    let restart_ids: Vec<_> = restarted
+        .take_orders()
+        .into_iter()
+        .map(|order| match order {
+            Order::Start { id, call: Call::M0 { .. } } => id,
+            _ => panic!("expected Store.get on restart"),
+        })
+        .collect();
+    let answers: Vec<_> = restart_ids
+        .iter()
+        .map(|&id| (id, Answer::M0(Ok(Data::Record(saved.clone())))))
+        .collect();
+    assert!(restarted.answer(answers).is_some());
+    assert_eq!(text_of(&restarted), "true 16 Ada");
+
+    // Storage failure keeps defaults.
+    let mut failed = View::default();
+    let fail_ids: Vec<_> = failed
+        .take_orders()
+        .into_iter()
+        .map(|order| match order {
+            Order::Start { id, call: Call::M0 { .. } } => id,
+            _ => panic!("expected Store.get"),
+        })
+        .collect();
+    let fail_answers: Vec<_> = fail_ids
+        .iter()
+        .map(|&id| {
+            (
+                id,
+                Answer::Failed(Failure {
+                    kind: "storage".into(),
+                    message: "corrupt".into(),
+                }),
+            )
+        })
+        .collect();
+    assert!(failed.answer(fail_answers).is_some());
+    assert_eq!(text_of(&failed), "false 14 nobody");
+
+    // Partial/invalid field type restores valid fields and keeps default for the bad one.
+    let mut partial = View::default();
+    let partial_ids: Vec<_> = partial
+        .take_orders()
+        .into_iter()
+        .map(|order| match order {
+            Order::Start { id, call: Call::M0 { .. } } => id,
+            _ => panic!("expected Store.get"),
+        })
+        .collect();
+    let partial_record = Data::Record(vec![
+        ("dark".into(), Data::Bool(true)),
+        ("size".into(), Data::Str("big".into())),
+    ]);
+    let partial_answers: Vec<_> = partial_ids
+        .iter()
+        .map(|&id| (id, Answer::M0(Ok(partial_record.clone()))))
+        .collect();
+    assert!(partial.answer(partial_answers).is_some());
+    assert_eq!(text_of(&partial), "true 14 nobody");
+    println!("ok");
+}
+"#;
+
+const NESTED_STORE_HOST: &str = r#"
+pub mod native;
+use native::{Answer, Call, Data, Node, Order, View};
+
+fn text_of(view: &View) -> String {
+    let mut found = String::new();
+    view.visit(|node| {
+        if let Node::Text { label, .. } = node {
+            found = format!("{label}");
+        }
+    });
+    found
+}
+
+fn main() {
+    let mut view = View::default();
+    let get_ids: Vec<_> = view
+        .take_orders()
+        .into_iter()
+        .map(|order| match order {
+            Order::Start { id, call: Call::M0 { p0, p1: Data::Record(fields) } } => {
+                assert_eq!(p0, "web_shell");
+                assert!(fields.is_empty());
+                id
+            }
+            _ => panic!("expected Store.get(\"web_shell\", {{}})"),
+        })
+        .collect();
+    assert_eq!(get_ids.len(), 3);
+    assert_eq!(text_of(&view), "3 1 1");
+
+    assert!(view.tap(0).is_some_and(|u| u.changed));
+    assert_eq!(text_of(&view), "4 3 2");
+    let orders = view.take_orders();
+    let saved = match orders.as_slice() {
+        [Order::Start { call: Call::M1 { p0, p1: Data::Record(fields) }, .. }] => {
+            assert_eq!(p0, "web_shell");
+            fields
+        }
+        _ => panic!("expected Store.set after mutation"),
+    };
+
+    let mut restarted = View::default();
+    let restart_ids: Vec<_> = restarted
+        .take_orders()
+        .into_iter()
+        .map(|order| match order {
+            Order::Start { id, call: Call::M0 { .. } } => id,
+            _ => panic!("expected Store.get on restart"),
+        })
+        .collect();
+    let answers: Vec<_> = restart_ids
+        .iter()
+        .map(|&id| (id, Answer::M0(Ok(Data::Record(saved.clone())))))
+        .collect();
+    assert!(restarted.answer(answers).is_some());
+    assert_eq!(text_of(&restarted), "4 3 2");
+    println!("ok");
+}
+"#;

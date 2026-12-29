@@ -31,6 +31,8 @@ pub(super) struct NavContainer {
     pub(super) max_depth: usize,
     /// `(owner_scope, ns_id)` when driven by a writable `var`.
     pub(super) shared: Option<(usize, usize)>,
+    /// Whether this stack accepts OS URL intents (`deep_link: true`).
+    pub(super) deep_link: bool,
     /// Whether a screen is on its way for a time.
     moves: bool,
     pub(super) cases: Vec<NavCaseMeta>,
@@ -51,11 +53,11 @@ fn literal_int(expr: &Expr) -> Option<i64> {
     }
 }
 
-fn is_literal_false(expr: &Expr) -> bool {
-    matches!(expr, Expr::Ident(name, _) if name.as_str() == "false")
-}
-
 impl<'a> Lower<'a> {
+    /// Whether any navigation container opts into OS URL intents (`deep_link: true`).
+    pub(super) fn has_deep_links(&self) -> bool {
+        self.navs.iter().any(|n| n.deep_link)
+    }
     /// Returns the `(owner_scope, ns_id)` shared navigation slot for a writable
     /// `Str` var identified by `var_code`, allocating one on first use.
     pub(super) fn nav_shared_for(
@@ -144,6 +146,7 @@ impl<'a> Lower<'a> {
         };
         // From the edge, and with two fingers.
         let mut back = [false; 2];
+        let mut deep_link = false;
         let mut layout_attrs: Vec<&'a Attr> = Vec::new();
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -192,13 +195,28 @@ impl<'a> Lower<'a> {
                         back[usize::from(name == "gestures")] = allowed;
                     }
                     "deep_link" => {
-                        let expr = prop(attr)?;
-                        if !is_literal_false(expr) {
+                        if !is_stack {
                             return Err((
                                 attr.span,
-                                "deep links are not supported in native views; remove `deep_link`",
+                                "`deep_link` is only supported on `NavStack`; remove `deep_link`",
                             ));
                         }
+                        let Expr::Ident(word, _) = prop(attr)? else {
+                            return Err((
+                                attr.span,
+                                "write `true` or `false` here in native views",
+                            ));
+                        };
+                        deep_link = match word.as_str() {
+                            "true" => true,
+                            "false" => false,
+                            _ => {
+                                return Err((
+                                    attr.span,
+                                    "write `true` or `false` here in native views",
+                                ));
+                            }
+                        };
                     }
                     "max_depth" => {
                         if !is_stack {
@@ -253,7 +271,7 @@ impl<'a> Lower<'a> {
             None
         };
         if is_stack
-            && (max_depth > 0 || back != [false; 2])
+            && (max_depth > 0 || back != [false; 2] || deep_link)
             && let Some((_, ns_id)) = shared
         {
             self.nav_reflect_ids.insert(ns_id);
@@ -265,6 +283,7 @@ impl<'a> Lower<'a> {
             is_stack,
             max_depth: max_depth_usize,
             shared,
+            deep_link,
             moves: how != NavTransition::None,
             cases: Vec::new(),
         });
@@ -394,9 +413,10 @@ impl<'a> Lower<'a> {
         } else {
             format!("&({target_code})")
         };
+        let locals = self.sync_bindings(env, &target);
         let _ = writeln!(
             self.scopes[parent].sync_body,
-            "byld_sync_nav_{nav_id}(&mut {parent_prefix}n_{nav_id}, {target}, {call_args});"
+            "{locals}byld_sync_nav_{nav_id}(&mut {parent_prefix}n_{nav_id}, {target}, {call_args});\n}}"
         );
 
         let visit = &mut self.scopes[parent].visit_body;
@@ -506,6 +526,7 @@ impl<'a> Lower<'a> {
         let params = self.sync_fn_params(parent_scope);
         let is_stack = self.navs[nav_id].is_stack;
         let max_depth = self.navs[nav_id].max_depth;
+        let deep_link = self.navs[nav_id].deep_link;
         let shared = self.navs[nav_id].shared;
         let _ = writeln!(
             self.model.sync_fns,
@@ -549,6 +570,30 @@ impl<'a> Lower<'a> {
         out.push_str(&share);
         // What is asked for is still the path from before that.
         out.push_str("if _back { break 'nav; }\n}\n");
+        if deep_link
+            && !self.navs[nav_id].cases.is_empty()
+            && let Some(key) = &shared_key
+        {
+            out.push_str("if let Some(_dl_path) = _rns.deep_link.as_deref() {\n");
+            out.push_str("let _dl_matched = ");
+            for (case_idx, case) in self.navs[nav_id].cases.iter().enumerate() {
+                if case_idx > 0 {
+                    out.push_str(" || ");
+                }
+                out.push_str("byld_match_route(_dl_path, &[");
+                for (si, seg) in case.segments.iter().enumerate() {
+                    if si > 0 {
+                        out.push_str(", ");
+                    }
+                    let _ = write!(out, "{seg:?}");
+                }
+                out.push_str("]).is_some()");
+            }
+            let _ = writeln!(
+                out,
+                ";\nif _dl_matched {{\n_rns.shared.entry({key}).or_default().reflected = Some(String::from(_dl_path));\n_rns.deep_link_accepted = true;\nbreak 'nav;\n}}\n}}"
+            );
+        }
         self.model
             .sync_fns
             .push_str("if _nav.last_path.as_deref() == Some(_target) { break 'nav; }\n");
@@ -934,5 +979,36 @@ pub(super) fn methods(lower: &Lower<'_>, unhandled: &str, out: &mut String) {
     let _ = writeln!(
         out,
         "self.navs.asked = Some((id, turn));\n#[allow(unused_mut)]\nlet mut update = Update {{ changed: turn == Turn::Keep, overflow: None{unhandled} }};\n{after}\nself.navs.asked.take().is_none().then_some(update)\n}}"
+    );
+    out.push_str(
+        r"    /// Whether any navigation stack in this view accepts OS URL intents (`deep_link: true`).
+    #[must_use]
+    pub fn accepts_deep_links(&self) -> bool {
+",
+    );
+    if lower.has_deep_links() {
+        out.push_str("let _ = self; true\n}\n");
+    } else {
+        out.push_str("let _ = self; false\n}\n");
+    }
+    out.push_str(
+        r"    /// Deliver an OS URL intent to mounted `deep_link: true` navigation stacks.
+    /// Returns `Some(update)` when at least one mounted stack accepted the link.
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub fn deep_link(&mut self, url: &str) -> Option<Update> {
+",
+    );
+    if !lower.has_deep_links() {
+        out.push_str("let _ = (self, url); None\n}\n");
+        return;
+    }
+    let settle = if lower.has_effects {
+        "self.settle(&mut update);\n"
+    } else {
+        ""
+    };
+    let _ = writeln!(
+        out,
+        "self.navs.deep_link = Some(byld_deep_link_path(url));\nself.navs.deep_link_accepted = false;\n#[allow(unused_mut)]\nlet mut update = Update {{ changed: false, overflow: None{unhandled} }};\nself.sync_rows();\nself.navs.deep_link = None;\nif !self.navs.deep_link_accepted {{ return None; }}\nupdate.changed = true;\n{settle}Some(update)\n}}"
     );
 }

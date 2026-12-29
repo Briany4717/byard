@@ -324,6 +324,7 @@ impl Words<'_> {
     }
 
     fn scroll(&mut self, column: &mut Column<'_>) {
+        use byard_platform::aot::SnapAlign;
         let id = self.read();
         let along = [(); 2].map(|()| match self.word() {
             "still" => Along::Still,
@@ -338,7 +339,24 @@ impl Words<'_> {
             "item" => Snap::Item,
             other => panic!("{other} is no way to snap a scroll"),
         };
-        column.scroll(&Scroll { id, along, snap });
+        let snap_align = match self.word() {
+            "start" => SnapAlign::Start,
+            "center" => SnapAlign::Center,
+            "end" => SnapAlign::End,
+            other => panic!("{other} is no way to align a snap"),
+        };
+        let snap_spring = self.read::<bool>().then(|| self.curve());
+        let page = self.maybe().map(|value| (value, self.read()));
+        let page_count = self.maybe();
+        column.scroll(&Scroll {
+            id,
+            along,
+            snap,
+            snap_align,
+            snap_spring,
+            page,
+            page_count,
+        });
     }
 
     fn light(&mut self, column: &mut Column<'_>) {

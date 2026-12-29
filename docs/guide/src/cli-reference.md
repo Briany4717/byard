@@ -650,9 +650,11 @@ Native schema 19 accepts the following constructs.
   says for each axis what moves it: nothing, the host, the view, or a control the
   host writes with `Input::Slide`. The list of a `windowed` one is a `Column` of one
   `for` with one element in it. It asks for its rows with `Node::Rows`, where a host
-  writes the ones in view, and one that writes nothing is given all of them. `snap`,
-  `page`, `pull_refresh`, `collapse_header` and the events of scrolling stop the
-  build.
+  writes the ones in view, and one that writes nothing is given all of them.
+  The window host can snap to a page or an item, with `snap_align` and
+  `snap_spring`. Bind `page` to an integer state to read and change the
+  selected page. `page_count` limits how far it can advance.
+  `pull_refresh`, `collapse_header` and scroll events stop the build.
 - `Overlay` with `modal`, `dismiss_on_outside`, `scrim`, `dismiss =>`, `a11y_label` and
   `a11y_hidden`, and `anchor` by one of its words on a container directly in it. A
   `Node::Overlay` comes before the container that is the layer, and a `Node::Anchor`
@@ -674,7 +676,7 @@ Native schema 19 accepts the following constructs.
   and painted by the code the interpreter uses, so the picture is the same.
   They may read state and are read again on every visit, so `update.changed`
   says nothing of them. What a `let` makes of a list, by a `filter` or a `sortBy`,
-  is kept until a state it reads changes. Unsupported properties such as `fuse` and `snap` stop
+  is kept until a state it reads changes. Unsupported properties such as `fuse` stop
   the build with an `error[aot]` diagnostic.
 - A declared project font selected by a theme style or a literal `font`, with up to
   six axes in `variations`, which may change with state or move `with` a curve. A
@@ -713,9 +715,9 @@ Native schema 19 accepts the following constructs.
   nothing has it start at its own values. What leaves is drawn between a
   `Node::Leaving` and a `Node::Left`, with what it said last, until the host
   tells the view that nothing of it moves with `View::leave(&[id])`; its effects
-  end as it begins to leave. An `on leave` in the rows of a `for` or in the branch
-  of a `when let`, and a list that changes or a navigation container inside what
-  leaves, stop the build.
+  end as it begins to leave. A list in the departing branch keeps the rows it had
+  when the branch closed. An `on leave` on individual rows or in the branch
+  of a `when let`, and a navigation container inside what leaves, stop the build.
 - The events `tap` (or `click`), `double_tap`, `long_press`, `pointer_enter`,
   `pointer_exit`, `pointer_down`, `pointer_up`, `pointer_move`, `drag_start`,
   `drag`, `drag_end`, `key_down`, `key_up`, `focus`, `blur`, `focus_in` and
@@ -795,14 +797,18 @@ Native schema 19 accepts the following constructs.
   screen that shows, two of them while one gives way to the other. The host keeps
   the clock and the finger: it says it does with `View::turns(true)`, and what
   became of the screens with `View::turn(id, Turn::…)`. Without the first, a screen
-  is there at once. `deep_link`, `on open`, `route_change`, `max_depth`
+  is there at once. A `NavStack` with `deep_link: true` can receive a URL at
+  startup or when the operating system opens one. `on open`, `route_change`, `max_depth`
   on `NavHost`, non-literal `max_depth` and any other unsupported property fail
   with an `error[aot]` diagnostic naming what to remove. The native window host
   clears focus and any active IME preedit when a text field leaves the screen.
 
+- A persisted store reads and writes its data through the built-in store
+  service. The host must handle those calls for data to survive a restart.
+
 This backend still lacks recursive and uninstantiated generic types, `chunk`,
 anonymous shapes (`enumerate`, `zip`),
-deep links, `nowUtc()`, direct async I/O and multiple surfaces.
+`nowUtc()`, direct async I/O and multiple surfaces.
 Some list methods that take no lambda require concrete scalar or record
 elements. An `Int` kept in a list of `Float`s is divided as a whole number where the checker does not know the type of the value read
 (`xs.max() / 2`), which only the running program can tell, so such an operation

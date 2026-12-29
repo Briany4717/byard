@@ -1915,6 +1915,9 @@ impl Interpreter {
                         nav_rect.x, nav_rect.y, nav_rect.w, nav_rect.h,
                     ));
                 frame.begin_clip(clip);
+                // A sliding screen cannot take input beyond the same viewport
+                // that clips its drawing.
+                let previous_clip = self.router.push_hit_clip(nav_rect, transform);
                 for screen in &p.live {
                     let motion = p.transition.screen_motion(
                         p.progress,
@@ -1979,6 +1982,7 @@ impl Interpreter {
                     }
                     self.access_leave(frame, tab_scope);
                 }
+                self.router.pop_hit_clip(previous_clip);
                 frame.end_clip();
                 if grouped {
                     frame.end_group();

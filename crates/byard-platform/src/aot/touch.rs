@@ -852,9 +852,12 @@ impl<V: View> Runtime<V> {
             return false;
         }
         if self.held.is_none() {
-            self.held = Some(item.target);
-            self.happen(at, Event::Tap);
+            // The action can start an exit. Tell the view about the held
+            // key before rebuilding the now inert branch.
+            let target = item.target;
+            self.held = Some(target);
             self.touched();
+            self.happen_to(Some(target), Event::Tap);
         }
         true
     }
@@ -875,11 +878,10 @@ impl<V: View> Runtime<V> {
         };
         let control = |held: Option<(PointerId, usize)>| held.map(|(_, id)| Target::Control(id));
         let pressed = self.press.as_ref().and_then(|press| press.on);
-        let (focus, hovered, held) = (
-            gone(self.focus, true),
-            gone(self.hovered, false),
-            gone(self.held, true),
-        );
+        // A key stays down through the exit of the screen it activated.
+        // An inert screen no longer registers targets but still paints them.
+        let focus = gone(self.focus, true);
+        let hovered = gone(self.hovered, false);
         let (pressed, field, slider) = (
             gone(pressed, false),
             gone(control(self.dragging_field), true),
@@ -893,9 +895,6 @@ impl<V: View> Runtime<V> {
         }
         if hovered {
             self.hovered = None;
-        }
-        if held {
-            self.held = None;
         }
         if pressed && let Some(press) = &mut self.press {
             press.on = None;

@@ -5,9 +5,11 @@
 use std::fmt::Write as _;
 
 use super::controls::{ControlCode, ControlKind, place_code};
+use super::effects::curve_code;
 use super::expr::{Kind, ValType};
 use super::layout::{prop, token};
 use super::{Bindings, Failure, Lower};
+use crate::interp::anim::resolve_curve_in;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member};
 use crate::symbol::Symbol;
 
@@ -41,6 +43,22 @@ pub enum Snap {
     Page,
     /// Settle to the nearest child boundary.
     Item,
+}
+";
+
+/// Where a snapped item aligns within the viewport.
+pub(super) const SNAP_ALIGN: &str = "
+/// Where a snapped item aligns within the viewport.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SnapAlign {
+    /// Item's leading edge at the viewport's leading edge (default).
+    #[default]
+    Start,
+    /// Item centred in the viewport.
+    Center,
+    /// Item's trailing edge at the viewport's trailing edge.
+    End,
 }
 ";
 
@@ -187,6 +205,69 @@ impl<'a> Lower<'a> {
         self.word(attr, SNAP_WORDS, env)
     }
 
+    /// What `snap_align` says of a `ScrollView`: start, center, or end.
+    fn snap_align(&mut self, attrs: &[&'a Attr], env: &Bindings<'a>) -> Result<String, Failure> {
+        const ALIGN_WORDS: &[(&str, &str)] = &[
+            ("start", "SnapAlign::Start"),
+            ("center", "SnapAlign::Center"),
+            ("end", "SnapAlign::End"),
+        ];
+        let Some(attr) = attrs.iter().find(|attr| attr.name.as_str() == "snap_align") else {
+            return Ok("SnapAlign::Start".to_owned());
+        };
+        self.word(attr, ALIGN_WORDS, env)
+    }
+
+    /// What `snap_spring` says of a `ScrollView`: an optional spring curve override.
+    fn snap_spring(&self, attrs: &[&'a Attr]) -> Result<String, Failure> {
+        let Some(attr) = attrs
+            .iter()
+            .find(|attr| attr.name.as_str() == "snap_spring")
+        else {
+            return Ok("None".to_owned());
+        };
+        let value = prop(attr)?;
+        let theme = self.expressions.theme;
+        let curve = resolve_curve_in(value, Some(theme))
+            .map_err(|_| (attr.span, "this animation is not one of the language's"))?;
+        Ok(format!("Some({})", curve_code(curve)))
+    }
+
+    /// What `page` says of a `ScrollView`: an optional reflected `Int` var.
+    fn page_binding(&mut self, attrs: &[&'a Attr], env: &Bindings<'a>) -> Result<String, Failure> {
+        let Some(attr) = attrs.iter().find(|attr| attr.name.as_str() == "page") else {
+            return Ok("None".to_owned());
+        };
+        let expr = prop(attr)?;
+        let place = match expr {
+            Expr::Ident(name, span) => self.resolve_place(env, name, &[], *span).ok(),
+            _ => None,
+        };
+        let Some((place, _)) = place.filter(|(_, ty)| !ty.optional && ty.kind == Kind::Int) else {
+            let _ = self.number(expr, env)?;
+            return Ok("None".to_owned());
+        };
+        let target = place_code(&place, &self.expressions);
+        let value = format!("({target}) as i64");
+        let control = self.kept_control(target.to_owned(), true, env);
+        Ok(format!("Some(({value}, {control}))"))
+    }
+
+    /// What `page_count` says of a `ScrollView`: an optional page count.
+    fn page_count(&mut self, attrs: &[&'a Attr], env: &Bindings<'a>) -> Result<String, Failure> {
+        let Some(attr) = attrs.iter().find(|attr| attr.name.as_str() == "page_count") else {
+            return Ok("None".to_owned());
+        };
+        let expr = prop(attr)?;
+        let value =
+            self.expressions
+                .compile_in(expr, &env.values, Some(ValType::plain(Kind::Int)))?;
+        if value.optional || value.kind != Kind::Int {
+            return Err((attr.span, "expected an Int expression for `page_count`"));
+        }
+        Ok(format!("Some(({}) as i64)", self.expressions.code(value)))
+    }
+
     /// The node that says how an element written with `attrs` scrolls. What it
     /// says is taken out of them.
     pub(super) fn scroll(
@@ -196,6 +277,10 @@ impl<'a> Lower<'a> {
     ) -> Result<String, Failure> {
         let scrolls = axes(attrs)?;
         let snap = self.snap(attrs, env)?;
+        let snap_align = self.snap_align(attrs, env)?;
+        let snap_spring = self.snap_spring(attrs)?;
+        let page = self.page_binding(attrs, env)?;
+        let page_count = self.page_count(attrs, env)?;
         let mut along = [const { String::new() }; 2];
         for (i, name) in ["x", "y"].into_iter().enumerate() {
             along[i] = match offset(attrs, i, name)? {
@@ -204,12 +289,49 @@ impl<'a> Lower<'a> {
                 None => "Along::Still".to_owned(),
             };
         }
-        attrs.retain(|attr| !matches!(attr.name.as_str(), "offset" | "snap"));
+        attrs.retain(|attr| {
+            !matches!(
+                attr.name.as_str(),
+                "offset" | "snap" | "snap_align" | "snap_spring" | "page" | "page_count"
+            )
+        });
         let id = self.motion_id();
         Ok(format!(
-            "send(Node::Scroll {{ id: {id}, along: [{}], snap: {snap} }});\n",
+            "send(Node::Scroll {{ id: {id}, along: [{}], snap: {snap}, snap_align: {snap_align}, snap_spring: {snap_spring}, page: {page}, page_count: {page_count} }});\n",
             along.join(", ")
         ))
+    }
+
+    /// Registers or reuses a slider write-back control for a scroll/page var.
+    fn kept_control(&mut self, target: String, is_int: bool, env: &Bindings<'a>) -> String {
+        let (payload, differs) = if is_int {
+            ("_raw.round() as i64", "_old != _payload")
+        } else {
+            ("_raw", "_old.to_bits() != _payload.to_bits()")
+        };
+        let mut body = String::new();
+        let _ = writeln!(
+            body,
+            "let _payload = {payload};\nlet _old = {target};\nif {differs} {{ {target} = _payload; update.changed = true; }}"
+        );
+        let id = self.model.controls.len();
+        let shared = *self
+            .model
+            .scroll_controls
+            .entry((self.cur_scope, target))
+            .or_insert(id);
+        let control = self.control_id_expr(shared);
+        if shared == id {
+            let (dynamic, code) = self.build_action_code(&body, env);
+            self.model.controls.push(ControlCode {
+                kind: ControlKind::Slider,
+                dynamic,
+                code,
+                submit: String::new(),
+            });
+        }
+        self.site += 1;
+        control
     }
 
     /// Where one axis is: in a `var`, which is written as it moves, or where a
@@ -224,36 +346,8 @@ impl<'a> Lower<'a> {
             return Ok(format!("Along::At({})", self.number(at, env)?));
         };
         let target = place_code(&place, &self.expressions);
-        let (payload, differs) = if ty.kind == Kind::Int {
-            ("_raw.round() as i64", "_old != _payload")
-        } else {
-            ("_raw", "_old.to_bits() != _payload.to_bits()")
-        };
-        let mut body = String::new();
-        let _ = writeln!(
-            body,
-            "let _payload = {payload};\nlet _old = {target};\nif {differs} {{ {target} = _payload; update.changed = true; }}"
-        );
-        let id = self.model.controls.len();
-        let shared = *self
-            .model
-            .scroll_controls
-            .entry((self.cur_scope, target.to_owned()))
-            .or_insert(id);
-        let control = self.control_id_expr(shared);
-        if shared != id {
-            self.site += 1;
-            return Ok(format!("Along::Kept(({target}) as f32, {control})"));
-        }
-        let along = format!("Along::Kept(({target}) as f32, {control})");
-        let (dynamic, code) = self.build_action_code(&body, env);
-        self.model.controls.push(ControlCode {
-            kind: ControlKind::Slider,
-            dynamic,
-            code,
-            submit: String::new(),
-        });
-        self.site += 1;
-        Ok(along)
+        let value = format!("({target}) as f32");
+        let control = self.kept_control(target.to_owned(), ty.kind == Kind::Int, env);
+        Ok(format!("Along::Kept({value}, {control})"))
     }
 }

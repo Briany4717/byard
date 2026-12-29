@@ -168,6 +168,7 @@ enum ScopeKind {
         case_idx: usize,
     },
     Row {
+        freeze: bool,
         iter_code: usize,
         elem: Kind,
         elem_ty: String,
@@ -712,6 +713,11 @@ impl<'a> Lower<'a> {
         chain
     }
 
+    fn needs_snapshot(&self, id: usize) -> bool {
+        matches!(self.scopes[id].kind, ScopeKind::Row { freeze: true, .. })
+            || (self.has_effects && self.scopes[id].has_unmount_subtree)
+    }
+
     fn finalize(&mut self) {
         self.model.uses_clock = self.expressions.uses_clock();
         if !self.model.fields.is_empty() {
@@ -806,6 +812,9 @@ impl<'a> Lower<'a> {
                 sync_root.push_str(&reflect);
             }
             if !self.nav_reflect_ids.is_empty() {
+                if self.has_deep_links() {
+                    sync_root.push_str("self.navs.deep_link = None;\n");
+                }
                 sync_root
                     .push_str("if std::mem::take(&mut self.navs.again) { self.sync_rows(); }\n");
             }
@@ -842,7 +851,7 @@ impl<'a> Lower<'a> {
                     if (self.has_effects && self.scopes[id].has_effect_subtree) || self.has_nav {
                         let _ = writeln!(self.model.structs, "    token: usize,");
                     }
-                    if self.has_effects && self.scopes[id].has_unmount_subtree {
+                    if self.needs_snapshot(id) {
                         let _ = writeln!(
                             self.model.structs,
                             "    snap_item: {elem_ty},\n    snap_idx: i64,"
@@ -1261,10 +1270,7 @@ impl<'a> Lower<'a> {
         if self.scopes[id].leaves {
             out.push_str(" texts: std::cell::RefCell::default(),");
         }
-        if matches!(self.scopes[id].kind, ScopeKind::Row { .. })
-            && self.has_effects
-            && self.scopes[id].has_unmount_subtree
-        {
+        if matches!(self.scopes[id].kind, ScopeKind::Row { .. }) && self.needs_snapshot(id) {
             let _ = write!(out, " snap_item: _snap_init_{id}, snap_idx: _idx_{id},");
         }
         if !self.scopes[id].vars.is_empty() {
@@ -1451,8 +1457,8 @@ impl<'a> Lower<'a> {
         };
         let params = self.sync_fn_params(parent_scope);
         let has_vars = !self.scopes[id].vars.is_empty();
-        let has_unmount = self.has_effects && self.scopes[id].has_unmount_subtree;
-        let need_copy = if has_unmount {
+        let snapshot = self.needs_snapshot(id);
+        let need_copy = if snapshot {
             let c = self.expressions.needs_copy(elem);
             if c {
                 self.expressions.mark_traits();
@@ -1492,7 +1498,7 @@ impl<'a> Lower<'a> {
         if let ScopeKind::Row { sync_key, .. } = &mut self.scopes[id].kind {
             *sync_key = sync_key_tmp;
         }
-        if has_unmount {
+        if snapshot {
             if need_copy {
                 let _ = writeln!(
                     self.model.sync_fns,
@@ -1504,7 +1510,7 @@ impl<'a> Lower<'a> {
         }
         self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
         let _ = writeln!(self.model.sync_fns, "{init_struct}\n}});");
-        if has_unmount {
+        if snapshot {
             let _ = writeln!(
                 self.model.sync_fns,
                 "for (ri_{id}, &(ii_{id}, _)) in _rows.visible.iter().enumerate() {{"
@@ -2501,6 +2507,28 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// A navigation target or branch predicate runs outside visit(), where
+    /// the local bindings normally live. Emit only its dependencies.
+    fn sync_bindings(&self, env: &Bindings<'_>, expression: &str) -> String {
+        let mut required = Vec::new();
+        let mut reads = vec![expression];
+        for &id in env.lets.iter().rev() {
+            let binding = &self.lets[id];
+            if reads.iter().any(|expr| {
+                expr.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|word| word == binding.local)
+            }) {
+                required.push(id);
+                reads.push(self.expressions.code_by_id(binding.rhs_code));
+            }
+        }
+        let mut sync = String::from("{\n");
+        for id in required.into_iter().rev() {
+            self.lets[id].write_stmt(&mut sync, &self.expressions, "unreachable!()");
+        }
+        sync
+    }
+
     fn lower_when(
         &mut self,
         cond: &'a Expr,
@@ -2568,24 +2596,7 @@ impl<'a> Lower<'a> {
         let prefix = self.scope_child_prefix(parent);
         let at = |id: usize| format!("{prefix}b_{id}");
         let call_args = self.sync_call_args(parent);
-        // The mount predicate runs outside visit(), where its local bindings
-        // normally live. Rebuild just the ones the predicate reads.
-        let mut required = Vec::new();
-        let mut reads = vec![cond_expr.as_str()];
-        for &id in env.lets.iter().rev() {
-            let binding = &self.lets[id];
-            if reads.iter().any(|expr| {
-                expr.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .any(|word| word == binding.local)
-            }) {
-                required.push(id);
-                reads.push(self.expressions.code_by_id(binding.rhs_code));
-            }
-        }
-        let mut sync = String::from("{\n");
-        for id in required.into_iter().rev() {
-            self.lets[id].write_stmt(&mut sync, &self.expressions, "unreachable!()");
-        }
+        let mut sync = self.sync_bindings(env, &cond_expr);
         let _ = writeln!(sync, "if {cond_expr} {{");
         for (there, gone) in [(0, 1), (1, 0)] {
             if there == 1 {
@@ -2862,7 +2873,9 @@ impl<'a> Lower<'a> {
         };
         leaving::refuse(self.any_leaves(body, env), iter.span(), leaving::ROWS)?;
         let changes = !literal.is_some_and(|list| list.fixed) && self.going().is_some();
-        leaving::refuse(changes, iter.span(), leaving::LIST)?;
+        // A leaving branch stops syncing, but its input can already be empty.
+        // Keep the last mounted items until the exit animation completes.
+        leaving::refuse(changes && rows.is_some(), iter.span(), leaving::LIST)?;
         let mut row_dyn = self.any_in(body, env, &|member| is_dynamic(member, &self.own_styles));
         let parent = self.cur_scope;
         let label_site = self.site;
@@ -2875,7 +2888,7 @@ impl<'a> Lower<'a> {
             self.loop_key(elem_kind, key_expr, var, literal, &item_name, &idx_name)?;
         // How many rows there are is known before they are visited where the ones
         // that repeat are found as the list changes.
-        row_dyn |= rows.is_some() && !distinct;
+        row_dyn |= changes || (rows.is_some() && !distinct);
         if !row_dyn {
             let mut nested = env.child();
             let elem_k = self.expressions.elem_to_kind(elem_kind);
@@ -2961,6 +2974,7 @@ impl<'a> Lower<'a> {
         self.scopes.push(ScopeNode::new(
             Some(parent),
             ScopeKind::Row {
+                freeze: changes,
                 iter_code: iter_code_id,
                 elem: elem_k,
                 elem_ty,
@@ -3007,17 +3021,30 @@ impl<'a> Lower<'a> {
                 format!(".take(_shown_{tmp}.end).skip(_shown_{tmp}.start)"),
             )
         });
+        let out = &mut self.scopes[parent].visit_body;
+        out.push_str(&ask);
+        if !changes {
+            let _ = writeln!(
+                out,
+                "let _items_{id} = &({});",
+                self.expressions.code_by_id(iter_code_id)
+            );
+        }
         let _ = writeln!(
-            self.scopes[parent].visit_body,
-            "{ask}let _items_{id} = &({});\nfor (ri_{id}, &(ii_{id}, _tok_{id})) in {visible}.iter().enumerate(){some} {{\nlet _s{id} = &{parent_prefix}r_{id}.state[ri_{id}];",
-            self.expressions.code_by_id(iter_code_id)
+            out,
+            "for (ri_{id}, &(ii_{id}, _tok_{id})) in {visible}.iter().enumerate(){some} {{\nlet _s{id} = &{parent_prefix}r_{id}.state[ri_{id}];"
         );
         if !self.scopes[id].vars.is_empty() {
             let _ = writeln!(self.scopes[parent].visit_body, "let _v{id} = &_s{id}.vars;");
         }
+        let item = if changes {
+            format!("_s{id}.snap_item")
+        } else {
+            format!("_items_{id}[ii_{id}]")
+        };
         let _ = writeln!(
             self.scopes[parent].visit_body,
-            "let _item_{id} = &_items_{id}[ii_{id}];\nlet _idx_{id} = ri_{id} as i64;"
+            "let _item_{id} = &{item};\nlet _idx_{id} = ri_{id} as i64;"
         );
         let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
         self.scopes[parent].visit_body.push_str(&body_visit);
@@ -3026,7 +3053,7 @@ impl<'a> Lower<'a> {
     }
 
     fn container(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
-        let allow_anchor = matches!(el.name.as_str(), "Box" | "Column");
+        let allow_anchor = matches!(el.name.as_str(), "Box" | "Column" | "Row");
         if !el.content.is_empty() || (el.anchor_name.is_some() && !allow_anchor) {
             return Err((
                 el.span,

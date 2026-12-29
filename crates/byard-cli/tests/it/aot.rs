@@ -6749,3 +6749,34 @@ fn main() {
 "#,
     );
 }
+
+#[test]
+fn forward_anchor_reads_follow_focus_in_each_component() {
+    compare::assert_equivalent(
+        "forward-focus",
+        r#"
+//# key: Tab
+//# append: 0 hello
+//# key: Tab
+//# append: 1 world
+View Main() {
+    Column {
+        Field("First")
+        Field("Second")
+    }
+}
+View Field(label: Str) {
+    var text = ""
+    Column {
+        Text(label) #[color: 0x79747E] {
+            on inputField.focused { color: 0x6750A4 }
+        }
+        TextField #[bind: text, width: 200, height: 50] as inputField
+        Box #[width: 200, height: 1, bg: 0x79747E] {
+            on inputField.focused { bg: 0x6750A4 }
+        }
+    }
+}
+"#,
+    );
+}

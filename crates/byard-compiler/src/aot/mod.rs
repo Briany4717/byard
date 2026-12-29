@@ -304,6 +304,14 @@ impl Model {
     }
 }
 
+/// References to states of elements later in this particular view call.
+/// Their touch data can be sampled before drawing, once the target IDs are known.
+struct AnchorReads {
+    scope: usize,
+    start: usize,
+    pending: Vec<(Symbol, Span, usize)>,
+}
+
 struct AnchorEntry<'a> {
     depth: usize,
     name: &'a Symbol,
@@ -374,6 +382,7 @@ struct Lower<'a> {
     contexts: Vec<Provided<'a>>,
     /// Anchors declared with `as <name>` in the active views and branches.
     anchors: Vec<AnchorEntry<'a>>,
+    anchor_reads: Vec<AnchorReads>,
     nav_shared_map: HashMap<usize, (usize, usize)>,
     nav_shared_owners: Vec<(usize, usize, usize)>,
     nav_reflect_ids: HashSet<usize>,
@@ -625,6 +634,7 @@ fn lower_with_scopes<'a>(
         layouts: Vec::new(),
         contexts: Vec::new(),
         anchors: Vec::new(),
+        anchor_reads: Vec::new(),
         nav_shared_map: HashMap::new(),
         nav_shared_owners: Vec::new(),
         nav_reflect_ids: HashSet::new(),
@@ -1584,6 +1594,11 @@ impl<'a> Lower<'a> {
             return Err((view.span, "recursive or excessively nested view"));
         }
         let outer_anchors = self.anchors.len();
+        self.anchor_reads.push(AnchorReads {
+            scope: self.cur_scope,
+            start: self.scopes[self.cur_scope].visit_body.len(),
+            pending: Vec::new(),
+        });
         self.stack.push(&view.name);
         self.model.sites.push(("view", view.span));
         let mut env = Bindings {
@@ -1860,6 +1875,11 @@ impl<'a> Lower<'a> {
                 self.member(member, &env)?;
             }
         }
+        if let Some(reads) = self.anchor_reads.pop()
+            && let Some((_, span, _)) = reads.pending.first()
+        {
+            return Err((*span, "state target must be mounted in the same view scope"));
+        }
         self.layouts.truncate(before);
         self.contexts.truncate(outer);
         let depth = self.stack.len();
@@ -1891,9 +1911,11 @@ impl<'a> Lower<'a> {
         let callers = std::mem::take(&mut self.slot_envs[slot].stack);
         // What is in the slot belongs to the caller: a view may be in one of its
         // own slots, and is in itself only when its body has it.
+        let suspended = self.anchor_reads.split_off(callers.len());
         let callee = std::mem::replace(&mut self.stack, callers);
         let result = self.branch_members(members, &mut names, None, self.passive_depth == 0);
         self.slot_envs[slot].stack = std::mem::replace(&mut self.stack, callee);
+        self.anchor_reads.extend(suspended);
         result
     }
 

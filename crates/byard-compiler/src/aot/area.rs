@@ -500,22 +500,37 @@ impl<'a> Lower<'a> {
     ) -> Result<Option<String>, Failure> {
         let mut all = Vec::with_capacity(block.states.len() + block.remote.len() + 1);
         for remote in &block.remote {
-            let Some(anchor) = self.lookup_anchor(&remote.name) else {
-                return Err((
-                    remote.span,
-                    "states of another element require a prior anchor in the same view",
-                ));
+            let index = match remote.kind {
+                StyleStateKind::Hover => 0,
+                StyleStateKind::Pressed => 1,
+                StyleStateKind::Focused => 2,
+                StyleStateKind::FocusVisible => 3,
+                StyleStateKind::Dragging => 4,
+                _ => return Err((remote.span, "unsupported state selector of another element")),
             };
-            let expr = match remote.kind {
-                StyleStateKind::Focused => format!("{}[2]", anchor.on_var),
-                _ => {
-                    return Err((
-                        remote.span,
-                        "only focused state selectors of another element are supported in native views",
-                    ));
-                }
+            if let Some(anchor) = self.lookup_anchor(&remote.name) {
+                all.push(format!("{}[{index}]", anchor.on_var));
+                continue;
+            }
+            let reads = self
+                .anchor_reads
+                .last_mut()
+                .ok_or((remote.span, "state target requires a view"))?;
+            let id = if let Some((_, _, id)) = reads
+                .pending
+                .iter()
+                .find(|(name, _, _)| name == &remote.name)
+            {
+                *id
+            } else {
+                let id = self.model.anchor_count;
+                self.model.anchor_count += 1;
+                reads
+                    .pending
+                    .push((Symbol::intern(remote.name.as_str()), remote.span, id));
+                id
             };
-            all.push(expr);
+            all.push(format!("_anchor_on_{id}[{index}]"));
         }
         for state in &block.states {
             all.push(match state {

@@ -150,19 +150,35 @@ impl<'a> Lower<'a> {
         target: Option<&str>,
         enabled: &str,
     ) {
-        let id = self.model.anchor_count;
-        self.model.anchor_count += 1;
+        let forward = self
+            .anchor_reads
+            .last_mut()
+            .filter(|reads| reads.scope == self.cur_scope)
+            .and_then(|reads| {
+                let i = reads.pending.iter().position(|(key, _, _)| key == name)?;
+                Some((reads.pending.swap_remove(i).2, reads.start))
+            });
+        let id = forward.map_or_else(
+            || {
+                let next = self.model.anchor_count;
+                self.model.anchor_count += 1;
+                next
+            },
+            |(id, _)| id,
+        );
         let id_expr = self.anchor_id_expr(id);
         let on_var = format!("_anchor_on_{id}");
         let visit = &mut self.scopes[self.cur_scope].visit_body;
-        if let Some(target) = target {
+        let sample = if let Some(target) = target {
             self.touched = true;
-            let _ = writeln!(
-                visit,
-                "let {on_var} = _rvars.touch.on({target}, {enabled});"
-            );
+            format!("let {on_var} = _rvars.touch.on({target}, {enabled});\n")
         } else {
-            let _ = writeln!(visit, "let {on_var} = [false; 5];");
+            format!("let {on_var} = [false; 5];\n")
+        };
+        if let Some((_, start)) = forward {
+            visit.insert_str(start, &sample);
+        } else {
+            visit.push_str(&sample);
         }
         let _ = writeln!(visit, "send(Node::AnchorName({id_expr}));");
         self.anchors.push(AnchorEntry {

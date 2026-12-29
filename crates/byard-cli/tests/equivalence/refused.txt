@@ -52,9 +52,6 @@ none state requires an optional type: `none`
 rows that leave (`on leave`) are not supported in native views: put it in a `when`: `tags`
     docs/guide/src/learn/byld.md#exercise-6-a-tag-that-leaves
 
-states of another element require a prior anchor in the same view: `field`
-    docs/guide/src/styling.md#states-of-another-element
-
 this may be nothing, and the callback takes a value: say what it is then, with `??`: `highs`
     examples/aura_weather
 

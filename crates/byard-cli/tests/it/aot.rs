@@ -6932,3 +6932,48 @@ fn main() {
         assert!(write.stdout.is_empty());
     }
 }
+
+#[test]
+fn drag_out_uses_the_current_value_and_drains_once() {
+    let project = Project::new("drag-out");
+    let source = r#"
+View Main() {
+    var path = "old"
+    Column {
+        Button("Change") => path = "new"
+        Box #[width: 100, height: 40, drag_out: {kind: .file, value: path}] { Text(path) }
+        Box #[width: 100, height: 40, drag_out: {kind: .url, value: "https://example.org"}] { Text("URL") }
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout, r#"
+pub mod native;
+use native::{Event, Node, View};
+fn main() {
+    let mut view = View::default();
+    let mut change = None;
+    let mut offers = Vec::new();
+    view.visit(|node| match node {
+        Node::Button{action,..} => change = Some(action),
+        Node::Area(area) => offers.extend(area.on.iter().filter_map(|&(event,id)| matches!(event, Event::DragOut).then_some(id))),
+        _ => {}
+    });
+    assert_eq!(offers.len(),2);
+    view.tap(change.unwrap()).unwrap();
+    assert_eq!(view.take_drag_out(), None);
+    for (id, kind, value) in [(offers[0],"file","new"),(offers[1],"url","https://example.org")] {
+        view.tap(id).unwrap();
+        assert_eq!(view.take_drag_out(),Some((kind,value.to_owned())));
+        assert_eq!(view.take_drag_out(),None);
+    }
+}
+"#);
+    }
+}

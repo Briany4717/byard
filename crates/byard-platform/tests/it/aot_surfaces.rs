@@ -126,3 +126,81 @@ fn the_same_action_number_on_two_surfaces_receives_only_its_own_taps() {
     assert_eq!(read(&mut left, &events), "1");
     assert_eq!(read(&mut right, &events), "1");
 }
+
+#[derive(Default)]
+struct DragSource(bool);
+
+impl View for DragSource {
+    fn draw(&self, column: &mut Column<'_>) {
+        use byard_platform::aot::{Area, Event};
+        column.area(
+            &Area {
+                id: Some(3),
+                ..Area::default()
+            },
+            [(Event::DragOut, 3)],
+        );
+        column.open(&Style {
+            width: Some(100.0),
+            height: Some(40.0),
+            ..Style::default()
+        });
+        column.close();
+    }
+
+    fn activate(&mut self, action: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+        assert_eq!(action, 3);
+        self.0 = true;
+        None
+    }
+
+    fn take_drag_out(&mut self) -> Option<(&'static str, String)> {
+        std::mem::take(&mut self.0).then(|| ("text", "a tab".to_owned()))
+    }
+}
+
+#[test]
+fn a_drag_offers_once_per_press_only_after_crossing_its_surface() {
+    use byard_core::{DragOutKind, DragOutRequest, PointerButton};
+    let surface = SurfaceId::new(9);
+    let mut runtime = Runtime::for_surface(DragSource::default(), (160.0, 120.0), surface);
+    let mut frame = RenderFrame::new();
+    runtime.evaluate_tick(&mut frame, &[], &[]);
+    let event = |kind, x| InputEvent {
+        surface,
+        kind,
+        pos: (x, 20.0),
+        button: (kind != EventKind::PointerMove).then_some(PointerButton::Left),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        runtime.evaluate_tick(
+            &mut frame,
+            &[
+                event(EventKind::PointerDown, 10.0),
+                event(EventKind::PointerMove, 150.0),
+            ],
+            &[],
+        );
+        assert!(runtime.take_drag_out().is_none());
+        runtime.evaluate_tick(&mut frame, &[event(EventKind::PointerMove, 165.0)], &[]);
+        assert_eq!(
+            runtime.take_drag_out(),
+            Some(DragOutRequest {
+                surface,
+                kind: DragOutKind::Text,
+                value: "a tab".to_owned()
+            })
+        );
+        runtime.evaluate_tick(
+            &mut frame,
+            &[
+                event(EventKind::PointerMove, 10.0),
+                event(EventKind::PointerMove, -20.0),
+                event(EventKind::PointerUp, -20.0),
+            ],
+            &[],
+        );
+        assert!(runtime.take_drag_out().is_none());
+    }
+}

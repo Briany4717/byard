@@ -137,6 +137,11 @@ pub trait View: Send + 'static {
     fn contracts(&self) -> Vec<contract::Interface> {
         Vec::new()
     }
+    /// Take an outgoing drag offer once, after a drag leaves the viewport.
+    fn take_drag_out(&mut self) -> Option<(&'static str, String)> {
+        None
+    }
+
     /// Drain the orders made by the last action.
     fn take_orders(&mut self) -> Vec<Order> {
         Vec::new()
@@ -1144,6 +1149,15 @@ impl<V: View> Runtime<V> {
 }
 
 impl<V: View> LogicRuntime for Runtime<V> {
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        let (kind, value) = self.view.take_drag_out()?;
+        Some(byard_core::DragOutRequest {
+            surface: self.surface,
+            kind: byard_core::DragOutKind::from_keyword(kind)?,
+            value,
+        })
+    }
+
     fn apply_io_results(&mut self, results: Vec<byard_core::relay::IoResult>) -> bool {
         let Some(c) = &mut self.controllers else {
             return false;
@@ -1255,6 +1269,10 @@ impl<V: View> PlatformHost for Host<V> {
         if let Some(engine) = &mut self.engine {
             engine.release_idle_surfaces(now);
         }
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.engine.as_ref()?.take_drag_out()
     }
 
     fn on_open(&mut self, item: byard_core::OpenItem) {

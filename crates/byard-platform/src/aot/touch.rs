@@ -159,6 +159,7 @@ pub(super) struct Press {
     clock_ms: u64,
     /// Whether it went far enough to be a drag.
     far: bool,
+    offered: bool,
     /// Whether it was told of as a long one.
     long: bool,
 }
@@ -531,6 +532,7 @@ impl<V: View> Runtime<V> {
             time_ms: event.time_ms,
             clock_ms: self.now_ms,
             far: false,
+            offered: false,
             long: false,
         });
         self.happen_at(event.pos, Event::Down);
@@ -565,15 +567,29 @@ impl<V: View> Runtime<V> {
 
     pub(super) fn pointer_move(&mut self, event: &InputEvent) {
         if let Some(press) = &mut self.press {
+            if press.pointer != event.pointer {
+                return;
+            }
             let (dx, dy) = (event.pos.0 - press.pos.0, event.pos.1 - press.pos.1);
             let begins = !press.far && press.on.is_some() && dx.hypot(dy) > TAP_SLOP;
             press.far |= dx.hypot(dy) > TAP_SLOP;
             let dragged = press.on.filter(|_| press.far);
+            let (x, y) = event.pos;
+            let (w, h) = self.size;
+            let offer = dragged.is_some()
+                && !press.offered
+                && w > 0.0
+                && h > 0.0
+                && (x < 0.0 || y < 0.0 || x > w || y > h);
+            press.offered |= offer;
             self.happen_at(event.pos, Event::Move);
             if begins {
                 self.happen_to(dragged, Event::DragStart);
             }
             self.happen_to(dragged, Event::Drag);
+            if offer {
+                self.happen_to(dragged, Event::DragOut);
+            }
             self.touched();
         } else {
             self.happen_at(event.pos, Event::Move);

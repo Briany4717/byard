@@ -818,7 +818,7 @@ impl<V: View> Runtime<V> {
             let (taps, drags) = match item.kind {
                 Use::Actions => (
                     answers(item, &[Event::Tap, Event::Down]),
-                    answers(item, &[Event::DragStart, Event::Drag]),
+                    answers(item, &[Event::DragStart, Event::Drag, Event::DragOut]),
                 ),
                 _ => (true, true),
             };

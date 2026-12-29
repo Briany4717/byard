@@ -60,6 +60,3 @@ unknown native binding: `screens`
 
 unsupported native event: `drag_over`
     docs/guide/src/events-and-actions.md#drag-and-drop
-
-unsupported native property: `drag_out`
-    docs/guide/src/events-and-actions.md#drag-and-drop-2

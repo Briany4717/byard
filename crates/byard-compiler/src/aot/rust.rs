@@ -2397,13 +2397,20 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         }
         out.push_str("Some(update)\n");
     }
-    out.push_str("}\n}\n");
+    out.push_str("}\n");
+    if model.has_drag_out {
+        out.push_str("    /// Take the item offered to another application.\n    pub fn take_drag_out(&mut self) -> Option<(&'static str, String)> { self.vars.drag_out.take() }\n");
+    }
+    out.push_str("}\n");
     if let Some(app) = app {
         out.push_str("impl byard_platform::aot::View for View {");
         if model.has_controlled_sliders {
             out.push_str(
                 "fn pressed_slider(&mut self, id: Option<usize>) { self.pressed_slider = id; }",
             );
+        }
+        if model.has_drag_out {
+            out.push_str("fn take_drag_out(&mut self) -> Option<(&'static str, String)> { View::take_drag_out(self) }\n");
         }
         out.push_str(WINDOW);
         if memory_pressure.is_some() {
@@ -2571,6 +2578,7 @@ const WINDOW: &str = r"
                 Event::DragStart => host::Event::DragStart,
                 Event::Drag => host::Event::Drag,
                 Event::DragEnd => host::Event::DragEnd,
+                Event::DragOut => host::Event::DragOut,
                 Event::KeyDown => host::Event::KeyDown,
                 Event::Chord => host::Event::Chord,
                 Event::KeyUp => host::Event::KeyUp,

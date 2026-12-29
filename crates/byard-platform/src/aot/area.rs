@@ -51,6 +51,8 @@ pub enum Event {
     Drag,
     /// One was let go.
     DragEnd,
+    /// The active drag crossed the window boundary for the first time.
+    DragOut,
     /// A key went down while it has the keyboard.
     KeyDown,
     /// A whole key chord went down while it has the keyboard.
@@ -74,6 +76,7 @@ impl Event {
                 | Self::DragStart
                 | Self::Drag
                 | Self::DragEnd
+                | Self::DragOut
         )
     }
 }

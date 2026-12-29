@@ -275,6 +275,7 @@ struct Model {
     // Scroll views bound to one variable in a scope share its write-back.
     scroll_controls: HashMap<(usize, String), usize>,
     has_controlled_sliders: bool,
+    has_drag_out: bool,
     effects: Vec<EffectMeta>,
     collect_effects_fns: String,
     collect_effects_root: String,

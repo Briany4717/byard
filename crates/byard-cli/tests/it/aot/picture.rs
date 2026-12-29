@@ -188,6 +188,7 @@ impl Words<'_> {
                 "DragStart" => Event::DragStart,
                 "Drag" => Event::Drag,
                 "DragEnd" => Event::DragEnd,
+                "DragOut" => Event::DragOut,
                 "KeyDown" => Event::KeyDown,
                 "Chord" => Event::Chord,
                 "KeyUp" => Event::KeyUp,

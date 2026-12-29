@@ -63,6 +63,8 @@ pub enum Event {
     Drag,
     /// One was let go.
     DragEnd,
+    /// The active drag crossed the window boundary for the first time.
+    DragOut,
     /// A key went down while it has the keyboard.
     KeyDown,
     /// A whole key chord went down while it has the keyboard.
@@ -484,6 +486,48 @@ impl<'a> Lower<'a> {
         Ok(code)
     }
 
+    /// Evaluate the value on the first crossing instead of making a String
+    /// for every draggable item on every frame.
+    fn drag_offer(&mut self, expr: &Expr, env: &Bindings<'a>) -> Result<String, Failure> {
+        let error = (expr.span(), "drag_out requires a kind and a text value");
+        let Expr::Record {
+            fields,
+            spread: None,
+            ..
+        } = expr
+        else {
+            return Err(error);
+        };
+        let field = |key: &str| {
+            fields
+                .iter()
+                .find(|(k, _)| k.as_str() == key)
+                .map(|(_, v)| v)
+        };
+        let kind = field("kind")
+            .and_then(super::layout::token)
+            .filter(|word| matches!(*word, "text" | "file" | "url"))
+            .ok_or(error)?;
+        let value = self
+            .expressions
+            .compile_in(field("value").ok_or(error)?, &env.values, None)?;
+        if value.kind != Kind::Str || value.optional {
+            return Err(error);
+        }
+        if !self.model.has_drag_out {
+            self.model.has_drag_out = true;
+            self.model.fields.push((
+                "drag_out".into(),
+                "Option<(&'static str, String)>".into(),
+                "None".into(),
+            ));
+        }
+        let code = self.expressions.code(value);
+        Ok(format!(
+            "_rvars.drag_out = Some(({kind:?}, ({code}).to_string()));\n"
+        ))
+    }
+
     /// Keeps an action that does `body`, and gives its number.
     fn run_by(&mut self, body: &str, env: &Bindings<'a>) -> String {
         let code = self.build_action_code(body, env);
@@ -614,6 +658,7 @@ impl<'a> Lower<'a> {
         let mut control = None;
         let mut focused = None;
         let mut focus_attr = None;
+        let mut drag_out = None;
         if let Some(held) = held {
             control = Some(held.number);
             states.disabled = held.disabled.map(str::to_owned);
@@ -669,6 +714,9 @@ impl<'a> Lower<'a> {
                         "a control is disabled by an attribute of its own in native views",
                     ));
                 }
+                (AttrKind::Prop { value }, "drag_out") if control.is_none() && !layer => {
+                    drag_out = Some(value);
+                }
                 (_, "disabled") => states.disabled = Some(self.compile_bool_prop(attr, env)?),
                 (_, "focused") => {
                     focused = Some(self.compile_bool_prop(attr, env)?);
@@ -721,6 +769,7 @@ impl<'a> Lower<'a> {
         let numbered = control.is_none()
             && (button
                 || layer
+                || drag_out.is_some()
                 || anchored_container
                 || touched
                 || !on.is_empty()
@@ -771,6 +820,15 @@ impl<'a> Lower<'a> {
             let _ = write!(answers, "(Event::{}, {number}), ", answer.what);
             id.get_or_insert(number);
         }
+        if let Some(value) = drag_out {
+            let mut body = self.drag_offer(value, env)?;
+            if let Some(guard) = &guard {
+                body.insert_str(0, guard);
+            }
+            let number = self.run_by(&body, env);
+            let _ = write!(answers, "(Event::DragOut, {number}), ");
+            id.get_or_insert(number);
+        }
         let mut measured = None;
         for member in &el.children {
             let Member::Measure { action, span } = member else {
@@ -794,7 +852,8 @@ impl<'a> Lower<'a> {
             self.model.actions.push((false, String::new()));
         }
 
-        let plain = button
+        let plain = drag_out.is_none()
+            && button
             && !child_button
             && area.is_empty()
             && !tracked

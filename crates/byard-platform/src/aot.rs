@@ -27,6 +27,7 @@ mod layers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
 mod look;
+mod menus;
 mod paint;
 mod scene;
 mod screens;
@@ -218,6 +219,10 @@ pub trait View: Send + 'static {
 
     /// Stream the view tree in source order. Action and control IDs stay stable for the view's lifetime.
     fn draw(&self, column: &mut Column<'_>);
+    /// Current desktop menu. Item IDs use the same action numbers as buttons.
+    fn menu_bar(&self) -> Option<byard_core::menu::MenuBarDesc> {
+        None
+    }
 
     /// Faces carried by the view for measurement and rendering.
     fn fonts(&self) -> FontTable {
@@ -335,6 +340,8 @@ struct Composition {
 /// directly to drive the same model and frame builder without a window.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Runtime<V> {
+    menu: Option<Box<menus::Bar>>,
+    menu_dirty: bool,
     transparent: bool,
     surface: SurfaceId,
     controllers: Option<controllers::Controllers>,
@@ -451,6 +458,8 @@ impl<V: View> Runtime<V> {
         let scene = Scene::with_fonts(view.fonts());
         Self {
             surface,
+            menu: None,
+            menu_dirty: true,
             transparent: false,
             controllers: None,
             vectors: vectors::Uploads::default(),
@@ -697,7 +706,7 @@ impl<V: View> Runtime<V> {
 
     fn fire_shortcut(&mut self, mods: KeyModifiers, key: &str) -> bool {
         let Some(update) = self.view.shortcut(mods, key) else {
-            return false;
+            return self.menu_shortcut(mods, key);
         };
         Self::report_overflow(update.overflow);
         if update.changed {
@@ -913,6 +922,9 @@ impl<V: View> Runtime<V> {
                 *said = is;
                 if event.kind == EventKind::WindowFocus && !is {
                     self.view.clear_shortcut_held();
+                    if let Some(bar) = &mut self.menu {
+                        bar.held.clear();
+                    }
                     if self.held.take().is_some() {
                         self.touched();
                     }
@@ -921,6 +933,11 @@ impl<V: View> Runtime<V> {
             }
         }
         match event.kind {
+            EventKind::MenuCommand => {
+                if let Some(InputPayload::Menu(command)) = &event.payload {
+                    self.menu_command(command);
+                }
+            }
             EventKind::WindowPosition => self.window_origin = event.pos,
             EventKind::SafeInsets => {
                 if let Some(InputPayload::Insets(edges)) = &event.payload {
@@ -1065,6 +1082,9 @@ impl<V: View> Runtime<V> {
                 if let Some(InputPayload::Key(key)) = &event.payload {
                     self.release_key(key);
                     self.view.shortcut_key_up(key);
+                    if let Some(bar) = &mut self.menu {
+                        bar.held.remove(key);
+                    }
                     self.tell_key(Event::KeyUp, key);
                 }
             }
@@ -1237,6 +1257,7 @@ impl<V: View> Runtime<V> {
             self.sizes.told = false;
             return;
         }
+        self.menu_dirty |= self.dirty;
         self.dirty = false;
         if frame.access_wanted() {
             frame.begin_access();
@@ -1273,6 +1294,10 @@ impl<V: View> Runtime<V> {
 }
 
 impl<V: View> LogicRuntime for Runtime<V> {
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.menu_change().into_iter().collect()
+    }
+
     fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
         let (kind, value) = self.view.take_drag_out()?;
         Some(byard_core::DragOutRequest {
@@ -1412,6 +1437,21 @@ impl<V: View> PlatformHost for Host<V> {
         engine.start_logic_from_view(move |_| start(defaults, dispatcher))?;
         self.engine = Some(engine);
         Ok(())
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+    fn on_menu_command(&mut self, surface: SurfaceId, command: byard_core::MenuCommand) {
+        self.send(InputEvent {
+            surface,
+            kind: EventKind::MenuCommand,
+            payload: Some(InputPayload::Menu(command)),
+            ..Default::default()
+        });
     }
 
     fn take_surface_changes(&mut self) -> Vec<byard_core::SurfaceChange> {

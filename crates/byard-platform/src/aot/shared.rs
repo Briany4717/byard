@@ -151,6 +151,9 @@ impl<V: WindowModel> View for Content<V> {
     fn draw(&self, column: &mut Column<'_>) {
         self.read(|v| v.draw(column));
     }
+    fn menu_bar(&self) -> Option<byard_core::menu::MenuBarDesc> {
+        self.read(|view| view.menu_bar())
+    }
     fn look(&self) -> Look {
         self.program.state().view.look()
     }

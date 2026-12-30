@@ -444,6 +444,150 @@ fn drag_end_uses_the_owning_windows_origin_and_the_release_point() {
     }
 }
 
+mod menus {
+    use super::*;
+    use byard_core::KeyChord;
+    use byard_core::menu::{
+        MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry, MenuId, MenuItemDesc, MenuItemId,
+    };
+
+    struct Tabs(usize);
+    impl View for Tabs {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.text(format_args!("{}", self.0), &Style::default());
+        }
+        fn menu_bar(&self) -> Option<MenuBarDesc> {
+            if self.0 == 0 {
+                return None;
+            }
+            let mut close = MenuItemDesc::new(MenuItemId(7), format!("Close {}", self.0))
+                .with_shortcut(KeyChord::parse("mod+w").unwrap());
+            close.enabled = self.0 > 1;
+            close.checked = Some(self.0 == 2);
+            let mut nested = MenuDesc::new(MenuId(2), "Tabs")
+                .with(MenuEntry::Item(close))
+                .with(MenuEntry::Separator)
+                .with(MenuEntry::Item(MenuItemDesc::new(MenuItemId(8), "Clear")));
+            nested.enabled = self.0 != 4;
+            Some(MenuBarDesc {
+                menus: vec![MenuDesc::new(MenuId(1), "File").with(MenuEntry::Submenu(nested))],
+            })
+        }
+        fn activate(&mut self, action: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            match action {
+                7 => self.0 -= 1,
+                8 => self.0 = 0,
+                _ => panic!("stale action {action}"),
+            }
+            None
+        }
+    }
+    fn choose(surface: SurfaceId, id: u32) -> InputEvent {
+        InputEvent {
+            surface,
+            kind: EventKind::MenuCommand,
+            payload: Some(InputPayload::Menu(MenuCommand::Activate(MenuItemId(id)))),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn menu_tracks_its_surface_and_rechecks_enabled_in_the_same_batch() {
+        let id = SurfaceId::new(9);
+        let mut rt = Runtime::for_surface(Tabs(2), (160., 80.), id);
+        assert_eq!(read(&mut rt, &[]), "2");
+        assert!(
+            matches!(rt.take_menu_changes().as_slice(),[MenuChange::SetMenuBar{surface,bar:Some(_)}] if *surface==id)
+        );
+        assert_eq!(
+            read(&mut rt, &[choose(SurfaceId::MAIN, 8), choose(id, 99)]),
+            "2"
+        );
+        assert!(rt.take_menu_changes().is_empty());
+        assert_eq!(read(&mut rt, &[choose(id, 7), choose(id, 7)]), "1");
+        let changes = rt.take_menu_changes();
+        let [MenuChange::SetMenuBar { bar: Some(bar), .. }] = changes.as_slice() else {
+            panic!("missing update")
+        };
+        let MenuEntry::Submenu(nested) = &bar.menus[0].entries[0] else {
+            panic!()
+        };
+        assert!(
+            matches!(&nested.entries[0],MenuEntry::Item(item) if item.label=="Close 1" && !item.enabled && item.checked==Some(false))
+        );
+        assert_eq!(read(&mut rt, &[choose(id, 8), choose(id, 7)]), "0");
+        assert!(matches!(
+            rt.take_menu_changes().as_slice(),
+            [MenuChange::SetMenuBar { bar: None, .. }]
+        ));
+        let mut disabled = Runtime::for_surface(Tabs(4), (160., 80.), id);
+        assert_eq!(read(&mut disabled, &[choose(id, 8)]), "4");
+    }
+
+    #[test]
+    fn multi_window_menus_are_published_and_activated_independently() {
+        use byard_core::{SurfaceSpec, relay::Relay};
+        use byard_platform::aot::{WindowProgram, WindowRuntime};
+        struct Pair;
+        impl WindowProgram for Pair {
+            type Key = usize;
+            type Content = Tabs;
+            fn revision(&self) -> u64 {
+                0
+            }
+            fn windows(&self, mut visit: impl FnMut(usize, SurfaceSpec)) {
+                for key in 0..2 {
+                    visit(key, SurfaceSpec::window("Tabs"));
+                }
+            }
+            fn mount(&self, _: &usize) -> Tabs {
+                Tabs(2)
+            }
+            fn close(&mut self, _: &usize) {}
+        }
+        let relay = Relay::new().unwrap();
+        let mut runtime = WindowRuntime::new(Pair);
+        let right = SurfaceId::new(1);
+        runtime.evaluate_surfaces(&relay, &[]);
+        let changes = runtime.take_menu_changes();
+        assert_eq!(
+            changes.iter().map(MenuChange::surface).collect::<Vec<_>>(),
+            [SurfaceId::MAIN, right]
+        );
+        runtime.evaluate_surfaces(&relay, &[choose(right, 7)]);
+        assert!(
+            matches!(runtime.take_menu_changes().as_slice(),[MenuChange::SetMenuBar{surface,..}] if *surface==right)
+        );
+        assert_eq!(
+            relay.current_for(SurfaceId::MAIN).unwrap().texts()[0].text,
+            "2"
+        );
+        assert_eq!(relay.current_for(right).unwrap().texts()[0].text, "1");
+        assert!(runtime.take_menu_changes().is_empty());
+    }
+
+    #[test]
+    fn menu_shortcuts_do_not_repeat_until_released() {
+        let mut rt = Runtime::new(Tabs(3), (160., 80.));
+        read(&mut rt, &[]);
+        rt.take_menu_changes();
+        let chord = KeyChord::parse("mod+w").unwrap();
+        let key = |kind| InputEvent {
+            kind,
+            mods: chord.mods,
+            payload: Some(InputPayload::Key("w".into())),
+            ..Default::default()
+        };
+        assert_eq!(
+            read(&mut rt, &[key(EventKind::KeyDown), key(EventKind::KeyDown)]),
+            "2"
+        );
+        assert_eq!(
+            read(&mut rt, &[key(EventKind::KeyUp), key(EventKind::KeyDown)]),
+            "1"
+        );
+    }
+}
+
 mod windows {
     use super::*;
     use byard_core::relay::Relay;

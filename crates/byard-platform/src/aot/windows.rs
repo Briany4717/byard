@@ -339,6 +339,13 @@ impl<P: WindowProgram> WindowRuntime<P> {
 }
 
 impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.live
+            .iter_mut()
+            .filter_map(|w| w.runtime.menu_change())
+            .collect()
+    }
+
     fn multi_surface(&self) -> bool {
         true
     }

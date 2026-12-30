@@ -757,7 +757,14 @@ impl<'a> Lower<'a> {
                     if control.is_some()
                         && !matches!(
                             what,
-                            "Focus" | "Blur" | "FocusIn" | "FocusOut" | "Enter" | "Leave"
+                            "Focus"
+                                | "Blur"
+                                | "FocusIn"
+                                | "FocusOut"
+                                | "Enter"
+                                | "Leave"
+                                | "KeyDown"
+                                | "KeyUp"
                         )
                     {
                         return Err((attr.span, "a control has no such event in native views"));

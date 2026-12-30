@@ -1227,6 +1227,13 @@ impl<V: View> Runtime<V> {
                     self.fire_shortcut(event.mods, key);
                     return;
                 };
+                // A key handler observes editing keys as well. Resolve the
+                // control again, since a handler may unmount its own field.
+                let claimed =
+                    self.tell_key(Event::KeyDown, key) && !event.mods.ctrl && !event.mods.meta;
+                if self.focus != Some(Target::Control(control)) {
+                    return;
+                }
                 let Some(index) = self.find(Target::Control(control)) else {
                     self.fire_shortcut(event.mods, key);
                     return;
@@ -1240,11 +1247,11 @@ impl<V: View> Runtime<V> {
                             || event.mods.alt
                             || event.mods.meta)
                             && matches!(key.as_str(), "ArrowUp" | "ArrowDown");
-                        if plain_vertical && self.fire_shortcut(event.mods, key) {
+                        if !claimed && plain_vertical && self.fire_shortcut(event.mods, key) {
                             return;
                         }
                         let editing = Keymap::here().editing_key(key, event.mods).is_some();
-                        if editing || !self.fire_shortcut(event.mods, key) {
+                        if claimed || editing || !self.fire_shortcut(event.mods, key) {
                             self.field_key(control, key, event.mods);
                         }
                     }
@@ -1259,7 +1266,9 @@ impl<V: View> Runtime<V> {
                             "ArrowRight" | "ArrowUp" => value + by,
                             "ArrowLeft" | "ArrowDown" => value - by,
                             _ => {
-                                self.fire_shortcut(event.mods, key);
+                                if !claimed {
+                                    self.fire_shortcut(event.mods, key);
+                                }
                                 return;
                             }
                         };
@@ -1271,7 +1280,9 @@ impl<V: View> Runtime<V> {
                         self.radio_key(group, key);
                     }
                     Use::Slider { .. } | Use::Toggle | Use::Radio { .. } | Use::Actions => {
-                        self.fire_shortcut(event.mods, key);
+                        if !claimed {
+                            self.fire_shortcut(event.mods, key);
+                        }
                     }
                 }
             }

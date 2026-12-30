@@ -7028,6 +7028,56 @@ fn main() {
 }
 
 #[test]
+fn focused_text_field_observes_navigation_and_editing_keys() {
+    compare::assert_equivalent(
+        "field-key",
+        r#"
+//# key: Tab
+//# append: 0 hello
+//# key: ArrowDown
+//# key: Backspace
+//# key: PageUp
+View Main() {
+    var text = ""
+    var last = ""
+    Column {
+        TextField #[bind: text, width: 200, height: 40, key_down(k) => last = k]
+        Text("{last}/{text}")
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn computed_record_keys_preserve_row_state_across_reordering() {
+    compare::assert_equivalent(
+        "computed-record-key",
+        r#"
+//# tap: a-0
+//# tap: Reverse
+//# tap: a-1
+type Entry = { group: Str, name: Str }
+fn keyOf(item: Entry) -> Str => "{item.group}:{item.name}"
+View Main() {
+    var entries: List<Entry> = [{ group: "x", name: "a" }, { group: "y", name: "b" }]
+    Column {
+        Button("Reverse") => entries = entries.reverse()
+        for item in entries key keyOf(item) {
+            Counter(item.name)
+        }
+    }
+}
+View Counter(name: Str) {
+    var clicks = 0
+    Text("{name} {clicks}")
+    Button("{name}-{clicks}") => clicks++
+}
+"#,
+    );
+}
+
+#[test]
 fn sibling_overlay_follows_a_conditionally_mounted_component() {
     compare::assert_equivalent(
         "sibling-anchor",

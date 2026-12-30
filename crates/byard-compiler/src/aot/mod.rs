@@ -1581,7 +1581,13 @@ impl<'a> Lower<'a> {
         self.model.sync_fns.push_str("}\n");
     }
 
-    fn emit_sync_row(&mut self, id: usize, parent_scope: usize, parent_lets: &[usize]) {
+    fn emit_sync_row(
+        &mut self,
+        id: usize,
+        parent_scope: usize,
+        parent_lets: &[usize],
+        computed_key: Option<&str>,
+    ) {
         let sync_key_tmp = match &mut self.scopes[id].kind {
             ScopeKind::Row { sync_key, .. } => std::mem::take(sync_key),
             _ => unreachable!(),
@@ -1621,6 +1627,14 @@ impl<'a> Lower<'a> {
             "let _items_{id} = &({});",
             self.expressions.code_by_id(iter_code)
         );
+        if let Some(code) = computed_key {
+            // The key callback borrows strings until reconciliation finishes.
+            // Keep computed keys alive without changing direct field lookups.
+            let _ = writeln!(
+                self.model.sync_fns,
+                "let _keys_{id}: Vec<_> = _items_{id}.iter().map(|_item_{id}| {code}).collect();"
+            );
+        }
         let init_struct = self.scope_struct_init(id, false);
         if self.has_effects || self.has_nav || self.scopes[id].leaves {
             let gone = if self.scopes[id].leaves {
@@ -3017,8 +3031,31 @@ impl<'a> Lower<'a> {
         self.passive_tmp += 1;
         let item_name = format!("_pitem_{tmp}");
         let idx_name = format!("_pidx_{tmp}");
-        let (visit_key, distinct) =
-            self.loop_key(elem_kind, key_expr, var, literal, &item_name, &idx_name)?;
+        let id = self.scopes.len();
+        let computed = if let Some(key) = key_expr
+            && matches!(
+                key,
+                Expr::Call { .. } | Expr::StrLit(..) | Expr::Binary { .. }
+            )
+            && !elem_kind.optional
+        {
+            let mut values = Scope::default();
+            let kind = self.expressions.elem_to_kind(elem_kind);
+            values.insert(var, self.expressions.place(kind, format!("(*_item_{id})")));
+            let value = self.expressions.compile_in(key, &values, None)?;
+            if value.optional || !matches!(value.kind, Kind::Str | Kind::Int) {
+                return Err((key.span(), "loop key must be a Str or Int"));
+            }
+            Some((value.kind, self.expressions.owned(value).into_owned()))
+        } else {
+            None
+        };
+        let (visit_key, distinct) = if computed.is_some() {
+            row_dyn = true;
+            (String::new(), false)
+        } else {
+            self.loop_key(elem_kind, key_expr, var, literal, &item_name, &idx_name)?
+        };
         // How many rows there are is known before they are visited where the ones
         // that repeat are found as the list changes.
         row_dyn |= leaves || changes || (rows.is_some() && !distinct);
@@ -3091,17 +3128,37 @@ impl<'a> Lower<'a> {
             self.scopes[parent].visit_body.push_str("}\n");
             return Ok(());
         }
-        let id = self.scopes.len();
-        let (sync_key, _) = self.loop_key(elem_kind, key_expr, var, literal, "item", "_at")?;
-        let item_name = format!("_item_{id}");
-        let (visit_key, _) = self.loop_key(
-            elem_kind,
-            key_expr,
-            var,
-            None,
-            &item_name,
-            &format!("ii_{id}"),
-        )?;
+        let (sync_key, visit_key) = if let Some((kind, code)) = &computed {
+            let (sync, visit) = if *kind == Kind::Str {
+                (
+                    format!("Key::Str(&_keys_{id}[_at])"),
+                    format!("Key::Str(&({code}))"),
+                )
+            } else {
+                (
+                    format!("Key::Int(_keys_{id}[_at])"),
+                    format!("Key::Int({code})"),
+                )
+            };
+            let visit = if leaves {
+                visit
+            } else {
+                let prefix = self.scope_child_prefix(parent);
+                format!("{prefix}r_{id}.keys[ii_{id}].borrowed()")
+            };
+            (sync, visit)
+        } else {
+            let (sync, _) = self.loop_key(elem_kind, key_expr, var, literal, "item", "_at")?;
+            let (visit, _) = self.loop_key(
+                elem_kind,
+                key_expr,
+                var,
+                None,
+                &format!("_item_{id}"),
+                &format!("ii_{id}"),
+            )?;
+            (sync, visit)
+        };
         let elem_k = self.expressions.elem_to_kind(elem_kind);
         let elem_ty = self.expressions.rust_type(elem_k);
         self.scopes.push(ScopeNode::new(
@@ -3151,7 +3208,12 @@ impl<'a> Lower<'a> {
             iter.span(),
             leaving::ROWS,
         )?;
-        self.emit_sync_row(id, parent, &env.lets);
+        self.emit_sync_row(
+            id,
+            parent,
+            &env.lets,
+            computed.as_ref().map(|(_, code)| code.as_str()),
+        );
         if leaves {
             self.draw_leaving_rows(id, parent, &parent_prefix);
             return Ok(());
@@ -4361,6 +4423,10 @@ fn narrowed_by(cond: &Expr, at: Span, init: &Expr) -> bool {
 /// an input, and so has to know which mount of it it is.
 fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
     match member {
+        Member::For {
+            key: Some(Expr::Call { .. } | Expr::StrLit(..) | Expr::Binary { .. }),
+            ..
+        } => true,
         Member::Var { .. }
         | Member::Lifecycle { .. }
         | Member::Timer { .. }

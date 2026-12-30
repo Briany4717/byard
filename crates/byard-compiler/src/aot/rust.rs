@@ -533,11 +533,11 @@ impl<T> Rows<T> {
         Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new() }
     }
 
-    fn sync<I>(
+    fn sync<'k, I>(
         &mut self,
         next_token: &mut usize,
-        items: &[I],
-        key: impl Fn(usize, &I) -> Key<'_>,
+        items: &'k [I],
+        key: impl Fn(usize, &'k I) -> Key<'k>,
         mut init: impl FnMut(usize, &I) -> T,
     ) {
         if self.keys.len() == items.len()
@@ -620,11 +620,11 @@ impl<T> Rows<T> {
         Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new() }
     }
 
-    fn sync<I>(
+    fn sync<'k, I>(
         &mut self,
         next_token: &mut usize,
-        items: &[I],
-        key: impl Fn(usize, &I) -> Key<'_>,
+        items: &'k [I],
+        key: impl Fn(usize, &'k I) -> Key<'k>,
         mut init: impl FnMut(usize, &I, usize) -> T,
     ) {
         if self.keys.len() == items.len()
@@ -708,11 +708,11 @@ impl<T> Rows<T> {
         Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new(), retired: Vec::new() }
     }
 
-    fn sync<I>(
+    fn sync<'k, I>(
         &mut self,
         next_token: &mut usize,
-        items: &[I],
-        key: impl Fn(usize, &I) -> Key<'_>,
+        items: &'k [I],
+        key: impl Fn(usize, &'k I) -> Key<'k>,
         mut init: impl FnMut(usize, &I, usize) -> T,
     ) {
         if self.keys.len() == items.len()

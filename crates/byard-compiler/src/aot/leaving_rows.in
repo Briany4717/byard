@@ -17,12 +17,12 @@ impl<T> LeavingRows<T> {
         }
     }
 
-    fn sync<I>(
+    fn sync<'k, I>(
         &mut self,
         gone: &[usize],
         next_token: &mut usize,
-        items: &[I],
-        key: impl Fn(usize, &I) -> Key<'_>,
+        items: &'k [I],
+        key: impl Fn(usize, &'k I) -> Key<'k>,
         mut init: impl FnMut(usize, &I, usize) -> T,
     ) {
         if !gone.is_empty() {

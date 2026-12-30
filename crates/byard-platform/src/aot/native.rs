@@ -53,7 +53,7 @@ impl Drop for Mounted {
 #[derive(Default)]
 pub(super) struct Views {
     pub hub: Option<Arc<WakeHub>>,
-    shared: Shared,
+    pub(super) shared: Shared,
     live: HashMap<usize, Mounted>,
     pub repaint: bool,
     calls: Vec<(usize, NativeCall)>,
@@ -332,6 +332,93 @@ mod tests {
             Box::new(Self(0))
         }
     }
+    #[test]
+    fn shared_handles_reach_each_mount_and_stay_local_to_the_app() {
+        use super::super::{Column, Details, Runtime, View, WindowProgram, WindowRuntime};
+        use byard_core::{LogicRuntime, SurfaceSpec, relay::Relay};
+
+        struct Attached;
+        impl NativeProps for Attached {}
+        impl NativeView for Attached {
+            fn attach(&mut self, cx: &AttachCtx<'_>) {
+                cx.shared::<AtomicUsize>()
+                    .unwrap()
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            fn measure(&self, known: Measure) -> Measure {
+                known
+            }
+            fn render(&mut self, _: Layout, _: &mut RenderCtx<'_>) {}
+        }
+        impl NativeViewMeta for Attached {
+            const INFO: NativeViewInfo = NativeViewInfo {
+                name: "CompiledSharedProbe",
+                props: &[],
+                commands: &[],
+                events: &[],
+            };
+            fn create() -> Box<dyn NativeView> {
+                Box::new(Self)
+            }
+        }
+        struct Content;
+        impl View for Content {
+            fn draw(&self, column: &mut Column<'_>) {
+                column.native_view(
+                    0,
+                    Attached::INFO.name,
+                    None,
+                    Vec::new(),
+                    &Style {
+                        width: Some(32.),
+                        height: Some(32.),
+                        ..Style::default()
+                    },
+                );
+            }
+            fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+                None
+            }
+        }
+        struct Windows(Arc<AtomicUsize>);
+        impl WindowProgram for Windows {
+            type Key = usize;
+            type Content = Content;
+            fn revision(&self) -> u64 {
+                self.0.load(Ordering::Relaxed) as u64
+            }
+            fn windows(&self, mut visit: impl FnMut(usize, SurfaceSpec)) {
+                for key in 0..self.0.load(Ordering::Relaxed) {
+                    visit(key, SurfaceSpec::window("Shared"));
+                }
+            }
+            fn mount(&self, _: &usize) -> Content {
+                Content
+            }
+            fn close(&mut self, _: &usize) {}
+        }
+        assert!(registry::register::<Attached>());
+        let handles = || {
+            let count = Arc::new(AtomicUsize::new(0));
+            let mut shared = Shared::new();
+            shared.insert(Arc::clone(&count));
+            (count, shared)
+        };
+        let (first, shared) = handles();
+        let mut single = Runtime::new_with_shared(Content, (80., 80.), shared);
+        single.evaluate_tick(&mut RenderFrame::new(), &[], &[]);
+        let (second, shared) = handles();
+        let count = Arc::new(AtomicUsize::new(1));
+        let mut windows = WindowRuntime::new_with_shared(Windows(Arc::clone(&count)), shared);
+        let relay = Relay::new().unwrap();
+        windows.evaluate_surfaces(&relay, &[]);
+        assert_eq!(second.load(Ordering::Relaxed), 1);
+        count.store(2, Ordering::Relaxed);
+        windows.evaluate_surfaces(&relay, &[]);
+        assert_eq!(second.load(Ordering::Relaxed), 2);
+        assert_eq!(first.load(Ordering::Relaxed), 1);
+    }
+
     struct Echo;
     impl Controller for Echo {
         fn type_name(&self) -> &'static str {

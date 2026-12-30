@@ -1,6 +1,6 @@
 //! Conditional windows of one native program (RFC-0068). Input runs in arrival
 //! order before any window draws, so views can observe each other's writes.
-use super::{Delivery, Order, Runtime, View, Window, controllers::Controllers};
+use super::{Delivery, Order, Runtime, Shared, View, Window, controllers::Controllers};
 use byard_core::bridge::{Dispatcher, contract::Interface};
 use byard_core::frame::{RenderFrame, TargetId};
 use byard_core::relay::{Relay, SurfaceTick};
@@ -78,6 +78,7 @@ pub struct WindowRuntime<P: WindowProgram> {
     next: u64,
     quit: bool,
     defaults: Window,
+    shared: Shared,
     hub: Option<std::sync::Arc<byard_core::relay::WakeHub>>,
     channels: Option<super::platform::Channels>,
     desktop: bool,
@@ -88,6 +89,11 @@ pub struct WindowRuntime<P: WindowProgram> {
 impl<P: WindowProgram> WindowRuntime<P> {
     /// A program may start with no windows while it loads its initial state.
     pub fn new(program: P) -> Self {
+        Self::new_with_shared(program, Shared::new())
+    }
+
+    /// All surfaces, including those opened later, receive the same app handles.
+    pub fn new_with_shared(program: P, shared: Shared) -> Self {
         Self {
             program,
             epoch: Instant::now(),
@@ -96,6 +102,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
             next: 0,
             quit: false,
             defaults: Window::default(),
+            shared,
             hub: None,
             channels: None,
             desktop: false,
@@ -125,13 +132,14 @@ impl<P: WindowProgram> WindowRuntime<P> {
         dispatcher: Dispatcher,
         channels: Option<super::platform::Channels>,
         hub: std::sync::Arc<byard_core::relay::WakeHub>,
+        shared: Shared,
     ) -> Self {
         Self {
             defaults,
             hub: Some(hub),
             desktop: true,
             channels,
-            ..Self::new(program)
+            ..Self::new_with_shared(program, shared)
         }
         .with_dispatcher(dispatcher)
     }
@@ -267,7 +275,13 @@ impl<P: WindowProgram> WindowRuntime<P> {
             };
             self.next += 1;
             let id = SurfaceId::new(index);
-            let mut runtime = Runtime::within(program.mount(&key), spec.size, self.defaults, id);
+            let mut runtime = Runtime::within(
+                program.mount(&key),
+                spec.size,
+                self.defaults,
+                id,
+                self.shared.clone(),
+            );
             runtime.scene.native.hub = self.hub.as_ref().map(std::sync::Arc::clone);
             runtime.platform.channels.clone_from(&self.channels);
             runtime.set_transparent(spec.transparent);

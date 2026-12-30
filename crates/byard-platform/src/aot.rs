@@ -8,6 +8,7 @@ use byard_core::access::walk::Walk;
 use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
 use byard_core::edit::{EditStore, Keymap, access_runs};
 use byard_core::frame::{PaintDigest, RenderFrame, TargetId, TextInputState};
+pub use byard_core::render::Shared;
 use byard_core::{
     ByardError, Clipboard, Engine, EventKind, GesturePhase, ImeEvent, InputEvent, InputPayload,
     KeyChord, LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState,
@@ -435,7 +436,12 @@ impl<V: View> Runtime<V> {
     /// Only the named surface receives its local input. System appearance
     /// and reduced motion apply to every surface.
     pub fn for_surface(view: V, size: (f32, f32), surface: SurfaceId) -> Self {
-        Self::within(view, size, Window::default(), surface)
+        Self::within(view, size, Window::default(), surface, Shared::new())
+    }
+
+    /// Mount a compiled view with the app's handles available on first attach.
+    pub fn new_with_shared(view: V, size: (f32, f32), shared: Shared) -> Self {
+        Self::within(view, size, Window::default(), SurfaceId::MAIN, shared)
     }
 
     /// Leave the ground clear on panels and transparent windows.
@@ -472,7 +478,13 @@ impl<V: View> Runtime<V> {
     }
 
     /// [`new`](Self::new), with what is known already of what is around it.
-    fn within(mut view: V, size: (f32, f32), window: Window, surface: SurfaceId) -> Self {
+    fn within(
+        mut view: V,
+        size: (f32, f32),
+        window: Window,
+        surface: SurfaceId,
+        shared: Shared,
+    ) -> Self {
         let window = Window {
             width: f64::from(size.0),
             height: f64::from(size.1),
@@ -482,7 +494,8 @@ impl<V: View> Runtime<V> {
             Self::report_overflow(update.overflow);
         }
         view.turns(!window.reduced_motion);
-        let scene = Scene::with_fonts(view.fonts());
+        let mut scene = Scene::with_fonts(view.fonts());
+        scene.native.shared = shared;
         Self {
             surface,
             menu: None,
@@ -1493,7 +1506,7 @@ type StartWindows = Box<
 >;
 
 enum Launch<V> {
-    Single(Option<V>),
+    Single(Option<V>, Shared),
     Windows(Option<StartWindows>),
 }
 
@@ -1881,7 +1894,7 @@ impl<V: View> PlatformHost for Host<V> {
         size: WindowSize,
         waker: byard_core::relay::FrameWaker,
     ) -> Result<(), ByardError> {
-        let Launch::Single(view) = &mut self.launch else {
+        let Launch::Single(view, shared) = &mut self.launch else {
             return Ok(());
         };
         let Some(view) = view.take() else {
@@ -1903,8 +1916,9 @@ impl<V: View> PlatformHost for Host<V> {
         engine.set_vector_ack_sender(tx);
         let channels = platform::channels(&mut engine, self.presenter.take());
         let hub = engine.view_wake_hub();
+        let shared = std::mem::take(shared);
         engine.start_logic_from_view(move |_| {
-            let mut runtime = Runtime::within(view, logical(size), asked, SurfaceId::MAIN);
+            let mut runtime = Runtime::within(view, logical(size), asked, SurfaceId::MAIN, shared);
             runtime.scene.native.hub = Some(hub);
             runtime.platform.channels = channels;
             runtime.vectors.acks = Some(rx);
@@ -2654,7 +2668,7 @@ mod tests {
             registry: ControllerRegistry::new(),
             vector_acks: None,
             engine: None,
-            launch: Launch::Single(None),
+            launch: Launch::Single(None, Shared::new()),
             asked: Window::default(),
             mods: KeyModifiers::default(),
             started: std::time::Instant::now(),
@@ -3017,11 +3031,14 @@ mod tests {
             vector_acks: None,
             registry: ControllerRegistry::new(),
             engine: None,
-            launch: Launch::Single(Some(LifecycleEvents {
-                pressure: Vec::new(),
-                clicks: Vec::new(),
-                draws: 0,
-            })),
+            launch: Launch::Single(
+                Some(LifecycleEvents {
+                    pressure: Vec::new(),
+                    clicks: Vec::new(),
+                    draws: 0,
+                }),
+                Shared::new(),
+            ),
             asked: Window::default(),
             mods: KeyModifiers::default(),
             pending_notification_clicks: Vec::new(),
@@ -3102,11 +3119,14 @@ mod tests {
             vector_acks: None,
             registry: ControllerRegistry::new(),
             engine: None,
-            launch: Launch::Single(Some(DeepLinkEvents {
-                urls: Vec::new(),
-                draws: 0,
-                accept: true,
-            })),
+            launch: Launch::Single(
+                Some(DeepLinkEvents {
+                    urls: Vec::new(),
+                    draws: 0,
+                    accept: true,
+                }),
+                Shared::new(),
+            ),
             asked: Window::default(),
             mods: KeyModifiers::default(),
             pending_notification_clicks: Vec::new(),

@@ -1,6 +1,7 @@
 //! A compiled program as an app: its window and what it is known by.
 use super::{
-    ControllerRegistry, Host, Launch, View, Window, WindowProgram, WindowRuntime, controllers,
+    ControllerRegistry, Host, Launch, Shared, View, Window, WindowProgram, WindowRuntime,
+    controllers,
 };
 use crate::WinitHost;
 use byard_core::{ByardError, KeyModifiers};
@@ -54,8 +55,21 @@ impl App {
     /// A controller the view needs is not in `registry` or is another version, or the
     /// platform, the GPU or the event loop fails.
     pub fn run(self, view: impl View, registry: ControllerRegistry) -> Result<(), ByardError> {
+        self.run_with_shared(view, registry, Shared::new())
+    }
+
+    /// Like [`Self::run`], with handles for native views at mount time.
+    ///
+    /// # Errors
+    /// Returns controller contract and host startup or rendering errors.
+    pub fn run_with_shared(
+        self,
+        view: impl View,
+        registry: ControllerRegistry,
+        shared: Shared,
+    ) -> Result<(), ByardError> {
         controllers::check(view.contracts(), &registry)?;
-        self.launch(Launch::Single(Some(view)), registry, false)
+        self.launch(Launch::Single(Some(view), shared), registry, false)
     }
 
     /// Run a native program that owns the set of open windows. The first
@@ -68,11 +82,24 @@ impl App {
         program: P,
         registry: ControllerRegistry,
     ) -> Result<(), ByardError> {
+        self.run_windows_with_shared(program, registry, Shared::new())
+    }
+
+    /// Like [`Self::run_windows`], with app handles shared across windows.
+    ///
+    /// # Errors
+    /// Returns controller contract and host startup or rendering errors.
+    pub fn run_windows_with_shared<P: WindowProgram + Send + 'static>(
+        self,
+        program: P,
+        registry: ControllerRegistry,
+        shared: Shared,
+    ) -> Result<(), ByardError> {
         controllers::check(program.contracts(), &registry)?;
         let launch = Launch::<P::Content>::Windows(Some(Box::new(
             move |defaults, dispatcher, channels, hub| {
                 Box::new(WindowRuntime::desktop(
-                    program, defaults, dispatcher, channels, hub,
+                    program, defaults, dispatcher, channels, hub, shared,
                 ))
             },
         )));

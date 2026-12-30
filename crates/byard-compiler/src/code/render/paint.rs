@@ -906,7 +906,7 @@ impl Painter<'_, '_> {
         if content.0 > geom.view_w {
             let t = thumb(geom.view_w, content.0);
             let x = geom.text_x + scroll.0 / (content.0 - geom.view_w) * (geom.view_w - t);
-            let y = geom.rect.y + geom.rect.h - BAR_W - 2.0;
+            let y = geom.rect.y + geom.rect.height - BAR_W - 2.0;
             self.fill([x, y, t, BAR_W], self.palette.scrollbar);
         }
     }
@@ -958,7 +958,7 @@ pub(super) const fn bars_shown(look: &Look, over: bool) -> bool {
 
 /// Whether anything is selected that `pos` is well inside of, for a press
 /// there to take it somewhere else.
-pub(super) fn holds(sel: Selection, pos: Pos) -> bool {
+pub(crate) fn holds(sel: Selection, pos: Pos) -> bool {
     let (lo, hi) = sel.range();
     lo < pos && pos < hi
 }

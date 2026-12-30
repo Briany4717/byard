@@ -17,6 +17,8 @@ pub mod events;
 pub mod highlight;
 pub mod history;
 pub mod motion;
+#[doc(hidden)]
+pub mod render;
 pub mod rows;
 pub mod snippet;
 pub mod text;

@@ -417,25 +417,36 @@ pub(super) fn fields_of<'a>(
     }
 }
 
-fn supported_field(api: &Interface, ty: &Type, depth: u8, allow_any: bool) -> bool {
-    if depth > 4 {
+// Projection and decoding expand each field at each occurrence. Bound the
+// expanded work as well as recursion so nested lists of records fit without
+// permitting a branching descriptor to generate exponential output.
+fn supported_field(
+    api: &Interface,
+    ty: &Type,
+    depth: u8,
+    allow_any: bool,
+    remaining: &mut usize,
+) -> bool {
+    if depth > 16 || *remaining == 0 {
         return false;
     }
+    *remaining -= 1;
     match ty {
         Type::Any => allow_any,
         Type::Optional(inner) => {
-            !matches!(**inner, Type::Optional(_)) && supported_field(api, inner, depth, false)
+            !matches!(**inner, Type::Optional(_))
+                && supported_field(api, inner, depth, false, remaining)
         }
         Type::Map(key, val) => {
-            supported_field(api, key, depth + 1, false)
-                && supported_field(api, val, depth + 1, false)
+            supported_field(api, key, depth + 1, false, remaining)
+                && supported_field(api, val, depth + 1, false, remaining)
         }
-        Type::List(inner) => supported_field(api, inner, depth + 1, false),
+        Type::List(inner) => supported_field(api, inner, depth + 1, false, remaining),
         Type::Named(idx) => match &api.types[*idx].1 {
             Shape::Enum(cases) => cases.iter().all(|c| c.fields.is_empty()),
             Shape::Record(fields) => fields
                 .iter()
-                .all(|f| supported_field(api, &f.ty, depth + 1, false)),
+                .all(|f| supported_field(api, &f.ty, depth + 1, false, remaining)),
             Shape::Error(_) => false,
         },
         other => scalar(other).is_some_and(|(kind, _)| kind != Kind::None),
@@ -448,10 +459,11 @@ pub(super) fn supported(api: &Interface, t: &Type) -> bool {
     } else {
         t
     };
+    let mut remaining = 4096;
     let allow_any = !matches!(t, Type::List(_));
     match element(t) {
         Type::Named(i) => {
-            matches!(&api.types[*i].1, Shape::Record(fields) if fields.iter().all(|f| supported_field(api, &f.ty, 0, allow_any)))
+            matches!(&api.types[*i].1, Shape::Record(fields) if fields.iter().all(|f| supported_field(api, &f.ty, 0, allow_any, &mut remaining)))
         }
         _ => scalar(element(t)).is_some(),
     }

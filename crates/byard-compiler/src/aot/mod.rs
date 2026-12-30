@@ -324,6 +324,7 @@ struct AnchorReads {
     scope: usize,
     start: usize,
     pending: Vec<(Symbol, Span, usize)>,
+    layout: Vec<(Symbol, Span, usize, usize)>,
 }
 
 struct AnchorEntry<'a> {
@@ -1734,6 +1735,7 @@ impl<'a> Lower<'a> {
             scope: self.cur_scope,
             start: self.scopes[self.cur_scope].visit_body.len(),
             pending: Vec::new(),
+            layout: Vec::new(),
         });
         self.stack.push(&view.name);
         self.model.sites.push(("view", view.span));
@@ -2011,10 +2013,13 @@ impl<'a> Lower<'a> {
                 self.member(member, &env)?;
             }
         }
-        if let Some(reads) = self.anchor_reads.pop()
-            && let Some((_, span, _)) = reads.pending.first()
-        {
-            return Err((*span, "state target must be mounted in the same view scope"));
+        if let Some(reads) = self.anchor_reads.pop() {
+            if let Some((_, span, _)) = reads.pending.first() {
+                return Err((*span, "state target must be mounted in the same view scope"));
+            }
+            if let Some((_, span, _, _)) = reads.layout.first() {
+                return Err((*span, "unknown anchor name in anchor_to"));
+            }
         }
         self.layouts.truncate(before);
         self.contexts.truncate(outer);
@@ -3039,7 +3044,7 @@ impl<'a> Lower<'a> {
             )
             && !elem_kind.optional
         {
-            let mut values = Scope::default();
+            let mut values = env.values.child();
             let kind = self.expressions.elem_to_kind(elem_kind);
             values.insert(var, self.expressions.place(kind, format!("(*_item_{id})")));
             let value = self.expressions.compile_in(key, &values, None)?;
@@ -4433,6 +4438,7 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
         | Member::Change { .. } => true,
         Member::Element(el) => {
             el.action.is_some()
+                || el.anchor_name.is_some()
                 || el.declaration.is_some()
                 || area::is_own(&el.attrs, own_styles)
                 || matches!(

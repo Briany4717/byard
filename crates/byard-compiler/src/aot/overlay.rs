@@ -133,7 +133,7 @@ impl<'a> Lower<'a> {
         Ok(node)
     }
 
-    pub(super) fn anchor_id_expr(&self, id: usize) -> String {
+    fn anchor_scope(&self) -> usize {
         // A sibling overlay can refer to a conditionally mounted anchor.
         // Branch tokens are local to their block. The enclosing row or
         // navigation case still separates repeated instances.
@@ -141,6 +141,11 @@ impl<'a> Lower<'a> {
         while matches!(self.scopes[cur].kind, ScopeKind::Branch) {
             cur = self.scopes[cur].parent.unwrap_or(0);
         }
+        cur
+    }
+
+    fn anchor_id_expr(&self, id: usize) -> String {
+        let cur = self.anchor_scope();
         match self.scopes[cur].kind {
             ScopeKind::Root => format!("{id}"),
             ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * ANCHOR_COUNT"),
@@ -162,8 +167,16 @@ impl<'a> Lower<'a> {
         if let Some(name) = el.anchor_name.as_ref() {
             aliases.push((self.stack.len(), name));
         }
-        let mut shared = None;
-        for (depth, name) in aliases {
+        let scope = self.anchor_scope();
+        let mut shared = aliases.iter().find_map(|&(depth, name)| {
+            let reads = self.anchor_reads.get_mut(depth - 1)?;
+            let i = reads
+                .layout
+                .iter()
+                .position(|(key, _, owner, _)| key == name && *owner == scope)?;
+            Some(reads.layout.swap_remove(i).3)
+        });
+        for (at, (depth, name)) in aliases.into_iter().enumerate() {
             let forward = self
                 .anchor_reads
                 .get_mut(depth - 1)
@@ -196,7 +209,7 @@ impl<'a> Lower<'a> {
             } else {
                 visit.push_str(&sample);
             }
-            if shared == Some(id) {
+            if at == 0 {
                 let _ = writeln!(visit, "send(Node::AnchorName({id_expr}));");
             }
             self.anchors.push(AnchorEntry {
@@ -224,22 +237,43 @@ impl<'a> Lower<'a> {
             .find(|entry| entry.depth == depth && entry.name == name)
     }
 
+    fn layout_anchor(&mut self, name: &Symbol, span: crate::Span) -> Result<String, Failure> {
+        if let Some(entry) = self.lookup_anchor(name) {
+            return Ok(entry.id_expr.clone());
+        }
+        let scope = self.anchor_scope();
+        let reads = self
+            .anchor_reads
+            .last_mut()
+            .ok_or((span, "anchor requires a view"))?;
+        let id = if let Some((_, _, _, id)) = reads
+            .layout
+            .iter()
+            .find(|(key, _, owner, _)| key == name && *owner == scope)
+        {
+            *id
+        } else {
+            let id = self.model.anchor_count;
+            self.model.anchor_count += 1;
+            reads
+                .layout
+                .push((Symbol::intern(name.as_str()), span, scope, id));
+            id
+        };
+        Ok(self.anchor_id_expr(id))
+    }
+
     fn resolve_anchor_expr(
         &mut self,
         expr: &'a Expr,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         match expr {
-            Expr::Ident(name, span) => self
-                .lookup_anchor(name)
-                .map(|entry| entry.id_expr.clone())
-                .ok_or((*span, "unknown anchor name in anchor_to")),
+            Expr::Ident(name, span) => self.layout_anchor(name, *span),
             Expr::StrLit(parts, span) => match parts.as_slice() {
                 [StrPart::Text(text)] => {
                     let sym = Symbol::intern(text);
-                    self.lookup_anchor(&sym)
-                        .map(|entry| entry.id_expr.clone())
-                        .ok_or((*span, "unknown anchor name in anchor_to"))
+                    self.layout_anchor(&sym, *span)
                 }
                 _ => Err((*span, "expected a literal anchor name in anchor_to")),
             },
@@ -364,10 +398,8 @@ impl<'a> Lower<'a> {
                 }
                 (AttrKind::Prop { value }, "width") => {
                     if let Some(target_name) = Self::match_width_anchor(value) {
-                        let Some(entry) = self.lookup_anchor(&target_name) else {
-                            return Err((attr.span, "unknown anchor name in width: match(...)"));
-                        };
-                        match_width = format!("Some({})", entry.id_expr);
+                        let id = self.layout_anchor(&target_name, attr.span)?;
+                        match_width = format!("Some({id})");
                         strip_width = true;
                     }
                 }

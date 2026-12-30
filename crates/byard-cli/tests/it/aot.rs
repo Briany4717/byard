@@ -6593,6 +6593,77 @@ fn main() {
 }
 "#;
 #[test]
+fn controller_projects_nested_lists_of_inspector_records() {
+    let project = Project::new("nested-inspector");
+    let descriptors = project.0.join("controllers");
+    fs::create_dir(&descriptors).unwrap();
+    fs::write(
+        descriptors.join("Designer.json"),
+        r#"{
+        "format":[1,0], "name":"Designer",
+        "types":{
+            "A":{"record":{"groups":"List<B>"}},
+            "B":{"record":{"rows":"List<C>"}},
+            "C":{"record":{"parts":"List<D>"}},
+            "D":{"record":{"name":"Str"}}
+        },
+        "methods":{"inspector":{"params":[],"each":"A"}}
+    }"#,
+    )
+    .unwrap();
+    let source = r"
+type D = { name: Str }
+type C = { parts: List<D> }
+type B = { rows: List<C> }
+type A = { groups: List<B> }
+View Main() {
+    inject Designer as designer
+    var groups: List<B> = []
+    on mount => {
+        designer.inspector() each reply => {
+            let state = reply as A
+            groups = state.groups
+        }
+    }
+    Column {
+        for group in groups {
+            for row in group.rows {
+                for part in row.parts { Text(part.name) }
+            }
+        }
+    }
+}
+";
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::*;
+fn main() {
+    let mut view=View::default();
+    assert_eq!(view.take_orders().len(),1);
+    let part=Payload0T3{f0:"width".into()};
+    let row=Payload0T2{f0:vec![part]};
+    let group=Payload0T1{f0:vec![row]};
+    let reply=Payload0{f0:vec![group]};
+    assert!(view.answer(vec![(1, Answer::M0(Step::Item(reply)))]).unwrap().changed);
+    let mut labels=Vec::new();
+    view.visit(|node| if let Node::Text{label,..}=node {labels.push(label.to_string())});
+    assert_eq!(labels,["width"]);
+}
+"#,
+        );
+    }
+}
+
+#[test]
 fn controller_maps_in_records_keep_keys_and_project_nested_values() {
     let project = Project::new("controller-map");
     let descriptors = project.0.join("controllers");
@@ -7123,6 +7194,28 @@ View Main() {
 }
 
 #[test]
+fn nested_computed_keys_can_read_the_outer_row() {
+    compare::assert_equivalent(
+        "outer-row-key",
+        r#"
+//# tap: Reverse
+type Batch = { name: Str, parts: List<Str> }
+View Main() {
+    var batches: List<Batch> = [{ name: "a", parts: ["x", "y"] }, { name: "b", parts: ["x"] }]
+    Column {
+        Button("Reverse") => batches = batches.reverse()
+        for batch in batches key batch.name {
+            for part in batch.parts key "{batch.name}/{part}" {
+                Text("{batch.name}: {part}")
+            }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn computed_record_keys_preserve_row_state_across_reordering() {
     compare::assert_equivalent(
         "computed-record-key",
@@ -7145,6 +7238,33 @@ View Counter(name: Str) {
     var clicks = 0
     Text("{name} {clicks}")
     Button("{name}-{clicks}") => clicks++
+}
+"#,
+    );
+}
+
+#[test]
+fn overlay_resolves_a_later_anchor_in_each_row() {
+    compare::assert_equivalent(
+        "later-anchor",
+        r#"
+//# tap: Toggle
+//# tap: Toggle
+View Main() {
+    var shown = true
+    Column {
+        Button("Toggle") => shown = !shown
+        for name in ["one", "two"] key name {
+            when shown {
+                Overlay #[modal: false] {
+                    Column #[anchor_to: picture, anchor_edge: below, anchor_gap: 4] {
+                        Text(name)
+                    }
+                }
+            }
+            ZStack #[width: 150, height: 48] as picture { Text(name) }
+        }
+    }
 }
 "#,
     );

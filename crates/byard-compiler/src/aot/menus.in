@@ -1,0 +1,250 @@
+/// The current menu, with actions numbered like buttons.
+#[derive(Debug)]
+pub enum MenuEntry {
+    Menu(MenuPart),
+    Item(MenuPart),
+    Separator,
+}
+#[derive(Debug)]
+pub struct MenuPart {
+    pub id: usize,
+    /// Pointer activation for an item or dismissal for a dropdown.
+    pub tap: usize,
+    pub label: String,
+    pub enabled: bool,
+    pub checked: Option<bool>,
+    pub shortcut: Option<&'static str>,
+    pub shortcut_label: Option<&'static str>,
+    pub role: Option<&'static str>,
+    pub children: Vec<MenuEntry>,
+}
+
+fn draw_bar(
+    entries: &[MenuEntry],
+    open: Option<usize>,
+    colors: [[f32; 4]; 5],
+    send: &mut impl FnMut(Node<'_>),
+) {
+    let [surface, popup, ink, _, _] = colors;
+    send(Node::Area(&Area {
+        role: Some("menu_bar"),
+        ..Area::DEFAULT
+    }));
+    send(Node::Open {
+        props: &Props {
+            shape: Shape::MenuBar,
+            row: true,
+            height: Some(30.),
+            gap: 2.,
+            padding: [0., 6., 0., 6.],
+            align: Align::Center,
+            bg: Some(surface),
+            ..Props::DEFAULT
+        },
+    });
+    for entry in entries {
+        let MenuEntry::Menu(m) = entry else { continue };
+        let anchor = usize::MAX - m.id;
+        send(Node::AnchorName(anchor));
+        send(Node::Area(&Area {
+            id: Some(m.id),
+            on: &[(Event::Tap, m.id)],
+            enabled: m.enabled,
+            role: Some("menu"),
+            label: Some(format_args!("{}", m.label)),
+            ..Area::DEFAULT
+        }));
+        send(Node::Open {
+            props: &Props {
+                shape: Shape::Menu,
+                row: false,
+                height: Some(26.),
+                padding: [0., 8., 0., 8.],
+                align: Align::Center,
+                ..Props::DEFAULT
+            },
+        });
+        send(Node::Text {
+            label: format_args!("{}", m.label),
+            row: None,
+            props: &Props {
+                size: 14.,
+                color: Some(ink),
+                ..Props::DEFAULT
+            },
+        });
+        if open == Some(m.id) && m.enabled {
+            let dismiss = m.tap;
+            send(Node::Area(&Area {
+                id: Some(dismiss),
+                on: &[(Event::Dismiss, dismiss)],
+                ..Area::DEFAULT
+            }));
+            send(Node::Overlay {
+                modal: false,
+                outside: true,
+                scrim: None,
+            });
+            send(Node::Open {
+                props: &Props::DEFAULT,
+            });
+            send(Node::AnchorTo {
+                to: anchor,
+                edge: AnchorEdge::Below,
+                align: AnchorAlign::Start,
+                gap: 0.,
+                flip: true,
+                match_width: None,
+                dismiss: Some(dismiss),
+            });
+            send(Node::Area(&Area {
+                role: Some("menu"),
+                ..Area::DEFAULT
+            }));
+            send(Node::Open {
+                props: &Props {
+                    min_width: Some(180.),
+                    padding: [4.; 4],
+                    radius: [8.; 4],
+                    bg: Some(popup),
+                    ..Props::DEFAULT
+                },
+            });
+            draw_entries(&m.children, colors, send);
+            send(Node::Close);
+            send(Node::Close);
+        }
+        send(Node::Close);
+    }
+    send(Node::Close);
+}
+
+fn draw_entries(entries: &[MenuEntry], colors: [[f32; 4]; 5], send: &mut impl FnMut(Node<'_>)) {
+    let [_, _, ink, muted, outline] = colors;
+    for entry in entries {
+        match entry {
+            MenuEntry::Separator => {
+                send(Node::Area(&Area {
+                    hidden: true,
+                    ..Area::DEFAULT
+                }));
+                send(Node::Open {
+                    props: &Props {
+                        shape: Shape::Separator,
+                        height: Some(1.),
+                        margin: [4., 6., 4., 6.],
+                        bg: Some(outline),
+                        ..Props::DEFAULT
+                    },
+                });
+                send(Node::Close);
+            }
+            MenuEntry::Menu(m) => {
+                send(Node::Area(&Area {
+                    role: Some("menu"),
+                    ..Area::DEFAULT
+                }));
+                send(Node::Open {
+                    props: &Props {
+                        shape: Shape::Menu,
+                        ..Props::DEFAULT
+                    },
+                });
+                send(Node::Open {
+                    props: &Props {
+                        shape: Shape::Row,
+                        row: true,
+                        height: Some(28.),
+                        padding: [0., 12., 0., 12.],
+                        align: Align::Center,
+                        ..Props::DEFAULT
+                    },
+                });
+                send(Node::Text {
+                    label: format_args!("{}", m.label),
+                    row: None,
+                    props: &Props {
+                        size: 14.,
+                        color: Some(ink),
+                        ..Props::DEFAULT
+                    },
+                });
+                send(Node::Close);
+                send(Node::Open {
+                    props: &Props {
+                        padding: [0., 0., 0., 12.],
+                        ..Props::DEFAULT
+                    },
+                });
+                draw_entries(&m.children, colors, send);
+                send(Node::Close);
+                send(Node::Close);
+            }
+            MenuEntry::Item(i) => {
+                send(Node::Area(&Area {
+                    id: Some(i.tap),
+                    on: &[(Event::Tap, i.tap)],
+                    role: Some("menu_item"),
+                    enabled: i.enabled,
+                    disabled: !i.enabled,
+                    checked: i.checked,
+                    label: Some(format_args!("{}", i.label)),
+                    ..Area::DEFAULT
+                }));
+                send(Node::Open {
+                    props: &Props {
+                        shape: Shape::MenuItem,
+                        row: true,
+                        height: Some(28.),
+                        gap: 16.,
+                        padding: [0., 12., 0., 12.],
+                        align: Align::Center,
+                        opacity: if i.enabled { 1. } else { 0.38 },
+                        ..Props::DEFAULT
+                    },
+                });
+                send(Node::Text {
+                    label: format_args!("{}", i.label),
+                    row: None,
+                    props: &Props {
+                        size: 14.,
+                        color: Some(ink),
+                        ..Props::DEFAULT
+                    },
+                });
+                if i.shortcut.is_some() || i.checked.is_some() {
+                    send(Node::Spacer {
+                        props: &Props {
+                            grow: 1.,
+                            basis: Some(0.),
+                            ..Props::DEFAULT
+                        },
+                    });
+                }
+                if let Some(key) = i.shortcut_label {
+                    send(Node::Text {
+                        label: format_args!("{key}"),
+                        row: None,
+                        props: &Props {
+                            size: 14.,
+                            color: Some(muted),
+                            ..Props::DEFAULT
+                        },
+                    });
+                }
+                if let Some(on) = i.checked {
+                    send(Node::Text {
+                        label: format_args!("{}", if on { "✓" } else { "" }),
+                        row: None,
+                        props: &Props {
+                            size: 14.,
+                            color: Some(ink),
+                            ..Props::DEFAULT
+                        },
+                    });
+                }
+                send(Node::Close);
+            }
+        }
+    }
+}

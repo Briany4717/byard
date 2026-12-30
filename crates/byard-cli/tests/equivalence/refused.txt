@@ -22,10 +22,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Map`
     examples/aura_weather
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `MenuBar`
-    docs/guide/src/menus.md#a-menu-bar
-    docs/guide/src/menus.md#a-menu-bar-2
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
     docs/guide/src/rust-native-views.md#commands
 

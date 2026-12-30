@@ -19,6 +19,7 @@ mod kept;
 mod layout;
 mod leaving;
 mod light;
+mod menus;
 mod nav;
 mod overlay;
 mod rust;
@@ -276,6 +277,7 @@ struct Model {
     scroll_controls: HashMap<(usize, String), usize>,
     has_controlled_sliders: bool,
     has_drag_out: bool,
+    menus: bool,
     windows: bool,
     panels: bool,
     effects: Vec<EffectMeta>,
@@ -655,6 +657,12 @@ fn lower_with_scopes<'a>(
         begins: None,
         emptied: None,
     };
+    if anywhere(&|m| matches!(m,Member::Element(e) if e.name.as_str()=="MenuBar")) {
+        lower
+            .model
+            .fields
+            .push(("menu_open".into(), "Option<usize>".into(), "None".into()));
+    }
     if lower.leaving_styles.is_some() {
         let (name, ty, init) = leaving::GONE;
         lower
@@ -2417,6 +2425,7 @@ impl<'a> Lower<'a> {
             Member::Element(el) if matches!(el.name.as_str(), "Window" | "Panel") => {
                 self.native_window(el, env)?
             }
+            Member::Element(el) if el.name.as_str() == "MenuBar" => self.menu_bar(el, env)?,
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
             Member::Element(el) if el.name.as_str() == "Image" => self.image(el, env)?,
             Member::Element(el) if el.name.as_str() == "VectorIcon" => {
@@ -4340,6 +4349,7 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
                 || matches!(
                     el.name.as_str(),
                     "Window"
+                        | "MenuBar"
                         | "Panel"
                         | "TextField"
                         | "Toggle"

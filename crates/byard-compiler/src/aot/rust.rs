@@ -787,6 +787,14 @@ pub enum Key<'a> {
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
+    /// A desktop menu rendered inside the view.
+    MenuBar,
+    /// A title or nested menu.
+    Menu,
+    /// An actionable entry.
+    MenuItem,
+    /// A divider between entries.
+    Separator,
     /// A vertical stack by default.
     Column,
     /// A horizontal stack.
@@ -1612,6 +1620,14 @@ pub struct Look {
     }
     out.push_str("];\n");
     out.push_str(COLOR_HELPER);
+    if model.menus {
+        out.push_str(super::menus::PORTABLE);
+        out.push_str(if app.is_some() {
+            r#"const NATIVE_MENUS:bool=cfg!(any(target_os="macos",target_os="windows"));"#
+        } else {
+            "const NATIVE_MENUS:bool=false;"
+        });
+    }
     if model.theme.is_some() {
         super::theme::emit(&lower.expressions, &mut out);
     }
@@ -1971,6 +1987,32 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     #[allow(unused_mut,unused_variables,unused_assignments,unused_parens,clippy::double_parens,clippy::cast_precision_loss,clippy::cast_possible_truncation)]
     fn visit_surface(&self, _active: Option<usize>, mut send: impl FnMut(Node<'_>), mut _found: impl FnMut(NativeWindow)) {
 ");
+    }
+    if model.menus {
+        let active = if model.windows {
+            "_active, &mut _found, "
+        } else {
+            ""
+        };
+        let current = if model.windows {
+            "self.selected, |_| {}, "
+        } else {
+            ""
+        };
+        let params = if model.windows {
+            "_active:Option<usize>,mut _found:impl FnMut(NativeWindow),"
+        } else {
+            ""
+        };
+        let _=writeln!(out,"self.visit_bar({active}&mut send,false,|_|{{}});
+        }}
+        pub fn menu_entries(&self)->Vec<MenuEntry>{{
+            let mut entries=Vec::new();
+            self.visit_bar({current}|_|{{}},true,|bar|entries=bar);
+            entries
+        }}
+        #[allow(unused_variables,unused_mut,unused_assignments,unused_parens)]
+        fn visit_bar(&self,{params}mut send:impl FnMut(Node<'_>),_collect:bool,mut _bar:impl FnMut(Vec<MenuEntry>)){{");
     }
     if !model.integers.is_empty() {
         out.push_str("let _rstate = &self.state;\n");
@@ -2439,6 +2481,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         }
         if model.has_drag_out {
             out.push_str("fn take_drag_out(&mut self) -> Option<(&'static str, String)> { View::take_drag_out(self) }\n");
+        }
+        if model.menus {
+            out.push_str(super::menus::HOST);
         }
         out.push_str(WINDOW);
         if memory_pressure.is_some() {

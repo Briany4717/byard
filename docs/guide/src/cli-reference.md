@@ -349,6 +349,13 @@ one of them, as in `aot::App { size: (480, 360), ..APP }`. The data of `Store` i
 `[bundle] id`, or under the name of the executable without one. The window checks
 the required methods against the registered descriptors before it opens.
 
+A compiled window can use a [menu bar](menus.md#a-menu-bar). The host presents
+it through the system on macOS and Windows. On other desktops the window draws
+the dropdowns itself. Both use the same item actions, shortcuts and reactive
+labels, check marks and enabled states. In a standalone Rust module,
+`View::menu_entries()` returns the current bar when the source declares one.
+`ContextMenu` still requires the interpreter.
+
 The [counter](https://github.com/Briany4717/byard/tree/main/examples/aot_counter) is the smallest
 such app, and [Stockroom](https://github.com/Briany4717/byard/tree/main/examples/inventory) one
 that has both programs, interpreted and native. To write the same file by hand, from the

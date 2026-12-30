@@ -6600,6 +6600,65 @@ View Main() {
 }
 
 #[test]
+fn compiled_menu_tracks_actions_and_state_in_both_editions() {
+    let project = Project::new("native-menu");
+    let source = r#"
+View Main() {
+    var pinned=false
+    MenuBar {
+        Menu("File") {
+            MenuItem("Pin") #[checked: pinned, shortcut: "mod+p"] => pinned = !pinned
+            Separator
+            Menu("More") {
+                MenuItem("Copy") #[enabled: pinned, role: copy] => { }
+            }
+        }
+    }
+    Text("content")
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{MenuEntry,Node,View};
+fn ids(v:&View,checked:bool)->(usize,usize) {
+    let bar=v.menu_entries();
+    let [MenuEntry::Menu(file)]=bar.as_slice() else {panic!()};
+    let [MenuEntry::Item(pin),MenuEntry::Separator,MenuEntry::Menu(more)]=file.children.as_slice() else {panic!()};
+    let [MenuEntry::Item(copy)]=more.children.as_slice() else {panic!()};
+    assert_eq!(pin.checked,Some(checked));
+    assert_eq!(copy.enabled,checked);
+    assert_eq!(copy.role,Some("copy"));
+    assert_eq!(pin.shortcut,Some("mod+p"));
+    (file.id,pin.id)
+}
+fn main(){
+    let mut v=View::default();
+    let (file,pin)=ids(&v,false);
+    let labels=|v:&View|{
+        let mut labels=vec![];
+        v.visit(|n|if let Node::Text{label,..}=n {labels.push(label.to_string())});
+        labels
+    };
+    assert_eq!(labels(&v),["File","content"]);
+    assert!(!v.tap(file).unwrap().changed);
+    assert!(labels(&v).contains(&"Pin".to_owned()));
+    assert!(v.tap(pin).unwrap().changed);
+    assert_eq!(ids(&v,true),(file,pin));
+    assert_eq!(labels(&v),["File","content"]);
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout, host);
+    }
+}
+
+#[test]
 fn split_prefix_is_total_only_with_a_nonempty_separator() {
     compare::assert_equivalent(
         "split-prefix",

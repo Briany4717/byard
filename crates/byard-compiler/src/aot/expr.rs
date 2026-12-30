@@ -1752,7 +1752,31 @@ impl<'a> Expressions<'a> {
                     Some(false) => return self.compile_in(els, scope, expected),
                     None => {}
                 }
-                let yes = self.compile_in(then, scope, expected)?;
+                // Bind the tested value by reference only in the arm where
+                // it is present. This also keeps an inlined call from
+                // evaluating a computed optional twice.
+                let guard = optional_guard(cond, scope);
+                let mut narrowed;
+                let mut yes_scope = scope;
+                let mut no_scope = scope;
+                let mut pattern = None;
+                if let Some((name, present)) = guard {
+                    narrowed = scope.child();
+                    if let Some(value) = narrowed.values.get_mut(name) {
+                        let binding = format!("_present_{}", cond_val.code);
+                        pattern = Some((
+                            format!("let Some({binding}) = &({})", self.code(*value)),
+                            present,
+                        ));
+                        *value = self.place(value.kind, format!("(*{binding})"));
+                        if present {
+                            yes_scope = &narrowed;
+                        } else {
+                            no_scope = &narrowed;
+                        }
+                    }
+                }
+                let yes = self.compile_in(then, yes_scope, expected)?;
                 let no_exp = expected.or(if yes.kind == Kind::None {
                     None
                 } else {
@@ -1773,17 +1797,23 @@ impl<'a> Expressions<'a> {
                     }
                     yes
                 } else {
-                    self.compile_in(els, scope, no_exp)?
+                    self.compile_in(els, no_scope, no_exp)?
                 };
                 let surely = |value: Value| value.decimal || value.kind == Kind::None;
                 let decimal = surely(yes) && surely(no);
                 let (yes, no, any_opt, result_kind) = self.unify_branches(yes, no, error)?;
                 let mut text = String::from("(if ");
-                if cond_val.optional {
-                    let _ = write!(text, "matches!({}, Some(true))", self.code(cond_val));
+                let (yes, no) = if let Some((test, present)) = pattern {
+                    text.push_str(&test);
+                    if present { (yes, no) } else { (no, yes) }
                 } else {
-                    text.push_str(self.code(cond_val));
-                }
+                    if cond_val.optional {
+                        let _ = write!(text, "matches!({}, Some(true))", self.code(cond_val));
+                    } else {
+                        text.push_str(self.code(cond_val));
+                    }
+                    (yes, no)
+                };
                 text.push_str(" { ");
                 self.push_branch(&mut text, yes, result_kind, any_opt);
                 text.push_str(" } else { ");
@@ -4646,6 +4676,29 @@ pub(super) fn runs_action(expr: &Expr) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Which arm of a direct comparison with none holds a nonempty local.
+fn optional_guard<'e>(cond: &'e Expr, scope: &Scope<'_>) -> Option<(&'e Symbol, bool)> {
+    let Expr::Binary {
+        op: op @ (BinOp::Eq | BinOp::Ne),
+        lhs,
+        rhs,
+        ..
+    } = cond
+    else {
+        return None;
+    };
+    let (Expr::Ident(left, _), Expr::Ident(right, _)) = (&**lhs, &**rhs) else {
+        return None;
+    };
+    let (name, none) = if left.as_str() == "none" {
+        (right, left)
+    } else {
+        (left, right)
+    };
+    (none.as_str() == "none" && !scope.contains_key(none) && scope.get(name)?.optional)
+        .then_some((name, *op == BinOp::Ne))
 }
 
 /// Whether the component was given the slot or callback that `lhs == rhs` compares

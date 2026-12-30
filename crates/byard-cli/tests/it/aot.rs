@@ -7028,6 +7028,29 @@ fn main() {
 }
 
 #[test]
+fn optional_record_is_present_only_in_the_guarded_ternary_arm() {
+    compare::assert_equivalent(
+        "optional-record-arm",
+        r#"
+//# tap: Clear
+type Entry = { name: Str }
+fn read(item: Entry) -> Entry => { name: item.name }
+View Main() {
+    var entries: List<Entry> = [{ name: "first" }]
+    let item = entries.first()
+    let a = item == none ? { name: "empty" } : read(item)
+    let b = none != item ? read(item) : { name: "missing" }
+    Column {
+        Text(a.name)
+        Text(b.name)
+        Button("Clear") => entries = []
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn autofocus_chooses_first_marked_field_once() {
     compare::assert_equivalent(
         "autofocus",

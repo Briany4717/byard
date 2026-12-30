@@ -112,7 +112,7 @@ impl Lower<'_> {
             "
             for (_tok_{id}, _s{id}, _exiting_{id}) in {rows}.visible.iter().zip(&{rows}.state)
                 .map(|(&(_, t), s)| (t, s, false))
-                .chain({rows}.exiting.iter().map(|(_, t, s)| (*t, s, true))) {{
+                .chain({rows}.retired.iter().map(|(t, s, _)| (*t, s, true))) {{
                 {vars}
                 let _item_{id} = &_s{id}.snap_item;
                 let _idx_{id} = _s{id}.snap_idx;
@@ -168,7 +168,8 @@ impl Lower<'_> {
 }
 
 /// Refuses what cannot go yet, at `failure`.
-pub(super) const ROWS: &str = "native rows with `on leave` need a keyed list without virtualization, navigation or lifecycle effects";
+pub(super) const ROWS: &str =
+    "native rows with `on leave` need a keyed list without virtualization or navigation";
 pub(super) const LIST: &str =
     "a list in what leaves (`on leave`) has to be one that does not change, in native views";
 pub(super) const SCREENS: &str =

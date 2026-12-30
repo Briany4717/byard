@@ -98,6 +98,22 @@ impl Expressions<'_> {
 impl<'a> Lower<'a> {
     /// Gives a component `window` by its name, which one of its own hides.
     pub(super) fn bind_window(&mut self, env: &mut Bindings<'a>) {
+        if let Some(id) = self.expressions.screens
+            && !self
+                .expressions
+                .consts()
+                .iter()
+                .any(|c| c.name.as_str() == "screens")
+        {
+            static SCREENS: LazyLock<Symbol> = LazyLock::new(|| Symbol::intern("screens"));
+            let kind = Kind::List(super::expr::ElemKind {
+                base: super::expr::ScalarKind::Record(id),
+                optional: false,
+            });
+            let live = self.expressions.place(kind, "_rvars.screens");
+            let init = self.expressions.place(kind, "_if_screens");
+            self.see(&SCREENS, (live, init), env);
+        }
         let own = |name: &Symbol| {
             let name = name.as_str();
             name.strip_prefix(NAME.as_str())
@@ -110,6 +126,28 @@ impl<'a> Lower<'a> {
         let live = self.expressions.place(Kind::Window, "_rvars.window");
         let init = self.expressions.place(Kind::Window, "_if_window");
         self.see(&NAME, (live, init), env);
+    }
+
+    pub(super) fn screen_method(&self, unhandled: &str, out: &mut String) {
+        if !self.model.windows && self.expressions.screens.is_none() {
+            return;
+        }
+        out.push_str("/// Replace the connected outputs in compositor order.\npub fn set_screens(&mut self, _outputs: impl IntoIterator<Item=(String,String,[f64;5])>) -> Option<Update> {\n");
+        if let Some(id) = self.expressions.screens {
+            let _=writeln!(out,"let next:Vec<_>=_outputs.into_iter().map(|(name,description,[x,y,width,height,scale])|ByldRec{id}{{f0:Str::Owned(name),f1:Str::Owned(description),f2:x,f3:y,f4:width,f5:height,f6:scale}}).collect();
+            if self.vars.screens.as_ref()==next.as_slice() {{return None;}}
+            self.vars.screens=std::borrow::Cow::Owned(next);
+            #[allow(unused_mut)] let mut update=Update{{changed:true,overflow:None{unhandled}}};");
+            if self.has_effects {
+                out.push_str("self.settle(&mut update);\n");
+            } else if self.model.has_dynamic() {
+                out.push_str("self.sync_rows();\n");
+            }
+            out.push_str("Some(update)\n");
+        } else {
+            out.push_str("None\n");
+        }
+        out.push_str("}\n");
     }
 
     /// Whether a view keeps what it was last told.
@@ -176,6 +214,142 @@ use crate::parser::ast::{AttrKind, ElementNode, Expr};
 /// A window is an addressable root. Its action id includes the enclosing
 /// branch or keyed row token, so titles can change without remounting it.
 impl<'a> Lower<'a> {
+    fn panel_setup(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<String, Failure> {
+        use super::layout::{prop, token};
+        let mut edges = [false; 4];
+        let mut size = [None, None];
+        let mut margins = [const { None }; 7];
+        let mut edge = false;
+        let mut modes = ["Top", "None", "Auto", "Off"];
+        let mut reserved = false;
+        let mut setup = String::from(
+            "_spec.title = String::from(\"byard\"); _spec.transparent = true; _spec.decorations = false; _spec.resizable = false;\n",
+        );
+        let side = |e: &Expr| match token(e) {
+            Some("top") => Ok(0),
+            Some("right") => Ok(1),
+            Some("bottom") => Ok(2),
+            Some("left") => Ok(3),
+            _ => Err((e.span(), "expected a panel edge")),
+        };
+        for attr in &el.attrs {
+            let value = prop(attr)?;
+            match attr.name.as_str() {
+                "edge" => {
+                    edge = true;
+                    edges = [true; 4];
+                    edges[(side(value)? + 2) % 4] = false;
+                }
+                "anchor" if !edge => match value {
+                    Expr::Tuple(parts, _) => {
+                        for part in parts {
+                            edges[side(&part.value)?] = true;
+                        }
+                    }
+                    _ => edges[side(value)?] = true,
+                },
+                "anchor" => (),
+                "layer" => {
+                    modes[0] = match token(value) {
+                        Some("background") => "Background",
+                        Some("bottom") => "Bottom",
+                        Some("top") => "Top",
+                        Some("overlay") => "Overlay",
+                        _ => return Err((attr.span, "expected a panel layer")),
+                    }
+                }
+                "keyboard" => {
+                    modes[1] = match token(value) {
+                        Some("none") => "None",
+                        Some("exclusive") => "Exclusive",
+                        Some("on_demand") => "OnDemand",
+                        _ => return Err((attr.span, "expected a panel keyboard mode")),
+                    }
+                }
+                "input" => {
+                    modes[2] = match token(value) {
+                        Some("none") => "None",
+                        Some("auto") => "Auto",
+                        Some("all") => "All",
+                        _ => return Err((attr.span, "expected a panel input mode")),
+                    }
+                }
+                "exclusive" => {
+                    reserved = true;
+                    modes[3] = match token(value) {
+                        Some("true") => "Thickness",
+                        Some("false") => "Off",
+                        Some("ignore") => "Ignore",
+                        _ => return Err((attr.span, "expected a constant panel reservation")),
+                    };
+                }
+                "width" | "height" => {
+                    size[usize::from(attr.name.as_str() == "height")] =
+                        Some(self.number(value, env)?)
+                }
+                "screen" => {
+                    let screen = self.expressions.compile_in(value, &env.values, None)?;
+                    let Kind::Record(id) = screen.kind else {
+                        return Err((attr.span, "expected a screen"));
+                    };
+                    let Some((index, ty)) = self.expressions.record_field(id, "name") else {
+                        return Err((attr.span, "expected a named screen"));
+                    };
+                    if screen.optional || ty.optional || ty.kind != Kind::Str {
+                        return Err((attr.span, "expected a named screen"));
+                    }
+                    let code = self.expressions.code(screen);
+                    let _ = writeln!(setup, "_spec.screen=Some(({code}).f{index}.to_string());");
+                }
+                "namespace" => {
+                    let namespace = self.expressions.compile_in(value, &env.values, None)?;
+                    if namespace.kind != Kind::Str || namespace.optional {
+                        return Err((attr.span, "expected a panel namespace"));
+                    }
+                    let code = self.expressions.code(namespace);
+                    let _ = writeln!(setup, "_spec.title = ({code}).to_string();");
+                }
+                name => {
+                    let Some(i) = ["m", "mx", "my", "mt", "mr", "mb", "ml"]
+                        .iter()
+                        .position(|&key| key == name)
+                    else {
+                        return Err((attr.span, "unsupported native Panel attribute"));
+                    };
+                    margins[i] = Some(self.number(value, env)?);
+                }
+            }
+        }
+        let mut dims = [String::new(), String::new()];
+        for (i, asked) in size.into_iter().enumerate() {
+            dims[i] = if edges[1 - i] && edges[3 - i] {
+                "0.0".into()
+            } else {
+                asked.unwrap_or_else(|| "0.0".into())
+            };
+        }
+        let _ = writeln!(
+            setup,
+            "_spec.size = ({},{}); let mut _m=[0i32;4];",
+            dims[0], dims[1]
+        );
+        for (i, value) in margins.into_iter().enumerate() {
+            if let Some(v) = value {
+                let _ = writeln!(setup, "let _px=({v} as f32).round() as i32;");
+                for j in 0..4 {
+                    if i == 0 || i == j + 3 || i == 2 - j % 2 {
+                        let _ = writeln!(setup, "_m[{j}]=_px;");
+                    }
+                }
+            }
+        }
+        if edge && !reserved {
+            modes[3] = "Thickness";
+        }
+        let _ = writeln!(setup, "_spec.panel=Some(({edges:?},{modes:?},_m));");
+        Ok(setup)
+    }
+
     pub(super) fn native_window(
         &mut self,
         el: &'a ElementNode,
@@ -188,7 +362,12 @@ impl<'a> Lower<'a> {
         self.model.windows = true;
         let mut setup = String::new();
         let mut close = None;
-        for attr in &el.attrs {
+        let panel = el.name.as_str() == "Panel";
+        if panel {
+            self.model.panels = true;
+            setup = self.panel_setup(el, env)?;
+        }
+        for attr in el.attrs.iter().filter(|_| !panel) {
             let name = attr.name.as_str();
             match name {
                 "title" => {
@@ -295,10 +474,13 @@ pub struct NativeWindow {
     pub decorations: bool,
     pub transparent: bool,
     pub handles_close: bool,
+    /// Panel edges in top, right, bottom, left order and the reserved zone.
+    pub screen: Option<String>,
+    pub panel: Option<([bool;4],[&'static str;4],[i32;4])>,
 }
 impl NativeWindow {
     fn new(key: usize, name: Option<&'static str>, handles_close: bool) -> Self {
-        Self { key, name, handles_close, title: String::new(), explicit_title:false, size:(1280.0,720.0),
+        Self { key, name, handles_close, screen:None, panel:None, title: String::new(), explicit_title:false, size:(1280.0,720.0),
             min_size:(None,None), max_size:(None,None), position:None,
             titlebar_buttons_offset:(0.0,0.0),hidden:false,resizable:true,decorations:true,transparent:false }
     }

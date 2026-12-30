@@ -1119,6 +1119,16 @@ pub(super) struct Host {
 }
 
 impl Host {
+    pub(super) fn configure(
+        &mut self,
+        transparent: bool,
+        asked: (f32, f32),
+        stretch: Option<(bool, bool)>,
+    ) -> (f32, f32) {
+        self.runtime.set_transparent(transparent);
+        stretch.map_or(asked, |axes| self.runtime.panel_request(asked, axes))
+    }
+
     /// Takes the view to `now_ms` and through `events`, and draws it so many
     /// times.
     pub(super) fn draw(&mut self, events: &[InputEvent], now_ms: u64, times: usize) -> Vec<String> {

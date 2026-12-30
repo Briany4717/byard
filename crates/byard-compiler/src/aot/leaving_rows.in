@@ -4,7 +4,7 @@ struct LeavingRows<T> {
     keys: Vec<OwnedKey>,
     visible: Vec<(usize, usize)>,
     state: Vec<T>,
-    exiting: Vec<(OwnedKey, usize, T)>,
+    retired: Vec<(usize, T, OwnedKey)>,
 }
 
 impl<T> LeavingRows<T> {
@@ -13,7 +13,7 @@ impl<T> LeavingRows<T> {
             keys: Vec::new(),
             visible: Vec::new(),
             state: Vec::new(),
-            exiting: Vec::new(),
+            retired: Vec::new(),
         }
     }
 
@@ -26,7 +26,7 @@ impl<T> LeavingRows<T> {
         mut init: impl FnMut(usize, &I, usize) -> T,
     ) {
         if !gone.is_empty() {
-            self.exiting.retain(|(_, token, _)| !gone.contains(token));
+            self.retired.retain(|(token, _, _)| !gone.contains(token));
         }
         if self.keys.len() == items.len()
             && self
@@ -56,7 +56,7 @@ impl<T> LeavingRows<T> {
             })
             .collect();
         drop(visible);
-        old.extend(self.exiting.drain(..).map(|(k, t, r)| (k, Some((t, r)))));
+        old.extend(self.retired.drain(..).map(|(t, r, k)| (k, Some((t, r)))));
         let mut previous: std::collections::HashMap<_, _> =
             old.iter_mut().map(|(k, row)| (k.borrowed(), row)).collect();
         let mut seen = std::collections::HashSet::new();
@@ -81,9 +81,9 @@ impl<T> LeavingRows<T> {
             });
         }
         drop(previous);
-        self.exiting.extend(
+        self.retired.extend(
             old.into_iter()
-                .filter_map(|(k, row)| row.map(|(t, r)| (k, t, r))),
+                .filter_map(|(k, row)| row.map(|(t, r)| (t, r, k))),
         );
     }
 }

@@ -10,6 +10,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Implemented by generated modules with explicit windows.
 pub trait WindowModel: View {
+    /// Whether to request the layer shell before any roots are mounted.
+    const HAS_PANELS: bool = false;
+    /// Deliver a screen connection, disconnection or scale change.
+    fn outputs(&mut self, _screens: &[byard_core::ScreenInfo]) -> Option<Update> {
+        None
+    }
     /// Enumerate window keys and opening attributes.
     fn roots(&self, visit: impl FnMut(usize, SurfaceSpec));
     /// Select a mounted root for the next draw or action.
@@ -53,8 +59,18 @@ pub struct Content<V> {
 }
 
 impl<V: WindowModel> WindowProgram for SharedProgram<V> {
+    const HAS_PANELS: bool = V::HAS_PANELS;
     type Key = usize;
     type Content = Content<V>;
+    fn outputs(&mut self, screens: &[byard_core::ScreenInfo]) {
+        let mut state = self.state();
+        if let Some(update) = state.view.outputs(screens) {
+            super::Runtime::<V>::report_overflow(update.overflow);
+            if update.changed {
+                state.revision = state.revision.wrapping_add(1);
+            }
+        }
+    }
     fn revision(&self) -> u64 {
         self.state().revision
     }

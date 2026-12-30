@@ -78,6 +78,10 @@ impl App<'_> {
         }
         out.push_str("    registry\n}\n");
         if lower.model.windows {
+            out.push_str("impl byard_platform::aot::WindowModel for View {\n");
+            if lower.model.panels {
+                out.push_str("    const HAS_PANELS: bool = true;\n");
+            }
             out.push_str(WINDOW_MODEL);
         }
         if lower.calls.own.is_none() {
@@ -97,11 +101,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ";
 const WINDOW_MODEL: &str = r"
-impl byard_platform::aot::WindowModel for View {
     fn roots(&self, mut visit: impl FnMut(usize, byard_platform::aot::SurfaceSpec)) {
         use byard_platform::aot::{SurfaceSpec,Titlebar};
         self.windows(|window| {
-            let mut spec = SurfaceSpec::window(if window.explicit_title {window.title} else {APP.title.to_owned()});
+            let mut spec = if let Some((edges,reserve,margins))=window.panel {
+                byard_platform::aot::panel_spec(window.title,edges,reserve,margins)
+            } else { SurfaceSpec::window(if window.explicit_title {window.title} else {APP.title.to_owned()}) };
+            if let Some(layer)=&mut spec.layer {layer.screen=window.screen;}
             if let Some(name) = window.name {name.clone_into(&mut spec.name);}
             spec.size = window.size;
             spec.position = window.position;
@@ -115,6 +121,9 @@ impl byard_platform::aot::WindowModel for View {
             spec.handles_close = window.handles_close;
             visit(window.key, spec);
         });
+    }
+    fn outputs(&mut self, screens:&[byard_platform::aot::ScreenInfo])->Option<byard_platform::aot::Update> {
+        self.set_screens(screens.iter().map(|s|(s.name.to_owned(),s.description.to_owned(),[s.x,s.y,s.width,s.height,s.scale].map(f64::from)))).map(|u|byard_platform::aot::Update{changed:u.changed,overflow:u.overflow})
     }
     fn select(&mut self, key: usize) { self.select_window(key); }
 }

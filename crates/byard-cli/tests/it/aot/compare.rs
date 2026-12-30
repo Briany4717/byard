@@ -850,6 +850,9 @@ fn difference(
 // ── Running it all ──────────────────────────────────────────────────────────
 
 struct WindowFrame {
+    request: (f32, f32),
+    transparent: bool,
+    stretch: Option<(bool, bool)>,
     spec: String,
     size: (f32, f32),
     drawn: Vec<String>,
@@ -870,6 +873,13 @@ fn window_frames(
         session.interp.provide_vector(name, field);
     }
     session.interp.set_wall_clock(CLOCK).unwrap();
+    let mut right = byard_core::ScreenInfo::new("HDMI-A-1", 1600.0, 900.0);
+    right.x = 1280.0;
+    right.scale = 1.5;
+    session.interp.set_screens(vec![
+        byard_core::ScreenInfo::new("DP-1", 1280.0, 720.0),
+        right,
+    ]);
     session.interp.enable_surfaces();
     session.interp.tick();
     let mut out = Vec::new();
@@ -882,6 +892,46 @@ fn window_frames(
         },
         &mut out,
     );
+    // Configure stretched axes as a headless compositor would.
+    let mut configured = false;
+    for id in session.interp.surface_ids() {
+        if let Some(spec) = session.interp.surface_spec(id)
+            && spec.layer.is_some()
+        {
+            let (w, h) = spec.size;
+            let right = spec.layer.as_ref().and_then(|l| l.screen.as_deref()) == Some("HDMI-A-1");
+            let (width, height) = if right {
+                (1600.0, 900.0)
+            } else {
+                (1280.0, 720.0)
+            };
+            session.interp.set_surface_size(
+                id,
+                (
+                    if w == 0.0 { width } else { w },
+                    if h == 0.0 { height } else { h },
+                ),
+            );
+            configured = true;
+        }
+    }
+    if configured {
+        session.interp.tick();
+        let mut next = Vec::new();
+        session.interp.render_surfaces(
+            &session.tree,
+            &mut || {
+                let mut frame = byard_core::frame::RenderFrame::new();
+                frame.set_access_wanted(true);
+                frame
+            },
+            &mut next,
+        );
+        for (id, frame) in next {
+            out.retain(|(old, _)| *old != id);
+            out.push((id, frame));
+        }
+    }
     session.assert_only_unmatched_routes();
     let mut frames = Vec::new();
     for id in session.interp.surface_ids() {
@@ -894,11 +944,19 @@ fn window_frames(
             .find(|(got, _)| *got == id)
             .ok_or("missing initial frame")?;
         frames.push(WindowFrame {
+            request: s.size,
+            transparent: s.transparent,
+            stretch: s.layer.as_ref().map(|l| {
+                use byard_core::surface::placement::Anchors;
+                (
+                    l.anchors.contains(Anchors::LEFT | Anchors::RIGHT),
+                    l.anchors.contains(Anchors::TOP | Anchors::BOTTOM),
+                )
+            }),
             spec: format!(
-                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {} {}",
+                "{:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {} {} {:?} {:?}",
                 s.name,
                 s.title,
-                s.size,
                 s.position,
                 s.min_size,
                 s.max_size,
@@ -907,9 +965,28 @@ fn window_frames(
                 s.resizable,
                 s.decorations,
                 s.transparent,
-                s.handles_close
+                s.handles_close,
+                s.layer.as_ref().map(|l| {
+                    use byard_core::surface::placement::Anchors;
+                    let m = l.margin;
+                    (
+                        [Anchors::TOP, Anchors::RIGHT, Anchors::BOTTOM, Anchors::LEFT]
+                            .map(|a| l.anchors.contains(a)),
+                        [
+                            format!("{:?}", l.layer),
+                            format!("{:?}", l.keyboard),
+                            format!("{:?}", l.input),
+                            format!("{:?}", l.exclusive),
+                        ],
+                        [m.top, m.right, m.bottom, m.left],
+                    )
+                }),
+                s.layer.as_ref().and_then(|l| l.screen.as_deref())
             ),
-            size: s.size,
+            size: session
+                .interp
+                .surface_size(id)
+                .ok_or("missing configured size")?,
             drawn: described(frame),
         });
     }
@@ -929,10 +1006,23 @@ fn compare_windows(expected: &[WindowFrame], views: &Views, entry: &str) -> Opti
         let Some((key, spec)) = line.split_once(' ') else {
             return Some(format!("invalid window {line:?}"));
         };
+        let mut fields = spec.splitn(3, ' ');
+        let mut number = || fields.next().and_then(|v| v.parse::<f32>().ok());
+        let (Some(w), Some(h)) = (number(), number()) else {
+            return Some(format!("missing size {line}"));
+        };
+        let spec = fields.next().unwrap_or_default();
         if !keys.insert(key) || spec != expected.spec {
             return Some(format!("expected {}, got {line}", expected.spec));
         }
         let mut host = views.attach(&format!("select {key}"), expected.size);
+        let request = host.configure(expected.transparent, (w, h), expected.stretch);
+        if request != expected.request {
+            return Some(format!(
+                "expected {:?}, got {request:?} for {line}",
+                expected.request
+            ));
+        }
         let mut drawn = host.draw(&[], 0, 1);
         let (did, _) = host.report();
         if let Some(fault) = did.fault {

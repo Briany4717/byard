@@ -834,6 +834,35 @@ impl Scene {
     /// Visits the view with `draw` and places what it drew in a window of
     /// `size`.
     pub fn update(&mut self, size: (f32, f32), draw: impl FnOnce(&mut Column<'_>)) {
+        self.collect(size.1, draw);
+        if self.place(size).is_err() {
+            self.atlas.clear();
+            self.size = None;
+        }
+    }
+
+    /// Measure a panel without disturbing the retained atlas used for painting.
+    pub(super) fn measure(
+        &mut self,
+        known: (Option<f32>, Option<f32>),
+        draw: impl FnOnce(&mut Column<'_>),
+    ) -> Result<(f32, f32), AtlasError> {
+        let viewport = Viewport::new(known.0.unwrap_or(100_000.0), known.1.unwrap_or(100_000.0));
+        self.collect(known.1.unwrap_or(100_000.0), draw);
+        self.build(known)?;
+        if let Some(root) = self.atlas.root() {
+            self.atlas.compute_with_text(
+                viewport,
+                self.measurer.get_or_insert_with(TextMeasurer::new),
+            )?;
+            if let Some(r) = self.atlas.resolved_rect(root)? {
+                return Ok((r.width.ceil(), r.height.ceil()));
+            }
+        }
+        Ok((0.0, 0.0))
+    }
+
+    fn collect(&mut self, tall: f32, draw: impl FnOnce(&mut Column<'_>)) {
         self.meshes.trim(self.tree.paths.len());
         self.tree.clear();
         self.open.clear();
@@ -845,7 +874,7 @@ impl Scene {
             offsets: &mut self.offsets,
             turns: &mut self.turns,
             cut: Vec::new(),
-            tall: size.1,
+            tall,
             next: None,
             extra: None,
             inside: 0,
@@ -856,11 +885,6 @@ impl Scene {
         }
         self.motions.end();
         self.offsets.end();
-        // A scene that cannot be laid out is drawn where it was: nowhere.
-        if self.place(size).is_err() {
-            self.atlas.clear();
-            self.size = None;
-        }
     }
 
     fn place(&mut self, size: (f32, f32)) -> Result<(), AtlasError> {
@@ -870,12 +894,12 @@ impl Scene {
         let mut kept = self.size == Some(size) && self.atlas.node_count() > 0;
         if kept {
             self.atlas.begin_retained_build();
-            let built = self.build(size);
+            let built = self.build((Some(size.0), Some(size.1)));
             kept = self.atlas.end_retained_build() && built.is_ok();
         }
         if !kept {
             self.atlas.clear();
-            self.build(size)?;
+            self.build((Some(size.0), Some(size.1)))?;
         }
         self.size = Some(size);
         let measurer = self.measurer.get_or_insert_with(TextMeasurer::new);
@@ -1063,7 +1087,7 @@ impl Scene {
         self.atlas.local_offset(node).ok().flatten()
     }
 
-    fn build(&mut self, size: (f32, f32)) -> Result<(), AtlasError> {
+    fn build(&mut self, size: (Option<f32>, Option<f32>)) -> Result<(), AtlasError> {
         self.nodes.clear();
         self.nodes.resize(self.tree.items.len(), None);
         self.pending.clear();
@@ -1097,7 +1121,7 @@ struct Build<'a> {
 }
 
 impl Build<'_> {
-    fn run(mut self, (width, height): (f32, f32)) -> Result<(), AtlasError> {
+    fn run(mut self, (width, height): (Option<f32>, Option<f32>)) -> Result<(), AtlasError> {
         for (at, item) in self.tree.items.iter().enumerate() {
             self.close(at)?;
             if matches!(item.kind, Kind::Container | Kind::Button { .. }) {
@@ -1110,8 +1134,7 @@ impl Build<'_> {
             self.add(at, node, node, stacked)?;
         }
         self.close(self.tree.items.len())?;
-        let window =
-            || ContainerStyle::new(Some(width), Some(height)).with_direction(FlexDir::Column);
+        let window = || ContainerStyle::new(width, height).with_direction(FlexDir::Column);
         let mut root = None;
         if !self.pending.is_empty() {
             root = Some(self.atlas.add_container(window(), self.pending)?);

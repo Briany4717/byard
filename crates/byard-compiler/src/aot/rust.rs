@@ -1989,6 +1989,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     out.push_str("}\n");
     super::theme::methods(lower, &mut out);
     lower.window_method(unhandled, &mut out);
+    lower.screen_method(unhandled, &mut out);
     if model.has_dynamic() {
         let _ = writeln!(out, "fn sync_rows(&mut self) {{ {} }}", model.sync_root);
     }

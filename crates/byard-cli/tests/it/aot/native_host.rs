@@ -39,7 +39,7 @@ pub type Answer = Option<(bool, Option<Range<u32>>)>;
 /// A mounted view of any compiled module.
 pub trait Mounted {
     fn draw(&self, screen: &mut Screen);
-    fn surfaces(&self) -> String {
+    fn surfaces(&mut self) -> String {
         String::new()
     }
     fn select(&mut self, _key: usize) {}
@@ -317,14 +317,15 @@ macro_rules! mounted {
     ($module:ident $(, $roots:ident)?) => {
         impl $crate::host::Mounted for $crate::$module::View {
             $(
-            fn surfaces(&self) -> String {
+            fn surfaces(&mut self) -> String {
                 use std::fmt::Write as _;
                 let mut result = String::new();
+                let _=self.set_screens([("DP-1".into(),String::new(),[0.0,0.0,1280.0,720.0,1.0]),("HDMI-A-1".into(),String::new(),[1280.0,0.0,1600.0,900.0,1.5])]);
                 self.$roots(|spec| {
-                    let _ = writeln!(result, "{} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {} {}",
-                        spec.key, spec.name.unwrap_or(&spec.title), spec.title, spec.size, spec.position,
+                    let _ = writeln!(result, "{} {} {} {:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {} {} {:?} {:?}",
+                        spec.key, spec.size.0, spec.size.1,spec.name.unwrap_or(&spec.title), spec.title, spec.position,
                         spec.min_size, spec.max_size, spec.titlebar_buttons_offset, spec.hidden,
-                        spec.resizable, spec.decorations, spec.transparent, spec.handles_close);
+                        spec.resizable, spec.decorations, spec.transparent, spec.handles_close,spec.panel,spec.screen);
                 });
                 result
             }
@@ -918,6 +919,10 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
         "surfaces" => view.surfaces(),
         "select" => {
             view.select(number(words.next())?);
+            // Each attachment starts with an empty picture cache. Controls on
+            // another surface remain live and must not receive retirement probes.
+            open.screen = Screen::default();
+            open.seen.clear();
             String::new()
         }
         "report" => open.report(),

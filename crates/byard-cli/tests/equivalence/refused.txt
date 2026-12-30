@@ -23,14 +23,6 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/menus.md#a-menu-bar
     docs/guide/src/menus.md#a-menu-bar-2
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Panel`
-    crates/byard-cli/examples/notifications
-    docs/guide/src/desktop.md#desktop-services
-    docs/guide/src/desktop.md#files
-    docs/guide/src/desktop.md#notifications
-    docs/guide/src/panels.md#panels-and-screens
-    docs/guide/src/panels.md#popups
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
     docs/guide/src/rust-native-views.md#commands
 
@@ -46,9 +38,3 @@ this may be nothing, and the callback takes a value: say what it is then, with `
 
 this may be nothing, and the field takes a value: say what it is then, with `??`: `titleOf`
     examples/web_shell
-
-unknown native binding: `screens`
-    crates/byard-cli/examples/desk_bar
-    crates/byard-cli/examples/shell
-    docs/guide/src/desktop.md#one-state-for-every-screen
-    docs/guide/src/panels.md#a-bar-on-every-screen

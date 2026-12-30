@@ -277,6 +277,7 @@ struct Model {
     has_controlled_sliders: bool,
     has_drag_out: bool,
     windows: bool,
+    panels: bool,
     effects: Vec<EffectMeta>,
     collect_effects_fns: String,
     collect_effects_root: String,
@@ -661,6 +662,21 @@ fn lower_with_scopes<'a>(
             .fields
             .push((name.into(), ty.into(), init.into()));
     }
+    // Reserve the root field before generating any nested synchronization functions.
+    if anywhere(&|m| {
+        matches!(m, Member::Element(e) if e.name.as_str()=="Panel")
+            || matches!(m,Member::For{iter:Expr::Ident(n,_),..} if n.as_str()=="screens")
+    }) {
+        let id = lower.expressions.register_screen();
+        let ty = format!("std::borrow::Cow<'static,[ByldRec{id}]>");
+        lower.scopes[0]
+            .init_stmts
+            .insert_str(0, "let _if_screens=std::borrow::Cow::Owned(Vec::new());\n");
+        lower
+            .model
+            .fields
+            .push(("screens".into(), ty, "_if_screens".into()));
+    }
     let lowered = lower
         .component(root, None, &Bindings::default())
         .and_then(|()| lower.expressions.finish_checks());
@@ -988,7 +1004,7 @@ impl<'a> Lower<'a> {
                     ScopeKind::Row { .. } => {
                         let _ = writeln!(
                             self.model.collect_effects_fns,
-                            "for _cs in &mut _s{id}.r_{child}.state {{ byld_collect_{child}(_cs, _live, _unmounted, _mounted); }}\nfor (_, _cs) in &mut _s{id}.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
+                            "for _cs in &mut _s{id}.r_{child}.state {{ byld_collect_{child}(_cs, _live, _unmounted, _mounted); }}\nfor (_, _cs, ..) in &mut _s{id}.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
                         );
                     }
                     ScopeKind::NavCase { .. } => {}
@@ -1066,9 +1082,18 @@ impl<'a> Lower<'a> {
                             );
                         }
                         ScopeKind::Row { .. } => {
+                            // An exiting row loses its effects immediately, but keeps its
+                            // snapshot until the host acknowledges the animation.
+                            let cleanup = if self.scopes[child].leaves {
+                                format!(
+                                    "for (_, _cs, _) in &mut _s{id}.r_{child}.retired {{ byld_clear_retired_{child}(_cs); }}"
+                                )
+                            } else {
+                                format!("_s{id}.r_{child}.retired.clear();")
+                            };
                             let _ = writeln!(
                                 self.model.clear_retired_fns,
-                                "for _cs in &mut _s{id}.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\n_s{id}.r_{child}.retired.clear();"
+                                "for _cs in &mut _s{id}.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\n{cleanup}"
                             );
                         }
                         ScopeKind::NavCase { .. } => {}
@@ -1135,7 +1160,7 @@ impl<'a> Lower<'a> {
                 ScopeKind::Row { .. } => {
                     let _ = writeln!(
                         self.model.collect_effects_root,
-                        "for _cs in &mut self.r_{child}.state {{ byld_collect_{child}(_cs, true, _unmounted, _mounted); }}\nfor (_, _cs) in &mut self.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
+                        "for _cs in &mut self.r_{child}.state {{ byld_collect_{child}(_cs, true, _unmounted, _mounted); }}\nfor (_, _cs, ..) in &mut self.r_{child}.retired {{ byld_collect_{child}(_cs, false, _unmounted, _mounted); }}"
                     );
                 }
                 ScopeKind::NavCase { .. } => {}
@@ -1201,9 +1226,18 @@ impl<'a> Lower<'a> {
                     );
                 }
                 ScopeKind::Row { .. } => {
+                    // An exiting row loses its effects immediately, but keeps its
+                    // snapshot until the host acknowledges the animation.
+                    let cleanup = if self.scopes[child].leaves {
+                        format!(
+                            "for (_, _cs, _) in &mut self.r_{child}.retired {{ byld_clear_retired_{child}(_cs); }}"
+                        )
+                    } else {
+                        format!("self.r_{child}.retired.clear();")
+                    };
                     let _ = writeln!(
                         self.model.clear_retired_root,
-                        "for _cs in &mut self.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\nself.r_{child}.retired.clear();"
+                        "for _cs in &mut self.r_{child}.state {{ byld_clear_retired_{child}(_cs); }}\n{cleanup}"
                     );
                 }
                 ScopeKind::NavCase { .. } => {}
@@ -2380,7 +2414,9 @@ impl<'a> Lower<'a> {
             {
                 self.container(el, env)?;
             }
-            Member::Element(el) if el.name.as_str() == "Window" => self.native_window(el, env)?,
+            Member::Element(el) if matches!(el.name.as_str(), "Window" | "Panel") => {
+                self.native_window(el, env)?
+            }
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
             Member::Element(el) if el.name.as_str() == "Image" => self.image(el, env)?,
             Member::Element(el) if el.name.as_str() == "VectorIcon" => {
@@ -3082,7 +3118,7 @@ impl<'a> Lower<'a> {
         self.cur_scope = parent;
         self.propagate_effect_flags(id);
         leaving::refuse(
-            leaves && (self.scopes[id].has_effect_subtree || !self.scopes[id].navs.is_empty()),
+            leaves && !self.scopes[id].navs.is_empty(),
             iter.span(),
             leaving::ROWS,
         )?;
@@ -4105,14 +4141,11 @@ impl<'a> Lower<'a> {
     }
 
     fn label(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
-        let error = (
-            el.span,
-            "expected a single label without anchors or children",
-        );
+        let error = (el.span, "expected a single label without children");
         let [arg] = el.content.as_slice() else {
             return Err(error);
         };
-        if arg.name.is_some() || arg.bind || el.anchor_name.is_some() || !el.children.is_empty() {
+        if arg.name.is_some() || arg.bind || !el.children.is_empty() {
             return Err(error);
         }
         let role = if el.name.as_str() == "Text" {
@@ -4138,8 +4171,17 @@ impl<'a> Lower<'a> {
             let enabled = &parts.enabled;
             props.sent(|props| format!("send(Node::Button {{ label: {label}, action: {id}, enabled: {enabled}, props: {props} }});"))
         };
+        self.scopes[self.cur_scope]
+            .visit_body
+            .push_str(&parts.before);
+        if let Some(name) = el.anchor_name.as_ref() {
+            let target = parts
+                .id
+                .as_deref()
+                .map(|id| format!("Target::Action({id})"));
+            self.register_anchor(name, target.as_deref(), &parts.enabled);
+        }
         let visit = &mut self.scopes[self.cur_scope].visit_body;
-        visit.push_str(&parts.before);
         visit.push_str(&said);
         visit.push_str(&node);
         self.site += 1;
@@ -4298,6 +4340,7 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
                 || matches!(
                     el.name.as_str(),
                     "Window"
+                        | "Panel"
                         | "TextField"
                         | "Toggle"
                         | "Checkbox"

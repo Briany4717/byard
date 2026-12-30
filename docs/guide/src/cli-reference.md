@@ -727,8 +727,8 @@ The following constructs are supported.
   end as it begins to leave. A list in the departing branch keeps the rows it had
   when the branch closed. Keyed rows in a nonvirtual list can
   leave individually. A returning key keeps its row until the host acknowledges
-  removal. A `when let` branch, row lifecycle handlers and nested navigation
-  still restrict exit animations.
+  removal. Row unmount handlers run when the exit starts. A `when let` branch
+  and nested navigation still restrict exit animations.
 - The events `tap` (or `click`), `double_tap`, `long_press`, `pointer_enter`,
   `pointer_exit`, `pointer_down`, `pointer_up`, `pointer_move`, `drag_start`,
   `drag`, `drag_end`, `key_down`, `key_up`, `focus`, `blur`, `focus_in` and
@@ -777,6 +777,13 @@ The following constructs are supported.
   A standalone module exposes `View::windows` to enumerate mounted windows
   and `View::select_window` to choose one before visiting it. Re-enumerate
   after an action because a removed window's key expires.
+- A [panel](panels.md) can follow a connected output in a keyed loop over
+  `screens`. The native desktop host requires Wayland layer shell for these
+  programs. It keeps running when the last panel disappears. The compositor
+  assigns stretched dimensions. Other dimensions default to the measured
+  content size. For a standalone module, call `View::set_screens` with
+  tuples of connector name, description and `[x, y, width, height, scale]`
+  before enumerating the roots and whenever the output configuration changes.
 - What the window is like, by its fields: `window.width`, `window.height`,
   `window.focused`, `window.system_dark`, `window.reduced_motion` and
   `window.safe_insets`. The latter exposes `top`, `left`, `bottom` and `right`

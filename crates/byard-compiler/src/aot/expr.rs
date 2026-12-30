@@ -442,6 +442,7 @@ pub(super) struct Expressions<'a> {
     cache: HashMap<(bool, usize, Vec<Option<ValType>>), usize>,
     active: HashSet<(bool, usize)>,
     records: Vec<RecordInfo<'a>>,
+    pub(super) screens: Option<usize>,
     record_names: HashMap<&'a str, usize>,
     active_records: HashSet<&'a str>,
     enums: Vec<EnumInfo<'a>>,
@@ -484,6 +485,7 @@ impl<'a> Expressions<'a> {
             cache: HashMap::new(),
             active: HashSet::new(),
             records: Vec::new(),
+            screens: None,
             record_names: HashMap::new(),
             active_records: HashSet::new(),
             enums: Vec::new(),
@@ -4250,6 +4252,22 @@ impl<'a> Expressions<'a> {
             self.add_synthetic_record(shape.iter().map(field).collect()),
             true,
         ))
+    }
+
+    pub(super) fn register_screen(&mut self) -> usize {
+        let fields = ["name", "description", "x", "y", "width", "height", "scale"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| RecordFieldInfo {
+                name: name.into(),
+                kind: if i < 2 { Kind::Str } else { Kind::Float },
+                optional: false,
+            })
+            .collect();
+        let id = self.add_synthetic_record(fields);
+        self.record_names.insert("Screen", id);
+        self.screens = Some(id);
+        id
     }
 
     fn constant(&mut self, name: &str, expr: &Expr) -> Result<Value, Failure> {

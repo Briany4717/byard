@@ -31,7 +31,63 @@ mod paint;
 mod scene;
 mod screens;
 mod shared;
-pub use byard_core::{SurfaceSpec, Titlebar};
+pub use byard_core::{ScreenInfo, SurfaceSpec, Titlebar};
+
+/// Build a layer surface from the portable view's top, right, bottom and left edges.
+#[must_use]
+pub fn panel_spec(
+    namespace: String,
+    edges: [bool; 4],
+    modes: [&str; 4],
+    margins: [i32; 4],
+) -> SurfaceSpec {
+    use byard_core::surface::{
+        Exclusive, InputMode, KeyboardMode,
+        placement::{Anchors, Layer, Margin},
+    };
+    let mut spec = SurfaceSpec::panel(namespace);
+    if let Some(layer) = &mut spec.layer {
+        for (on, side) in
+            edges
+                .into_iter()
+                .zip([Anchors::TOP, Anchors::RIGHT, Anchors::BOTTOM, Anchors::LEFT])
+        {
+            if on {
+                layer.anchors = layer.anchors | side;
+            }
+        }
+        let [level, keyboard, input, reserve] = modes;
+        layer.layer = match level {
+            "Background" => Layer::Background,
+            "Bottom" => Layer::Bottom,
+            "Overlay" => Layer::Overlay,
+            _ => Layer::Top,
+        };
+        layer.keyboard = match keyboard {
+            "Exclusive" => KeyboardMode::Exclusive,
+            "OnDemand" => KeyboardMode::OnDemand,
+            _ => KeyboardMode::None,
+        };
+        layer.input = match input {
+            "All" => InputMode::All,
+            "None" => InputMode::None,
+            _ => InputMode::Auto,
+        };
+        layer.exclusive = match reserve {
+            "Thickness" => Exclusive::Thickness,
+            "Ignore" => Exclusive::Ignore,
+            _ => Exclusive::Off,
+        };
+        let [top, right, bottom, left] = margins;
+        layer.margin = Margin {
+            top,
+            right,
+            bottom,
+            left,
+        };
+    }
+    spec
+}
 pub use shared::{SharedProgram, WindowModel};
 mod scroll;
 mod style;
@@ -279,6 +335,7 @@ struct Composition {
 /// directly to drive the same model and frame builder without a window.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Runtime<V> {
+    transparent: bool,
     surface: SurfaceId,
     controllers: Option<controllers::Controllers>,
     view: V,
@@ -347,6 +404,39 @@ impl<V: View> Runtime<V> {
         Self::within(view, size, Window::default(), surface)
     }
 
+    /// Leave the ground clear on panels and transparent windows.
+    pub fn set_transparent(&mut self, transparent: bool) {
+        self.transparent = transparent;
+        self.dirty = true;
+    }
+
+    /// Resolve content-sized axes. An axis stretched by the compositor stays zero on the wire.
+    #[must_use]
+    pub fn panel_request(&self, asked: (f32, f32), stretched: (bool, bool)) -> (f32, f32) {
+        let auto = (
+            asked.0 == 0.0 && !stretched.0,
+            asked.1 == 0.0 && !stretched.1,
+        );
+        if !auto.0 && !auto.1 {
+            return asked;
+        }
+        let axis = |stretch: bool, request: f32, host: f32| {
+            let n = if stretch { host } else { request };
+            (n > 0.0).then_some(n)
+        };
+        let known = (
+            axis(stretched.0, asked.0, self.size.0),
+            axis(stretched.1, asked.1, self.size.1),
+        );
+        let measured = Scene::with_fonts(self.view.fonts())
+            .measure(known, |column| self.view.draw(column))
+            .unwrap_or_default();
+        (
+            if auto.0 { measured.0 } else { asked.0 },
+            if auto.1 { measured.1 } else { asked.1 },
+        )
+    }
+
     /// [`new`](Self::new), with what is known already of what is around it.
     fn within(mut view: V, size: (f32, f32), window: Window, surface: SurfaceId) -> Self {
         let window = Window {
@@ -361,6 +451,7 @@ impl<V: View> Runtime<V> {
         let scene = Scene::with_fonts(view.fonts());
         Self {
             surface,
+            transparent: false,
             controllers: None,
             vectors: vectors::Uploads::default(),
             view,
@@ -534,7 +625,9 @@ impl<V: View> Runtime<V> {
                 frame.set_fonts(std::sync::Arc::clone(&self.scene.tree.fonts));
             }
             self.vectors.send(frame, &self.scene.tree.vectors);
-            frame.set_ground([r, g, b].map(byard_core::color::linear_to_srgb));
+            if !self.transparent {
+                frame.set_ground([r, g, b].map(byard_core::color::linear_to_srgb));
+            }
             self.scrolling.read = frame.access_wanted();
         }
         Painter {
@@ -1659,6 +1752,14 @@ impl<V: View> PlatformHost for Host<V> {
             surface,
             kind: EventKind::WindowPosition,
             pos,
+            ..Default::default()
+        });
+    }
+
+    fn on_screens(&mut self, screens: Vec<ScreenInfo>) {
+        self.send(InputEvent {
+            kind: EventKind::Screens,
+            payload: Some(InputPayload::Screens(screens)),
             ..Default::default()
         });
     }

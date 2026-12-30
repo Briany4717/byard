@@ -17,6 +17,12 @@ pub trait WindowProgram {
     /// Window-local view with access to the shared model.
     type Content: View;
 
+    /// A program declaring panels stays alive between mounts.
+    const HAS_PANELS: bool = false;
+
+    /// Connected outputs, even before the first surface has been mounted.
+    fn outputs(&mut self, _screens: &[byard_core::ScreenInfo]) {}
+
     /// Changes when shared state affects any window's presence, attributes or content.
     fn revision(&self) -> u64;
     /// Visit every currently mounted window in declaration order.
@@ -121,6 +127,32 @@ impl<P: WindowProgram> WindowRuntime<P> {
         self.quit
     }
 
+    fn settle_panel(rt: &mut Runtime<P::Content>, spec: &mut SurfaceSpec) {
+        let Some(layer) = &spec.layer else {
+            return;
+        };
+        use byard_core::surface::placement::Anchors;
+        let a = layer.anchors;
+        let stretch = (
+            a.contains(Anchors::LEFT | Anchors::RIGHT),
+            a.contains(Anchors::TOP | Anchors::BOTTOM),
+        );
+        spec.size = rt.panel_request(spec.size, stretch);
+        let size = (
+            if stretch.0 { rt.size.0 } else { spec.size.0 },
+            if stretch.1 { rt.size.1 } else { spec.size.1 },
+        );
+        if rt.size != size {
+            rt.size = size;
+            rt.tell(Window {
+                width: size.0.into(),
+                height: size.1.into(),
+                ..rt.window
+            });
+            rt.dirty = true;
+        }
+    }
+
     fn reconcile(&mut self) {
         let revision = self.program.revision();
         if self.revision == Some(revision) {
@@ -136,7 +168,11 @@ impl<P: WindowProgram> WindowRuntime<P> {
                 window.seen = true;
                 window.runtime.dirty = true;
                 // Opening attributes never undo a user resize or move.
-                spec.size = window.spec.size;
+                if spec.layer.is_none() {
+                    spec.size = window.spec.size;
+                } else {
+                    Self::settle_panel(&mut window.runtime, &mut spec);
+                }
                 spec.position = window.spec.position;
                 spec.transparent = window.spec.transparent;
                 spec.handles_close = window.spec.handles_close;
@@ -157,6 +193,8 @@ impl<P: WindowProgram> WindowRuntime<P> {
             self.next += 1;
             let id = SurfaceId::new(index);
             let mut runtime = Runtime::within(program.mount(&key), spec.size, self.defaults, id);
+            runtime.set_transparent(spec.transparent);
+            Self::settle_panel(&mut runtime, &mut spec);
             if self.desktop {
                 runtime.set_clipboard(Box::new(super::SystemClipboard::new()));
             }
@@ -182,7 +220,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
             }
             window.seen
         });
-        self.quit |= self.next != 0 && self.live.is_empty();
+        self.quit |= !P::HAS_PANELS && self.next != 0 && self.live.is_empty();
     }
 
     fn route(&mut self, events: &[InputEvent]) {
@@ -193,6 +231,10 @@ impl<P: WindowProgram> WindowRuntime<P> {
             });
         }
         for event in events {
+            if let Some(InputPayload::Screens(screens)) = &event.payload {
+                self.program.outputs(screens);
+                continue;
+            }
             let global = matches!(
                 event.kind,
                 EventKind::SystemScheme | EventKind::ReducedMotion
@@ -217,6 +259,9 @@ impl<P: WindowProgram> WindowRuntime<P> {
                         return;
                     }
                 } else if !(window.precise && event.kind == EventKind::Scroll) {
+                    if event.kind == EventKind::SurfaceResized && window.spec.layer.is_some() {
+                        self.revision = None;
+                    }
                     rt.input_event(event);
                     rt.dispatch();
                     window.received = true;
@@ -255,6 +300,10 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
         }
         for window in &mut self.live {
             let rt = &mut window.runtime;
+            // A stretched panel cannot paint before the compositor configures it.
+            if window.spec.layer.is_some() && (rt.size.0 <= 0.0 || rt.size.1 <= 0.0) {
+                continue;
+            }
             if !std::mem::take(&mut window.received) && !rt.dirty && !rt.wants_another_frame() {
                 continue;
             }

@@ -6776,6 +6776,36 @@ View Field(label: Str) {
 }
 
 #[test]
+fn keyed_exit_runs_unmount_once_while_the_snapshot_is_visible() {
+    compare::assert_equivalent(
+        "row-exit-effects",
+        r#"
+//# tap: Toggle
+//# wait: 40
+//# tap: Toggle
+//# wait: 200
+//# tap: Toggle
+//# wait: 200
+View Main() {
+    var xs = ["A"]
+    var removed = ""
+    Column {
+        Button("Toggle") => xs = xs.len == 0 ? ["A"] : []
+        Text("Removed {removed}")
+        for x in xs key x {
+            on unmount => removed = removed + x
+            Box {
+                on leave { opacity: 0.0 with anim.ease(160ms) }
+                Text(x)
+            }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn keyed_exit_keeps_the_last_values_until_the_host_releases_them() {
     compare::assert_equivalent(
         "row-exit-static",
@@ -7171,6 +7201,22 @@ fn main() {
         let early = project.emit(edition, &source.replace("drag_end(e)", "drag(e)"));
         assert!(!early.status.success());
     }
+}
+
+#[test]
+fn window_comparison_keeps_identical_frames_and_controls_local() {
+    compare::assert_equivalent(
+        "window-cache",
+        r#"
+View Main() {
+    var n = 0
+    Window { Text("same") }
+    Window { Text("same") }
+    Window { Button("Add") => n = n + 1 }
+    Window { Text("Count {n}") }
+}
+"#,
+    );
 }
 
 #[test]

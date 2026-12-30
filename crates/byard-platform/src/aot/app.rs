@@ -55,7 +55,7 @@ impl App {
     /// platform, the GPU or the event loop fails.
     pub fn run(self, view: impl View, registry: ControllerRegistry) -> Result<(), ByardError> {
         controllers::check(view.contracts(), &registry)?;
-        self.launch(Launch::Single(Some(view)), registry)
+        self.launch(Launch::Single(Some(view)), registry, false)
     }
 
     /// Run a native program that owns the set of open windows. The first
@@ -72,13 +72,14 @@ impl App {
         let launch = Launch::<P::Content>::Windows(Some(Box::new(move |defaults, dispatcher| {
             Box::new(WindowRuntime::desktop(program, defaults, dispatcher))
         })));
-        self.launch(launch, registry)
+        self.launch(launch, registry, P::HAS_PANELS)
     }
 
     fn launch<V: View>(
         self,
         launch: Launch<V>,
         registry: ControllerRegistry,
+        panels: bool,
     ) -> Result<(), ByardError> {
         byard_core::telemetry::limit_heap_arenas();
         let (width, height) = self.size;
@@ -95,14 +96,23 @@ impl App {
         };
         // As `App::run` does: Byard's own backend in a Wayland session, which winit
         // is built without, and winit anywhere else.
-        if let crate::Backend::Shell { connection, .. } = crate::choose_backend(false) {
-            let mut shell = crate::ShellHost::new(self.title, self.window_id())
-                .with_size(width, height)
-                .windows_only();
+        if let crate::Backend::Shell {
+            connection,
+            windows_only,
+        } = crate::choose_backend(panels)
+        {
+            let mut shell =
+                crate::ShellHost::new(self.title, self.window_id()).with_size(width, height);
+            if windows_only {
+                shell = shell.windows_only();
+            }
             if let Some(connection) = connection {
                 shell = shell.with_connection(connection);
             }
             return shell.run(host);
+        }
+        if panels {
+            return Err(ByardError::Platform(crate::panels_not_built()));
         }
         let mut window = WinitHost::new(self.title, width, height).with_app_id(self.window_id());
         if !self.icon.is_empty() {

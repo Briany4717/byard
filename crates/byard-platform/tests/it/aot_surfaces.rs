@@ -539,6 +539,66 @@ mod windows {
         assert!(relay.current_for(SurfaceId::MAIN).is_none());
     }
 
+    struct Bar(Arc<AtomicU64>);
+    impl WindowProgram for Bar {
+        const HAS_PANELS: bool = true;
+        type Key = ();
+        type Content = Content;
+        fn revision(&self) -> u64 {
+            self.0.load(Relaxed)
+        }
+        fn windows(&self, mut visit: impl FnMut((), SurfaceSpec)) {
+            let mut bar = byard_platform::aot::panel_spec(
+                "bar".into(),
+                [true, true, false, true],
+                ["Top", "None", "Auto", "Thickness"],
+                [8, 12, 0, 12],
+            );
+            match self.revision() {
+                0 => return,
+                1 => (),
+                _ => bar.size.1 = 52.0,
+            }
+            visit((), bar);
+        }
+        fn mount(&self, (): &()) -> Content {
+            Content(Arc::clone(&self.0), 1)
+        }
+        fn close(&mut self, (): &()) {}
+    }
+
+    #[test]
+    fn panel_measures_content_waits_for_width_and_survives_unmount() {
+        let relay = Relay::new().unwrap();
+        let state = Arc::new(AtomicU64::new(1));
+        let mut rt = WindowRuntime::new(Bar(Arc::clone(&state)));
+        assert_eq!(rt.evaluate_surfaces(&relay, &[]).painted, 0);
+        assert!(
+            matches!(relay.drain_surface_changes().next(),Some(SurfaceChange::Create{spec,..}) if spec.size==(0.0,40.0) && spec.layer.as_ref().unwrap().margin.left==12)
+        );
+        let resize = InputEvent {
+            kind: EventKind::SurfaceResized,
+            surface: SurfaceId::MAIN,
+            pos: (1280.0, 40.0),
+            ..Default::default()
+        };
+        assert_eq!(rt.evaluate_surfaces(&relay, &[resize]).painted, 1);
+        assert_eq!(
+            relay.current_for(SurfaceId::MAIN).unwrap().ground(),
+            [0.0; 4]
+        );
+        assert_eq!(relay.drain_surface_changes().count(), 0);
+        state.store(2, Relaxed);
+        assert_eq!(rt.evaluate_surfaces(&relay, &[]).painted, 1);
+        assert!(
+            matches!(relay.drain_surface_changes().next(),Some(SurfaceChange::Configure{spec,..}) if spec.size==(0.0,52.0))
+        );
+        state.store(0, Relaxed);
+        assert_eq!(rt.evaluate_surfaces(&relay, &[]).painted, 0);
+        assert!(!rt.quit_requested());
+        assert!(relay.current_for(SurfaceId::MAIN).is_none());
+    }
+
     struct Program(Arc<AtomicU64>);
     struct Content(Arc<AtomicU64>, u64);
 

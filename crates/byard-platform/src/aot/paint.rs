@@ -508,7 +508,12 @@ impl Painter<'_> {
                 self.native.target(key, rect, under.seen, self.items.len());
             }
             if let Some(frame) = self.frame.as_deref_mut() {
-                self.native.paint(key, frame, rect);
+                self.native.paint(
+                    key,
+                    frame,
+                    rect,
+                    used.is_some_and(|u| u.focused && u.enabled),
+                );
             }
             let desc = self
                 .told()
@@ -1143,7 +1148,11 @@ impl Painter<'_> {
         // A text is what it says, and shows no more than that.
         let text = item.kind == Kind::Text;
         let focusable = !text
-            && (asks || (taps && called) || tree.extra(at).is_some_and(|e| e.platform.is_some()));
+            && (asks
+                || (taps && called)
+                || tree.extra(at).is_some_and(|e| {
+                    e.platform.is_some() || e.native.is_some_and(|key| self.native.focusable(key))
+                }));
         self.keep(
             at,
             spot,

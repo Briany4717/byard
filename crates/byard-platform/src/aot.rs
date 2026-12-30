@@ -970,12 +970,19 @@ impl<V: View> Runtime<V> {
         if event.kind == EventKind::PointerDown {
             self.dismiss_outside(event.pos);
         }
-        if self.scene.native.has_targets() && event.kind.is_positional() {
-            let owner = self.press_owner(event.pos);
-            if self.scene.native.input(event, self.layers.floor, owner) {
-                self.dirty = true;
-                return;
+        let handled = self.native_input(event);
+        if event.kind == EventKind::KeyUp
+            && let Some(InputPayload::Key(key)) = &event.payload
+        {
+            self.release_key(key);
+            self.view.shortcut_key_up(key);
+            if let Some(bar) = &mut self.menu {
+                bar.held.remove(key);
             }
+        }
+        if handled {
+            self.dirty = true;
+            return;
         }
         if matches!(
             event.kind,
@@ -1169,11 +1176,6 @@ impl<V: View> Runtime<V> {
             }
             EventKind::KeyUp => {
                 if let Some(InputPayload::Key(key)) = &event.payload {
-                    self.release_key(key);
-                    self.view.shortcut_key_up(key);
-                    if let Some(bar) = &mut self.menu {
-                        bar.held.remove(key);
-                    }
                     self.tell_key(Event::KeyUp, key);
                 }
             }

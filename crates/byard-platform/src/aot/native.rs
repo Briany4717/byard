@@ -75,9 +75,46 @@ impl Views {
             .view
             .accessibility(Layout::new([r.x, r.y, r.width, r.height]))
     }
-    pub fn input(&mut self, ev: &InputEvent, floor: usize, owner: Option<usize>) -> bool {
-        if !ev.kind.is_positional() {
+    pub fn focusable(&self, key: usize) -> bool {
+        self.live
+            .get(&key)
+            .is_some_and(|entry| entry.view.focusable())
+    }
+
+    fn deliver(entry: &mut Mounted, t: &Target, ev: &InputEvent) -> (Handled, EventCtx) {
+        let layout = t.layout();
+        let (phase, precise) = ev.gesture();
+        let event = Event {
+            kind: ev.kind,
+            local: layout.local(ev.pos),
+            delta: ev.delta,
+            payload: ev.payload.clone(),
+            modifiers: ev.mods,
+            button: ev.button,
+            pointer: ev.pointer,
+            clicks: ev.clicks,
+            phase,
+            precise,
+            physical: ev.physical,
+            repeat: ev.repeat,
+        };
+        let mut cx = EventCtx::new();
+        let handled = entry.view.on_event(&event, layout, &mut cx);
+        (handled, cx)
+    }
+
+    fn keyboard(&mut self, key: usize, ev: &InputEvent) -> bool {
+        let Some(t) = self.targets.iter().find(|t| t.key == key) else {
             return false;
+        };
+        self.live.get_mut(&key).is_some_and(|entry| {
+            entry.view.focusable() && Self::deliver(entry, t, ev).0.is_handled()
+        })
+    }
+
+    pub fn input(&mut self, ev: &InputEvent, floor: usize, owner: Option<usize>) -> Option<usize> {
+        if !ev.kind.is_positional() {
+            return None;
         }
         let held = match ev.kind {
             EventKind::PointerDown => {
@@ -105,32 +142,15 @@ impl Views {
             let Some(entry) = self.live.get_mut(&t.key) else {
                 continue;
             };
-            let layout = t.layout();
-            let (phase, precise) = ev.gesture();
-            let event = Event {
-                kind: ev.kind,
-                local: layout.local(ev.pos),
-                delta: ev.delta,
-                payload: ev.payload.clone(),
-                modifiers: ev.mods,
-                button: ev.button,
-                pointer: ev.pointer,
-                clicks: ev.clicks,
-                phase,
-                precise,
-                physical: ev.physical,
-                repeat: ev.repeat,
-            };
-            let mut cx = EventCtx::new();
-            let handled = entry.view.on_event(&event, layout, &mut cx);
+            let (handled, cx) = Self::deliver(entry, t, ev);
             if cx.is_pointer_captured() && ev.kind == EventKind::PointerDown {
                 self.captures.insert(ev.pointer, t.key);
             }
             if handled == Handled::Yes || held.is_some() {
-                return true;
+                return Some(t.key);
             }
         }
-        false
+        None
     }
     pub fn has_targets(&self) -> bool {
         !self.targets.is_empty()
@@ -179,7 +199,7 @@ impl Views {
         style.height = answer.height;
         style
     }
-    pub fn paint(&mut self, key: usize, frame: &mut RenderFrame, rect: Rect) {
+    pub fn paint(&mut self, key: usize, frame: &mut RenderFrame, rect: Rect, focused: bool) {
         let Some(entry) = self.live.get_mut(&key) else {
             return;
         };
@@ -189,6 +209,11 @@ impl Views {
             entry.view.as_mut(),
             Layout::new([rect.x, rect.y, rect.width, rect.height]),
         );
+        if focused && let Some([x, y, width, height]) = outcome.ime_area {
+            frame.set_text_input(byard_core::frame::TextInputState {
+                caret: Rect::new(rect.x + x, rect.y + y, width, height),
+            });
+        }
         if !outcome.calls.is_empty() {
             self.calls.extend(
                 frame
@@ -261,6 +286,56 @@ impl Views {
     }
     pub fn dirty(&self) -> bool {
         self.live.values().any(|e| e.wake.is_dirty())
+    }
+}
+
+impl<V: super::View> super::Runtime<V> {
+    fn native_key(&self, index: usize) -> Option<usize> {
+        let item = self.items.get(index)?;
+        if index < self.layers.focus || !item.enabled || !item.focusable || item.through {
+            return None;
+        }
+        self.scene.tree.extra(item.within.start)?.native
+    }
+
+    pub(super) fn native_input(&mut self, event: &InputEvent) -> bool {
+        if !self.scene.native.has_targets() {
+            return false;
+        }
+        if event.kind.is_positional() {
+            let owner = self.press_owner(event.pos);
+            let Some(key) = self.scene.native.input(event, self.layers.floor, owner) else {
+                return false;
+            };
+            if event.kind == EventKind::PointerDown
+                && event.button == Some(byard_core::PointerButton::Left)
+                && let Some(at) = owner
+                && self.native_key(at) == Some(key)
+            {
+                self.by_key = false;
+                self.give_focus(Some(self.items[at].target), false);
+            }
+            return true;
+        }
+        if !matches!(
+            event.kind,
+            EventKind::KeyDown
+                | EventKind::KeyUp
+                | EventKind::TextInput
+                | EventKind::Composition
+                | EventKind::CompositionCommit
+                | EventKind::CompositionEnd
+        ) {
+            return false;
+        }
+        let Some(key) = self
+            .focus
+            .and_then(|target| self.find(target))
+            .and_then(|index| self.native_key(index))
+        else {
+            return false;
+        };
+        self.scene.native.keyboard(key, event)
     }
 }
 
@@ -419,6 +494,154 @@ mod tests {
         assert_eq!(first.load(Ordering::Relaxed), 1);
     }
 
+    mod keyboard {
+        use super::super::super::{Column, Details, Runtime, View};
+        use super::*;
+        use byard_core::{InputPayload, LogicRuntime, PointerButton};
+        use std::sync::Mutex;
+
+        type Log = Mutex<Vec<(i64, EventKind)>>;
+        #[derive(Default)]
+        struct Editor {
+            id: i64,
+            log: Option<Arc<Log>>,
+        }
+        impl NativeProps for Editor {
+            fn focusable(&self) -> bool {
+                true
+            }
+            fn set_prop(&mut self, _: &str, value: &HostValue) {
+                if let HostValue::Int(id) = value {
+                    self.id = *id;
+                }
+            }
+        }
+        impl NativeView for Editor {
+            fn attach(&mut self, cx: &AttachCtx<'_>) {
+                self.log = cx.shared();
+            }
+            fn measure(&self, known: Measure) -> Measure {
+                known
+            }
+            fn render(&mut self, _: Layout, cx: &mut RenderCtx<'_>) {
+                cx.set_ime_area([3., 4., 1., 14.]);
+            }
+            fn on_event(&mut self, ev: &Event, _: Layout, _: &mut EventCtx) -> Handled {
+                if matches!(&ev.payload, Some(InputPayload::Key(key)) if key == "Tab") {
+                    return Handled::No;
+                }
+                self.log
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .push((self.id, ev.kind));
+                Handled::Yes
+            }
+        }
+        impl NativeViewMeta for Editor {
+            const INFO: NativeViewInfo = NativeViewInfo {
+                name: "CompiledKeyProbe",
+                props: &[],
+                commands: &[],
+                events: &[],
+            };
+            fn create() -> Box<dyn NativeView> {
+                Box::new(Self::default())
+            }
+        }
+        struct Pair;
+        impl View for Pair {
+            fn draw(&self, column: &mut Column<'_>) {
+                column.open(&Style::default());
+                for id in 1_u8..=2 {
+                    column.native_view(
+                        usize::from(id),
+                        Editor::INFO.name,
+                        None,
+                        vec![("id".into(), HostValue::Int(i64::from(id)))],
+                        &Style {
+                            width: Some(40.),
+                            height: Some(30.),
+                            ..Style::default()
+                        },
+                    );
+                }
+                column.close();
+            }
+            fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+                None
+            }
+        }
+        #[test]
+        fn native_keys_follow_pointer_focus_and_unhandled_tab() {
+            use EventKind::{
+                Composition, CompositionCommit, CompositionEnd, KeyDown, KeyUp, PointerDown,
+                TextInput,
+            };
+            assert!(registry::register::<Editor>());
+            let mut shared = Shared::new();
+            let log = Arc::new(Log::default());
+            shared.insert(Arc::clone(&log));
+            let mut runtime = Runtime::new_with_shared(Pair, (100., 100.), shared);
+            let mut initial = RenderFrame::new();
+            runtime.evaluate_tick(&mut initial, &[], &[]);
+            assert!(initial.text_input().is_none());
+            let key = |kind, text: &str| InputEvent {
+                kind,
+                payload: Some(InputPayload::Key(text.to_owned())),
+                ..Default::default()
+            };
+            let mut frame = RenderFrame::new();
+            runtime.evaluate_tick(
+                &mut frame,
+                &[
+                    key(TextInput, "ignored"),
+                    InputEvent {
+                        kind: PointerDown,
+                        pos: (5., 5.),
+                        button: Some(PointerButton::Left),
+                        ..Default::default()
+                    },
+                    key(KeyDown, "a"),
+                    key(TextInput, "a"),
+                    key(KeyUp, "a"),
+                    key(KeyDown, "Tab"),
+                    InputEvent {
+                        kind: Composition,
+                        payload: Some(InputPayload::Preedit {
+                            text: "か".into(),
+                            cursor: Some((0, 3)),
+                        }),
+                        ..Default::default()
+                    },
+                    key(CompositionCommit, "か"),
+                    InputEvent {
+                        kind: CompositionEnd,
+                        ..Default::default()
+                    },
+                ],
+                &[],
+            );
+            let caret = frame.text_input().unwrap().caret;
+            assert_eq!(
+                (caret.x, caret.y, caret.width, caret.height),
+                (3., 34., 1., 14.)
+            );
+            assert_eq!(
+                *log.lock().unwrap(),
+                [
+                    (1, PointerDown),
+                    (1, KeyDown),
+                    (1, TextInput),
+                    (1, KeyUp),
+                    (2, Composition),
+                    (2, CompositionCommit),
+                    (2, CompositionEnd)
+                ]
+            );
+        }
+    }
     struct Echo;
     impl Controller for Echo {
         fn type_name(&self) -> &'static str {
@@ -455,19 +678,19 @@ mod tests {
         };
         assert_eq!(views.command(inspect()), Ok(HostValue::Int(30)));
         let mut frame = RenderFrame::new();
-        views.paint(5, &mut frame, rect);
+        views.paint(5, &mut frame, rect, false);
         assert!(views.repaint);
         let mut ev = InputEvent {
             kind: EventKind::PointerDown,
             pos: (13., 24.),
             ..Default::default()
         };
-        assert!(!views.input(&ev, 0, Some(1)));
-        assert!(views.input(&ev, 0, None));
+        assert!(views.input(&ev, 0, Some(1)).is_none());
+        assert_eq!(views.input(&ev, 0, None), Some(5));
         ev.pos = (100., 100.);
         ev.kind = EventKind::PointerUp;
-        assert!(views.input(&ev, 0, None));
-        assert!(!views.input(&ev, 0, None));
+        assert_eq!(views.input(&ev, 0, None), Some(5));
+        assert!(views.input(&ev, 0, None).is_none());
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(Echo));
         let relay = byard_core::relay::Relay::new().unwrap();

@@ -607,6 +607,19 @@ impl Column<'_> {
         style: &Style,
     ) {
         let style = self.native.measure(key, name, anchor, values, *style);
+        if self.native.focusable(key) {
+            if let Some(area) = self.next {
+                self.tree.areas[area].id.get_or_insert(key);
+            } else {
+                self.area(
+                    &Area {
+                        id: Some(key),
+                        ..Area::default()
+                    },
+                    [],
+                );
+            }
+        }
         self.extra().native = Some(key);
         self.control(&style, Kind::Canvas);
     }

@@ -1322,13 +1322,19 @@ pub fn paint_placeholder(
     let color = [ink[0], ink[1], ink[2], ink[3] * 0.6 * opacity];
     frame.begin_clip(rect);
     let mut y = rect.y + 6.0;
-    for line in lines {
+    let mut family = family;
+    let mut lines = lines.into_iter();
+    while let Some(line) = lines.next() {
         frame.push_text(crate::TextLine {
             align: crate::frame::TextAlign::Start,
             max_lines: 1,
             ellipsis: true,
             weight: 400,
-            family: family.clone(),
+            family: if lines.len() == 0 {
+                family.take()
+            } else {
+                family.clone()
+            },
             variations: None,
             spacing: crate::text::TypeSpacing::default(),
             x: rect.x + 8.0,

@@ -719,7 +719,10 @@ impl Interpreter {
                     // reports the `DISABLED` interaction state. Marked here, before
                     // resolving state styles, so an `on disabled { … }` block takes
                     // effect on the very frame the element becomes disabled.
-                    if self.eval_bool_prop(attrs, "disabled") == Some(true) {
+                    if self.eval_bool_prop(attrs, "disabled") == Some(true)
+                        || (name.as_str() == "MenuItem"
+                            && self.eval_bool_prop(attrs, "enabled") == Some(false))
+                    {
                         if let Some(idx) = elem_idx {
                             self.router.set_disabled(idx);
                         }
@@ -1210,13 +1213,24 @@ impl Interpreter {
                     if !self.native_menus {
                         if element_name == "Menu" {
                             let toggle =
-                                self.menus.as_ref().and_then(|m| m.titles.get(uid).copied());
-                            if let (Some(sig), Some(idx)) = (toggle, elem_idx) {
+                                self.menus.as_ref().and_then(|m| m.titles.get(uid).cloned());
+                            if let (Some(title), Some(idx)) = (toggle, elem_idx) {
                                 self.router.on(
                                     idx,
                                     hit_rect,
                                     crate::interp::events::EventKind::Tap,
                                     Box::new(move |ctx, _| {
+                                        let sig = title.open;
+                                        if let Some(other) = title
+                                            .selected
+                                            .replace(Some(sig))
+                                            .filter(|id| *id != sig)
+                                        {
+                                            ctx.write_signal(
+                                                other,
+                                                crate::interp::env::Value::Bool(false),
+                                            );
+                                        }
                                         let on = matches!(
                                             ctx.peek_signal(sig),
                                             crate::interp::env::Value::Bool(true)

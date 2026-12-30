@@ -579,6 +579,25 @@ View Main() {
     );
 }
 
+#[test]
+fn switching_titles_replaces_the_open_dropdown() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    MenuBar {
+        Menu("File") { MenuItem("New") }
+        Menu("View") { MenuItem("Pin") }
+    }
+}
+"#,
+    );
+    app.click((20.0, 15.0));
+    assert!(app.texts().iter().any(|s| s == "New"));
+    app.click((65.0, 15.0));
+    assert!(app.texts().iter().any(|s| s == "Pin"));
+    assert!(!app.texts().iter().any(|s| s == "New"));
+}
+
 /// Rows a `ScrollView` leaves out are stepped over by their layout size, and
 /// a row with a context menu is no bigger for the menu's undrawn model.
 #[test]

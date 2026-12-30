@@ -1,8 +1,8 @@
 //! Adapter for a generated model. Window runtimes own their input state and
 //! select the shared model only for the duration of a synchronous call.
 use super::{
-    Column, Delivery, Details, FontTable, Input, KeyModifiers, Look, MemoryPressure, Order, Touch,
-    Turn, Update, View, Window, WindowProgram, contract::Interface,
+    Column, Delivery, Details, FontTable, Input, KeyModifiers, Look, MemoryPressure, Order, Target,
+    Touch, Turn, Update, View, Window, WindowProgram, contract::Interface,
 };
 use byard_core::SurfaceSpec;
 use std::ops::Range;
@@ -55,6 +55,7 @@ pub struct Content<V> {
     key: usize,
     window: Window,
     touch: Touch,
+    focus_path: Vec<Target>,
     offer: Option<(&'static str, String)>,
 }
 
@@ -88,6 +89,7 @@ impl<V: WindowModel> WindowProgram for SharedProgram<V> {
             key: *key,
             window: Window::default(),
             touch: Touch::default(),
+            focus_path: Vec::new(),
             offer: None,
         }
     }
@@ -130,6 +132,7 @@ impl<V: WindowModel> Content<V> {
         view.select(self.key);
         view.window(self.window);
         view.touched(self.touch);
+        view.focus_path(&mut self.focus_path.iter().copied());
     }
     fn read<R>(&self, run: impl FnOnce(&mut V) -> R) -> R {
         let mut state = self.program.state();
@@ -154,6 +157,13 @@ impl<V: WindowModel> View for Content<V> {
     fn context_menu(&self, owner: usize) -> Option<byard_core::menu::ContextMenuDesc> {
         self.read(|view| view.context_menu(owner))
     }
+    fn native_result(
+        &mut self,
+        action: usize,
+        value: byard_core::bridge::HostValue,
+    ) -> Option<Update> {
+        self.action(|view| view.native_result(action, value))
+    }
     fn take_platform_commands(&mut self) -> Vec<super::PlatformCommand> {
         self.program.state().view.take_platform_commands()
     }
@@ -171,6 +181,17 @@ impl<V: WindowModel> View for Content<V> {
         let mut state = self.program.state();
         state.view.select(self.key);
         state.view.window(window)
+    }
+    fn focus_path(&mut self, path: &mut dyn Iterator<Item = Target>) -> bool {
+        let mut state = self.program.state();
+        // Compare with this window's previous ancestors, even if another
+        // window drew last. Views without selectors never consume the path.
+        state.view.select(self.key);
+        state.view.focus_path(&mut self.focus_path.iter().copied());
+        self.focus_path.clear();
+        state
+            .view
+            .focus_path(&mut path.inspect(|target| self.focus_path.push(*target)))
     }
     fn touched(&mut self, touch: Touch) -> bool {
         self.touch = touch;
@@ -226,5 +247,61 @@ impl<V: WindowModel> View for Content<V> {
     }
     fn deep_link(&mut self, url: &str) -> Option<Update> {
         self.action(|v| v.deep_link(url))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use byard_core::bridge::HostValue;
+
+    #[derive(Default)]
+    struct Model {
+        key: usize,
+        path: Vec<Target>,
+        replies: Vec<(usize, usize, Vec<Target>)>,
+    }
+
+    impl View for Model {
+        fn draw(&self, _: &mut Column<'_>) {}
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<Range<u32>> {
+            None
+        }
+        fn focus_path(&mut self, path: &mut dyn Iterator<Item = Target>) -> bool {
+            let next: Vec<_> = path.collect();
+            let changed = self.path != next;
+            self.path = next;
+            changed
+        }
+        fn native_result(&mut self, action: usize, _: HostValue) -> Option<Update> {
+            self.replies
+                .push((self.key, action, std::mem::take(&mut self.path)));
+            None
+        }
+    }
+
+    impl WindowModel for Model {
+        fn roots(&self, _: impl FnMut(usize, SurfaceSpec)) {}
+        fn select(&mut self, key: usize) {
+            self.key = key;
+        }
+    }
+
+    #[test]
+    fn replies_see_their_own_window_and_focus_path() {
+        let program = SharedProgram::new(Model::default());
+        let mut left = program.mount(&1);
+        let mut right = program.mount(&2);
+        let a = [Target::Action(10), Target::Control(0)];
+        let b = [Target::Action(20), Target::Control(0)];
+        assert!(left.focus_path(&mut a.into_iter()));
+        assert!(right.focus_path(&mut b.into_iter()));
+        assert!(!left.focus_path(&mut a.into_iter()));
+        right.native_result(42, HostValue::Unit);
+        left.native_result(43, HostValue::Unit);
+        assert_eq!(
+            program.state().view.replies,
+            [(2, 42, b.to_vec()), (1, 43, a.to_vec())]
+        );
     }
 }

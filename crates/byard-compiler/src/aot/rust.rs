@@ -1112,6 +1112,8 @@ pub struct PlatformCommand{
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub enum PlatformProp {
+    /// Numeric series.
+    Floats(Vec<f64>),
     /// Integer or packed color.
     Int(i64),
     /// Fractional number.
@@ -1126,6 +1128,8 @@ pub enum PlatformProp {
 pub enum Node<'a> {
     /// A platform view, including the properties this visit provided.
     Platform {
+        /// Drawn by a Rust widget in the frame.
+        native: bool,
         /// Mounted instance.
         id: usize,
         /// Manifest type.
@@ -2529,6 +2533,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 match self{
                     Self::Int(n)=>HostValue::Int(n),
                     Self::Float(n)=>HostValue::Float(n),
+                    Self::Floats(v)=>HostValue::List(v.into_iter().map(HostValue::Float).collect()),
                     Self::Str(s)=>HostValue::Str(s),
                     Self::Bool(v)=>HostValue::Bool(v),
                 }
@@ -2814,9 +2819,10 @@ const WINDOW: &str = r"
             Node::Light(&Glow { color, halo, rest, clear, at, reach, hand, aurora, first }) => {
                 column.light(host::Glow { color, halo, rest, clear, at, reach, hand, aurora, first });
             }
-            Node::Platform{id,name,anchor,values,props}=>{
+            Node::Platform{id,native,name,anchor,values,props}=>{
                 let values=values.into_iter().map(|(key,v)|(key.to_owned(), v.host())).collect();
-                column.platform_view(id,name,anchor,values,&style(props));
+                if native { column.native_view(id,name,anchor,values,&style(props)); }
+                else { column.platform_view(id,name,anchor,values,&style(props)); }
             }
             Node::Canvas {props}=>column.canvas(&style(props)),
             Node::Drawing {primitive,dash,dash_offset,halo,commands, gradient,outline, fill, stroke, width, cap, join, even_odd, opacity} => {

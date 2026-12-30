@@ -801,6 +801,7 @@ fn element(line: &str, column: &mut Column<'_>) {
         "platform" => {
             use byard_core::bridge::HostValue;
             let id = words.read();
+            let native: bool = words.read();
             let name = words.text();
             let anchor = words.text();
             let values = (0..words.read::<usize>())
@@ -809,6 +810,11 @@ fn element(line: &str, column: &mut Column<'_>) {
                     let value = match words.word() {
                         "int" => HostValue::Int(words.read()),
                         "float" => HostValue::Float(words.read()),
+                        "floats" => HostValue::List(
+                            (0..words.read::<usize>())
+                                .map(|_| HostValue::Float(words.read()))
+                                .collect(),
+                        ),
                         "bool" => HostValue::Bool(words.read()),
                         "str" => HostValue::Str(words.text()),
                         other => panic!("unknown platform property {other}"),
@@ -816,13 +822,23 @@ fn element(line: &str, column: &mut Column<'_>) {
                     (key, value)
                 })
                 .collect();
-            column.platform_view(
-                id,
-                &name,
-                (!anchor.is_empty()).then_some(anchor.as_str()),
-                values,
-                &words.style(),
-            );
+            if native {
+                column.native_view(
+                    id,
+                    &name,
+                    (!anchor.is_empty()).then_some(anchor.as_str()),
+                    values,
+                    &words.style(),
+                );
+            } else {
+                column.platform_view(
+                    id,
+                    &name,
+                    (!anchor.is_empty()).then_some(anchor.as_str()),
+                    values,
+                    &words.style(),
+                );
+            }
         }
         "canvas" => column.canvas(&words.style()),
         "vector" => column.vector(words.read(), &[0; 32 * 32 * 4], &words.style()),

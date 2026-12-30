@@ -69,12 +69,13 @@ impl App {
         registry: ControllerRegistry,
     ) -> Result<(), ByardError> {
         controllers::check(program.contracts(), &registry)?;
-        let launch =
-            Launch::<P::Content>::Windows(Some(Box::new(move |defaults, dispatcher, channels| {
+        let launch = Launch::<P::Content>::Windows(Some(Box::new(
+            move |defaults, dispatcher, channels, hub| {
                 Box::new(WindowRuntime::desktop(
-                    program, defaults, dispatcher, channels,
+                    program, defaults, dispatcher, channels, hub,
                 ))
-            })));
+            },
+        )));
         self.launch(launch, registry, P::HAS_PANELS)
     }
 

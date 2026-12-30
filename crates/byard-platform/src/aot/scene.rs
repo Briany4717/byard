@@ -169,6 +169,7 @@ pub(super) struct Extra {
     /// Anchor-driven placement of this element inside an overlay layer.
     pub anchor_to: Option<AnchorTo>,
     pub anchor_point: Option<[f32; 2]>,
+    pub native: Option<usize>,
     pub platform: Option<Box<super::platform::Leaf>>,
     /// Translation of a floating child from its layout position.
     pub anchor_shift: [f32; 2],
@@ -262,6 +263,7 @@ impl Tree {
 
 /// Collects the node events of one visit into a tree.
 pub struct Column<'a> {
+    native: &'a mut super::native::Views,
     tree: &'a mut Tree,
     /// The containers that are open, the innermost last.
     open: &'a mut Vec<usize>,
@@ -595,6 +597,19 @@ impl Column<'_> {
         self.control(style, Kind::Canvas);
     }
 
+    /// Measure and place a registered Rust view.
+    pub fn native_view(
+        &mut self,
+        key: usize,
+        name: &str,
+        anchor: Option<&str>,
+        values: Vec<(String, byard_core::bridge::HostValue)>,
+        style: &Style,
+    ) {
+        let style = self.native.measure(key, name, anchor, values, *style);
+        self.extra().native = Some(key);
+        self.control(&style, Kind::Canvas);
+    }
     /// Place a platform leaf at this position in the view tree.
     pub fn platform_view(
         &mut self,
@@ -823,6 +838,7 @@ impl Column<'_> {
 /// The last tree drawn, and what places it.
 #[derive(Default)]
 pub(super) struct Scene {
+    pub native: super::native::Views,
     pub tree: Tree,
     pub meshes: super::canvas::Meshes,
     pub measurer: Option<TextMeasurer>,
@@ -892,7 +908,9 @@ impl Scene {
         self.tree.clear();
         self.open.clear();
         self.offsets.begin();
+        self.native.begin();
         let mut column = Column {
+            native: &mut self.native,
             tree: &mut self.tree,
             open: &mut self.open,
             motions: &mut self.motions,
@@ -1323,10 +1341,9 @@ fn leaf(
         Kind::Vector(_) => atlas.add_leaf(LeafSize::new(style.text.size, style.text.size)),
         Kind::Image => atlas.add_leaf(sized(100.0, 100.0)),
         Kind::Canvas
-            if item
-                .extra
-                .is_some_and(|i| tree.extras[i].platform.is_some())
-                && (style.width.is_none() || style.height.is_none()) =>
+            if item.extra.is_some_and(|i| {
+                tree.extras[i].platform.is_some() || tree.extras[i].native.is_some()
+            }) && (style.width.is_none() || style.height.is_none()) =>
         {
             atlas.add_filling_leaf(
                 style.width,

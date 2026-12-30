@@ -100,6 +100,17 @@ impl Cursors {
             .map(|region| region.capture)
     }
 
+    /// A narrow control may receive presses outside its visual rectangle.
+    pub fn press(&self, at: (f32, f32), on: Option<Target>) -> Option<Capture> {
+        self.hit(at).or_else(|| {
+            let target = on?;
+            self.0
+                .iter()
+                .rev()
+                .find(|r| r.capture.target == Some(target))
+                .map(|r| r.capture)
+        })
+    }
     pub fn resolve(&self, pointer: Option<(f32, f32)>, captured: Option<Capture>) -> CursorIcon {
         if let Some(press) = captured {
             // Prefer the current pressed style. Keep the original icon if

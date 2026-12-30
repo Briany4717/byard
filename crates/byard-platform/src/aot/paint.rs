@@ -146,6 +146,7 @@ pub(super) struct OpenFusion {
 
 /// Paints a placed scene and records what the runtime hit-tests.
 pub(super) struct Painter<'a> {
+    pub native: &'a mut super::native::Views,
     pub platform: &'a mut super::platform::Views,
     pub surface: byard_core::SurfaceId,
     pub tree: &'a Tree,
@@ -497,6 +498,42 @@ impl Painter<'_> {
         let item = &tree.items[at];
         let extra = item.extra.map(|extra| &tree.extras[extra]);
         let used = self.element(at, &spot, under);
+        if let Some(key) = extra.and_then(|e| e.native) {
+            let rect = Self::bounds(&spot);
+            if !under.through
+                && item
+                    .area
+                    .is_none_or(|i| tree.areas[i].enabled && !tree.areas[i].through)
+            {
+                self.native.target(key, rect, under.seen, self.items.len());
+            }
+            if let Some(frame) = self.frame.as_deref_mut() {
+                self.native.paint(key, frame, rect);
+            }
+            let desc = self
+                .told()
+                .is_some()
+                .then(|| self.native.describe(key, rect))
+                .flatten();
+            let role = desc.as_ref().map_or(AccessRole::Group, |d| d.role());
+            let scope = self.tell(at, &spot, under, Some(role), used, |node| {
+                if let Some(d) = desc {
+                    if node.name.is_none() {
+                        node.name = d.name().map(str::to_owned);
+                    }
+                    if node.description.is_none() {
+                        node.description = d.description().map(str::to_owned);
+                    }
+                    if node.value.is_none() {
+                        node.value = d.value().cloned();
+                    }
+                    node.flags.insert(d.flags());
+                    node.actions.insert(d.actions());
+                }
+            });
+            self.untell(scope);
+            return;
+        }
         if let Some(leaf) = extra.and_then(|extra| extra.platform.as_deref()) {
             let rect = Self::bounds(&spot);
             let view = self.frame.as_deref_mut().and_then(|frame| {
@@ -641,7 +678,10 @@ impl Painter<'_> {
             }
             self.node(child, &inside);
             let place = tree.items[child].rect;
+            // Navigation paints its two screens in transition order. Only
+            // actual siblings inside a screen need overlap boundaries.
             if from != start
+                && tree.extra(child).is_none_or(|e| e.screen.is_none())
                 && (stacked || before.is_some_and(|before| laid_over(before, place)))
                 && let Some(frame) = self.frame.as_deref_mut()
             {

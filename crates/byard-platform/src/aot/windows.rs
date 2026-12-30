@@ -78,6 +78,7 @@ pub struct WindowRuntime<P: WindowProgram> {
     next: u64,
     quit: bool,
     defaults: Window,
+    hub: Option<std::sync::Arc<byard_core::relay::WakeHub>>,
     channels: Option<super::platform::Channels>,
     desktop: bool,
     controllers: Option<Controllers>,
@@ -95,6 +96,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
             next: 0,
             quit: false,
             defaults: Window::default(),
+            hub: None,
             channels: None,
             desktop: false,
             controllers: None,
@@ -122,9 +124,11 @@ impl<P: WindowProgram> WindowRuntime<P> {
         defaults: Window,
         dispatcher: Dispatcher,
         channels: Option<super::platform::Channels>,
+        hub: std::sync::Arc<byard_core::relay::WakeHub>,
     ) -> Self {
         Self {
             defaults,
+            hub: Some(hub),
             desktop: true,
             channels,
             ..Self::new(program)
@@ -264,6 +268,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
             self.next += 1;
             let id = SurfaceId::new(index);
             let mut runtime = Runtime::within(program.mount(&key), spec.size, self.defaults, id);
+            runtime.scene.native.hub = self.hub.as_ref().map(std::sync::Arc::clone);
             runtime.platform.channels = self.channels.clone();
             runtime.set_transparent(spec.transparent);
             Self::settle_panel(&mut runtime, &mut spec);
@@ -389,6 +394,9 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
             }
             let mut frame = relay.acquire_recycled();
             rt.evaluate_tick_inner(&mut frame, &[]);
+            if let Some(c) = &mut self.controllers {
+                rt.scene.native.dispatch(c);
+            }
             let hash = frame
                 .access()
                 .map(byard_core::access::AccessTree::content_hash);
@@ -422,14 +430,23 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
         let Some(controllers) = &mut self.controllers else {
             return false;
         };
+        let mut results = results;
+        let mut changed = false;
+        for window in &mut self.live {
+            let rt = &mut window.runtime;
+            if rt.scene.native.replies(&mut results) {
+                rt.dirty = true;
+                changed = true;
+            }
+        }
         let replies = controllers.replies(results);
         if replies.is_empty() || self.quit {
-            return false;
+            return changed;
         }
         let before = self.program.revision();
         self.program.answer(replies);
         self.dispatch();
-        before != self.program.revision()
+        changed || before != self.program.revision()
     }
 
     fn next_wake(&self) -> Option<Instant> {

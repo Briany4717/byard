@@ -245,7 +245,8 @@ fn draw_popup(
         gap: 0.,
         flip: true,
         match_width: None,
-        dismiss: Some(dismiss),
+        // Only context menus declare dismissal on the anchored child.
+        dismiss: point.map(|_| dismiss),
     });
     send(Node::Area(&Area {
         role: Some("menu"),

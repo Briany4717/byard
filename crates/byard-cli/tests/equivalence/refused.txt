@@ -10,13 +10,7 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Glow`
-    examples/sparkline_view
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Map`
-    examples/aura_weather
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
+expected an assignment or a supported native action: `reader`
     docs/guide/src/rust-native-views.md#commands
 
 unsupported native event: `open_tab`

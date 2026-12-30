@@ -28,6 +28,7 @@ pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use controllers::{Delivery, Order, Reply};
 mod look;
 mod menus;
+mod native;
 mod paint;
 mod platform;
 pub use platform::PlatformCommand;
@@ -606,6 +607,7 @@ impl<V: View> Runtime<V> {
     fn moves(&self) -> bool {
         let glows = &self.scene.glows;
         !self.scene.tree.leaving.is_empty()
+            || self.scene.native.repaint
             || self.view.animates()
             || self.scene.motions.active()
             || self.scene.turns.active()
@@ -655,7 +657,11 @@ impl<V: View> Runtime<V> {
             }
             self.scrolling.read = frame.access_wanted();
         }
+        if frame.is_some() {
+            self.scene.native.repaint = false;
+        }
         Painter {
+            native: &mut self.scene.native,
             platform: &mut self.platform,
             surface: self.surface,
             tree: &self.scene.tree,
@@ -688,6 +694,7 @@ impl<V: View> Runtime<V> {
         }
         .window(self.size);
         if let Some(frame) = frame {
+            self.scene.native.sweep(frame);
             self.platform.sweep(&self.scene.tree, frame);
         }
         self.edit.sweep(self.seq);
@@ -917,6 +924,16 @@ impl<V: View> Runtime<V> {
 
     #[allow(clippy::too_many_lines)]
     fn input_event(&mut self, event: &InputEvent) {
+        if event.kind == EventKind::PointerDown {
+            self.dismiss_outside(event.pos);
+        }
+        if self.scene.native.has_targets() && event.kind.is_positional() {
+            let owner = self.press_owner(event.pos);
+            if self.scene.native.input(event, self.layers.floor, owner) {
+                self.dirty = true;
+                return;
+            }
+        }
         if matches!(
             event.kind,
             EventKind::DragOver | EventKind::Drop | EventKind::DragLeave
@@ -1278,6 +1295,7 @@ impl<V: View> Runtime<V> {
         self.let_go();
         let captured = self.press.as_ref().and_then(|press| press.cursor);
         let needs_draw = self.dirty
+            || self.scene.native.dirty()
             || self.platform.dirty()
             || saw_access
             || self.moves()
@@ -1296,6 +1314,9 @@ impl<V: View> Runtime<V> {
             frame.begin_access();
         }
         self.visit(Some(&mut *frame));
+        if let Some(c) = &mut self.controllers {
+            self.scene.native.dispatch(c);
+        }
         let previous_focus = self.focus;
         self.sync_focus();
         frame.set_pointer_cursor(self.scene.cursors.resolve(self.pointer, captured));
@@ -1344,14 +1365,20 @@ impl<V: View> LogicRuntime for Runtime<V> {
         let Some(c) = &mut self.controllers else {
             return false;
         };
+        let mut results = results;
+        let changed = self.scene.native.replies(&mut results);
+        self.dirty |= changed;
+        if results.is_empty() {
+            return changed;
+        }
         let replies = c.replies(results);
         let Some(update) = self.view.answer(replies) else {
-            return false;
+            return changed;
         };
         self.dispatch();
         Self::report_overflow(update.overflow);
         self.dirty |= update.changed;
-        update.changed
+        changed || update.changed
     }
 
     fn next_wake(&self) -> Option<std::time::Instant> {
@@ -1364,7 +1391,11 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 
     fn wants_another_frame(&self) -> bool {
-        self.sizes.told || self.scrolling.corrected || self.scrolling.is_settling() || self.moves()
+        self.scene.native.dirty()
+            || self.sizes.told
+            || self.scrolling.corrected
+            || self.scrolling.is_settling()
+            || self.moves()
     }
 
     fn at_rest(&self) -> Option<std::time::Duration> {
@@ -1395,6 +1426,7 @@ type StartWindows = Box<
             Window,
             byard_core::bridge::Dispatcher,
             Option<platform::Channels>,
+            std::sync::Arc<byard_core::relay::WakeHub>,
         ) -> Box<dyn LogicRuntime>
         + Send,
 >;
@@ -1475,7 +1507,8 @@ impl<V: View> PlatformHost for Host<V> {
         let defaults = self.asked;
         let dispatcher = engine.dispatcher(std::mem::take(&mut self.registry));
         let channels = platform::channels(&mut engine, self.presenter.take());
-        engine.start_logic_from_view(move |_| start(defaults, dispatcher, channels))?;
+        let hub = engine.view_wake_hub();
+        engine.start_logic_from_view(move |_| start(defaults, dispatcher, channels, hub))?;
         self.engine = Some(engine);
         Ok(())
     }
@@ -1808,8 +1841,10 @@ impl<V: View> PlatformHost for Host<V> {
         self.vector_acks = Some(crossbeam_channel::Sender::clone(&tx));
         engine.set_vector_ack_sender(tx);
         let channels = platform::channels(&mut engine, self.presenter.take());
+        let hub = engine.view_wake_hub();
         engine.start_logic_from_view(move |_| {
             let mut runtime = Runtime::within(view, logical(size), asked, SurfaceId::MAIN);
+            runtime.scene.native.hub = Some(hub);
             runtime.platform.channels = channels;
             runtime.vectors.acks = Some(rx);
             runtime.controllers = dispatcher.map(controllers::Controllers::new);

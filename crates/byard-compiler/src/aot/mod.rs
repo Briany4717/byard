@@ -2441,9 +2441,7 @@ impl<'a> Lower<'a> {
             Member::Element(el) if matches!(el.name.as_str(), "Window" | "Panel") => {
                 self.native_window(el, env)?
             }
-            Member::Element(el) if el.declaration.as_ref().is_some_and(|d| d.platform) => {
-                self.platform_view(el, env)?
-            }
+            Member::Element(el) if el.declaration.is_some() => self.platform_view(el, env)?,
             Member::Element(el) if el.name.as_str() == "MenuBar" => self.menu_bar(el, env)?,
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
             Member::Element(el) if el.name.as_str() == "Image" => self.image(el, env)?,

@@ -431,9 +431,19 @@ fn is_quad(expr: &Expr) -> bool {
 
 /// Whether an element is only around the one element in it, so that how faded
 /// it is can be left to that one while it draws nothing itself.
-fn only_carries(el: &ElementNode) -> bool {
+fn only_carries(el: &ElementNode, env: &Bindings<'_>) -> bool {
+    // A slot occupies one position in the source but can expand to siblings.
+    let children = match el.children.as_slice() {
+        [Member::Element(child)] if env.slots.contains_key(&child.name) => env
+            .slots
+            .get(&child.name)
+            .copied()
+            .flatten()
+            .map_or(&[][..], |(members, _)| members),
+        children => children,
+    };
     matches!(el.name.as_str(), "Box" | "Row" | "Column" | "ZStack")
-        && matches!(el.children.as_slice(), [Member::Element(el)] if el.name.as_str() != "Spacer")
+        && matches!(children, [Member::Element(el)] if el.name.as_str() != "Spacer")
 }
 
 impl<'a> Lower<'a> {
@@ -859,7 +869,7 @@ impl<'a> Lower<'a> {
                     }
                 }
                 let draws = |attr: &Attr| draws_itself(attr.name.as_str());
-                if only_carries(el) && !attrs.iter().any(|attr| draws(attr)) {
+                if only_carries(el, env) && !attrs.iter().any(|attr| draws(attr)) {
                     let mut carries = "true".to_owned();
                     for state in states.iter().filter(|s| s.attrs.iter().any(draws)) {
                         let _ = write!(carries, " && !({})", state.cond);

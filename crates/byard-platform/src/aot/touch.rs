@@ -649,7 +649,7 @@ impl<V: View> Runtime<V> {
             pointer: event.pointer,
             on,
             pos: event.pos,
-            cursor: self.scene.cursors.hit(event.pos),
+            cursor: self.scene.cursors.press(event.pos, on),
             time_ms: event.time_ms,
             clock_ms: self.now_ms,
             far: false,

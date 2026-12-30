@@ -119,6 +119,9 @@ impl<'a> Lower<'a> {
                     (NativePropType::Float, Kind::Float | Kind::Int) => {
                         format!("PlatformProp::Float(({code}) as f64)")
                     }
+                    (NativePropType::Floats, Kind::List(super::expr::ElemKind::FLOAT)) => {
+                        format!("PlatformProp::Floats(({code}).to_vec())")
+                    }
                     (NativePropType::Bool, Kind::Bool) => format!("PlatformProp::Bool({code})"),
                     _ => return Err((attr.span, "unsupported platform property type")),
                 }
@@ -129,8 +132,9 @@ impl<'a> Lower<'a> {
         let id = parts.id.ok_or((el.span, "missing platform identity"))?;
         let props = self.props_in(&parts.rest, &parts.states, Role::Drawn, el, env)?;
         let name = &decl.name;
+        let native = !decl.platform;
         let anchor = el.anchor_name.as_ref().map(|a| a.as_str());
-        let node=props.sent(|p|format!("send(Node::Platform{{id:{id},name:{name:?},anchor:{anchor:?},values:vec![{values}],props:{p}}});"));
+        let node=props.sent(|p|format!("send(Node::Platform{{id:{id},native:{native},name:{name:?},anchor:{anchor:?},values:vec![{values}],props:{p}}});"));
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         visit.push_str(&parts.before);
         visit.push_str(&node);

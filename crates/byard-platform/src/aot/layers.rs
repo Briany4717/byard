@@ -302,23 +302,31 @@ impl Under {
 }
 
 impl<V: View> Runtime<V> {
-    /// A press let go at `at`, where nothing answers to it: beside the content of a
-    /// modal layer it is what closes that; otherwise, outside both an anchored
-    /// panel and its anchor, it runs the topmost light-dismiss action.
+    /// Modal scrims handle unclaimed releases.
     pub(super) fn press_aside(&mut self, at: (f32, f32)) {
-        let on = |keep: &[f32; 4]| super::touch::holds(*keep, at);
-        if !self.layers.keep.iter().any(on)
+        if !self
+            .layers
+            .keep
+            .iter()
+            .any(|rect| super::touch::holds(*rect, at))
             && let Some(action) = self.layers.aside
         {
             self.run(action, &Details::default());
-            return;
         }
-        if let Some((action, panel, anchor)) = self.layers.light.last().copied() {
-            let in_anchor = anchor.is_some_and(|rect| super::touch::holds(rect, at));
-            if !super::touch::holds(panel, at) && !in_anchor {
-                self.run(action, &Details::default());
+    }
+
+    /// Dismiss every panel outside the press before routing the press itself.
+    pub(super) fn dismiss_outside(&mut self, at: (f32, f32)) {
+        let mut pending = std::mem::take(&mut self.layers.light);
+        pending.retain(|(action, panel, anchor)| {
+            if super::touch::holds(*panel, at) || anchor.is_some_and(|r| super::touch::holds(r, at))
+            {
+                return true;
             }
-        }
+            self.run(*action, &Details::default());
+            false
+        });
+        self.layers.light = pending;
     }
 
     /// Escape closes the topmost of the layers that can be, and says whether there

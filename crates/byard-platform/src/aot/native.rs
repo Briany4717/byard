@@ -38,6 +38,7 @@ use byard_core::{
     render::{NativeCall, RequestKey},
 };
 struct Mounted {
+    anchor: Option<String>,
     requests: HashMap<u64, (RequestKey, CallHandle)>,
     id: NativeViewId,
     view: Box<dyn NativeView>,
@@ -145,7 +146,7 @@ impl Views {
         &mut self,
         key: usize,
         name: &str,
-        _anchor: Option<&str>,
+        anchor: Option<&str>,
         values: Vec<(String, HostValue)>,
         mut style: Style,
     ) -> Style {
@@ -158,6 +159,7 @@ impl Views {
                 .get_or_insert_with(|| Arc::new(WakeHub::standalone()));
             view.attach(&AttachCtx::with_shared(&hub.wake_for(&wake), &self.shared));
             Mounted {
+                anchor: anchor.map(str::to_owned),
                 requests: HashMap::new(),
                 id: NativeViewId::new(NEXT.fetch_add(1, Ordering::Relaxed)),
                 view,
@@ -199,6 +201,20 @@ impl Views {
             frame.request_full_redraw();
             self.repaint = true;
         }
+    }
+    pub fn command(&mut self, command: super::PlatformCommand) -> Result<HostValue, HostValue> {
+        let target = self.targets.iter().find(|t| {
+            self.live
+                .get(&t.key)
+                .is_some_and(|entry| entry.anchor.as_deref() == Some(command.anchor))
+        });
+        let Some(entry) = target.and_then(|t| self.live.get_mut(&t.key)) else {
+            return Err(HostValue::Record(vec![(
+                "kind".into(),
+                HostValue::Str("not_mounted".into()),
+            )]));
+        };
+        entry.view.invoke_command(command.name, command.args)
     }
     pub fn dispatch(&mut self, controllers: &mut super::controllers::Controllers) {
         for (key, call) in self.calls.drain(..) {

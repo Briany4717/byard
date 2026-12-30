@@ -19,6 +19,8 @@ use std::{
 
 /// One ordered call to the OS view on the receiving surface.
 pub struct PlatformCommand {
+    /// Success and failure handlers for a Rust widget, in that order.
+    pub native: Option<[Option<usize>; 2]>,
     /// Byld anchor.
     pub anchor: &'static str,
     /// Declared method.
@@ -288,6 +290,7 @@ mod tests {
         tree.extras[0].platform.as_mut().unwrap().values[0].1 = HostValue::Str("second".into());
         paint(&mut views, &tree);
         let command = || PlatformCommand {
+            native: None,
             anchor: "page",
             name: "find",
             args: vec![HostValue::Str("needle".into())],

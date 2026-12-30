@@ -1098,9 +1098,11 @@ pub enum Segment {
     /// Close the subpath.
     Close,
 }
-/// A fire-and-forget call to the mounted platform view.
+/// Ordered call to a mounted view.
 #[derive(Clone, Debug)]
 pub struct PlatformCommand{
+    /// Rust widget success and failure actions, if this targets a widget.
+    pub native:Option<[Option<usize>;2]>,
     /// The name following as.
     pub anchor:&'static str,
     /// Declared command.
@@ -1109,7 +1111,7 @@ pub struct PlatformCommand{
     pub args:Vec<PlatformProp>,
 }
 /// A property crossing the boundary to a platform view.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code)]
 pub enum PlatformProp {
     /// Numeric series.
@@ -2550,9 +2552,20 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("fn take_drag_out(&mut self) -> Option<(&'static str, String)> { View::take_drag_out(self) }\n");
         }
         if model.platform_commands {
-            out.push_str("fn take_platform_commands(&mut self)->Vec<byard_platform::aot::PlatformCommand>{
+            out.push_str("fn native_result(&mut self,action:usize,value:byard_core::bridge::HostValue)->Option<byard_platform::aot::Update>{
+use byard_core::bridge::HostValue;
+let reply=match value{
+HostValue::Int(n)=>Some(PlatformProp::Int(n)),
+HostValue::Float(n)=>Some(PlatformProp::Float(n)),
+HostValue::Bool(v)=>Some(PlatformProp::Bool(v)),
+HostValue::Str(s)=>Some(PlatformProp::Str(s)),
+_=>None,
+};
+self.act(action,&Details{reply:reply.as_ref(),..Details::default()}).map(|u|byard_platform::aot::Update{changed:u.changed,overflow:u.overflow})
+}
+fn take_platform_commands(&mut self)->Vec<byard_platform::aot::PlatformCommand>{
                 View::take_platform_commands(self).into_iter().map(|c|byard_platform::aot::PlatformCommand{
-                    anchor:c.anchor,name:c.name,args:c.args.into_iter().map(PlatformProp::host).collect()
+                    native:c.native,anchor:c.anchor,name:c.name,args:c.args.into_iter().map(PlatformProp::host).collect()
                 }).collect()
             }");
         }
@@ -3092,7 +3105,7 @@ const WINDOW: &str = r"
 
     fn activate(&mut self, action: usize, with: &byard_platform::aot::Details<'_>) -> Option<std::ops::Range<u32>> {
         let byard_platform::aot::Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image, screen_x, screen_y, outside } = *with;
-        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image, screen_x, screen_y, outside }).and_then(|update| update.overflow)
+        self.act(action, &Details { reply:None,x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image, screen_x, screen_y, outside }).and_then(|update| update.overflow)
     }
 
     fn set_number(&mut self, control: usize, value: f64) -> Option<std::ops::Range<u32>> {

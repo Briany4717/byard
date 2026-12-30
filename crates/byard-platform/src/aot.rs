@@ -211,6 +211,14 @@ pub trait View: Send + 'static {
         None
     }
 
+    /// Resume an action after a native widget command.
+    fn native_result(
+        &mut self,
+        _action: usize,
+        _value: byard_core::bridge::HostValue,
+    ) -> Option<Update> {
+        None
+    }
     /// Drain platform commands before routing the next event.
     fn take_platform_commands(&mut self) -> Vec<PlatformCommand> {
         Vec::new()
@@ -1252,8 +1260,28 @@ impl<V: View> Runtime<V> {
 
 impl<V: View> Runtime<V> {
     fn dispatch(&mut self) {
-        for command in self.view.take_platform_commands() {
-            self.platform.command(&self.scene.tree, command);
+        // Bound re-entrant command handlers just as the interpreter does.
+        for _ in 0..1024 {
+            let commands = self.view.take_platform_commands();
+            if commands.is_empty() {
+                break;
+            }
+            for command in commands {
+                let Some([ok, err]) = command.native else {
+                    self.platform.command(&self.scene.tree, command);
+                    continue;
+                };
+                let (action, value) = match self.scene.native.command(command) {
+                    Ok(value) => (ok, value),
+                    Err(error) => (err, error),
+                };
+                self.dirty = true;
+                if let Some(action) = action
+                    && let Some(update) = self.view.native_result(action, value)
+                {
+                    Self::report_overflow(update.overflow);
+                }
+            }
         }
         if let Some(c) = &mut self.controllers {
             c.dispatch(self.view.take_orders());

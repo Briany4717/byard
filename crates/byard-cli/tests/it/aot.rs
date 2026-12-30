@@ -6665,8 +6665,15 @@ fn compiled_platform_commands_preserve_the_target_and_argument_order() {
         project.0.join("main.byd"),
         r#"
 View Main() {
+    var hits=0
     Browser #[url: "start", width: 200, height: 80] as page
-    Button("Run") => { page.back() page.find("needle", true) }
+    Document as reader
+    Button("Run") => {
+        page.back()
+        page.find("needle", true)
+        reader.find("other") ok n => { hits=n } err e => { hits=0 }
+    }
+    Text("{hits}")
 }
 "#,
     )
@@ -6685,6 +6692,8 @@ url = "str"
 [platform_views.Browser.commands]
 back = {{}}
 find = {{ args = ["str", "bool"] }}
+[native_views.Document.commands]
+find = {{ args = ["str"], returns = "int" }}
 "#
             ),
         )
@@ -6708,7 +6717,14 @@ fn main(){
     v.visit(|node|if let Node::Button{action,..}=node{button=Some(action)});
     v.tap(button.unwrap()).unwrap();
     let calls=v.take_platform_commands();
-    assert_eq!(calls.len(),2);
+    assert_eq!(calls.len(),3);
+    assert_eq!(calls[0].native,None);
+    let [Some(ok),Some(err)]=calls[2].native.unwrap() else{panic!("missing reply arms")};
+    assert_eq!(calls[2].anchor,"reader");
+    assert!(v.act(ok,&native::Details{reply:Some(&PlatformProp::Int(17)),..Default::default()}).unwrap().changed);
+    assert_eq!(v.state(),&[17]);
+    assert!(v.act(err,&native::Details::default()).unwrap().changed);
+    assert_eq!(v.state(),&[0]);
     assert_eq!((calls[0].anchor,calls[0].name),("page","back"));
     assert!(calls[0].args.is_empty());
     assert_eq!((calls[1].anchor,calls[1].name),("page","find"));

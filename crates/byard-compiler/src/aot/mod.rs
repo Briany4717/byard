@@ -619,7 +619,7 @@ fn lower_with_scopes<'a>(
         expressions: Expressions::new(root, &program.desugared, theme),
         model: Model {
             has_platform_targets: anywhere(
-                &|member| matches!(member,Member::Element(el) if el.anchor_name.is_some() && el.declaration.as_ref().is_some_and(|d|d.platform && !d.commands.is_empty())),
+                &|member| matches!(member,Member::Element(el) if el.anchor_name.is_some() && el.declaration.as_ref().is_some_and(|d|!d.commands.is_empty())),
             ),
             ..Model::default()
         },

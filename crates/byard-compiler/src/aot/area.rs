@@ -89,6 +89,8 @@ pub enum Event {
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Details<'a> {
+    /// Value returned by a native command.
+    pub reply:Option<&'a PlatformProp>,
     /// Where the pointer is, from the top left corner of the element, or where
     /// one that was measured is in the one it is inside of.
     pub x: f64,

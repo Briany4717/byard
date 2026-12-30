@@ -723,7 +723,7 @@ macro_rules! mounted {
                 let update = match act {
                     Act::Act(action, [x, y, width, height, dx, dy, amount, screen_x, screen_y], key, [phase, direction], [precise, outside], [files, urls], text, image) => {
                         use $crate::$module::Details;
-                        self.act(action, &Details { x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image, screen_x, screen_y, outside })
+                        self.act(action, &Details { reply:None,x, y, width, height, dx, dy, key, precise, phase, direction, amount, files, urls, text, image, screen_x, screen_y, outside })
                     }
                     Act::Tap(action) => self.tap(action),
                     Act::Text(control, value) => self.input(Input::Text { control, value }),

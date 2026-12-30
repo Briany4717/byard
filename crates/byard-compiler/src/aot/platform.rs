@@ -14,7 +14,19 @@ impl<'a> Lower<'a> {
         expr: &'a Expr,
         env: &Bindings<'a>,
     ) -> Result<Option<String>, Failure> {
-        let Expr::Call { callee, args, .. } = expr else {
+        let (call, ok, err) = match expr {
+            Expr::ControllerCall {
+                call,
+                ok,
+                err,
+                each: None,
+                done: None,
+                latest: false,
+                ..
+            } => (call.as_ref(), ok.as_ref(), err.as_ref()),
+            _ => (expr, None, None),
+        };
+        let Expr::Call { callee, args, .. } = call else {
             return Ok(None);
         };
         let Expr::Member { base, field, .. } = callee.as_ref() else {
@@ -29,17 +41,26 @@ impl<'a> Lower<'a> {
         let Some(root) = super::root_view(&self.program.views) else {
             return Ok(None);
         };
+        let found = std::cell::Cell::new(None);
         let matches = |member: &Member| {
             let Member::Element(el) = member else {
                 return false;
             };
-            el.anchor_name.as_ref() == Some(receiver)
-                && el.declaration.as_ref().is_some_and(|d| {
-                    d.platform
-                        && d.commands
-                            .iter()
-                            .any(|c| c.name == field.as_str() && c.args.len() == args.len())
-                })
+            if el.anchor_name.as_ref() != Some(receiver) {
+                return false;
+            }
+            let Some(d) = el.declaration.as_ref() else {
+                return false;
+            };
+            let Some(command) = d
+                .commands
+                .iter()
+                .find(|c| c.name == field.as_str() && c.args.len() == args.len())
+            else {
+                return false;
+            };
+            found.set(Some((d.platform, command.returns)));
+            true
         };
         if !super::any_member(
             &root.body,
@@ -51,6 +72,19 @@ impl<'a> Lower<'a> {
         ) {
             return Ok(None);
         }
+        let Some((platform, returns)) = found.get() else {
+            return Ok(None);
+        };
+        let native = if platform {
+            if ok.is_some() || err.is_some() {
+                return Ok(None);
+            }
+            "None".to_owned()
+        } else {
+            let success = self.command_arm(ok, returns, env)?;
+            let failure = self.command_arm(err, None, env)?;
+            format!("Some([{success},{failure}])")
+        };
         let mut values = String::new();
         for arg in args {
             let value = self.expressions.compile_in(&arg.value, &env.values, None)?;
@@ -78,10 +112,46 @@ impl<'a> Lower<'a> {
             ));
         }
         Ok(Some(format!(
-            "_rvars.platform_commands.push(PlatformCommand{{anchor:{:?},name:{:?},args:vec![{values}]}});",
+            "_rvars.platform_commands.push(PlatformCommand{{native:{native},anchor:{:?},name:{:?},args:vec![{values}]}});",
             receiver.as_str(),
             field.as_str()
         )))
+    }
+    fn command_arm(
+        &mut self,
+        arm: Option<&'a crate::parser::ast::ResultArm>,
+        returns: Option<NativePropType>,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let Some(arm) = arm else {
+            return Ok("None".into());
+        };
+        let mut local = env.child();
+        local.writable.remove(&arm.binding);
+        local
+            .values
+            .insert(&arm.binding, self.expressions.place(Kind::None, "()"));
+        let mut before = String::new();
+        if let Some(ty) = returns {
+            let (kind, variant, expr) = match ty {
+                NativePropType::Int | NativePropType::Color => (Kind::Int, "Int", "*_value"),
+                NativePropType::Float => (Kind::Float, "Float", "*_value"),
+                NativePropType::Bool => (Kind::Bool, "Bool", "*_value"),
+                NativePropType::Str => (Kind::Str, "Str", "Str::Owned(_value.to_string())"),
+                _ => return Err((arm.span, "unsupported command reply type")),
+            };
+            let value = self.expressions.place(kind, "_reply");
+            local.values.insert(&arm.binding, value);
+            before = format!(
+                "let Some(PlatformProp::{variant}(_value))=_with.reply else {{return None;}};let _reply={expr};"
+            );
+        }
+        let outer = std::mem::take(&mut self.flow);
+        let body = self.handler(&arm.action, &local);
+        self.flow = outer;
+        before.push_str(&body?);
+        let id = self.run_by(&before, &local);
+        Ok(format!("Some({id})"))
     }
     pub(super) fn platform_view(
         &mut self,

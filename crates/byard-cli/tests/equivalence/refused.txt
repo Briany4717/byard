@@ -10,8 +10,5 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
-expected an assignment or a supported native action: `reader`
-    docs/guide/src/rust-native-views.md#commands
-
 unsupported native event: `open_tab`
     examples/web_shell

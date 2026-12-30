@@ -863,6 +863,39 @@ enum Checks {
     Windows(Vec<WindowFrame>),
 }
 
+fn window_description(s: &byard_core::SurfaceSpec) -> String {
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {} {} {:?} {:?}",
+        s.name,
+        s.title,
+        s.position,
+        s.min_size,
+        s.max_size,
+        s.titlebar_buttons_offset,
+        s.titlebar == byard_core::Titlebar::Hidden,
+        s.resizable,
+        s.decorations,
+        s.transparent,
+        s.handles_close,
+        s.layer.as_ref().map(|l| {
+            use byard_core::surface::placement::Anchors;
+            let m = l.margin;
+            (
+                [Anchors::TOP, Anchors::RIGHT, Anchors::BOTTOM, Anchors::LEFT]
+                    .map(|a| l.anchors.contains(a)),
+                [
+                    format!("{:?}", l.layer),
+                    format!("{:?}", l.keyboard),
+                    format!("{:?}", l.input),
+                    format!("{:?}", l.exclusive),
+                ],
+                [m.top, m.right, m.bottom, m.left],
+            )
+        }),
+        s.layer.as_ref().and_then(|l| l.screen.as_deref())
+    )
+}
+
 fn window_frames(
     program: &ResolvedProgram,
     theme: Theme,
@@ -953,36 +986,7 @@ fn window_frames(
                     l.anchors.contains(Anchors::TOP | Anchors::BOTTOM),
                 )
             }),
-            spec: format!(
-                "{:?} {:?} {:?} {:?} {:?} {:?} {} {} {} {} {} {:?} {:?}",
-                s.name,
-                s.title,
-                s.position,
-                s.min_size,
-                s.max_size,
-                s.titlebar_buttons_offset,
-                s.titlebar == byard_core::Titlebar::Hidden,
-                s.resizable,
-                s.decorations,
-                s.transparent,
-                s.handles_close,
-                s.layer.as_ref().map(|l| {
-                    use byard_core::surface::placement::Anchors;
-                    let m = l.margin;
-                    (
-                        [Anchors::TOP, Anchors::RIGHT, Anchors::BOTTOM, Anchors::LEFT]
-                            .map(|a| l.anchors.contains(a)),
-                        [
-                            format!("{:?}", l.layer),
-                            format!("{:?}", l.keyboard),
-                            format!("{:?}", l.input),
-                            format!("{:?}", l.exclusive),
-                        ],
-                        [m.top, m.right, m.bottom, m.left],
-                    )
-                }),
-                s.layer.as_ref().and_then(|l| l.screen.as_deref())
-            ),
+            spec: window_description(s),
             size: session
                 .interp
                 .surface_size(id)

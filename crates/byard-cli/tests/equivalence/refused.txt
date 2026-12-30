@@ -9,6 +9,3 @@
 # this list, write it again and read the diff:
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
-
-unsupported native event: `open_tab`
-    examples/web_shell

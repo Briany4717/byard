@@ -268,6 +268,10 @@ struct SlotEnv<'a> {
 }
 
 #[derive(Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each independent feature controls emission of a different part of the generated module"
+)]
 struct Model {
     fonts: Vec<String>,
     integers: Vec<String>,
@@ -278,6 +282,7 @@ struct Model {
     scroll_controls: HashMap<(usize, String), usize>,
     has_controlled_sliders: bool,
     has_drag_out: bool,
+    platform_events: bool,
     platform_commands: bool,
     has_platform_targets: bool,
     menus: bool,
@@ -2439,7 +2444,7 @@ impl<'a> Lower<'a> {
                 self.container(el, env)?;
             }
             Member::Element(el) if matches!(el.name.as_str(), "Window" | "Panel") => {
-                self.native_window(el, env)?
+                self.native_window(el, env)?;
             }
             Member::Element(el) if el.declaration.is_some() => self.platform_view(el, env)?,
             Member::Element(el) if el.name.as_str() == "MenuBar" => self.menu_bar(el, env)?,

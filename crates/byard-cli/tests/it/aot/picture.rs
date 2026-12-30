@@ -758,6 +758,53 @@ impl Remote {
     }
 }
 
+fn platform_element(words: &mut Words<'_>, column: &mut Column<'_>) {
+    use byard_core::bridge::HostValue;
+    let id = words.read();
+    let native: bool = words.read();
+    let name = words.text();
+    let anchor = words.text();
+    let events = (0..words.read::<usize>())
+        .map(|_| (words.text(), words.read::<usize>()))
+        .collect();
+    let values = (0..words.read::<usize>())
+        .map(|_| {
+            let key = words.text();
+            let value = match words.word() {
+                "int" => HostValue::Int(words.read()),
+                "float" => HostValue::Float(words.read()),
+                "floats" => HostValue::List(
+                    (0..words.read::<usize>())
+                        .map(|_| HostValue::Float(words.read()))
+                        .collect(),
+                ),
+                "bool" => HostValue::Bool(words.read()),
+                "str" => HostValue::Str(words.text()),
+                other => panic!("unknown platform property {other}"),
+            };
+            (key, value)
+        })
+        .collect();
+    if native {
+        column.native_view(
+            id,
+            &name,
+            (!anchor.is_empty()).then_some(anchor.as_str()),
+            values,
+            &words.style(),
+        );
+    } else {
+        column.platform_view_with_events(
+            id,
+            &name,
+            (!anchor.is_empty()).then_some(anchor.as_str()),
+            values,
+            events,
+            &words.style(),
+        );
+    }
+}
+
 /// Puts an element, or what is said of the next one, in `column`: a line of what a
 /// view drew.
 fn element(line: &str, column: &mut Column<'_>) {
@@ -798,48 +845,7 @@ fn element(line: &str, column: &mut Column<'_>) {
         }
         "open" => column.open(&words.style()),
         "close" => column.close(),
-        "platform" => {
-            use byard_core::bridge::HostValue;
-            let id = words.read();
-            let native: bool = words.read();
-            let name = words.text();
-            let anchor = words.text();
-            let values = (0..words.read::<usize>())
-                .map(|_| {
-                    let key = words.text();
-                    let value = match words.word() {
-                        "int" => HostValue::Int(words.read()),
-                        "float" => HostValue::Float(words.read()),
-                        "floats" => HostValue::List(
-                            (0..words.read::<usize>())
-                                .map(|_| HostValue::Float(words.read()))
-                                .collect(),
-                        ),
-                        "bool" => HostValue::Bool(words.read()),
-                        "str" => HostValue::Str(words.text()),
-                        other => panic!("unknown platform property {other}"),
-                    };
-                    (key, value)
-                })
-                .collect();
-            if native {
-                column.native_view(
-                    id,
-                    &name,
-                    (!anchor.is_empty()).then_some(anchor.as_str()),
-                    values,
-                    &words.style(),
-                );
-            } else {
-                column.platform_view(
-                    id,
-                    &name,
-                    (!anchor.is_empty()).then_some(anchor.as_str()),
-                    values,
-                    &words.style(),
-                );
-            }
-        }
+        "platform" => platform_element(&mut words, column),
         "canvas" => column.canvas(&words.style()),
         "vector" => column.vector(words.read(), &[0; 32 * 32 * 4], &words.style()),
         "image" => {

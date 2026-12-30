@@ -932,6 +932,20 @@ impl<V: View> Runtime<V> {
 
     #[allow(clippy::too_many_lines)]
     fn input_event(&mut self, event: &InputEvent) {
+        if event.kind == EventKind::PlatformEvent {
+            if let Some(InputPayload::Platform {
+                view,
+                event: name,
+                value,
+            }) = &event.payload
+                && let Some(action) = self.platform.handler(&self.scene.tree, *view, name)
+                && let Some(update) = self.view.native_result(action, value.clone())
+            {
+                Self::report_overflow(update.overflow);
+                self.dirty |= update.changed;
+            }
+            return;
+        }
         if event.kind == EventKind::PointerDown {
             self.dismiss_outside(event.pos);
         }

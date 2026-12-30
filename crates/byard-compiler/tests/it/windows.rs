@@ -1366,7 +1366,7 @@ View Main() {
 }
 "#,
     );
-    assert!(w.interp.surface_ids().is_empty());
+    assert_eq!(w.interp.surface_ids(), []);
     assert!(!w.interp.quit_requested());
     w.set("screen", Value::Str("welcome".into()));
     w.settle();
@@ -1384,7 +1384,7 @@ View Main() {
     assert!(!w.interp.quit_requested());
     w.tap("Iris", 50.0, 50.0);
     assert_eq!(w.destroyed(), [welcome, project]);
-    assert!(w.interp.surface_ids().is_empty());
+    assert_eq!(w.interp.surface_ids(), []);
     assert!(w.interp.quit_requested());
 }
 
@@ -1404,7 +1404,7 @@ View Main() {
 "#,
     );
     w.close("Setup");
-    assert!(w.interp.surface_ids().is_empty());
+    assert_eq!(w.interp.surface_ids(), []);
     assert!(!w.interp.quit_requested());
 }
 
@@ -1424,6 +1424,6 @@ View Unused() {
 "#,
     );
     w.close("Editor");
-    assert!(w.interp.surface_ids().is_empty());
+    assert_eq!(w.interp.surface_ids(), []);
     assert!(w.interp.quit_requested());
 }

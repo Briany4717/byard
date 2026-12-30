@@ -268,6 +268,21 @@ impl<'a> Lower<'a> {
         attrs: &mut Vec<&'a Attr>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
+        if let Some(i) = attrs.iter().position(|attr| attr.name.as_str() == "at") {
+            let attr = attrs.remove(i);
+            if attrs.iter().any(|a| a.name.as_str() == "anchor_to") {
+                return Err((attr.span, "at and anchor_to cannot be combined"));
+            }
+            let Expr::Tuple(pair, _) = prop(attr)? else {
+                return Err((attr.span, "expected viewport coordinates"));
+            };
+            let [x, y] = pair.as_slice() else {
+                return Err((attr.span, "expected viewport coordinates"));
+            };
+            let x = self.number(&x.value, env)?;
+            let y = self.number(&y.value, env)?;
+            return Ok(format!("send(Node::AnchorPoint({x},{y}));\n"));
+        }
         let Some(to_attr) = attrs
             .iter()
             .find(|attr| attr.name.as_str() == "anchor_to")

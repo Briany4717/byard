@@ -795,10 +795,11 @@ impl<V: View> Runtime<V> {
                     self.happen_at(event.pos, Event::Tap);
                     self.last_tap = Some((event.time_ms, target));
                 }
-            } else if !press.long && long >= LONG_PRESS_MS {
-                if press.pointer == PointerId::MOUSE || !self.secondary(event.pos) {
-                    self.happen_at(event.pos, Event::LongPress);
-                }
+            } else if !press.long
+                && long >= LONG_PRESS_MS
+                && (press.pointer == PointerId::MOUSE || !self.secondary(event.pos))
+            {
+                self.happen_at(event.pos, Event::LongPress);
             }
         }
         self.touched();

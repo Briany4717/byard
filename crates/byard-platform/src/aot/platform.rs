@@ -30,6 +30,7 @@ pub struct PlatformCommand {
 }
 
 pub(super) struct Leaf {
+    pub events: Vec<(String, usize)>,
     pub key: usize,
     pub name: String,
     pub anchor: Option<String>,
@@ -171,6 +172,22 @@ impl Views {
         view
     }
 
+    pub fn handler(
+        &self,
+        tree: &super::scene::Tree,
+        id: PlatformViewId,
+        event: &str,
+    ) -> Option<usize> {
+        let leaf = tree
+            .extras
+            .iter()
+            .filter_map(|e| e.platform.as_ref())
+            .find(|leaf| self.live.get(&leaf.key).is_some_and(|view| view.id == id))?;
+        leaf.events
+            .iter()
+            .find(|(name, _)| name == event)
+            .map(|(_, action)| *action)
+    }
     pub fn command(&self, tree: &super::scene::Tree, command: PlatformCommand) {
         let Some(view) = tree
             .extras
@@ -257,6 +274,7 @@ mod tests {
         tree.extras.push(Extra {
             platform: Some(Box::new(Leaf {
                 key: 12,
+                events: vec![("title".into(), 7)],
                 name: "CompiledProbe".into(),
                 anchor: Some("page".into()),
                 values: vec![("url".into(), HostValue::Str("first".into()))],
@@ -282,10 +300,13 @@ mod tests {
         };
         let (first, frame) = paint(&mut views, &tree);
         assert_eq!(frame.placements()[0].view, first);
+        assert_eq!(views.handler(&tree, first, "title"), Some(7));
+        assert_eq!(views.handler(&tree, first, "other"), None);
         assert!(
             matches!(relay.drain_platform_changes().as_slice(),[Change::Create{surface:s,view,..},Change::Props{value:HostValue::Str(url),..}] if *s==surface && *view==first && url=="first")
         );
-        assert!(paint(&mut views, &tree).1.placements().is_empty());
+        let (_, unchanged) = paint(&mut views, &tree);
+        assert!(matches!(unchanged.placements(), []));
         assert!(relay.drain_platform_changes().is_empty());
         tree.extras[0].platform.as_mut().unwrap().values[0].1 = HostValue::Str("second".into());
         paint(&mut views, &tree);
@@ -310,6 +331,9 @@ mod tests {
         assert!(
             matches!(relay.drain_platform_changes().as_slice(),[Change::Destroy{view}] if *view==first)
         );
-        assert_ne!(paint(&mut views, &tree).0, first);
+        let next = paint(&mut views, &tree).0;
+        assert_ne!(next, first);
+        assert_eq!(views.handler(&tree, first, "title"), None);
+        assert_eq!(views.handler(&tree, next, "title"), Some(7));
     }
 }

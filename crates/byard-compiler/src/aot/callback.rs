@@ -119,6 +119,31 @@ fn called<'e>(expr: &'e Expr, scope: &Scope<'_>) -> Option<Called<'e>> {
 }
 
 impl<'a> Expressions<'a> {
+    pub(super) fn callback_argument(
+        &self,
+        callee: &Expr,
+        env: &Scope<'_>,
+        i: usize,
+    ) -> Option<Kind> {
+        match lookup_callback(callee, env) {
+            Some(Runs::Callback(h)) => self.callbacks[h.id].types.get(i)?.map(|v| v.kind),
+            Some(Runs::Nothing) => None,
+            None => {
+                let Expr::Ident(name, _) = callee else {
+                    return None;
+                };
+                let param = self
+                    .root
+                    .helpers
+                    .iter()
+                    .find(|f| f.name == *name)?
+                    .params
+                    .get(i)?;
+                Kind::from_scalar_type(param.ty.as_ref()?)
+            }
+        }
+    }
+
     /// `let name = (params) => body`.
     pub(super) fn named_action(
         &mut self,

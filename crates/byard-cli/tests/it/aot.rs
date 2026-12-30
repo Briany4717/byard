@@ -6666,7 +6666,7 @@ fn compiled_platform_commands_preserve_the_target_and_argument_order() {
         r#"
 View Main() {
     var hits=0
-    Browser #[url: "start", width: 200, height: 80] as page
+    Browser #[url: "start", width: 200, height: 80, found(n) => hits=n, result(r) => { if r.ready { hits=r.count } }] as page
     Document as reader
     Button("Run") => {
         page.back()
@@ -6689,6 +6689,7 @@ entry = "main.byd"
 edition = "{edition}"
 [platform_views.Browser]
 url = "str"
+events = ["found", "result"]
 [platform_views.Browser.commands]
 back = {{}}
 find = {{ args = ["str", "bool"] }}
@@ -6725,6 +6726,15 @@ fn main(){
     assert_eq!(v.state(),&[17]);
     assert!(v.act(err,&native::Details::default()).unwrap().changed);
     assert_eq!(v.state(),&[0]);
+    let mut handlers=Vec::new();
+    v.visit(|node|if let Node::Platform{events,native:false,..}=node{handlers=events});
+    assert_eq!(handlers.len(),2);
+    let handle=|key:&str|handlers.iter().find(|(name,_)|name==key).unwrap().1;
+    let mut emit=|name:&str,value|v.act(handle(name),&native::Details{reply:Some(&value),..Default::default()});
+    assert!(emit("found",PlatformProp::Int(8)).unwrap().changed);
+    assert!(emit("result",PlatformProp::Record(vec![("ready".into(),PlatformProp::Bool(true))])).is_none());
+    assert!(emit("result",PlatformProp::Record(vec![("count".into(),PlatformProp::Int(42)),("ready".into(),PlatformProp::Bool(true))])).unwrap().changed);
+    assert_eq!(v.state(),&[42]);
     assert_eq!((calls[0].anchor,calls[0].name),("page","back"));
     assert!(calls[0].args.is_empty());
     assert_eq!((calls[1].anchor,calls[1].name),("page","find"));
@@ -6748,7 +6758,7 @@ View Main() {
     }
 }
 "#;
-    let host = r#"
+    let host = r"
 pub mod native;
 use native::{Details,Event,MenuEntry,Node,View};
 fn main(){
@@ -6775,7 +6785,7 @@ fn main(){
     assert!(view.tap(tap).is_none());
     view.visit(|node|assert!(!matches!(node,Node::Overlay{..})));
 }
-"#;
+";
     for edition in ["2026", "2027"] {
         let output = project.emit(edition, source);
         assert!(
@@ -6874,13 +6884,13 @@ View Main() {
         );
         project.run(
             &output.stdout,
-            r#"
+            r"
 pub mod native;
 fn main() {
     let mut view = native::View::default();
     assert_eq!(view.take_orders().len(), 1);
 }
-"#,
+",
         );
     }
 }
@@ -6910,7 +6920,7 @@ View Main() {
     let module = byard_compiler::aot::emit_rust(&project.program(), &theme).unwrap();
     project.run(
         module.as_bytes(),
-        r#"
+        r"
 pub mod native;
 use native::{Node, View};
 fn sample(v: &mut View, time: u64) -> i64 {
@@ -6950,7 +6960,7 @@ fn main() {
     assert_eq!(sample(&mut v, 300), 0);
     assert!(!v.animates());
 }
-"#,
+",
     );
 }
 
@@ -7169,7 +7179,7 @@ fn main() {
         }"#,
         );
         assert!(!write.status.success());
-        assert!(write.stdout.is_empty());
+        assert!(matches!(write.stdout.as_slice(), []));
     }
 }
 

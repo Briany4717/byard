@@ -288,13 +288,22 @@ mod tests {
     impl NativeView for Widget {
         fn measure(&self, known: Measure) -> Measure {
             Measure {
-                width: Some(self.0 as f32),
+                width: Some(f32::from(u16::try_from(self.0).unwrap())),
                 ..known
             }
         }
         fn render(&mut self, _: Layout, cx: &mut RenderCtx<'_>) {
             cx.request_repaint();
             cx.call(RequestKey(1), "Echo", "echo", vec![HostValue::Int(77)]);
+        }
+        fn invoke_command(
+            &mut self,
+            name: &str,
+            args: Vec<HostValue>,
+        ) -> Result<HostValue, HostValue> {
+            assert_eq!(name, "inspect");
+            assert_eq!(args, [HostValue::Bool(true)]);
+            Ok(HostValue::Int(self.0))
         }
         fn on_result(&mut self, key: RequestKey, value: &HostValue) {
             assert_eq!(key, RequestKey(1));
@@ -344,13 +353,20 @@ mod tests {
         let style = views.measure(
             5,
             name,
-            None,
+            Some("probe"),
             vec![("width".into(), HostValue::Int(30))],
             Style::default(),
         );
         assert_eq!(style.width, Some(30.));
         let rect = Rect::new(10., 20., 30., 40.);
         views.target(5, rect, None, 1);
+        let inspect = || super::super::PlatformCommand {
+            anchor: "probe",
+            native: Some([Some(3), None]),
+            name: "inspect",
+            args: vec![HostValue::Bool(true)],
+        };
+        assert_eq!(views.command(inspect()), Ok(HostValue::Int(30)));
         let mut frame = RenderFrame::new();
         views.paint(5, &mut frame, rect);
         assert!(views.repaint);
@@ -399,7 +415,9 @@ mod tests {
         ));
         views.begin();
         assert_eq!(
-            views.measure(5, name, None, vec![], Style::default()).width,
+            views
+                .measure(5, name, Some("probe"), vec![], Style::default())
+                .width,
             Some(77.)
         );
         views.sweep(&mut frame);
@@ -407,5 +425,10 @@ mod tests {
         views.begin();
         views.sweep(&mut frame);
         assert_eq!(DROPS.load(Ordering::Relaxed), 1);
+        let error = views.command(inspect()).unwrap_err();
+        assert_eq!(
+            error.field("kind"),
+            Some(&HostValue::Str("not_mounted".into()))
+        );
     }
 }

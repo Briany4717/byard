@@ -203,10 +203,10 @@ impl<P: WindowProgram> WindowRuntime<P> {
     }
 
     fn settle_panel(rt: &mut Runtime<P::Content>, spec: &mut SurfaceSpec) {
+        use byard_core::surface::placement::Anchors;
         let Some(layer) = &spec.layer else {
             return;
         };
-        use byard_core::surface::placement::Anchors;
         let a = layer.anchors;
         let stretch = (
             a.contains(Anchors::LEFT | Anchors::RIGHT),
@@ -269,7 +269,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
             let id = SurfaceId::new(index);
             let mut runtime = Runtime::within(program.mount(&key), spec.size, self.defaults, id);
             runtime.scene.native.hub = self.hub.as_ref().map(std::sync::Arc::clone);
-            runtime.platform.channels = self.channels.clone();
+            runtime.platform.channels.clone_from(&self.channels);
             runtime.set_transparent(spec.transparent);
             Self::settle_panel(&mut runtime, &mut spec);
             if self.desktop {

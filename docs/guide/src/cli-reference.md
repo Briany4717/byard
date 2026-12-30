@@ -353,8 +353,25 @@ A compiled window supports [platform views](rust-platform-views.md) with
 scalar properties and commands that take scalar arguments. Register each
 implementation through `byard_core::render::platform::register::<T>()` before
 calling `APP.run` or `APP.run_windows`. Without a registered implementation,
-the host draws the same labeled placeholder as a headless preview. Handlers
-for events emitted by platform views still require the interpreter.
+the host draws the same labeled placeholder as a headless preview.
+
+A platform view can emit an event named in its manifest. The compiler uses
+assignments, conditions and typed function arguments in the handler to infer
+the scalar value or record fields it reads. For example, assigning `hit.x`
+to an integer variable requires an integer field named `x`. The host checks
+the required fields before running the handler. A missing or mistyped field
+leaves the view unchanged. An event from an old instance cannot update its
+replacement.
+
+For a [Rust widget](rust-native-views.md), call
+`byard_core::render::registry::register::<T>()` before starting the compiled
+window. The host keeps the widget across visits, passes its properties
+(including numeric series), measures it and draws it into the frame. The
+widget can capture a pointer and request controller data during rendering.
+Unmounting cancels its pending requests. A command can return a scalar to
+an `ok` handler or run an `err` handler on failure. An unregistered widget
+uses the preview stand-in, so compiling a project alone does not verify its
+Rust rendering or external services.
 
 A compiled window can use a [menu bar](menus.md#a-menu-bar). The host presents
 it through the system on macOS and Windows. On other desktops the window draws

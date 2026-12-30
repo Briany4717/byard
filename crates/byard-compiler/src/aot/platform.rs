@@ -1,10 +1,14 @@
 //! Platform leaves retain their instance key across reactive visits.
+use super::expr::{Expressions, RecordFieldInfo};
 use super::{
     Bindings, Failure, Lower,
     expr::Kind,
     layout::{Role, prop},
 };
-use crate::parser::ast::{ElementNode, Expr, Member};
+use crate::{
+    parser::ast::{AttrKind, BinOp, ElementNode, Expr, Member, StrPart},
+    symbol::Symbol,
+};
 use byard_core::render::NativePropType;
 use std::fmt::Write as _;
 
@@ -198,16 +202,190 @@ impl<'a> Lower<'a> {
             };
             let _ = write!(values, "({:?},{code}),", property.name);
         }
+        let mut events = String::new();
+        if decl.platform {
+            for event in &decl.events {
+                let Some(index) = attrs.iter().position(|a| {
+                    a.name.as_str() == event && matches!(a.kind, AttrKind::Event { .. })
+                }) else {
+                    continue;
+                };
+                let attr = attrs.remove(index);
+                let AttrKind::Event { payload, action } = &attr.kind else {
+                    continue;
+                };
+                let id = self.platform_handler(payload.as_ref(), action, env)?;
+                let _ = write!(events, "({event:?}.into(),{id}),");
+                self.model.platform_events = true;
+            }
+        }
         let parts = self.parts_of(el, &attrs, None, env)?;
         let id = parts.id.ok_or((el.span, "missing platform identity"))?;
         let props = self.props_in(&parts.rest, &parts.states, Role::Drawn, el, env)?;
         let name = &decl.name;
         let native = !decl.platform;
-        let anchor = el.anchor_name.as_ref().map(|a| a.as_str());
-        let node=props.sent(|p|format!("send(Node::Platform{{id:{id},native:{native},name:{name:?},anchor:{anchor:?},values:vec![{values}],props:{p}}});"));
+        let anchor = el.anchor_name.as_ref().map(Symbol::as_str);
+        let node=props.sent(|p|format!("send(Node::Platform{{id:{id},native:{native},events:vec![{events}],name:{name:?},anchor:{anchor:?},values:vec![{values}],props:{p}}});"));
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         visit.push_str(&parts.before);
         visit.push_str(&node);
         Ok(())
+    }
+}
+
+// Event declarations give names only. Infer the fields a handler consumes from
+// its typed assignments, conditions and call arguments. Check the wire data
+// before running any of the handler's writes.
+#[derive(Default)]
+struct Payload<'a> {
+    parts: Vec<(&'a str, Kind)>,
+}
+impl<'a> Payload<'a> {
+    fn infer(
+        &mut self,
+        x: &Expressions<'a>,
+        env: &Bindings<'a>,
+        name: &Symbol,
+        e: &'a Expr,
+        expected: Option<Kind>,
+    ) -> Result<(), Failure> {
+        let known = |expr: &Expr| match expr {
+            Expr::Ident(n, _) if n != name => env.values.get(n).map(|v| v.kind),
+            Expr::StrLit(..) => Some(Kind::Str),
+            Expr::FloatLit(..) => Some(Kind::Float),
+            Expr::IntLit(..) => Some(Kind::Int),
+            _ => None,
+        };
+        let field = match e {
+            Expr::Ident(n, _) if n == name => Some(""),
+            Expr::Member { base, field, .. } if matches!(base.as_ref(),Expr::Ident(n,_) if n==name) => {
+                Some(field.as_str())
+            }
+            _ => None,
+        };
+        if let Some(key) = field {
+            if let Some(kind) = expected.filter(|k| k.is_scalar()) {
+                if let Some((_, old)) = self.parts.iter().find(|(f, _)| *f == key) {
+                    if *old != kind {
+                        return Err((e.span(), "conflicting platform event types"));
+                    }
+                } else {
+                    self.parts.push((key, kind));
+                }
+            }
+            return Ok(());
+        }
+        let mut walk = |expr, ty| self.infer(x, env, name, expr, ty);
+        match e {
+            Expr::Lambda { params, body, .. } if params.is_empty() => walk(body, expected)?,
+            Expr::Block(items, _) => {
+                for item in items {
+                    walk(item, None)?;
+                }
+            }
+            Expr::Assign { target, value, .. } => walk(value, known(target))?,
+            Expr::If {
+                cond, then, els, ..
+            } => {
+                walk(cond, Some(Kind::Bool))?;
+                walk(then, None)?;
+                if let Some(els) = els {
+                    walk(els, None)?;
+                }
+            }
+            Expr::Ternary {
+                cond, then, els, ..
+            } => {
+                walk(cond, Some(Kind::Bool))?;
+                walk(then, expected)?;
+                walk(els, expected)?;
+            }
+            Expr::Call { callee, args, .. } => {
+                for (i, arg) in args.iter().enumerate() {
+                    walk(&arg.value, x.callback_argument(callee, &env.values, i))?;
+                }
+            }
+            Expr::StrLit(parts, _) => {
+                for part in parts {
+                    if let StrPart::Interp(value, _) = part {
+                        walk(value, Some(Kind::Str))?;
+                    }
+                }
+            }
+            Expr::Binary { lhs, rhs, op, .. } => {
+                let numeric = matches!(op, BinOp::Mul | BinOp::Div | BinOp::Sub);
+                let hint = |other: &Expr| {
+                    if numeric {
+                        Some(expected.filter(|k| k.is_numeric()).unwrap_or(Kind::Float))
+                    } else {
+                        known(other)
+                    }
+                };
+                walk(lhs, hint(rhs))?;
+                walk(rhs, hint(lhs))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+impl<'a> Lower<'a> {
+    fn platform_handler(
+        &mut self,
+        payload: Option<&'a Symbol>,
+        action: &'a Expr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let mut local = env.child();
+        let mut body = String::new();
+        if let Some(name) = payload {
+            let mut shape = Payload::default();
+            shape.infer(&self.expressions, env, name, action, None)?;
+            let mut fields = Vec::new();
+            let mut init = String::new();
+            let mut scalar = None;
+            for (i, (key, ty)) in shape.parts.into_iter().enumerate() {
+                let src = if key.is_empty() {
+                    scalar = Some(ty);
+                    "_with.reply".to_owned()
+                } else {
+                    fields.push(RecordFieldInfo {
+                        name: key.into(),
+                        kind: ty,
+                        optional: false,
+                    });
+                    format!("_with.reply.and_then(|p|p.field({key:?}))")
+                };
+                let expr = match ty {
+                    Kind::Int => "Some(PlatformProp::Int(n))=>*n",
+                    Kind::Float => {
+                        "Some(PlatformProp::Float(n))=>*n,Some(PlatformProp::Int(n))=>*n as f64"
+                    }
+                    Kind::Str => "Some(PlatformProp::Str(s))=>Str::Owned(s.to_string())",
+                    Kind::Bool => "Some(PlatformProp::Bool(v))=>*v",
+                    _ => return Err((action.span(), "unsupported platform payload")),
+                };
+                let _ = write!(body, "let _part{i}=match {src}{{{expr},_=>return None}};");
+                let _ = write!(init, "f{i}:_part{i},");
+            }
+            let kind = match scalar {
+                Some(k) if fields.is_empty() => {
+                    body.push_str("let _payload=_part0;");
+                    k
+                }
+                None if !fields.is_empty() => {
+                    let id = self.expressions.add_synthetic_record(fields);
+                    let _ = write!(body, "let _payload=ByldRec{id}{{{init}}};");
+                    Kind::Record(id)
+                }
+                _ => return Err((action.span(), "cannot infer platform event payload")),
+            };
+            local.writable.remove(name);
+            local
+                .values
+                .insert(name, self.expressions.place(kind, "_payload"));
+        }
+        body.push_str(&self.handler(action, &local)?);
+        Ok(self.run_by(&body, &local))
     }
 }

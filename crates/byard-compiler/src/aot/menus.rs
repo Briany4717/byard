@@ -47,7 +47,7 @@ impl<'a> Lower<'a> {
                 match attr.name.as_str() {
                     "enabled" => enabled = self.compile_bool_prop(attr, env)?,
                     "checked" if name == "MenuItem" => {
-                        checked = format!("Some({})", self.compile_bool_prop(attr, env)?)
+                        checked = format!("Some({})", self.compile_bool_prop(attr, env)?);
                     }
                     "role" if name == "MenuItem" => {
                         let word = token(prop(attr)?)

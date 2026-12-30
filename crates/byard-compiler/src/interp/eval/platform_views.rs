@@ -1541,5 +1541,5 @@ fn routed(entry: &PlatformEntry) -> bool {
 }
 
 fn default_placeholder_lines(name: &str, anchor: Option<&Symbol>) -> Vec<String> {
-    byard_core::render::platform::placeholder_lines(name, anchor.map(|a| a.as_str()))
+    byard_core::render::platform::placeholder_lines(name, anchor.map(Symbol::as_str))
 }

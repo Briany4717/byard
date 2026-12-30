@@ -35,7 +35,7 @@ fn read(runtime: &mut Runtime<impl View>, events: &[InputEvent]) -> String {
     let mut frame = RenderFrame::new();
     runtime.evaluate_tick(&mut frame, events, &[]);
     assert_eq!(frame.texts().len(), 1);
-    frame.texts()[0].text.to_string()
+    frame.texts()[0].text.clone()
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn title_bar_moves_the_window_only_outside_controls_until_disabled() {
     });
     frame.clear();
     runtime.evaluate_tick(&mut frame, &tap, &[]);
-    assert!(frame.drag_regions().is_empty());
+    assert!(matches!(frame.drag_regions(), []));
     assert!(!frame.starts_window_drag(188.0, 16.0));
 }
 
@@ -499,12 +499,12 @@ mod menus {
             read(&mut rt, &[choose(surface, 4), press((152., 60.))]),
             "0"
         );
-        assert!(rt.take_menu_changes().is_empty());
+        assert!(matches!(rt.take_menu_changes().as_slice(), []));
         assert_eq!(read(&mut rt, &[press((33., 21.))]), "0");
         assert!(
             matches!(rt.take_menu_changes().as_slice(),[MenuChange::OpenContextMenu{surface:id,pos,menu}] if *id==surface && *pos==(33.,21.) && menu.entries.len()==1)
         );
-        assert!(rt.take_menu_changes().is_empty());
+        assert!(matches!(rt.take_menu_changes().as_slice(), []));
         assert_eq!(
             read(&mut rt, &[choose(SurfaceId::MAIN, 4), choose(surface, 7)]),
             "0"
@@ -609,7 +609,7 @@ mod menus {
             read(&mut rt, &[choose(SurfaceId::MAIN, 8), choose(id, 99)]),
             "2"
         );
-        assert!(rt.take_menu_changes().is_empty());
+        assert!(matches!(rt.take_menu_changes().as_slice(), []));
         assert_eq!(read(&mut rt, &[choose(id, 7), choose(id, 7)]), "1");
         let changes = rt.take_menu_changes();
         let [MenuChange::SetMenuBar { bar: Some(bar), .. }] = changes.as_slice() else {
@@ -669,7 +669,7 @@ mod menus {
             "2"
         );
         assert_eq!(relay.current_for(right).unwrap().texts()[0].text, "1");
-        assert!(runtime.take_menu_changes().is_empty());
+        assert!(matches!(runtime.take_menu_changes().as_slice(), []));
     }
 
     #[test]
@@ -740,7 +740,7 @@ mod windows {
                 slot: 0,
                 controller: "Json",
                 method: "parse",
-                args: vec![HostValue::Str(id.to_string().into())],
+                args: vec![HostValue::Str(id.to_string())],
                 stream: false,
             }]
         }
@@ -828,6 +828,7 @@ mod windows {
 
     #[test]
     fn panel_measures_content_waits_for_width_and_survives_unmount() {
+        use byard_core::surface::InputRegion;
         let relay = Relay::new().unwrap();
         let state = Arc::new(AtomicU64::new(1));
         let mut rt = WindowRuntime::new(Bar(Arc::clone(&state)));
@@ -858,7 +859,6 @@ mod windows {
         assert!(
             matches!(relay.drain_surface_changes().next(),Some(SurfaceChange::Configure{spec,..}) if spec.size==(0.0,52.0))
         );
-        use byard_core::surface::InputRegion;
         // The expanded touch target now fits below the 40px button.
         assert!(
             matches!(relay.drain_surface_changes().collect::<Vec<_>>().as_slice(),

@@ -471,7 +471,7 @@ impl<'a> Expressions<'a> {
         Self {
             root,
             theme,
-            tokens: Default::default(),
+            tokens: std::cell::OnceCell::new(),
             palette_types: [None; 2],
             reason: None,
             colors: super::color::Used::default(),

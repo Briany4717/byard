@@ -225,7 +225,7 @@ impl<'a> Lower<'a> {
         let mut setup = String::from(
             "_spec.title = String::from(\"byard\"); _spec.transparent = true; _spec.decorations = false; _spec.resizable = false;\n",
         );
-        let side = |e: &Expr| match token(e) {
+        let edge_index = |e: &Expr| match token(e) {
             Some("top") => Ok(0),
             Some("right") => Ok(1),
             Some("bottom") => Ok(2),
@@ -238,15 +238,15 @@ impl<'a> Lower<'a> {
                 "edge" => {
                     edge = true;
                     edges = [true; 4];
-                    edges[(side(value)? + 2) % 4] = false;
+                    edges[(edge_index(value)? + 2) % 4] = false;
                 }
                 "anchor" if !edge => match value {
                     Expr::Tuple(parts, _) => {
                         for part in parts {
-                            edges[side(&part.value)?] = true;
+                            edges[edge_index(&part.value)?] = true;
                         }
                     }
-                    _ => edges[side(value)?] = true,
+                    _ => edges[edge_index(value)?] = true,
                 },
                 "anchor" => (),
                 "layer" => {
@@ -285,7 +285,7 @@ impl<'a> Lower<'a> {
                 }
                 "width" | "height" => {
                     size[usize::from(attr.name.as_str() == "height")] =
-                        Some(self.number(value, env)?)
+                        Some(self.number(value, env)?);
                 }
                 "screen" => {
                     let screen = self.expressions.compile_in(value, &env.values, None)?;
@@ -456,7 +456,7 @@ impl<'a> Lower<'a> {
     }
 }
 
-pub(super) const SPEC: &str = r#"
+pub(super) const SPEC: &str = r"
 /// One mounted window. Its key also routes its close action.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NativeWindow {
@@ -485,4 +485,4 @@ impl NativeWindow {
             titlebar_buttons_offset:(0.0,0.0),hidden:false,resizable:true,decorations:true,transparent:false }
     }
 }
-"#;
+";

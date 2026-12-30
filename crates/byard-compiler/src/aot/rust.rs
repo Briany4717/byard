@@ -1114,6 +1114,8 @@ pub struct PlatformCommand{
 #[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code)]
 pub enum PlatformProp {
+    /// Named fields of a platform event.
+    Record(Vec<(String,PlatformProp)>),
     /// Numeric series.
     Floats(Vec<f64>),
     /// Integer or packed color.
@@ -1125,6 +1127,13 @@ pub enum PlatformProp {
     /// Owned text.
     Str(String),
 }
+impl PlatformProp{
+    /// Look up an event field by name.
+    pub fn field(&self,key:&str)->Option<&Self>{
+        let Self::Record(fields)=self else{return None};
+        fields.iter().find(|(k,_)|k==key).map(|(_,v)|v)
+    }
+}
 /// One event of the compiled view tree, in source order.
 #[allow(dead_code)]
 pub enum Node<'a> {
@@ -1132,6 +1141,8 @@ pub enum Node<'a> {
     Platform {
         /// Drawn by a Rust widget in the frame.
         native: bool,
+        /// Event handlers for this instance.
+        events:Vec<(String,usize)>,
         /// Mounted instance.
         id: usize,
         /// Manifest type.
@@ -2535,6 +2546,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 match self{
                     Self::Int(n)=>HostValue::Int(n),
                     Self::Float(n)=>HostValue::Float(n),
+                    Self::Record(fields)=>HostValue::Record(fields.into_iter().map(|(k,v)|(k,v.host())).collect()),
                     Self::Floats(v)=>HostValue::List(v.into_iter().map(HostValue::Float).collect()),
                     Self::Str(s)=>HostValue::Str(s),
                     Self::Bool(v)=>HostValue::Bool(v),
@@ -2551,19 +2563,23 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if model.has_drag_out {
             out.push_str("fn take_drag_out(&mut self) -> Option<(&'static str, String)> { View::take_drag_out(self) }\n");
         }
-        if model.platform_commands {
+        if model.platform_commands || model.platform_events {
             out.push_str("fn native_result(&mut self,action:usize,value:byard_core::bridge::HostValue)->Option<byard_platform::aot::Update>{
 use byard_core::bridge::HostValue;
-let reply=match value{
+fn decode(value:HostValue)->Option<PlatformProp>{match value{
 HostValue::Int(n)=>Some(PlatformProp::Int(n)),
 HostValue::Float(n)=>Some(PlatformProp::Float(n)),
 HostValue::Bool(v)=>Some(PlatformProp::Bool(v)),
 HostValue::Str(s)=>Some(PlatformProp::Str(s)),
+HostValue::Record(fields)=>Some(PlatformProp::Record(fields.into_iter().filter_map(|(k,v)|decode(v).map(|p|(k,p))).collect())),
 _=>None,
-};
+}}
+let reply=decode(value);
 self.act(action,&Details{reply:reply.as_ref(),..Details::default()}).map(|u|byard_platform::aot::Update{changed:u.changed,overflow:u.overflow})
-}
-fn take_platform_commands(&mut self)->Vec<byard_platform::aot::PlatformCommand>{
+}");
+        }
+        if model.platform_commands {
+            out.push_str("fn take_platform_commands(&mut self)->Vec<byard_platform::aot::PlatformCommand>{
                 View::take_platform_commands(self).into_iter().map(|c|byard_platform::aot::PlatformCommand{
                     native:c.native,anchor:c.anchor,name:c.name,args:c.args.into_iter().map(PlatformProp::host).collect()
                 }).collect()
@@ -2832,10 +2848,10 @@ const WINDOW: &str = r"
             Node::Light(&Glow { color, halo, rest, clear, at, reach, hand, aurora, first }) => {
                 column.light(host::Glow { color, halo, rest, clear, at, reach, hand, aurora, first });
             }
-            Node::Platform{id,native,name,anchor,values,props}=>{
+            Node::Platform{id,native,events,name,anchor,values,props}=>{
                 let values=values.into_iter().map(|(key,v)|(key.to_owned(), v.host())).collect();
                 if native { column.native_view(id,name,anchor,values,&style(props)); }
-                else { column.platform_view(id,name,anchor,values,&style(props)); }
+                else { column.platform_view_with_events(id,name,anchor,values,events,&style(props)); }
             }
             Node::Canvas {props}=>column.canvas(&style(props)),
             Node::Drawing {primitive,dash,dash_offset,halo,commands, gradient,outline, fill, stroke, width, cap, join, even_odd, opacity} => {

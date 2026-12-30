@@ -1018,7 +1018,7 @@ fn losing_the_last_screen_keeps_the_shell_alive_for_reconnection() {
     let mut shell = Shell::new(PER_SCREEN);
     let first = shell.panel("bar-screen-1");
     shell.set_screens(Vec::new());
-    assert!(shell.interp.surface_ids().is_empty());
+    assert_eq!(shell.interp.surface_ids(), []);
     assert!(!shell.interp.quit_requested());
     shell.set_screens(vec![ScreenInfo::new("screen-1", 1280.0, 800.0)]);
     assert_ne!(shell.panel("bar-screen-1"), first);

@@ -619,7 +619,20 @@ impl Column<'_> {
         values: Vec<(String, byard_core::bridge::HostValue)>,
         style: &Style,
     ) {
+        self.platform_view_with_events(key, name, anchor, values, Vec::new(), style);
+    }
+    /// Place a platform view with instance-local event actions.
+    pub fn platform_view_with_events(
+        &mut self,
+        key: usize,
+        name: &str,
+        anchor: Option<&str>,
+        values: Vec<(String, byard_core::bridge::HostValue)>,
+        events: Vec<(String, usize)>,
+        style: &Style,
+    ) {
         self.extra().platform = Some(Box::new(super::platform::Leaf {
+            events,
             key,
             name: name.to_owned(),
             anchor: anchor.map(str::to_owned),
@@ -1006,7 +1019,7 @@ impl Scene {
                 if let Some(id) = extra.anchor_name {
                     anchors.push((id, item.rect));
                 }
-                if extra.anchor_to.is_some() {
+                if extra.anchor_to.is_some() || extra.anchor_point.is_some() {
                     has_anchor_to = true;
                 }
             }
@@ -1076,34 +1089,37 @@ impl Scene {
         // Shift anchored overlay children in tree order so nested overlays see
         // the shifted positions of anchors inside their parent overlay.
         for at in 0..self.tree.items.len() {
-            let Some(spec) = self.tree.extra(at).and_then(|extra| extra.anchor_to) else {
-                continue;
-            };
-            let Some(anchor_rect) = self
-                .tree
-                .extra(at)
-                .and_then(|e| e.anchor_point)
-                .map(|[x, y]| [x, y, 0., 0.])
-                .or_else(|| {
-                    anchors
-                        .iter()
-                        .rev()
-                        .find(|(id, _)| *id == spec.to)
-                        .map(|(_, r)| *r)
-                })
-            else {
+            let Some(extra) = self.tree.extra(at) else {
                 continue;
             };
             let own = self.tree.items[at].rect;
-            let (tx, ty) = anchor_placement_flipped(
-                anchor_rect,
-                (own[2], own[3]),
-                spec.edge,
-                spec.align,
-                spec.gap,
-                spec.flip,
-                size,
-            );
+            let (tx, ty) = if let Some(spec) = extra.anchor_to {
+                let Some(anchor_rect) =
+                    extra.anchor_point.map(|[x, y]| [x, y, 0., 0.]).or_else(|| {
+                        anchors
+                            .iter()
+                            .rev()
+                            .find(|(id, _)| *id == spec.to)
+                            .map(|(_, r)| *r)
+                    })
+                else {
+                    continue;
+                };
+                anchor_placement_flipped(
+                    anchor_rect,
+                    (own[2], own[3]),
+                    spec.edge,
+                    spec.align,
+                    spec.gap,
+                    spec.flip,
+                    size,
+                )
+            } else if let Some([x, y]) = extra.anchor_point {
+                // An explicit viewport position is neither clamped nor flipped.
+                (x, y)
+            } else {
+                continue;
+            };
             let (dx, dy) = (tx - own[0], ty - own[1]);
             if dx == 0.0 && dy == 0.0 {
                 continue;
@@ -1211,7 +1227,9 @@ impl Build<'_> {
     fn layer(&mut self, open: usize, first: usize) -> Result<(), AtlasError> {
         for (i, child) in (first..self.pending.len()).zip(self.tree.flow(open)) {
             let extra = self.tree.extra(child);
-            let around = if extra.is_some_and(|extra| extra.anchor_to.is_some()) {
+            let around = if extra
+                .is_some_and(|extra| extra.anchor_to.is_some() || extra.anchor_point.is_some())
+            {
                 overlay::loose()
             } else {
                 overlay::around(extra.and_then(|extra| extra.anchor))
@@ -1602,6 +1620,30 @@ mod grid_tests {
         assert_eq!(flipped, (50.0, 214.0));
     }
 
+    #[test]
+    fn viewport_position_is_literal_even_when_the_panel_crosses_the_edge() {
+        let mut scene = Scene::default();
+        scene.update((400., 300.), |column| {
+            column.overlay(Overlay {
+                modal: true,
+                outside: true,
+                scrim: None,
+            });
+            column.open(&Style::default());
+            column.anchor_point(-12., 285.);
+            column.open(&Style {
+                width: Some(90.),
+                height: Some(72.),
+                ..Style::default()
+            });
+            column.close();
+            column.close();
+        });
+        let [x, y, _, _] = scene.tree.items[1].rect;
+        let [dx, dy] = scene.tree.extra(1).unwrap().anchor_shift;
+        assert!((x + dx + 12.).abs() < 0.01);
+        assert!((y + dy - 285.).abs() < 0.01);
+    }
     #[test]
     fn scene_places_anchored_overlay_and_matches_width() {
         let mut scene = Scene::default();

@@ -515,7 +515,10 @@ impl Painter<'_> {
                 .is_some()
                 .then(|| self.native.describe(key, rect))
                 .flatten();
-            let role = desc.as_ref().map_or(AccessRole::Group, |d| d.role());
+            let role = desc.as_ref().map_or(
+                AccessRole::Group,
+                byard_core::access::NativeAccessible::role,
+            );
             let scope = self.tell(at, &spot, under, Some(role), used, |node| {
                 if let Some(d) = desc {
                     if node.name.is_none() {

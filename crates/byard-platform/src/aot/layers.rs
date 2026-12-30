@@ -6,7 +6,7 @@ use byard_core::controls::overlay;
 use byard_core::frame::{BoxInstance, Rect, Transform};
 
 use super::paint::{Painter, Under};
-use super::scene::{Item, Kind, Tree};
+use super::scene::{Kind, Tree};
 use super::{Details, Event, Runtime, Target, View};
 
 /// A layer over the window, which the container that comes next is.
@@ -82,6 +82,21 @@ pub(super) struct Open {
     before: Vec<Target>,
 }
 
+fn hidden_by_parent(tree: &Tree, at: usize) -> bool {
+    tree.items[..at]
+        .iter()
+        .any(|item| item.end > at && item.area.is_some_and(|area| tree.areas[area].hidden))
+}
+
+fn panel_rect(tree: &Tree, child: usize) -> [f32; 4] {
+    let mut rect = tree.items[child].rect;
+    if let Some(extra) = tree.extra(child) {
+        rect[0] += extra.anchor_shift[0];
+        rect[1] += extra.anchor_shift[1];
+    }
+    rect
+}
+
 /// The role of the first element in the layer at `at` that says one.
 fn first_role(tree: &Tree, at: usize) -> Option<AccessRole> {
     let end = tree.items.get(at)?.end;
@@ -119,12 +134,7 @@ impl Painter<'_> {
             frame.begin_layer();
         }
         self.layers.at = at + 1;
-        // One written in what a reader is not told of is not told of either.
-        let around = |item: &Item| item.end > at;
-        let hidden = |item: &Item| item.area.is_some_and(|area| tree.areas[area].hidden);
-        let unseen = tree.items[..at]
-            .iter()
-            .any(|item| around(item) && hidden(item));
+        let unseen = hidden_by_parent(tree, at);
         if unseen {
             self.walk.hide();
         }
@@ -139,9 +149,8 @@ impl Painter<'_> {
         }
         let told = self.tell_layer(at, what.modal, role, (width, height));
 
-        let placed = |at: usize| tree.items[at].rect;
-        let fills = |at| {
-            let [_, _, w, h] = placed(at);
+        let fills = |at: usize| {
+            let [_, _, w, h] = tree.items[at].rect;
             overlay::covers([w, h], [width, height])
         };
         let window = Rect::new(0.0, 0.0, width, height);
@@ -159,7 +168,10 @@ impl Painter<'_> {
             self.layers.aside = dismiss.filter(|_| what.outside);
             self.layers.escapes.extend(self.layers.aside);
             self.layers.keep.clear();
-            let content = tree.flow(at).filter(|&at| !fills(at)).map(placed);
+            let content = tree
+                .flow(at)
+                .filter(|&at| !fills(at))
+                .map(|child| panel_rect(tree, child));
             self.layers.keep.extend(content);
         }
         if what.modal {
@@ -222,14 +234,12 @@ impl Painter<'_> {
         cursor: byard_core::CursorIcon,
     ) {
         let tree = self.tree;
-        let mut bounds = tree.items[child].rect;
+        let bounds = panel_rect(tree, child);
         let extra = tree.extra(child);
         if let Some(extra) = extra {
             under.anchor_shift = extra.anchor_shift;
             under.transform.translate = extra.anchor_shift;
             under.pressed = under.transform;
-            bounds[0] += extra.anchor_shift[0];
-            bounds[1] += extra.anchor_shift[1];
         }
         if receives {
             self.cursors.layer(bounds, cursor);

@@ -254,6 +254,7 @@ impl<K: ByldHash + ByldEq, V: ByldEq> ByldEq for ByldMap<K, V> {
 }
 impl<K: ByldBits, V: ByldBits> ByldBits for ByldMap<K, V> {
     fn byld_bits(&self, other: &Self) -> bool {
+        if std::sync::Arc::ptr_eq(&self.0, &other.0) { return true; }
         self.0.0.len() == other.0.0.len()
             && self.0.0.iter().zip(other.0.0.iter()).all(|((ka, va), (kb, vb))| {
                 ka.byld_bits(kb) && va.byld_bits(vb)
@@ -387,6 +388,7 @@ impl<T: ByldHash + ByldEq> ByldEq for ByldSet<T> {
 }
 impl<T: ByldBits> ByldBits for ByldSet<T> {
     fn byld_bits(&self, other: &Self) -> bool {
+        if std::sync::Arc::ptr_eq(&self.0, &other.0) { return true; }
         self.0.0.len() == other.0.0.len()
             && self.0.0.iter().zip(other.0.0.iter()).all(|(a, b)| a.byld_bits(b))
     }

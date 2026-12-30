@@ -4908,6 +4908,79 @@ View Cell(i: Int, bind n: Int, bind log: Str) {
 }
 
 #[test]
+fn change_watches_maps_and_sets_without_repeating_equal_updates() {
+    compare::assert_equivalent(
+        "collection-change",
+        r#"
+//# tap: Map
+//# tap: Map
+//# tap: Set
+//# tap: Set
+View Main() {
+    var widths: Map<Str, Float> = [:]
+    var tags: Set<Int> = Set([1])
+    var changes = 0
+    on change(widths, tags) => changes++
+    Column {
+        Button("Map") => widths["a"] = 3.5
+        Button("Set") => tags = Set([1, 2])
+        Text("{changes}/{widths.len}/{tags.len}")
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn writing_a_sibling_preserves_the_when_let_binding() {
+    compare::assert_equivalent(
+        "sibling-field",
+        r#"
+//# tap: go
+//# tap: go
+type Board = { chosen: Int?, count: Int }
+View Main() {
+    var board: Board = { chosen: 3, count: 0 }
+    var log = ""
+    Column {
+        when let v = board.chosen {
+            Button("go") => { board.count++  log = "{v}/{board.count}" }
+        }
+        Text(log)
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn writing_the_bound_record_field_still_invalidates_the_guard() {
+    let project = Project::new("stale-record-field");
+    let source = r#"
+type Board = { chosen: Int?, count: Int }
+View Main() {
+    var board: Board = { chosen: 3, count: 0 }
+    var log = ""
+    Column {
+        when let v = board.chosen {
+            Button("go") => { board.chosen = 7  log = "{v}" }
+        }
+        Text(log)
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{edition}");
+        assert!(
+            stderr.contains("after the action wrote what it came from"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn a_when_let_value_read_after_its_source_is_written_is_refused() {
     let project = Project::new("stale-when-let");
     let source = r#"

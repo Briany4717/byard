@@ -45,7 +45,21 @@ impl<'a> Lower<'a> {
     ) -> Result<String, Failure> {
         let code = self.action_inner(expr, env, depth)?;
         if let Expr::Assign { target, .. } | Expr::Postfix { target, .. } = expr {
-            let slot = write_target(target).and_then(|(root, ..)| env.values.get(root));
+            let target = write_target(target);
+            let slot = target.as_ref().and_then(|(root, ..)| env.values.get(root));
+            if let Some((_, None, fields)) = target
+                && let Some(Value {
+                    kind: Kind::Record(record),
+                    code: slot,
+                    ..
+                }) = slot
+                && let Some(name) = fields.first()
+                && let Some((field, _)) = self.expressions.record_field(*record, name)
+            {
+                let out = self.write_statement(code, None, env, expr.span())?;
+                self.flow.write_field(*slot, field);
+                return Ok(out);
+            }
             return self.write_statement(code, slot, env, expr.span());
         }
         Ok(code)
@@ -422,7 +436,9 @@ impl<'a> Lower<'a> {
                 let start = self.flow.open();
                 let ahead = self.writes_ahead(body, env);
                 let known = ahead.len();
-                self.flow.join(ahead);
+                for slot in ahead {
+                    self.flow.write(slot);
+                }
                 let inner = self.action(body, &local, depth + 1)?;
                 let mut written = self.flow.other_branch(start);
                 self.flow.join(written.split_off(known));

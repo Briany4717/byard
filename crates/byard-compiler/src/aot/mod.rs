@@ -4426,8 +4426,8 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
         Member::For {
             key: Some(Expr::Call { .. } | Expr::StrLit(..) | Expr::Binary { .. }),
             ..
-        } => true,
-        Member::Var { .. }
+        }
+        | Member::Var { .. }
         | Member::Lifecycle { .. }
         | Member::Timer { .. }
         | Member::Change { .. } => true,

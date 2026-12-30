@@ -330,7 +330,7 @@ struct AnchorEntry<'a> {
     depth: usize,
     name: &'a Symbol,
     id_expr: String,
-    on_var: String,
+    on_var: Option<String>,
 }
 
 enum VectorSource<'a> {
@@ -2534,9 +2534,7 @@ impl<'a> Lower<'a> {
                 }
             }
             Member::Element(el)
-                if el.anchor_name.is_none()
-                    && el.action.is_none()
-                    && self.program.views.iter().any(|v| v.name == el.name) =>
+                if el.action.is_none() && self.program.views.iter().any(|v| v.name == el.name) =>
             {
                 let Some(view) = self.program.views.iter().find(|v| v.name == el.name) else {
                     return Err((el.span, "unsupported native element"));
@@ -2762,9 +2760,7 @@ impl<'a> Lower<'a> {
             let guard = (which == 0).then_some(cond);
             let Some(id) = ids[which] else {
                 let before = std::mem::take(&mut self.scopes[parent].visit_body);
-                let saved_anchors = self.anchors.len();
                 self.passive_branch(members, env, guard)?;
-                self.anchors.truncate(saved_anchors);
                 bodies[which] = std::mem::replace(&mut self.scopes[parent].visit_body, before);
                 continue;
             };
@@ -2772,7 +2768,7 @@ impl<'a> Lower<'a> {
             let saved_anchors = self.anchors.len();
             let mut local = env.child_live();
             self.branch_members(members, &mut local, guard, true)?;
-            self.anchors.truncate(saved_anchors);
+            self.end_anchor_branch(saved_anchors);
             self.cur_scope = parent;
             self.propagate_effect_flags(id);
             self.emit_sync_branch(id, parent, &env.lets);
@@ -2862,7 +2858,9 @@ impl<'a> Lower<'a> {
     ) -> Result<(), Failure> {
         let mut local = env.child();
         self.passive_depth += 1;
+        let saved_anchors = self.anchors.len();
         let result = self.branch_members(members, &mut local, guard, false);
+        self.end_anchor_branch(saved_anchors);
         self.passive_depth -= 1;
         result
     }
@@ -3242,12 +3240,12 @@ impl<'a> Lower<'a> {
         self.scopes[self.cur_scope]
             .visit_body
             .push_str(&parts.before);
-        if let Some(name) = el.anchor_name.as_ref() {
+        if el.anchor_name.is_some() || !self.anchor_aliases(el).is_empty() {
             let target = parts
                 .id
                 .as_deref()
                 .map(|id| format!("Target::Action({id})"));
-            self.register_anchor(name, target.as_deref(), &parts.enabled);
+            self.register_anchor(el, target.as_deref(), &parts.enabled);
         }
         if let Some(idx) = mask_index
             && let Member::Element(mask) = &el.children[idx]
@@ -4207,12 +4205,12 @@ impl<'a> Lower<'a> {
         self.scopes[self.cur_scope]
             .visit_body
             .push_str(&parts.before);
-        if let Some(name) = el.anchor_name.as_ref() {
+        if el.anchor_name.is_some() || !self.anchor_aliases(el).is_empty() {
             let target = parts
                 .id
                 .as_deref()
                 .map(|id| format!("Target::Action({id})"));
-            self.register_anchor(name, target.as_deref(), &parts.enabled);
+            self.register_anchor(el, target.as_deref(), &parts.enabled);
         }
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         visit.push_str(&said);

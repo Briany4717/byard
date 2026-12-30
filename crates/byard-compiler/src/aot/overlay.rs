@@ -134,7 +134,13 @@ impl<'a> Lower<'a> {
     }
 
     pub(super) fn anchor_id_expr(&self, id: usize) -> String {
-        let cur = self.cur_scope;
+        // A sibling overlay can refer to a conditionally mounted anchor.
+        // Branch tokens are local to their block. The enclosing row or
+        // navigation case still separates repeated instances.
+        let mut cur = self.cur_scope;
+        while matches!(self.scopes[cur].kind, ScopeKind::Branch) {
+            cur = self.scopes[cur].parent.unwrap_or(0);
+        }
         match self.scopes[cur].kind {
             ScopeKind::Root => format!("{id}"),
             ScopeKind::Row { .. } => format!("{id} + _tok_{cur} * ANCHOR_COUNT"),
@@ -146,47 +152,68 @@ impl<'a> Lower<'a> {
 
     pub(super) fn register_anchor(
         &mut self,
-        name: &'a Symbol,
+        el: &'a ElementNode,
         target: Option<&str>,
         enabled: &str,
     ) {
-        let forward = self
-            .anchor_reads
-            .last_mut()
-            .filter(|reads| reads.scope == self.cur_scope)
-            .and_then(|reads| {
-                let i = reads.pending.iter().position(|(key, _, _)| key == name)?;
-                Some((reads.pending.swap_remove(i).2, reads.start))
-            });
-        let id = forward.map_or_else(
-            || {
-                let next = self.model.anchor_count;
-                self.model.anchor_count += 1;
-                next
-            },
-            |(id, _)| id,
-        );
-        let id_expr = self.anchor_id_expr(id);
-        let on_var = format!("_anchor_on_{id}");
-        let visit = &mut self.scopes[self.cur_scope].visit_body;
-        let sample = if let Some(target) = target {
-            self.touched = true;
-            format!("let {on_var} = _rvars.touch.on({target}, {enabled}, &_rvars.focus_path);\n")
-        } else {
-            format!("let {on_var} = [false; 7];\n")
-        };
-        if let Some((_, start)) = forward {
-            visit.insert_str(start, &sample);
-        } else {
-            visit.push_str(&sample);
+        // The component and its caller may name the same physical node.
+        // Use a single layout ID, but resolve state reads in each lexical scope.
+        let mut aliases = self.anchor_aliases(el).to_vec();
+        if let Some(name) = el.anchor_name.as_ref() {
+            aliases.push((self.stack.len(), name));
         }
-        let _ = writeln!(visit, "send(Node::AnchorName({id_expr}));");
-        self.anchors.push(AnchorEntry {
-            depth: self.stack.len(),
-            name,
-            id_expr,
-            on_var,
-        });
+        let mut shared = None;
+        for (depth, name) in aliases {
+            let forward = self
+                .anchor_reads
+                .get_mut(depth - 1)
+                .filter(|reads| reads.scope == self.cur_scope)
+                .and_then(|reads| {
+                    let i = reads.pending.iter().position(|(key, _, _)| key == name)?;
+                    Some((reads.pending.swap_remove(i).2, reads.start))
+                });
+            let id = forward.map_or_else(
+                || {
+                    let next = self.model.anchor_count;
+                    self.model.anchor_count += 1;
+                    next
+                },
+                |(id, _)| id,
+            );
+            let id_expr = self.anchor_id_expr(*shared.get_or_insert(id));
+            let on_var = format!("_anchor_on_{id}");
+            let visit = &mut self.scopes[self.cur_scope].visit_body;
+            let sample = if let Some(target) = target {
+                self.touched = true;
+                format!(
+                    "let {on_var} = _rvars.touch.on({target}, {enabled}, &_rvars.focus_path);\n"
+                )
+            } else {
+                format!("let {on_var} = [false; 7];\n")
+            };
+            if let Some((_, start)) = forward {
+                visit.insert_str(start, &sample);
+            } else {
+                visit.push_str(&sample);
+            }
+            if shared == Some(id) {
+                let _ = writeln!(visit, "send(Node::AnchorName({id_expr}));");
+            }
+            self.anchors.push(AnchorEntry {
+                depth,
+                name,
+                id_expr,
+                on_var: Some(on_var),
+            });
+        }
+    }
+
+    pub(super) fn end_anchor_branch(&mut self, start: usize) {
+        // Only the layout ID survives. The sampled interaction states
+        // are local variables in the generated branch.
+        for entry in &mut self.anchors[start..] {
+            entry.on_var = None;
+        }
     }
 
     pub(super) fn lookup_anchor(&self, name: &Symbol) -> Option<&AnchorEntry<'a>> {

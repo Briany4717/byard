@@ -7028,6 +7028,67 @@ fn main() {
 }
 
 #[test]
+fn sibling_overlay_follows_a_conditionally_mounted_component() {
+    compare::assert_equivalent(
+        "sibling-anchor",
+        r#"
+//# tap: Toggle
+//# tap: Toggle
+View Main() {
+    var shown = true
+    Column {
+        Button("Toggle") => shown = !shown
+        when shown {
+            Trigger() as outside
+        }
+    }
+    when shown {
+        Overlay #[modal: false] {
+            Column #[anchor_to: outside, anchor_edge: below, anchor_gap: 8] {
+                Text("Popup")
+            }
+        }
+    }
+}
+View Trigger() {
+    Row #[width: 140, height: 36, tap => {}] as inside {
+        Text("Target")
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn named_component_and_root_share_keyboard_state() {
+    compare::assert_equivalent(
+        "component-anchor",
+        r#"
+//# key: Tab
+//# key: Tab
+View Main() {
+    Column {
+        Field() as outer
+        Text("Outside") #[color: 0x121212] {
+            on outer.focus_within { color: 0xFFFFFF }
+        }
+        Button("Next") => {}
+    }
+}
+View Field() {
+    var text = ""
+    Row as inner {
+        TextField #[bind: text, width: 160, height: 40]
+        Text("Inside") #[color: 0x121212] {
+            on inner.focus_within { color: 0xFFFFFF }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn optional_record_is_present_only_in_the_guarded_ternary_arm() {
     compare::assert_equivalent(
         "optional-record-arm",

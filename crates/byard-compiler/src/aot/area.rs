@@ -611,7 +611,11 @@ impl<'a> Lower<'a> {
                 _ => return Err((remote.span, "unsupported state selector of another element")),
             };
             if let Some(anchor) = self.lookup_anchor(&remote.name) {
-                all.push(format!("{}[{index}]", anchor.on_var));
+                let on = anchor.on_var.as_ref().ok_or((
+                    remote.span,
+                    "state target must be mounted in the same view scope",
+                ))?;
+                all.push(format!("{on}[{index}]"));
                 continue;
             }
             let reads = self
@@ -852,7 +856,7 @@ impl<'a> Lower<'a> {
             StyleStateKind::DropTarget,
         ]);
         // A remote state selector needs a stable target even on a passive container.
-        let anchored_container = el.anchor_name.is_some();
+        let anchored_container = el.anchor_name.is_some() || !self.anchor_aliases(el).is_empty();
         let numbered = control.is_none()
             && (button
                 || el.declaration.is_some()

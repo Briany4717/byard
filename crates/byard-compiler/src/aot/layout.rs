@@ -23,6 +23,7 @@ type Given<'a> = (&'a Attr, Rc<Bindings<'a>>);
 /// Attributes evaluated in the caller's scope, only for the roots of the call.
 pub(super) struct Call<'a> {
     roots: Vec<&'a ElementNode>,
+    aliases: Vec<(usize, &'a Symbol)>,
     given: Vec<Given<'a>>,
 }
 
@@ -43,6 +44,14 @@ fn roots<'a>(members: &'a [Member], out: &mut Vec<&'a ElementNode>) {
 }
 
 impl<'a> Lower<'a> {
+    pub(super) fn anchor_aliases(&self, el: &ElementNode) -> &[(usize, &'a Symbol)] {
+        self.layouts
+            .iter()
+            .rev()
+            .find(|call| call.roots.iter().any(|&root| std::ptr::eq(root, el)))
+            .map_or(&[], |call| &call.aliases)
+    }
+
     pub(super) fn given_layout(&self, el: &ElementNode) -> Vec<Given<'a>> {
         self.layouts
             .iter()
@@ -64,7 +73,11 @@ impl<'a> Lower<'a> {
         parent: &Bindings<'a>,
     ) -> Result<(), Failure> {
         let inherited = self.given_layout(el);
-        if inherited.is_empty() && el.attrs.is_empty() {
+        let mut aliases = self.anchor_aliases(el).to_vec();
+        if let Some(name) = el.anchor_name.as_ref() {
+            aliases.push((self.stack.len() - 1, name));
+        }
+        if inherited.is_empty() && el.attrs.is_empty() && aliases.is_empty() {
             return Ok(());
         }
         let mut given: Vec<Given<'a>> = Vec::new();
@@ -96,9 +109,35 @@ impl<'a> Lower<'a> {
         }
         let mut call = Call {
             roots: Vec::new(),
+            aliases,
             given,
         };
         roots(&view.body, &mut call.roots);
+        if !call.aliases.is_empty() {
+            let [root] = call.roots.as_slice() else {
+                return Err((el.span, "a named component needs a single layout root"));
+            };
+            if !view
+                .body
+                .iter()
+                .any(|member| matches!(member, Member::Element(node) if std::ptr::eq(node, *root)))
+                || !(matches!(
+                    root.name.as_str(),
+                    "Text"
+                        | "TextField"
+                        | "Button"
+                        | "Box"
+                        | "Column"
+                        | "Row"
+                        | "ZStack"
+                        | "Grid"
+                        | "Clip"
+                        | "ScrollView"
+                ) || self.program.views.iter().any(|v| v.name == root.name))
+            {
+                return Err((el.span, "unsupported layout root for a named component"));
+            }
+        }
         self.layouts.push(call);
         Ok(())
     }

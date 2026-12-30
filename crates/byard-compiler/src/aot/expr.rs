@@ -2728,6 +2728,33 @@ impl<'a> Expressions<'a> {
         span: Span,
         scope: &Scope<'_>,
     ) -> Result<Value, Failure> {
+        // A nonempty separator always produces a first part, even for empty
+        // input. Only materialize that part instead of allocating the list.
+        if matches!(index, Expr::IntLit(0, _))
+            && let Expr::Call { callee, args, .. } = base
+            && let Expr::Member {
+                base: receiver,
+                field,
+                ..
+            } = callee.as_ref()
+            && field.as_str() == "split"
+            && let [arg] = args.as_slice()
+            && arg.name.is_none()
+            && !arg.bind
+            && let Expr::StrLit(parts, _) = &arg.value
+            && let [StrPart::Text(sep)] = parts.as_slice()
+            && !sep.is_empty()
+        {
+            let text = self.compile_in(receiver, scope, None)?;
+            if text.kind != Kind::Str || text.optional {
+                return Err((receiver.span(), "expected text to split"));
+            }
+            let code = format!(
+                "{{let _text:&str=&({}); Str::Owned(_text.split_once({sep:?}).map_or(_text, |(head,_)|head).to_owned())}}",
+                self.code(text)
+            );
+            return Ok(self.value(Kind::Str, code));
+        }
         if matches!(index, Expr::IntLit(0, _))
             && let Expr::Ident(name, _) = base
             && let Some(first) = scope.first(name)

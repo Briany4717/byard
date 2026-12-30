@@ -6600,6 +6600,28 @@ View Main() {
 }
 
 #[test]
+fn split_prefix_is_total_only_with_a_nonempty_separator() {
+    compare::assert_equivalent(
+        "split-prefix",
+        r#"
+type Name = { head: Str }
+fn prefix(text: Str) -> Str => text.split("::")[0]
+View Main() {
+    let name: Name = { head: prefix("a::b::c") }
+    Column {
+        Text(name.head)
+        Text(prefix(""))
+        Text(prefix("::b"))
+        Text(prefix("whole"))
+        Text("".split("")[0] ?? "empty")
+        Text("whole".split("::")[1] ?? "missing")
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn native_optional_guard_keeps_the_rest_of_the_condition() {
     compare::assert_equivalent(
         "guarded-frame",

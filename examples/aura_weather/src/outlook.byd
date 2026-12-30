@@ -42,7 +42,13 @@ View OutlookScreen(place: Str, lat: Float, lon: Float) {
                 highs = outlook.daily.temperature_2m_max
                 lows = outlook.daily.temperature_2m_min
                 rain = outlook.daily.precipitation_probability_max
-                state = "ok"
+                if days.len > 0 && codes.len == days.len && rain.len == days.len
+                    && lows.len == days.len && highs.len == days.len {
+                    state = "ok"
+                } else {
+                    message = "The forecast is missing daily readings."
+                    state = "error"
+                }
             }
             err e => {
                 message = e.message
@@ -85,10 +91,10 @@ View OutlookScreen(place: Str, lat: Float, lon: Float) {
                 for i, day in days {
                     Day(
                         name: named(i),
-                        sky: sky(codes[i]),
-                        rain: rain[i],
-                        low: lows[i],
-                        high: highs[i],
+                        sky: sky(codes[i] ?? 0),
+                        rain: rain[i] ?? 0,
+                        low: lows[i] ?? coldest,
+                        high: highs[i] ?? warmest,
                         from: coldest,
                         to: warmest,
                     )

@@ -49,7 +49,12 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
                 days = trends.daily.time
                 highs = trends.daily.temperature_2m_max
                 lows = trends.daily.temperature_2m_min
-                state = "ok"
+                if days.len == 7 && highs.len == days.len && lows.len == days.len {
+                    state = "ok"
+                } else {
+                    message = "The forecast did not include seven complete days."
+                    state = "error"
+                }
             }
             err e => {
                 message = e.message
@@ -100,9 +105,9 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
                         path(gradient: (kind: linear, angle: 90deg, from: l.halo.alpha(0.28),
                             to: l.halo.alpha(0.0))) {
                             move(across(0), plotH)
-                            line(across(0), down(highs[0]))
+                            line(across(0), down(highs[0] ?? coldest))
                             for i, temp in highs.slice(1) {
-                                cubic(across(i) + step / 2.0, down(highs[i]),
+                                cubic(across(i) + step / 2.0, down(highs[i] ?? temp),
                                     across(i) + step / 2.0, down(temp),
                                     across(i + 1), down(temp))
                             }
@@ -112,15 +117,15 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
 
                         // The two lines themselves, on top of the area.
                         for i, temp in lows.slice(1) {
-                            bezier(across(i), down(lows[i]),
-                                across(i) + step / 2.0, down(lows[i]),
+                            bezier(across(i), down(lows[i] ?? temp),
+                                across(i) + step / 2.0, down(lows[i] ?? temp),
                                 across(i) + step / 2.0, down(temp),
                                 across(i + 1), down(temp),
                                 stroke: t.ink300, stroke_width: 2, cap: round)
                         }
                         for i, temp in highs.slice(1) {
-                            bezier(across(i), down(highs[i]),
-                                across(i) + step / 2.0, down(highs[i]),
+                            bezier(across(i), down(highs[i] ?? temp),
+                                across(i) + step / 2.0, down(highs[i] ?? temp),
                                 across(i) + step / 2.0, down(temp),
                                 across(i + 1), down(temp),
                                 stroke: l.own, stroke_width: 4, cap: round)

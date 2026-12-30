@@ -6593,6 +6593,53 @@ fn main() {
 }
 "#;
 #[test]
+fn controller_returns_a_map_as_the_whole_reply() {
+    let project = Project::new("map-reply");
+    let descriptors = project.0.join("controllers");
+    fs::create_dir(&descriptors).unwrap();
+    fs::write(
+        descriptors.join("Tests.json"),
+        r#"{
+        "format":[1,0], "name":"Tests", "types":{},
+        "methods":{"outcomes":{"params":[],"ok":"Map<Str, Str>"}}
+    }"#,
+    )
+    .unwrap();
+    let source = r#"
+View Main() {
+    inject Tests as tests
+    var outcomes: Map<Str, Str> = [:]
+    on mount => { tests.outcomes() ok reply => { outcomes = reply } }
+    Column { for name, result in outcomes { Text("{name}/{result}") } }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::*;
+fn main() {
+    let mut view=View::default();
+    assert_eq!(view.take_orders().len(),1);
+    let reply=vec![("z".into(),"pass".into()),("a".into(),"fail".into())];
+    assert!(view.answer(vec![(1, Answer::M0(Ok(reply)))]).unwrap().changed);
+    let mut labels=Vec::new();
+    view.visit(|node| if let Node::Text{label,..}=node {labels.push(label.to_string())});
+    assert_eq!(labels,["z/pass","a/fail"]);
+}
+"#,
+        );
+    }
+}
+
+#[test]
 fn controller_projects_nested_lists_of_inspector_records() {
     let project = Project::new("nested-inspector");
     let descriptors = project.0.join("controllers");
@@ -7187,6 +7234,48 @@ View Main() {
     Column {
         TextField #[bind: text, width: 200, height: 40, key_down(k) => last = k]
         Text("{last}/{text}")
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn remote_hover_tracks_a_text_field() {
+    compare::assert_equivalent(
+        "remote-hover",
+        r#"
+//# hover: 20 20
+//# hover: 300 200
+View Main() {
+    var text = ""
+    Column {
+        TextField #[bind: text, width: 160, height: 40] as field
+        Text("Label") #[color: 0x101010] {
+            on field.hover { color: 0xFFFFFF }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn enumerate_tracks_indices_before_mapping_and_filtering() {
+    compare::assert_equivalent(
+        "enumerate",
+        r#"
+//# tap: Reverse
+//# tap: Clear
+type Entry = { name: Str }
+View Main() {
+    var items: List<Entry> = [{ name: "a" }, { name: "b" }, { name: "c" }]
+    let shown = items.enumerate().map(p => { name: p.item.name, top: p.index * 10 }).filter(p => p.top > 0)
+    Column {
+        Button("Reverse") => items = items.reverse()
+        Button("Clear") => items = []
+        for p in shown key p.name { Text("{p.name}/{p.top}") }
+        for p in items.reverse().enumerate() key p.index { Text("{p.index}/{p.item.name}") }
     }
 }
 "#,

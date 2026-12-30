@@ -50,6 +50,24 @@ impl<'a> Lower<'a> {
         mid: usize,
         span: Span,
     ) -> Result<Payload, Failure> {
+        // A map at the reply boundary uses the same ordered pairs and
+        // projection as a map nested inside a controller record.
+        if matches!(item, Type::Map(..))
+            || matches!(item, Type::Optional(inner) if matches!(**inner, Type::Map(..)))
+        {
+            let (kind, optional) = self.field_kind(api, item, span)?;
+            let mut declaration = String::new();
+            let rust =
+                payload_rust_type(api, item, mid, &mut HashSet::new(), &mut declaration, span)?;
+            let projection = self.project_value(api, item, kind, optional, "_value", span)?;
+            return Ok(Payload {
+                kind,
+                optional,
+                rust: rust.into(),
+                declaration,
+                projection: projection.into(),
+            });
+        }
         let (item, optional) = if let Type::Optional(inner) = item {
             (&**inner, true)
         } else {
@@ -460,6 +478,9 @@ pub(super) fn supported(api: &Interface, t: &Type) -> bool {
         t
     };
     let mut remaining = 4096;
+    if matches!(t, Type::Map(..)) {
+        return supported_field(api, t, 0, false, &mut remaining);
+    }
     let allow_any = !matches!(t, Type::List(_));
     match element(t) {
         Type::Named(i) => {

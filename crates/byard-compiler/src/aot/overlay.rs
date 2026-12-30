@@ -609,7 +609,7 @@ View Main() {
     }
 
     #[test]
-    fn unknown_anchor_and_unsupported_remote_state_are_rejected() {
+    fn remote_hover_compiles_and_unknown_targets_are_rejected() {
         let unknown = compile_result(
             r#"
 View Main() {
@@ -632,6 +632,10 @@ View Main() {
 }
 "#,
         );
-        assert!(remote_hover.is_err());
+        assert!(remote_hover.is_ok(), "{remote_hover:?}");
+        let unknown_state = compile_result(
+            r#"View Main() { Text("Label") { on missing.hover { color: 0xFFFFFF } } }"#,
+        );
+        assert!(unknown_state.is_err());
     }
 }

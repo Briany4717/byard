@@ -651,7 +651,13 @@ fn lower_with_scopes<'a>(
         path_slots: HashMap::new(),
         fields: Vec::new(),
         program,
-        expressions: Expressions::new(root, &program.desugared, theme),
+        expressions: Expressions::new(root, &program.desugared, theme).with_source_size(
+            program
+                .source_map
+                .files()
+                .map(|file| file.source.len())
+                .sum(),
+        ),
         model: Model {
             has_platform_targets: anywhere(
                 &|member| matches!(member,Member::Element(el) if el.anchor_name.is_some() && el.declaration.as_ref().is_some_and(|d|!d.commands.is_empty())),

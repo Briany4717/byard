@@ -456,6 +456,8 @@ pub(super) struct Expressions<'a> {
     depth: usize,
     nodes: usize,
     generated_bytes: usize,
+    expression_start: (usize, usize),
+    budget_units: usize,
     helpers: u16,
     in_action: bool,
     uses_clock: bool,
@@ -499,6 +501,8 @@ impl<'a> Expressions<'a> {
             depth: 0,
             nodes: 0,
             generated_bytes: 0,
+            expression_start: (0, 0),
+            budget_units: 1,
             helpers: 0,
             in_action: false,
             uses_clock: false,
@@ -506,6 +510,13 @@ impl<'a> Expressions<'a> {
             frames: Vec::new(),
             running: Vec::new(),
         }
+    }
+
+    // Reserve one expansion budget per 64 KiB of Byld, up to eight.
+    // A single expression always retains the original limits.
+    pub(super) fn with_source_size(mut self, bytes: usize) -> Self {
+        self.budget_units = bytes.div_ceil(64 * 1024).clamp(1, 8);
+        self
     }
 
     pub fn in_action(&self) -> bool {
@@ -1382,8 +1393,16 @@ impl<'a> Expressions<'a> {
         scope: &Scope<'_>,
         expected: Option<ValType>,
     ) -> Result<Value, Failure> {
-        if self.depth >= 128 || self.nodes >= 100_000 {
+        const NODES: usize = 100_000;
+        const BYTES: usize = 16 * 1024 * 1024;
+        if self.depth == 0 {
+            self.expression_start = (self.nodes, self.generated_bytes);
+        }
+        if self.depth >= 128 || self.nodes - self.expression_start.0 >= NODES {
             return Err((expr.span(), "expression exceeds the compilation limit"));
+        }
+        if self.nodes >= NODES * self.budget_units {
+            return Err((expr.span(), "project exceeds the expression count limit"));
         }
         self.depth += 1;
         self.nodes += 1;
@@ -1391,7 +1410,9 @@ impl<'a> Expressions<'a> {
             self.generated_bytes = self
                 .generated_bytes
                 .saturating_add(self.codes[value.code].len());
-            if self.generated_bytes > 16 * 1024 * 1024 {
+            if self.generated_bytes - self.expression_start.1 > BYTES
+                || self.generated_bytes > BYTES * self.budget_units
+            {
                 Err((expr.span(), "expressions exceed the compilation limit"))
             } else {
                 Ok(value)
@@ -2925,6 +2946,7 @@ impl<'a> Expressions<'a> {
                     | "insertAt"
                     | "updateAt"
                     | "reverse"
+                    | "enumerate"
                     | "take"
                     | "skip"
                     | "slice"
@@ -3089,7 +3111,16 @@ impl<'a> Expressions<'a> {
         let elem_kind = self.elem_to_kind(elem);
         let common_list_method = matches!(
             method,
-            "len" | "isEmpty" | "first" | "last" | "get" | "reverse" | "take" | "skip" | "slice"
+            "len"
+                | "isEmpty"
+                | "first"
+                | "last"
+                | "get"
+                | "reverse"
+                | "enumerate"
+                | "take"
+                | "skip"
+                | "slice"
         );
         let opt_list_method = matches!(method, "push" | "removeAt" | "insertAt" | "updateAt");
         if (elem.optional && !common_list_method && !opt_list_method)
@@ -3192,6 +3223,32 @@ impl<'a> Expressions<'a> {
                     "; let mut _v = {vec_code}; if let Ok(_i) = usize::try_from(_i) && _i < _v.len() {{ _v[_i] = _item; }} std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
                 );
                 self.value(Kind::List(elem), text)
+            }
+            "enumerate" => {
+                if !args.is_empty() {
+                    return Err(err);
+                }
+                let (record, ordered) = self.record_of(
+                    &[
+                        ("index", Kind::Int, false),
+                        ("item", elem_kind, elem.optional),
+                    ],
+                    span,
+                )?;
+                let (index, item) = if ordered { (0, 1) } else { (1, 0) };
+                let items = if base_val.place {
+                    self.iter_copy_items(elem, base_val)
+                } else {
+                    format!("({}).into_owned().into_iter()", self.code(base_val))
+                };
+                let pairs = ElemKind {
+                    base: ScalarKind::Record(record),
+                    optional: false,
+                };
+                self.value(
+                    Kind::List(pairs),
+                    format!("std::borrow::Cow::<[ByldRec{record}]>::Owned({items}.enumerate().map(|(i, v)| ByldRec{record} {{ f{index}: i as i64, f{item}: v }}).collect())"),
+                )
             }
             "reverse" => {
                 if !args.is_empty() {
@@ -4776,6 +4833,25 @@ mod tests {
             Member::Let { init, .. } => init,
             other => panic!("expected let, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn project_size_does_not_relax_single_expression_limits() {
+        let view = view("View Main() { let result = 1 + 2 }");
+        let desugared = Desugared::default();
+        let theme = Theme::byard_base();
+        let mut expressions =
+            Expressions::new(&view, &desugared, &theme).with_source_size(usize::MAX);
+        assert_eq!(expressions.budget_units, 8);
+        let scope = Scope::default();
+        expressions.nodes = 100_000;
+        assert!(expressions.compile(initializer(&view), &scope).is_ok());
+        expressions.depth = 1;
+        expressions.expression_start.0 = 0;
+        assert!(expressions.compile(initializer(&view), &scope).is_err());
+        expressions.depth = 0;
+        expressions.nodes = 800_000;
+        assert!(expressions.compile(initializer(&view), &scope).is_err());
     }
 
     #[test]

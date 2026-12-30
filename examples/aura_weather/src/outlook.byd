@@ -44,11 +44,11 @@ View OutlookScreen(place: Str, lat: Float, lon: Float) {
                 rain = outlook.daily.precipitation_probability_max
                 if days.len > 0 && codes.len == days.len && rain.len == days.len
                     && lows.len == days.len && highs.len == days.len {
-                    state = "ok"
-                } else {
-                    message = "The forecast is missing daily readings."
-                    state = "error"
-                }
+                        state = "ok"
+                    } else {
+                        message = "The forecast is missing daily readings."
+                        state = "error"
+                    }
             }
             err e => {
                 message = e.message

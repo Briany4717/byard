@@ -492,6 +492,27 @@ impl Painter<'_> {
         }
     }
 
+    #[cfg(feature = "code-editor")]
+    fn editor(&mut self, at: usize, spot: &Spot, under: &Under, key: usize, used: Option<Usable>) {
+        let tree = self.tree;
+        let item = &tree.items[at];
+        self.surface(at, spot, under, false);
+        let focused = used.is_some_and(|u| u.focused && u.enabled) && self.caret;
+        if let Some(frame) = self.frame.as_deref_mut()
+            && let Some(editor) = self.native.editors.get(key)
+        {
+            editor.paint(
+                frame,
+                spot,
+                field_font(&item.style.text, tree),
+                self.measurer,
+                focused,
+            );
+        }
+        let scope = self.tell(at, spot, under, Some(AccessRole::TextInput), used, |_| {});
+        self.untell(scope);
+    }
+
     /// A container or a canvas, and what is in it.
     fn boxed(&mut self, at: usize, spot: Spot, under: &Under) {
         let tree = self.tree;
@@ -506,6 +527,11 @@ impl Painter<'_> {
                     .is_none_or(|i| tree.areas[i].enabled && !tree.areas[i].through)
             {
                 self.native.target(key, rect, under.seen, self.items.len());
+            }
+            #[cfg(feature = "code-editor")]
+            if self.native.editors.contains(key) {
+                self.editor(at, &spot, under, key, used);
+                return;
             }
             if let Some(frame) = self.frame.as_deref_mut() {
                 self.native.paint(

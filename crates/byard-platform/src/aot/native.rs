@@ -54,6 +54,8 @@ impl Drop for Mounted {
 pub(super) struct Views {
     pub hub: Option<Arc<WakeHub>>,
     pub(super) shared: Shared,
+    #[cfg(feature = "code-editor")]
+    pub(super) editors: super::editor::Editors,
     live: HashMap<usize, Mounted>,
     pub repaint: bool,
     calls: Vec<(usize, NativeCall)>,
@@ -76,6 +78,10 @@ impl Views {
             .accessibility(Layout::new([r.x, r.y, r.width, r.height]))
     }
     pub fn focusable(&self, key: usize) -> bool {
+        #[cfg(feature = "code-editor")]
+        if self.editors.contains(key) {
+            return true;
+        }
         self.live
             .get(&key)
             .is_some_and(|entry| entry.view.focusable())
@@ -112,7 +118,15 @@ impl Views {
         })
     }
 
-    pub fn input(&mut self, ev: &InputEvent, floor: usize, owner: Option<usize>) -> Option<usize> {
+    pub fn input(
+        &mut self,
+        ev: &InputEvent,
+        floor: usize,
+        owner: Option<usize>,
+        measurer: &mut Option<byard_core::text::TextMeasurer>,
+    ) -> Option<usize> {
+        #[cfg(not(feature = "code-editor"))]
+        let _ = measurer;
         if !ev.kind.is_positional() {
             return None;
         }
@@ -139,6 +153,17 @@ impl Views {
                     continue;
                 }
             }
+            #[cfg(feature = "code-editor")]
+            if let Some(editor) = self.editors.get(t.key) {
+                let handled = editor.pointer(ev, held.is_some(), measurer);
+                if handled && ev.kind == EventKind::PointerDown {
+                    self.captures.insert(ev.pointer, t.key);
+                }
+                if handled || held.is_some() {
+                    return Some(t.key);
+                }
+                continue;
+            }
             let Some(entry) = self.live.get_mut(&t.key) else {
                 continue;
             };
@@ -156,6 +181,8 @@ impl Views {
         !self.targets.is_empty()
     }
     pub fn begin(&mut self) {
+        #[cfg(feature = "code-editor")]
+        self.editors.begin();
         self.targets.clear();
         self.calls.clear();
         for entry in self.live.values_mut() {
@@ -275,6 +302,8 @@ impl Views {
         changed
     }
     pub fn sweep(&mut self, frame: &mut RenderFrame) {
+        #[cfg(feature = "code-editor")]
+        self.editors.sweep();
         self.captures
             .retain(|_, key| self.targets.iter().any(|t| t.key == *key));
         self.live.retain(|_, entry| {
@@ -285,6 +314,10 @@ impl Views {
         });
     }
     pub fn dirty(&self) -> bool {
+        #[cfg(feature = "code-editor")]
+        if self.editors.dirty() {
+            return true;
+        }
         self.live.values().any(|e| e.wake.is_dirty())
     }
 }
@@ -304,7 +337,11 @@ impl<V: super::View> super::Runtime<V> {
         }
         if event.kind.is_positional() {
             let owner = self.press_owner(event.pos);
-            let Some(key) = self.scene.native.input(event, self.layers.floor, owner) else {
+            let Some(key) =
+                self.scene
+                    .native
+                    .input(event, self.layers.floor, owner, &mut self.scene.measurer)
+            else {
                 return false;
             };
             if event.kind == EventKind::PointerDown
@@ -335,6 +372,10 @@ impl<V: super::View> super::Runtime<V> {
         else {
             return false;
         };
+        #[cfg(feature = "code-editor")]
+        if let Some(editor) = self.scene.native.editors.get(key) {
+            return editor.keyboard(event, &mut *self.clipboard);
+        }
         self.scene.native.keyboard(key, event)
     }
 }
@@ -685,12 +726,12 @@ mod tests {
             pos: (13., 24.),
             ..Default::default()
         };
-        assert!(views.input(&ev, 0, Some(1)).is_none());
-        assert_eq!(views.input(&ev, 0, None), Some(5));
+        assert!(views.input(&ev, 0, Some(1), &mut None).is_none());
+        assert_eq!(views.input(&ev, 0, None, &mut None), Some(5));
         ev.pos = (100., 100.);
         ev.kind = EventKind::PointerUp;
-        assert_eq!(views.input(&ev, 0, None), Some(5));
-        assert!(views.input(&ev, 0, None).is_none());
+        assert_eq!(views.input(&ev, 0, None, &mut None), Some(5));
+        assert!(views.input(&ev, 0, None, &mut None).is_none());
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(Echo));
         let relay = byard_core::relay::Relay::new().unwrap();

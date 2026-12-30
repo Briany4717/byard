@@ -607,6 +607,19 @@ impl Column<'_> {
         style: &Style,
     ) {
         let style = self.native.measure(key, name, anchor, values, *style);
+        self.native_leaf(key, &style);
+    }
+
+    /// Place a code editor backed by the app's shared documents.
+    #[cfg(feature = "code-editor")]
+    pub fn code_editor(&mut self, key: usize, editor: super::CodeEditor, style: &Style) {
+        self.native
+            .editors
+            .mount(key, editor, &self.native.shared, self.native.hub.as_ref());
+        self.native_leaf(key, style);
+    }
+
+    fn native_leaf(&mut self, key: usize, style: &Style) {
         if self.native.focusable(key) {
             if let Some(area) = self.next {
                 self.tree.areas[area].id.get_or_insert(key);
@@ -621,7 +634,7 @@ impl Column<'_> {
             }
         }
         self.extra().native = Some(key);
-        self.control(&style, Kind::Canvas);
+        self.control(style, Kind::Canvas);
     }
     /// Place a platform leaf at this position in the view tree.
     pub fn platform_view(

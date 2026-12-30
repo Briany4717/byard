@@ -16,6 +16,7 @@
 //! it; an edit the editor made is drawn in the frame it was made in.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -38,6 +39,7 @@ struct Pending {
 /// What the documents and their followers share.
 #[derive(Default)]
 struct Hub {
+    revision: AtomicU64,
     pending: Mutex<Pending>,
     cond: Condvar,
     wake: Mutex<Option<Wake>>,
@@ -59,6 +61,7 @@ impl Hub {
     }
 
     fn frame(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
         if let Some(wake) = self
             .wake
             .lock()
@@ -220,6 +223,7 @@ impl Documents {
         docs.insert(Arc::clone(&key), Arc::clone(&doc));
         drop(docs);
         self.hub.note(&key);
+        self.hub.frame();
         doc
     }
 
@@ -256,6 +260,13 @@ impl Documents {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// External edits also include selection and style changes that do not
+    /// alter the text serial. Each window tracks its own last painted revision.
+    #[must_use]
+    pub fn frame_revision(&self) -> u64 {
+        self.hub.revision.load(Ordering::Acquire)
     }
 
     /// The serial of the last change.

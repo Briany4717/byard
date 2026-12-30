@@ -22,6 +22,10 @@ pub use byard_core::canvas::{PathCommand, Primitive};
 pub use canvas::{CanvasPaint, CanvasText};
 mod controllers;
 mod cursor;
+#[cfg(feature = "code-editor")]
+mod editor;
+#[cfg(feature = "code-editor")]
+pub use editor::CodeEditor;
 mod effects;
 mod fields;
 mod layers;

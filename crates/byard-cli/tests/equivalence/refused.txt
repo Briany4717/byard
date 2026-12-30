@@ -10,9 +10,6 @@
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
-    docs/guide/src/rust-platform-views.md#commands
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Glow`
     examples/sparkline_view
 
@@ -22,12 +19,5 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `PdfView`
     docs/guide/src/rust-native-views.md#commands
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `Probe`
-    examples/platform_view_probe
-
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
-    docs/guide/src/foreign-content.md#a-platform-view
-    docs/guide/src/rust-platform-views.md#using-it
-
-unsupported native expression: `page`
+unsupported native event: `open_tab`
     examples/web_shell

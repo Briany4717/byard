@@ -146,6 +146,8 @@ pub(super) struct OpenFusion {
 
 /// Paints a placed scene and records what the runtime hit-tests.
 pub(super) struct Painter<'a> {
+    pub platform: &'a mut super::platform::Views,
+    pub surface: byard_core::SurfaceId,
     pub tree: &'a Tree,
     pub meshes: &'a mut super::canvas::Meshes,
     pub cursors: &'a mut super::cursor::Cursors,
@@ -495,6 +497,28 @@ impl Painter<'_> {
         let item = &tree.items[at];
         let extra = item.extra.map(|extra| &tree.extras[extra]);
         let used = self.element(at, &spot, under);
+        if let Some(leaf) = extra.and_then(|extra| extra.platform.as_deref()) {
+            let rect = Self::bounds(&spot);
+            let view = self.frame.as_deref_mut().and_then(|frame| {
+                self.platform.paint(
+                    leaf,
+                    self.surface,
+                    frame,
+                    rect,
+                    spot.opacity,
+                    self.look.ink,
+                    tree.family(&item.style.text),
+                )
+            });
+            let scope = self.tell(at, &spot, under, Some(AccessRole::Group), used, |node| {
+                if node.name.is_none() {
+                    node.name = Some(leaf.access_label());
+                }
+                node.foreign = view.map(byard_core::access::AccessForeign::Platform);
+            });
+            self.untell(scope);
+            return;
+        }
         let scrolls = extra.and_then(|extra| extra.scroll.as_ref());
         let base = match (item.kind, scrolls) {
             (_, Some(_)) => Some(AccessRole::ScrollView),
@@ -1075,7 +1099,8 @@ impl Painter<'_> {
             has(Event::Focus) || has(Event::Blur) || has(Event::Chord) || area.focused.is_some();
         // A text is what it says, and shows no more than that.
         let text = item.kind == Kind::Text;
-        let focusable = !text && (asks || (taps && called));
+        let focusable = !text
+            && (asks || (taps && called) || tree.extra(at).is_some_and(|e| e.platform.is_some()));
         self.keep(
             at,
             spot,

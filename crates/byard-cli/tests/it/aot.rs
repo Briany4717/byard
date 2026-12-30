@@ -6659,6 +6659,67 @@ fn main(){
 }
 
 #[test]
+fn compiled_platform_commands_preserve_the_target_and_argument_order() {
+    let project = Project::new("platform-commands");
+    fs::write(
+        project.0.join("main.byd"),
+        r#"
+View Main() {
+    Browser #[url: "start", width: 200, height: 80] as page
+    Button("Run") => { page.back() page.find("needle", true) }
+}
+"#,
+    )
+    .unwrap();
+    for edition in ["2026", "2027"] {
+        fs::write(
+            project.0.join("byard.toml"),
+            format!(
+                r#"
+[project]
+name = "commands"
+entry = "main.byd"
+edition = "{edition}"
+[platform_views.Browser]
+url = "str"
+[platform_views.Browser.commands]
+back = {{}}
+find = {{ args = ["str", "bool"] }}
+"#
+            ),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .args(["build", "--emit-rust"])
+            .arg(&project.0)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout,r#"
+pub mod native;
+use native::{Node,PlatformProp,View};
+fn main(){
+    let mut v=View::default();
+    let mut button=None;
+    v.visit(|node|if let Node::Button{action,..}=node{button=Some(action)});
+    v.tap(button.unwrap()).unwrap();
+    let calls=v.take_platform_commands();
+    assert_eq!(calls.len(),2);
+    assert_eq!((calls[0].anchor,calls[0].name),("page","back"));
+    assert!(calls[0].args.is_empty());
+    assert_eq!((calls[1].anchor,calls[1].name),("page","find"));
+    assert!(matches!(calls[1].args.as_slice(),[PlatformProp::Str(s),PlatformProp::Bool(true)] if s=="needle"));
+    assert!(v.take_platform_commands().is_empty());
+}
+"#);
+    }
+}
+
+#[test]
 fn compiled_menu_at_pointer_closes_and_rejects_retired_taps() {
     let project = Project::new("context-popup");
     let source = r#"

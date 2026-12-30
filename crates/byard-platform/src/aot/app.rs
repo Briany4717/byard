@@ -69,9 +69,12 @@ impl App {
         registry: ControllerRegistry,
     ) -> Result<(), ByardError> {
         controllers::check(program.contracts(), &registry)?;
-        let launch = Launch::<P::Content>::Windows(Some(Box::new(move |defaults, dispatcher| {
-            Box::new(WindowRuntime::desktop(program, defaults, dispatcher))
-        })));
+        let launch =
+            Launch::<P::Content>::Windows(Some(Box::new(move |defaults, dispatcher, channels| {
+                Box::new(WindowRuntime::desktop(
+                    program, defaults, dispatcher, channels,
+                ))
+            })));
         self.launch(launch, registry, P::HAS_PANELS)
     }
 
@@ -83,7 +86,11 @@ impl App {
     ) -> Result<(), ByardError> {
         byard_core::telemetry::limit_heap_arenas();
         let (width, height) = self.size;
+        let presenter = (crate::HOSTS_PLATFORM_VIEWS
+            && !byard_core::render::platform::names().is_empty())
+        .then(crate::PlatformViewsShared::new);
         let host = Host {
+            presenter: presenter.clone(),
             vector_acks: None,
             engine: None,
             launch,
@@ -109,6 +116,9 @@ impl App {
             if let Some(connection) = connection {
                 shell = shell.with_connection(connection);
             }
+            if let Some(shared) = presenter {
+                shell = shell.with_window_view(crate::PlatformViews::new(shared));
+            }
             return shell.run(host);
         }
         if panels {
@@ -117,6 +127,9 @@ impl App {
         let mut window = WinitHost::new(self.title, width, height).with_app_id(self.window_id());
         if !self.icon.is_empty() {
             window = window.with_icon(self.icon);
+        }
+        if let Some(shared) = presenter {
+            window = window.with_window_view(crate::PlatformViews::new(shared));
         }
         window.run(host)
     }

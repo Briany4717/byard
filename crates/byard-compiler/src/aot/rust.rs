@@ -1098,9 +1098,45 @@ pub enum Segment {
     /// Close the subpath.
     Close,
 }
+/// A fire-and-forget call to the mounted platform view.
+#[derive(Clone, Debug)]
+pub struct PlatformCommand{
+    /// The name following as.
+    pub anchor:&'static str,
+    /// Declared command.
+    pub name:&'static str,
+    /// Values in call order.
+    pub args:Vec<PlatformProp>,
+}
+/// A property crossing the boundary to a platform view.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub enum PlatformProp {
+    /// Integer or packed color.
+    Int(i64),
+    /// Fractional number.
+    Float(f64),
+    /// Toggle.
+    Bool(bool),
+    /// Owned text.
+    Str(String),
+}
 /// One event of the compiled view tree, in source order.
 #[allow(dead_code)]
 pub enum Node<'a> {
+    /// A platform view, including the properties this visit provided.
+    Platform {
+        /// Mounted instance.
+        id: usize,
+        /// Manifest type.
+        name: &'static str,
+        /// Byld command target.
+        anchor: Option<&'static str>,
+        /// Properties in declaration order.
+        values: Vec<(&'static str, PlatformProp)>,
+        /// Layout of the leaf.
+        props: &'a Props<'a>,
+    },
     /// A fixed-size drawing surface.
     Canvas {
         /// Size and appearance.
@@ -2478,11 +2514,27 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("Some(update)\n");
     }
     out.push_str("}\n");
+    if model.platform_commands {
+        out.push_str("    /// Drain platform commands in source order.\n    pub fn take_platform_commands(&mut self)->Vec<PlatformCommand>{std::mem::take(&mut self.vars.platform_commands)}\n");
+    }
     if model.has_drag_out {
         out.push_str("    /// Take the item offered to another application.\n    pub fn take_drag_out(&mut self) -> Option<(&'static str, String)> { self.vars.drag_out.take() }\n");
     }
     out.push_str("}\n");
     if let Some(app) = app {
+        out.push_str(
+            "impl PlatformProp {
+            fn host(self)->byard_core::bridge::HostValue{
+                use byard_core::bridge::HostValue;
+                match self{
+                    Self::Int(n)=>HostValue::Int(n),
+                    Self::Float(n)=>HostValue::Float(n),
+                    Self::Str(s)=>HostValue::Str(s),
+                    Self::Bool(v)=>HostValue::Bool(v),
+                }
+            }
+        }",
+        );
         out.push_str("impl byard_platform::aot::View for View {");
         if model.has_controlled_sliders {
             out.push_str(
@@ -2491,6 +2543,13 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         }
         if model.has_drag_out {
             out.push_str("fn take_drag_out(&mut self) -> Option<(&'static str, String)> { View::take_drag_out(self) }\n");
+        }
+        if model.platform_commands {
+            out.push_str("fn take_platform_commands(&mut self)->Vec<byard_platform::aot::PlatformCommand>{
+                View::take_platform_commands(self).into_iter().map(|c|byard_platform::aot::PlatformCommand{
+                    anchor:c.anchor,name:c.name,args:c.args.into_iter().map(PlatformProp::host).collect()
+                }).collect()
+            }");
         }
         if model.menus {
             out.push_str(super::menus::HOST);
@@ -2645,6 +2704,7 @@ const WINDOW: &str = r"
                 Event::DoubleTap => host::Event::DoubleTap,
                 Event::LongPress => host::Event::LongPress,
                 Event::Context => host::Event::Context,
+                Event::Secondary => host::Event::Secondary,
                 Event::Enter => host::Event::Enter,
                 Event::Leave => host::Event::Leave,
                 Event::Focus => host::Event::Focus,
@@ -2753,6 +2813,10 @@ const WINDOW: &str = r"
             }
             Node::Light(&Glow { color, halo, rest, clear, at, reach, hand, aurora, first }) => {
                 column.light(host::Glow { color, halo, rest, clear, at, reach, hand, aurora, first });
+            }
+            Node::Platform{id,name,anchor,values,props}=>{
+                let values=values.into_iter().map(|(key,v)|(key.to_owned(), v.host())).collect();
+                column.platform_view(id,name,anchor,values,&style(props));
             }
             Node::Canvas {props}=>column.canvas(&style(props)),
             Node::Drawing {primitive,dash,dash_offset,halo,commands, gradient,outline, fill, stroke, width, cap, join, even_odd, opacity} => {

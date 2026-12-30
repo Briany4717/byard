@@ -78,6 +78,7 @@ pub struct WindowRuntime<P: WindowProgram> {
     next: u64,
     quit: bool,
     defaults: Window,
+    channels: Option<super::platform::Channels>,
     desktop: bool,
     controllers: Option<Controllers>,
     changes: Vec<SurfaceChange>,
@@ -94,6 +95,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
             next: 0,
             quit: false,
             defaults: Window::default(),
+            channels: None,
             desktop: false,
             controllers: None,
             changes: Vec::new(),
@@ -115,10 +117,16 @@ impl<P: WindowProgram> WindowRuntime<P> {
         }
     }
 
-    pub(super) fn desktop(program: P, defaults: Window, dispatcher: Dispatcher) -> Self {
+    pub(super) fn desktop(
+        program: P,
+        defaults: Window,
+        dispatcher: Dispatcher,
+        channels: Option<super::platform::Channels>,
+    ) -> Self {
         Self {
             defaults,
             desktop: true,
+            channels,
             ..Self::new(program)
         }
         .with_dispatcher(dispatcher)
@@ -256,6 +264,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
             self.next += 1;
             let id = SurfaceId::new(index);
             let mut runtime = Runtime::within(program.mount(&key), spec.size, self.defaults, id);
+            runtime.platform.channels = self.channels.clone();
             runtime.set_transparent(spec.transparent);
             Self::settle_panel(&mut runtime, &mut spec);
             if self.desktop {

@@ -22,6 +22,7 @@ mod light;
 mod menus;
 mod nav;
 mod overlay;
+mod platform;
 mod rust;
 mod scroll;
 mod shortcut;
@@ -277,6 +278,8 @@ struct Model {
     scroll_controls: HashMap<(usize, String), usize>,
     has_controlled_sliders: bool,
     has_drag_out: bool,
+    platform_commands: bool,
+    has_platform_targets: bool,
     menus: bool,
     windows: bool,
     panels: bool,
@@ -614,7 +617,12 @@ fn lower_with_scopes<'a>(
         fields: Vec::new(),
         program,
         expressions: Expressions::new(root, &program.desugared, theme),
-        model: Model::default(),
+        model: Model {
+            has_platform_targets: anywhere(
+                &|member| matches!(member,Member::Element(el) if el.anchor_name.is_some() && el.declaration.as_ref().is_some_and(|d|d.platform && !d.commands.is_empty())),
+            ),
+            ..Model::default()
+        },
         calls,
         made_records: HashMap::new(),
         stack: Vec::new(),
@@ -2432,6 +2440,9 @@ impl<'a> Lower<'a> {
             }
             Member::Element(el) if matches!(el.name.as_str(), "Window" | "Panel") => {
                 self.native_window(el, env)?
+            }
+            Member::Element(el) if el.declaration.as_ref().is_some_and(|d| d.platform) => {
+                self.platform_view(el, env)?
             }
             Member::Element(el) if el.name.as_str() == "MenuBar" => self.menu_bar(el, env)?,
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
@@ -4359,6 +4370,7 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
         | Member::Change { .. } => true,
         Member::Element(el) => {
             el.action.is_some()
+                || el.declaration.is_some()
                 || area::is_own(&el.attrs, own_styles)
                 || matches!(
                     el.name.as_str(),

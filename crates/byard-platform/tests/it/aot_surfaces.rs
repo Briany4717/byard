@@ -515,6 +515,49 @@ mod menus {
         );
     }
 
+    #[test]
+    fn secondary_press_does_not_fire_the_primary_action() {
+        struct Buttons(usize);
+        impl View for Buttons {
+            fn draw(&self, column: &mut Column<'_>) {
+                use byard_platform::aot::{Area, Event};
+                column.area(
+                    &Area {
+                        id: Some(1),
+                        ..Area::default()
+                    },
+                    [(Event::Tap, 1), (Event::Secondary, 2)],
+                );
+                column.open(&Style {
+                    width: Some(100.),
+                    height: Some(48.),
+                    ..Style::default()
+                });
+                column.text(format_args!("{}", self.0), &Style::default());
+                column.close();
+            }
+            fn activate(&mut self, id: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+                self.0 += id;
+                None
+            }
+        }
+        let mut runtime = Runtime::new(Buttons(0), (200., 80.));
+        assert_eq!(read(&mut runtime, &[]), "0");
+        let event = |kind| InputEvent {
+            kind,
+            pos: (15., 20.),
+            button: Some(byard_core::PointerButton::Right),
+            ..Default::default()
+        };
+        assert_eq!(
+            read(
+                &mut runtime,
+                &[event(EventKind::PointerDown), event(EventKind::PointerUp)]
+            ),
+            "2"
+        );
+    }
+
     struct Tabs(usize);
     impl View for Tabs {
         fn draw(&self, column: &mut Column<'_>) {

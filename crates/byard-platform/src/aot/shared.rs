@@ -154,6 +154,9 @@ impl<V: WindowModel> View for Content<V> {
     fn context_menu(&self, owner: usize) -> Option<byard_core::menu::ContextMenuDesc> {
         self.read(|view| view.context_menu(owner))
     }
+    fn take_platform_commands(&mut self) -> Vec<super::PlatformCommand> {
+        self.program.state().view.take_platform_commands()
+    }
     fn menu_bar(&self) -> Option<byard_core::menu::MenuBarDesc> {
         self.read(|view| view.menu_bar())
     }

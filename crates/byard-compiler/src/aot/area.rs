@@ -31,6 +31,8 @@ pub enum Event {
     LongPress,
     /// A secondary click or a held press on a context menu owner.
     Context,
+    /// A secondary pointer press on this element.
+    Secondary,
     /// The pointer came over it or over something in it.
     Enter,
     /// The pointer left it and all that is in it.
@@ -360,6 +362,7 @@ fn event(name: &str) -> Option<(&'static str, Hands)> {
     Some(match name {
         "tap" | "click" => ("Tap", Hands::Nothing),
         "double_tap" => ("DoubleTap", Hands::Nothing),
+        "secondary" => ("Secondary", Hands::Nothing),
         "long_press" => ("LongPress", Hands::Nothing),
         "pointer_enter" => ("Enter", Hands::Pointer),
         "pointer_exit" | "pointer_leave" => ("Leave", Hands::Pointer),
@@ -837,6 +840,7 @@ impl<'a> Lower<'a> {
             el.anchor_name.is_some() && matches!(el.name.as_str(), "Box" | "Column");
         let numbered = control.is_none()
             && (button
+                || el.declaration.is_some()
                 || layer
                 || drag_region.is_some()
                 || drag_out.is_some()

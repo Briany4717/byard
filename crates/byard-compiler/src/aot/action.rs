@@ -164,6 +164,9 @@ impl<'a> Lower<'a> {
             return Err((expr.span(), "recursive or excessively nested action"));
         }
         self.model.sites.push(("action", expr.span()));
+        if let Some(code) = self.platform_command(expr, env)? {
+            return Ok(code);
+        }
         if let Some(code) = self.controller_action(expr, env)? {
             return self.write_statement(code, None, env, expr.span());
         }

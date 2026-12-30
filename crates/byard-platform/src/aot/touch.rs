@@ -426,13 +426,19 @@ impl<V: View> Runtime<V> {
     }
 
     pub(super) fn secondary(&mut self, at: (f32, f32)) -> bool {
-        let Some(owner) = self
-            .topmost(at, |item| self.answers(item, Event::Context))
-            .and_then(|i| self.action(&self.items[i], Event::Context))
-        else {
+        let Some(index) = self.topmost(at, |item| {
+            self.answers(item, Event::Context) || self.answers(item, Event::Secondary)
+        }) else {
             return false;
         };
         self.by_key = false;
+        let owner = self.action(&self.items[index], Event::Context);
+        if let Some(action) = self.action(&self.items[index], Event::Secondary) {
+            self.run(action, &Details::default());
+        }
+        let Some(owner) = owner else {
+            return true;
+        };
         if !self.open_context(owner, at) {
             self.run(
                 owner,

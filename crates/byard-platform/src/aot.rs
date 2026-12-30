@@ -29,6 +29,8 @@ pub use controllers::{Delivery, Order, Reply};
 mod look;
 mod menus;
 mod paint;
+mod platform;
+pub use platform::PlatformCommand;
 mod scene;
 mod screens;
 mod shared;
@@ -208,6 +210,11 @@ pub trait View: Send + 'static {
         None
     }
 
+    /// Drain platform commands before routing the next event.
+    fn take_platform_commands(&mut self) -> Vec<PlatformCommand> {
+        Vec::new()
+    }
+
     /// Drain the orders made by the last action.
     fn take_orders(&mut self) -> Vec<Order> {
         Vec::new()
@@ -346,6 +353,7 @@ struct Composition {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Runtime<V> {
     menu: Option<Box<menus::Bar>>,
+    platform: platform::Views,
     menu_dirty: bool,
     context: Option<Box<menus::Context>>,
     transparent: bool,
@@ -465,6 +473,7 @@ impl<V: View> Runtime<V> {
         Self {
             surface,
             menu: None,
+            platform: platform::Views::default(),
             menu_dirty: true,
             context: None,
             transparent: false,
@@ -647,6 +656,8 @@ impl<V: View> Runtime<V> {
             self.scrolling.read = frame.access_wanted();
         }
         Painter {
+            platform: &mut self.platform,
+            surface: self.surface,
             tree: &self.scene.tree,
             meshes: &mut self.scene.meshes,
             glows: &mut self.scene.glows,
@@ -655,7 +666,7 @@ impl<V: View> Runtime<V> {
             reach,
             measurer: &mut self.scene.measurer,
             look,
-            frame,
+            frame: frame.as_deref_mut(),
             items: &mut self.items,
             motions: &mut self.scene.motions,
             scrolling: &mut self.scrolling,
@@ -676,6 +687,9 @@ impl<V: View> Runtime<V> {
             fusion_members: Vec::new(),
         }
         .window(self.size);
+        if let Some(frame) = frame {
+            self.platform.sweep(&self.scene.tree, frame);
+        }
         self.edit.sweep(self.seq);
     }
 
@@ -1221,6 +1235,9 @@ impl<V: View> Runtime<V> {
 
 impl<V: View> Runtime<V> {
     fn dispatch(&mut self) {
+        for command in self.view.take_platform_commands() {
+            self.platform.command(&self.scene.tree, command);
+        }
         if let Some(c) = &mut self.controllers {
             c.dispatch(self.view.take_orders());
         }
@@ -1261,6 +1278,7 @@ impl<V: View> Runtime<V> {
         self.let_go();
         let captured = self.press.as_ref().and_then(|press| press.cursor);
         let needs_draw = self.dirty
+            || self.platform.dirty()
             || saw_access
             || self.moves()
             || self.scrolling.is_settling()
@@ -1372,8 +1390,14 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 }
 
-type StartWindows =
-    Box<dyn FnOnce(Window, byard_core::bridge::Dispatcher) -> Box<dyn LogicRuntime> + Send>;
+type StartWindows = Box<
+    dyn FnOnce(
+            Window,
+            byard_core::bridge::Dispatcher,
+            Option<platform::Channels>,
+        ) -> Box<dyn LogicRuntime>
+        + Send,
+>;
 
 enum Launch<V> {
     Single(Option<V>),
@@ -1381,6 +1405,7 @@ enum Launch<V> {
 }
 
 struct Host<V> {
+    presenter: Option<crate::PlatformViewsShared>,
     vector_acks: Option<crossbeam_channel::Sender<u64>>,
     registry: ControllerRegistry,
     engine: Option<Engine>,
@@ -1449,7 +1474,8 @@ impl<V: View> PlatformHost for Host<V> {
         engine.set_frame_waker(waker);
         let defaults = self.asked;
         let dispatcher = engine.dispatcher(std::mem::take(&mut self.registry));
-        engine.start_logic_from_view(move |_| start(defaults, dispatcher))?;
+        let channels = platform::channels(&mut engine, self.presenter.take());
+        engine.start_logic_from_view(move |_| start(defaults, dispatcher, channels))?;
         self.engine = Some(engine);
         Ok(())
     }
@@ -1781,8 +1807,10 @@ impl<V: View> PlatformHost for Host<V> {
         let (tx, rx) = crossbeam_channel::unbounded();
         self.vector_acks = Some(crossbeam_channel::Sender::clone(&tx));
         engine.set_vector_ack_sender(tx);
+        let channels = platform::channels(&mut engine, self.presenter.take());
         engine.start_logic_from_view(move |_| {
             let mut runtime = Runtime::within(view, logical(size), asked, SurfaceId::MAIN);
+            runtime.platform.channels = channels;
             runtime.vectors.acks = Some(rx);
             runtime.controllers = dispatcher.map(controllers::Controllers::new);
             runtime.dispatch();
@@ -2524,6 +2552,7 @@ mod tests {
     #[test]
     fn host_stays_idle_without_timers_and_sets_no_deadline() {
         let host = Host::<TimerView> {
+            presenter: None,
             pending_notification_clicks: Vec::new(),
             pending_deep_links: Vec::new(),
             registry: ControllerRegistry::new(),
@@ -2888,6 +2917,7 @@ mod tests {
     #[test]
     fn host_buffers_notification_clicks_before_engine_starts() {
         let mut host = Host {
+            presenter: None,
             vector_acks: None,
             registry: ControllerRegistry::new(),
             engine: None,
@@ -2972,6 +3002,7 @@ mod tests {
     #[test]
     fn host_buffers_open_urls_before_engine_starts() {
         let mut host = Host {
+            presenter: None,
             vector_acks: None,
             registry: ControllerRegistry::new(),
             engine: None,

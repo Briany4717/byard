@@ -454,6 +454,20 @@ macro_rules! mounted {
                         }
                         ask(screen, how, value);
                     }
+                    Node::Platform{id,name,anchor,values,props:p}=>{
+                        use $crate::$module::PlatformProp as Prop;
+                        let mut line=none().say(id).text(name).text(anchor.unwrap_or_default()).say(values.len());
+                        for (key,v) in values {
+                            line=line.text(key);
+                            line=match v {
+                                Prop::Int(n)=>line.word(Some("int")).say(n),
+                                Prop::Float(n)=>line.word(Some("float")).say(n),
+                                Prop::Bool(v)=>line.word(Some("bool")).say(v),
+                                Prop::Str(s)=>line.word(Some("str")).text(s),
+                            };
+                        }
+                        screen.sent("platform",&line.also(all(p)));
+                    }
                     Node::Canvas {props:p}=>{
                         screen.sent("canvas",&all(p));
                         screen.leaf(format_args!("Canvas w={:?} h={:?}",p.width.unwrap_or_default(),p.height.unwrap_or_default()));

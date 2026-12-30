@@ -1139,6 +1139,12 @@ impl Engine {
         })
     }
 
+    /// Wake handles for render extensions attached to this engine.
+    #[must_use]
+    pub fn view_wake_hub(&self) -> std::sync::Arc<crate::relay::WakeHub> {
+        std::sync::Arc::clone(self.relay.wake_hub())
+    }
+
     /// The relay handle that queues platform-view changes, for the interpreter
     /// running on the logic thread (RFC-0069 §2).
     #[must_use]

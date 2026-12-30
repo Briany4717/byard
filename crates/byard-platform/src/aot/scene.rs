@@ -169,6 +169,7 @@ pub(super) struct Extra {
     /// Anchor-driven placement of this element inside an overlay layer.
     pub anchor_to: Option<AnchorTo>,
     pub anchor_point: Option<[f32; 2]>,
+    pub platform: Option<Box<super::platform::Leaf>>,
     /// Translation of a floating child from its layout position.
     pub anchor_shift: [f32; 2],
 }
@@ -591,6 +592,24 @@ impl Column<'_> {
 
     /// Place the paths supplied since the previous element in a drawing surface.
     pub fn canvas(&mut self, style: &Style) {
+        self.control(style, Kind::Canvas);
+    }
+
+    /// Place a platform leaf at this position in the view tree.
+    pub fn platform_view(
+        &mut self,
+        key: usize,
+        name: &str,
+        anchor: Option<&str>,
+        values: Vec<(String, byard_core::bridge::HostValue)>,
+        style: &Style,
+    ) {
+        self.extra().platform = Some(Box::new(super::platform::Leaf {
+            key,
+            name: name.to_owned(),
+            anchor: anchor.map(str::to_owned),
+            values,
+        }));
         self.control(style, Kind::Canvas);
     }
 
@@ -1303,6 +1322,18 @@ fn leaf(
     match item.kind {
         Kind::Vector(_) => atlas.add_leaf(LeafSize::new(style.text.size, style.text.size)),
         Kind::Image => atlas.add_leaf(sized(100.0, 100.0)),
+        Kind::Canvas
+            if item
+                .extra
+                .is_some_and(|i| tree.extras[i].platform.is_some())
+                && (style.width.is_none() || style.height.is_none()) =>
+        {
+            atlas.add_filling_leaf(
+                style.width,
+                style.height,
+                if style.grow == 0. { 1. } else { style.grow },
+            )
+        }
         Kind::Canvas | Kind::Gap => atlas.add_leaf(sized(0.0, 0.0)),
         Kind::Spacer => atlas.add_flex_leaf(style.grow, style.basis.unwrap_or(0.0)),
         Kind::Toggle { .. } => atlas.add_leaf(sized(50.0, 30.0)),

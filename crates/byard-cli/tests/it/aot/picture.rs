@@ -174,6 +174,7 @@ impl Words<'_> {
                 "DoubleTap" => Event::DoubleTap,
                 "LongPress" => Event::LongPress,
                 "Context" => Event::Context,
+                "Secondary" => Event::Secondary,
                 "Enter" => Event::Enter,
                 "Leave" => Event::Leave,
                 "Focus" => Event::Focus,
@@ -797,6 +798,32 @@ fn element(line: &str, column: &mut Column<'_>) {
         }
         "open" => column.open(&words.style()),
         "close" => column.close(),
+        "platform" => {
+            use byard_core::bridge::HostValue;
+            let id = words.read();
+            let name = words.text();
+            let anchor = words.text();
+            let values = (0..words.read::<usize>())
+                .map(|_| {
+                    let key = words.text();
+                    let value = match words.word() {
+                        "int" => HostValue::Int(words.read()),
+                        "float" => HostValue::Float(words.read()),
+                        "bool" => HostValue::Bool(words.read()),
+                        "str" => HostValue::Str(words.text()),
+                        other => panic!("unknown platform property {other}"),
+                    };
+                    (key, value)
+                })
+                .collect();
+            column.platform_view(
+                id,
+                &name,
+                (!anchor.is_empty()).then_some(anchor.as_str()),
+                values,
+                &words.style(),
+            );
+        }
         "canvas" => column.canvas(&words.style()),
         "vector" => column.vector(words.read(), &[0; 32 * 32 * 4], &words.style()),
         "image" => {

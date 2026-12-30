@@ -19,6 +19,8 @@ pub enum Event {
     LongPress,
     /// A secondary click or a held press on a context menu owner.
     Context,
+    /// A secondary pointer press on this element.
+    Secondary,
     /// The pointer came over it or over something in it.
     Enter,
     /// The pointer left it and all that is in it.

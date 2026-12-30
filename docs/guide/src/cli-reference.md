@@ -349,6 +349,13 @@ one of them, as in `aot::App { size: (480, 360), ..APP }`. The data of `Store` i
 `[bundle] id`, or under the name of the executable without one. The window checks
 the required methods against the registered descriptors before it opens.
 
+A compiled window supports [platform views](rust-platform-views.md) with
+scalar properties and commands that take scalar arguments. Register each
+implementation through `byard_core::render::platform::register::<T>()` before
+calling `APP.run` or `APP.run_windows`. Without a registered implementation,
+the host draws the same labeled placeholder as a headless preview. Handlers
+for events emitted by platform views still require the interpreter.
+
 A compiled window can use a [menu bar](menus.md#a-menu-bar). The host presents
 it through the system on macOS and Windows. On other desktops the window draws
 the dropdowns itself. Both use the same item actions, shortcuts and reactive

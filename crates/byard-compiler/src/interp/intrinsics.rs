@@ -475,20 +475,10 @@ const POINTER_EVENTS: &[&str] = &[
 ];
 const KEY_EVENTS: &[&str] = &["key_down", "key_up", "chord"];
 
-/// The words of a `CodeEditor`'s `caret_shape`.
-pub(crate) const CARET_SHAPES: &[&str] = &["bar", "block", "underline", "hollow"];
-/// The words of its `whitespace`.
-pub(crate) const WHITESPACE: &[&str] = &["none", "selection", "trailing", "boundary", "all"];
-/// The words of its `scroll_past`.
-pub(crate) const SCROLL_PAST: &[&str] = &["none", "margin", "page"];
-/// The words of its `scrollbar_shown`.
-pub(crate) const SCROLLBAR_SHOWN: &[&str] = &["always", "auto", "never"];
-/// The words of its `wrap_lines`.
-pub(crate) const WRAP_LINES: &[&str] = &["none", "edge", "column", "bounded"];
-/// The words of its `wrap_indent`.
-pub(crate) const WRAP_INDENT: &[&str] = &["none", "same", "more"];
-/// The words of its `marks`.
-pub(crate) const MARKS: &[&str] = &["none", "error", "warning", "info"];
+pub use byard_core::syntax::SYNTAX_KINDS;
+use byard_core::syntax::{
+    CARET_SHAPES, MARKS, SCROLL_PAST, SCROLLBAR_SHOWN, WHITESPACE, WRAP_INDENT, WRAP_LINES,
+};
 
 /// What a person chooses of a `CodeEditor` (RFC-0087): how it looks and how it
 /// scrolls, none of which changes the document.
@@ -528,13 +518,6 @@ const CODE_CHOICES: &[(&str, PropType)] = &[
     ("mark_text", PropType::Bool),
     ("drag_text", PropType::Bool),
     ("place_lines", PropType::List),
-];
-
-/// The names a `CodeEditor`'s `syntax:` gives colours to: the kinds of
-/// [`crate::highlight::Kind`], in its order (RFC-0079).
-pub const SYNTAX_KINDS: &[&str] = &[
-    "keyword", "type", "function", "variable", "property", "string", "number", "operator",
-    "comment", "class", "event",
 ];
 
 /// The accepted vocabulary of one intrinsic.

@@ -59,7 +59,7 @@ telemetry = ["byard-core/telemetry"]
 # RFC-0079: the `CodeEditor` intrinsic and its model (`code`). Off by default:
 # an app that shows no code carries none of it, and the checker knows the
 # element either way.
-code-editor = []
+code-editor = ["byard-core/code-editor"]
 
 [dev-dependencies]
 proptest = "1"

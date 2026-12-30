@@ -580,16 +580,6 @@ impl CodeHandle {
     }
 }
 
-impl Outcome {
-    /// A press always shows the caret again, even one that left it in place.
-    const fn or_moved(self) -> Self {
-        match self {
-            Self::None => Self::Moved,
-            other => other,
-        }
-    }
-}
-
 impl Interpreter {
     /// The documents the app shared, given a wake so an edit from outside
     /// draws.

@@ -30,6 +30,8 @@ pub mod bridge;
 pub mod canvas;
 pub mod cap;
 pub mod clipboard;
+#[cfg(feature = "code-editor")]
+pub mod code;
 pub mod color;
 pub mod console;
 pub mod controls;
@@ -52,6 +54,8 @@ pub mod platform;
 pub mod relay;
 pub mod render;
 pub mod surface;
+#[doc(hidden)]
+pub mod syntax;
 pub mod task;
 pub mod telemetry;
 pub mod text;

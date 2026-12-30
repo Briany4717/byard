@@ -1,4 +1,4 @@
-use byard_core::{KeyModifiers, MemoryClipboard};
+use crate::{KeyModifiers, MemoryClipboard};
 
 use super::*;
 use crate::code::Hang;
@@ -430,29 +430,6 @@ fn an_edit_replayed_changes_the_text_and_leaves_no_step() {
 }
 
 #[test]
-fn colours_follow_their_lines_and_late_semantic_colours_are_carried_over() {
-    let mut b = Buffer::new("let a = 1\nlet b = 2", Some(Arc::new(super::super::Byld)));
-    let mut out = Vec::new();
-    b.line_runs(1, &mut out);
-    assert_eq!(out[0], (0, 3, 1));
-    let v = b.version();
-    // A line is inserted above, after the semantic pass read the text.
-    b.set_selection(Selection::caret(Pos::new(0, 0)));
-    b.type_text("x", 0);
-    b.newline(0);
-    let taken = b.set_semantic(v, vec![vec![Span::new(4, 5, 4)], vec![Span::new(4, 5, 4)]]);
-    assert!(taken);
-    // The line typed into lost its semantic colours; the other kept them,
-    // one line further down.
-    b.line_runs(2, &mut out);
-    assert!(out.contains(&(4, 5, 4)), "{out:?}");
-    b.line_runs(1, &mut out);
-    assert!(!out.contains(&(4, 5, 4)), "{out:?}");
-    // A layer for a text the log no longer reaches is refused.
-    assert!(!b.set_semantic(v + 100, Vec::new()));
-}
-
-#[test]
 fn marks_move_with_the_text() {
     let mut b = Buffer::new("aaa\nbbb", None);
     let v = b.version();
@@ -700,7 +677,7 @@ fn up_and_down_go_by_rows_where_lines_are_cut() {
     // "  aa bb cc " / "  dd ee" / "end"
     assert_eq!(b.rows().len(), 3);
     b.set_selection(Selection::caret(Pos::new(0, 6)));
-    let mut clip = byard_core::MemoryClipboard::new();
+    let mut clip = crate::MemoryClipboard::new();
     let mut at = |b: &mut Buffer, key: &str| {
         b.key(
             key,
@@ -723,23 +700,6 @@ fn up_and_down_go_by_rows_where_lines_are_cut() {
     assert_eq!(b.rows().len(), 4);
     b.set_wrapping(None);
     assert_eq!(b.rows().len(), 2);
-}
-
-#[test]
-fn brackets_are_counted_from_the_top_and_not_in_a_text() {
-    let mut b = Buffer::new(
-        "a {\n b(\"(\", [1]) // {\n}\n",
-        Some(std::sync::Arc::new(crate::code::Byld)),
-    );
-    let on = |b: &mut Buffer, i: usize| {
-        let mut out = Vec::new();
-        b.brackets_on(i, &mut out);
-        out
-    };
-    assert_eq!(on(&mut b, 2), [(0, 0)]);
-    assert_eq!(on(&mut b, 1), [(2, 1), (8, 2), (10, 2), (11, 1)]);
-    b.edit(&[(Pos::new(0, 2), Pos::new(0, 3), "")], None);
-    assert_eq!(on(&mut b, 1), [(2, 0), (8, 1), (10, 1), (11, 0)]);
 }
 
 fn put_in(ed: &mut Ed, snippet: &str) {

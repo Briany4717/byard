@@ -1,8 +1,10 @@
 //! Layout, hit testing and painting for a shared editor document.
+// Logical geometry uses f32, including offsets from line and column counts.
+#![allow(clippy::cast_precision_loss)]
 use super::{Buffer, Document, Pos, Wrapping, events::Observed, motion};
-use byard_core::edit::FieldFont;
-use byard_core::frame::{Rect, RenderFrame, Transform};
-use byard_core::text::TextMeasurer;
+use crate::edit::FieldFont;
+use crate::frame::{Rect, RenderFrame, Transform};
+use crate::text::TextMeasurer;
 use look::{Feel, Look, Palette, Past, Wrap};
 use paint::{AtCaret, Painter, Scratch};
 use std::cell::RefCell;
@@ -11,7 +13,7 @@ use std::hash::{Hash, Hasher};
 
 mod input;
 pub mod look;
-pub(crate) mod paint;
+pub mod paint;
 pub mod properties;
 type Measurer = RefCell<Option<TextMeasurer>>;
 fn dim_alpha(mut color: [f32; 4], opacity: f32) -> [f32; 4] {
@@ -19,7 +21,7 @@ fn dim_alpha(mut color: [f32; 4], opacity: f32) -> [f32; 4] {
     color
 }
 /// How far from the line numbers the text starts, in logical pixels.
-pub(crate) const TEXT_GAP: f32 = 6.0;
+pub const TEXT_GAP: f32 = 6.0;
 
 /// The space either side of the line numbers.
 const GUTTER_PAD: f32 = 10.0;
@@ -116,12 +118,12 @@ pub struct Geom {
 }
 
 /// The measuring an editor's paint and handlers share.
-pub(crate) struct Metrics<'a> {
+pub struct Metrics<'a> {
     font: &'a FieldFont,
     tab: usize,
     advance: f32,
     mono: bool,
-    pub(crate) space: f32,
+    pub space: f32,
     measurer: &'a Measurer,
     cache: &'a mut HashMap<(u64, u32), f32>,
 }
@@ -178,13 +180,13 @@ impl Metrics<'_> {
         let f = self.font;
         self.measurer
             .borrow_mut()
-            .get_or_insert_with(byard_core::text::TextMeasurer::new)
+            .get_or_insert_with(crate::text::TextMeasurer::new)
             .measure_wrapped(text, f.size, None, f.face, f.family.as_deref())
             .0
     }
 
     /// The x of byte `col` of `line`, from the line's start.
-    pub(crate) fn x_of(&mut self, line: &str, col: usize) -> f32 {
+    pub fn x_of(&mut self, line: &str, col: usize) -> f32 {
         let col = col.min(line.len());
         if self.mono && line.is_ascii() {
             return motion::visual_col(line, col, self.tab) as f32 * self.advance;
@@ -244,7 +246,7 @@ impl Metrics<'_> {
 }
 
 /// How wide and tall the text is, with the room to scroll past its last line.
-pub(crate) fn content_size(b: &Buffer, g: &Geom) -> (f32, f32) {
+pub fn content_size(b: &Buffer, g: &Geom) -> (f32, f32) {
     let rows = b.rows();
     // Lines that are cut fit, so there is nothing at their right.
     let wide = if b.wrapped() {
@@ -270,7 +272,7 @@ fn map_top(b: &Buffer, g: &Geom) -> f32 {
 }
 
 /// Scrolls to what is at `y` of the small picture of the code.
-pub(crate) fn to_mapped(b: &mut Buffer, g: &Geom, y: f32) {
+pub fn to_mapped(b: &mut Buffer, g: &Geom, y: f32) {
     let row = (y - g.rect.y + map_top(b, g)) / MAP_ROW;
     let range = (content_size(b, g).1 - g.view_h).max(0.0);
     let scroll = b.scroll();
@@ -313,7 +315,8 @@ const fn opaque([r, g, b, _]: [f32; 4]) -> [f32; 4] {
 }
 
 /// The length of a scroll bar's thumb for a view of `view` over `content`.
-pub(crate) fn thumb(view: f32, content: f32) -> f32 {
+#[must_use]
+pub fn thumb(view: f32, content: f32) -> f32 {
     if content <= 0.0 {
         return view;
     }
@@ -387,7 +390,7 @@ impl Renderer {
         column
     }
 
-    pub(crate) fn metrics<'a>(&'a mut self, geom: &'a Geom, measurer: &'a Measurer) -> Metrics<'a> {
+    pub fn metrics<'a>(&'a mut self, geom: &'a Geom, measurer: &'a Measurer) -> Metrics<'a> {
         let column = self.code_column(&geom.font, measurer);
         Metrics {
             font: &geom.font,
@@ -444,6 +447,7 @@ impl Renderer {
     }
 
     /// Draw one editor from its shared document, returning geometry for input.
+    #[allow(clippy::too_many_lines)]
     pub fn draw(
         &mut self,
         doc: &Document,
@@ -577,8 +581,8 @@ impl Renderer {
             let (cx, cy) = (rect.x + observed.caret_xy.0, rect.y + observed.caret_xy.1);
             let a = transform.apply_point([cx, cy]);
             let b = transform.apply_point([cx + CARET_W, cy + line_h]);
-            frame.set_text_input(byard_core::frame::TextInputState {
-                caret: byard_core::frame::Rect::new(
+            frame.set_text_input(crate::frame::TextInputState {
+                caret: crate::frame::Rect::new(
                     a[0].min(b[0]),
                     a[1].min(b[1]),
                     (b[0] - a[0]).abs(),

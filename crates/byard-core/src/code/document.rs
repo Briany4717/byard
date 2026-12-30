@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use byard_core::Wake;
+use crate::Wake;
 
 use super::buffer::Buffer;
 use super::highlight::Highlighter;
@@ -129,7 +129,8 @@ impl Document {
 
     /// Changes the buffer from the editor that shows it: the change is drawn
     /// in the frame it was made in, so no frame is asked for.
-    pub(crate) fn update_in_view<R>(&self, f: impl FnOnce(&mut Buffer) -> R) -> R {
+    #[doc(hidden)]
+    pub fn update_in_view<R>(&self, f: impl FnOnce(&mut Buffer) -> R) -> R {
         let (r, changed) = self.change(f);
         if changed {
             self.hub.note(&self.key);

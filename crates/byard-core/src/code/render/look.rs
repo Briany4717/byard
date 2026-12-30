@@ -1,7 +1,7 @@
 //! Typed editor attributes shared by the interpreter and compiled views.
 use crate::code::highlight::{PLAIN, Style};
 use crate::code::{Hang, Severity};
-use byard_core::frame::{RenderFrame, Transform};
+use crate::frame::{RenderFrame, Transform};
 /// How the caret is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Caret {
@@ -76,6 +76,7 @@ pub struct BarMarks {
 }
 
 impl BarMarks {
+    #[must_use]
     pub const fn any(self) -> bool {
         self.found || self.caret || self.problems.is_some()
     }
@@ -164,6 +165,7 @@ pub struct Palette {
 }
 
 impl Palette {
+    #[must_use]
     pub fn of(&self, style: Style) -> [f32; 4] {
         if style == PLAIN {
             return self.plain;
@@ -175,6 +177,7 @@ impl Palette {
             .unwrap_or(self.plain)
     }
 
+    #[must_use]
     pub const fn mark(&self, severity: Severity) -> [f32; 4] {
         match severity {
             Severity::Error => self.marks[0],
@@ -193,9 +196,9 @@ pub(super) fn fill(
     color: [f32; 4],
 ) {
     if w > 0.0 && h > 0.0 {
-        byard_core::controls::push_fill(
+        crate::controls::push_fill(
             frame,
-            byard_core::BoxInstance {
+            crate::BoxInstance {
                 rect: [x, y, w, h],
                 color,
                 radii,

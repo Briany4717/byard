@@ -3,12 +3,17 @@ use super::{
     dim_alpha,
     look::{BarMarks, Bars, Caret, Feel, Look, Palette, Past, Whitespace, Wrap},
 };
+use crate::bridge::HostValue;
 use crate::code::{Hang, Severity};
-use crate::interp::intrinsics::{
+use crate::syntax::{
     CARET_SHAPES, MARKS, SCROLL_PAST, SCROLLBAR_SHOWN, SYNTAX_KINDS, WHITESPACE, WRAP_INDENT,
-    WRAP_LINES, color_rgba_auto, color_to_rgba,
+    WRAP_LINES,
 };
-use byard_core::bridge::HostValue;
+
+use crate::color::to_rgba as color_to_rgba;
+fn color_rgba_auto(hex: i64) -> [f32; 4] {
+    color_to_rgba(hex, crate::color::has_alpha(hex))
+}
 
 pub struct Theme {
     pub primary: i64,
@@ -45,7 +50,7 @@ fn count(n: i64) -> usize {
     usize::try_from(n.max(0)).unwrap_or(0)
 }
 
-pub(crate) trait Properties: Sized {
+pub trait Properties: Sized {
     fn int(&mut self, name: &str) -> Option<i64>;
     fn number(&mut self, name: &str) -> Option<f64>;
     fn flag(&mut self, name: &str) -> Option<bool>;
@@ -294,7 +299,7 @@ impl Properties for Compiled<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use byard_core::bridge::HostValue::{Bool, Float, Int, List, Record, Str};
+    use crate::bridge::HostValue::{Bool, Float, Int, List, Record, Str};
 
     fn theme() -> Theme {
         Theme {

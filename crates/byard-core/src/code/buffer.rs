@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use byard_core::{Clipboard, KeyModifiers};
+use crate::{Clipboard, KeyModifiers};
 
 use super::highlight::{Highlighter, Span, Style, runs, style_of};
 use super::history::{History, StepKind};
@@ -20,8 +20,8 @@ use super::motion::{
 use super::rows::{RowMap, Rows, Wrapping};
 use super::snippet::Snippet;
 use super::text::{Change, LineEnding, Pos, Text, map_pos, order};
-use crate::highlight::Kind;
-use crate::interp::edit::Keymap;
+use crate::edit::Keymap;
+use crate::syntax::Kind;
 
 /// The selection: where it started (`anchor`) and where the caret is
 /// (`head`). The two are equal when nothing is selected.
@@ -2196,6 +2196,18 @@ fn lowered(line: &str) -> (String, Vec<usize>) {
     }
     map.push(line.len());
     (out, map)
+}
+
+impl Outcome {
+    /// A press always shows the caret again, even one that left it in place.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn or_moved(self) -> Self {
+        match self {
+            Self::None => Self::Moved,
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]

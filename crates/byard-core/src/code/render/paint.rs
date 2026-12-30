@@ -1,8 +1,8 @@
 //! The drawing of a `CodeEditor`: the rows in view of its document, what is
 //! behind and over their text, and the bars at its edges.
 
-use byard_core::TextLine;
-use byard_core::frame::{RenderFrame, TextAlign, Transform};
+use crate::TextLine;
+use crate::frame::{RenderFrame, TextAlign, Transform};
 
 use super::look::{Bars, Caret, Look, Palette, Whitespace, fill};
 use super::{
@@ -99,7 +99,7 @@ impl Painter<'_, '_> {
         let cut = self
             .frame
             .upright(self.transform)
-            .bounds_of(byard_core::frame::Rect::new(x, y, w, h));
+            .bounds_of(crate::frame::Rect::new(x, y, w, h));
         self.frame.begin_clip(cut);
     }
 
@@ -958,7 +958,8 @@ pub(super) const fn bars_shown(look: &Look, over: bool) -> bool {
 
 /// Whether anything is selected that `pos` is well inside of, for a press
 /// there to take it somewhere else.
-pub(crate) fn holds(sel: Selection, pos: Pos) -> bool {
+#[must_use]
+pub fn holds(sel: Selection, pos: Pos) -> bool {
     let (lo, hi) = sel.range();
     lo < pos && pos < hi
 }

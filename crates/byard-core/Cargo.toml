@@ -84,6 +84,7 @@ naga = { version = "29.0", features = ["wgsl-in"] }
 toml.workspace = true
 
 [features]
+code-editor = []
 wayland = []
 default = ["telemetry", "runtime-io", "json", "net", "storage"]
 # Zero-allocation profiler (RFC-0013): `profile_scope!` compiles to nothing

@@ -1,7 +1,7 @@
 //! Input shared by editor views. The host owns focus, callbacks and blinking.
 use super::{Geom, content_size, look::Feel};
 use crate::code::{Buffer, Document, Keymap, Outcome};
-use byard_core::{Clipboard, KeyModifiers};
+use crate::{Clipboard, KeyModifiers};
 
 impl Feel {
     fn popup_key(self, key: &str) -> bool {
@@ -93,8 +93,8 @@ impl Geom {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MemoryClipboard;
     use crate::code::Documents;
-    use byard_core::MemoryClipboard;
 
     #[test]
     fn read_only_allows_navigation_and_copy_but_blocks_comment_and_history() {

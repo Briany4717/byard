@@ -451,6 +451,70 @@ mod menus {
         MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry, MenuId, MenuItemDesc, MenuItemId,
     };
 
+    struct Popup(usize);
+    impl View for Popup {
+        fn draw(&self, column: &mut Column<'_>) {
+            use byard_platform::aot::{Area, Event};
+            column.area(
+                &Area {
+                    id: Some(3),
+                    ..Area::default()
+                },
+                [(Event::Context, 3)],
+            );
+            column.open(&Style {
+                width: Some(100.),
+                height: Some(40.),
+                ..Style::default()
+            });
+            column.text(format_args!("{}", self.0), &Style::default());
+            column.close();
+        }
+        fn context_menu(&self, owner: usize) -> Option<byard_core::menu::ContextMenuDesc> {
+            assert_eq!(owner, 3);
+            Some(byard_core::menu::ContextMenuDesc {
+                enabled: true,
+                entries: vec![MenuEntry::Item(MenuItemDesc::new(MenuItemId(4), "Pin"))],
+            })
+        }
+        fn activate(&mut self, action: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            assert_eq!(action, 4);
+            self.0 += 1;
+            None
+        }
+    }
+    #[test]
+    fn context_commands_only_reach_the_open_owner_on_its_surface() {
+        let surface = SurfaceId::new(6);
+        let mut rt = Runtime::for_surface(Popup(0), (180., 90.), surface);
+        assert_eq!(read(&mut rt, &[]), "0");
+        let press = |pos| InputEvent {
+            surface,
+            kind: EventKind::PointerDown,
+            pos,
+            button: Some(byard_core::PointerButton::Right),
+            ..Default::default()
+        };
+        assert_eq!(
+            read(&mut rt, &[choose(surface, 4), press((152., 60.))]),
+            "0"
+        );
+        assert!(rt.take_menu_changes().is_empty());
+        assert_eq!(read(&mut rt, &[press((33., 21.))]), "0");
+        assert!(
+            matches!(rt.take_menu_changes().as_slice(),[MenuChange::OpenContextMenu{surface:id,pos,menu}] if *id==surface && *pos==(33.,21.) && menu.entries.len()==1)
+        );
+        assert!(rt.take_menu_changes().is_empty());
+        assert_eq!(
+            read(&mut rt, &[choose(SurfaceId::MAIN, 4), choose(surface, 7)]),
+            "0"
+        );
+        assert_eq!(
+            read(&mut rt, &[choose(surface, 4), choose(surface, 4)]),
+            "1"
+        );
+    }
+
     struct Tabs(usize);
     impl View for Tabs {
         fn draw(&self, column: &mut Column<'_>) {

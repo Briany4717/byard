@@ -13,9 +13,6 @@
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
     docs/guide/src/rust-platform-views.md#commands
 
-expected a native element, when, lifecycle, timer or for item in [strings] key item: `ContextMenu`
-    docs/guide/src/menus.md#a-context-menu
-
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `Glow`
     examples/sparkline_view
 

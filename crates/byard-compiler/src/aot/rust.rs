@@ -789,6 +789,8 @@ pub enum Key<'a> {
 pub enum Shape {
     /// A desktop menu rendered inside the view.
     MenuBar,
+    /// A context menu owned by the enclosing element.
+    ContextMenu,
     /// A title or nested menu.
     Menu,
     /// An actionable entry.
@@ -1252,6 +1254,8 @@ pub enum Node<'a> {
     Anchor(Anchor),
     /// Anchor identity declared by `as <name>` on the element that comes next.
     AnchorName(usize),
+    /// The following overlay child uses a point in surface coordinates.
+    AnchorPoint(f32,f32),
     /// Anchor-driven placement of the overlay child that comes next.
     AnchorTo {
         /// Target anchor identity.
@@ -1622,6 +1626,9 @@ pub struct Look {
     out.push_str(COLOR_HELPER);
     if model.menus {
         out.push_str(super::menus::PORTABLE);
+        if app.is_some() {
+            out.push_str(super::menus::DESCRIPTORS);
+        }
         out.push_str(if app.is_some() {
             r#"const NATIVE_MENUS:bool=cfg!(any(target_os="macos",target_os="windows"));"#
         } else {
@@ -2004,15 +2011,18 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         } else {
             ""
         };
-        let _=writeln!(out,"self.visit_bar({active}&mut send,false,|_|{{}});
+        let _=writeln!(out,"self.visit_bar({active}&mut send,false,None,|_|{{}});
         }}
         pub fn menu_entries(&self)->Vec<MenuEntry>{{
+            self.collect_menu(None)
+        }}
+        pub fn collect_menu(&self,context:Option<usize>)->Vec<MenuEntry>{{
             let mut entries=Vec::new();
-            self.visit_bar({current}|_|{{}},true,|bar|entries=bar);
+            self.visit_bar({current}|_|{{}},true,context,|bar|entries=bar);
             entries
         }}
         #[allow(unused_variables,unused_mut,unused_assignments,unused_parens)]
-        fn visit_bar(&self,{params}mut send:impl FnMut(Node<'_>),_collect:bool,mut _bar:impl FnMut(Vec<MenuEntry>)){{");
+        fn visit_bar(&self,{params}mut send:impl FnMut(Node<'_>),_collect:bool,_context:Option<usize>,mut _bar:impl FnMut(Vec<MenuEntry>)){{");
     }
     if !model.integers.is_empty() {
         out.push_str("let _rstate = &self.state;\n");
@@ -2634,6 +2644,7 @@ const WINDOW: &str = r"
                 Event::Tap => host::Event::Tap,
                 Event::DoubleTap => host::Event::DoubleTap,
                 Event::LongPress => host::Event::LongPress,
+                Event::Context => host::Event::Context,
                 Event::Enter => host::Event::Enter,
                 Event::Leave => host::Event::Leave,
                 Event::Focus => host::Event::Focus,
@@ -2841,6 +2852,7 @@ const WINDOW: &str = r"
                 Anchor::End => host::Anchor::End,
             }),
             Node::AnchorName(id) => column.anchor_name(id),
+            Node::AnchorPoint(x,y) => column.anchor_point(x,y),
             Node::AnchorTo { to, edge, align, gap, flip, match_width, dismiss } => {
                 let edge = match edge {
                     AnchorEdge::Above => host::AnchorEdge::Above,

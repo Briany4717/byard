@@ -434,6 +434,7 @@ macro_rules! mounted {
                         screen.layer();
                     }
                     Node::Anchor(anchor) => screen.sent("anchor", &none().case(anchor)),
+                    Node::AnchorPoint(x,y)=>screen.sent("anchor_point",&none().say(x).say(y)),
                     Node::AnchorName(id)=>screen.sent("anchor_name",&none().say(id)),
                     Node::AnchorTo {to,edge,align,gap,flip,match_width,dismiss}=>screen.sent("anchor_to",&none().say(to).case(edge).case(align).say(gap).say(flip).say(match_width).say(dismiss)),
                     Node::Enter { id, first } => screen.enter(id, first),

@@ -173,6 +173,7 @@ impl Words<'_> {
                 "Tap" => Event::Tap,
                 "DoubleTap" => Event::DoubleTap,
                 "LongPress" => Event::LongPress,
+                "Context" => Event::Context,
                 "Enter" => Event::Enter,
                 "Leave" => Event::Leave,
                 "Focus" => Event::Focus,
@@ -774,6 +775,7 @@ fn element(line: &str, column: &mut Column<'_>) {
             outside: words.read(),
             scrim: words.color(),
         }),
+        "anchor_point" => column.anchor_point(words.read(), words.read()),
         "anchor_name" => column.anchor_name(words.read()),
         "anchor_to" => words.anchor_to(column),
         "anchor" => column.anchor(match words.word() {

@@ -29,6 +29,8 @@ pub enum Event {
     DoubleTap,
     /// A press held where it began.
     LongPress,
+    /// A secondary click or a held press on a context menu owner.
+    Context,
     /// The pointer came over it or over something in it.
     Enter,
     /// The pointer left it and all that is in it.
@@ -289,6 +291,7 @@ pub(super) struct State<'a> {
 pub(super) struct Parts<'a> {
     /// The statements that go before it.
     pub before: String,
+    pub context: Option<String>,
     /// The attributes it is laid out and drawn by.
     pub rest: Vec<&'a Attr>,
     /// What those are while something is so, the last that is so winning.
@@ -897,6 +900,20 @@ impl<'a> Lower<'a> {
             let _ = write!(answers, "(Event::DragOut, {number}), ");
             id.get_or_insert(number);
         }
+        let mut context = None;
+        for member in &el.children {
+            if let Member::Element(menu) = member
+                && menu.name.as_str() == "ContextMenu"
+            {
+                if context.is_some() {
+                    return Err((menu.span, "only one context menu per element"));
+                }
+                let (number, popup) = self.context_menu(menu, env)?;
+                let _ = write!(answers, "(Event::Context, {number}), ");
+                id.get_or_insert(number);
+                context = Some(popup);
+            }
+        }
         let mut measured = None;
         for member in &el.children {
             let Member::Measure { action, span } = member else {
@@ -920,7 +937,8 @@ impl<'a> Lower<'a> {
             self.model.actions.push((false, String::new()));
         }
 
-        let plain = drag_region.is_none()
+        let plain = context.is_none()
+            && drag_region.is_none()
             && drag_out.is_none()
             && !drop_accept.contains(&true)
             && button
@@ -946,7 +964,8 @@ impl<'a> Lower<'a> {
                 states.on
             );
         }
-        let numbered = numbered || tracked || !on.is_empty() || focused.is_some();
+        let numbered =
+            numbered || context.is_some() || tracked || !on.is_empty() || focused.is_some();
         if !plain && (numbered || !area.is_empty() || through.is_some() || measured.is_some()) {
             // A control is known by its own number.
             if let Some(id) = id.as_ref().filter(|_| control.is_none()) {
@@ -999,6 +1018,7 @@ impl<'a> Lower<'a> {
         ranked.sort_by_key(|(rank, _)| *rank);
         Ok(Parts {
             before,
+            context,
             rest,
             states: ranked.into_iter().map(|(_, state)| state).collect(),
             id,

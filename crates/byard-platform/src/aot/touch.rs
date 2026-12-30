@@ -425,6 +425,27 @@ impl<V: View> Runtime<V> {
         self.happen(index, what);
     }
 
+    pub(super) fn secondary(&mut self, at: (f32, f32)) -> bool {
+        let Some(owner) = self
+            .topmost(at, |item| self.answers(item, Event::Context))
+            .and_then(|i| self.action(&self.items[i], Event::Context))
+        else {
+            return false;
+        };
+        self.by_key = false;
+        if !self.open_context(owner, at) {
+            self.run(
+                owner,
+                &Details {
+                    x: f64::from(at.0),
+                    y: f64::from(at.1),
+                    ..Details::default()
+                },
+            );
+        }
+        true
+    }
+
     /// Deliver the raw gesture before applying default scrolling or navigation.
     pub(super) fn gesture(&mut self, event: &InputEvent) {
         use byard_core::platform::{EventKind, InputPayload};
@@ -769,7 +790,9 @@ impl<V: View> Runtime<V> {
                     self.last_tap = Some((event.time_ms, target));
                 }
             } else if !press.long && long >= LONG_PRESS_MS {
-                self.happen_at(event.pos, Event::LongPress);
+                if press.pointer == PointerId::MOUSE || !self.secondary(event.pos) {
+                    self.happen_at(event.pos, Event::LongPress);
+                }
             }
         }
         self.touched();
@@ -780,7 +803,10 @@ impl<V: View> Runtime<V> {
     pub(super) fn long_press_at(&self) -> Option<u64> {
         let press = self.press.as_ref()?;
         let waits = press.on.is_some() && !press.far && !press.long;
-        let heard = |item: &Item| self.answers(item, Event::LongPress);
+        let heard = |item: &Item| {
+            self.answers(item, Event::LongPress)
+                || (press.pointer != PointerId::MOUSE && self.answers(item, Event::Context))
+        };
         (waits && self.topmost(press.pos, heard).is_some())
             .then(|| press.clock_ms.saturating_add(LONG_PRESS_MS))
     }
@@ -793,7 +819,9 @@ impl<V: View> Runtime<V> {
         if let Some(press) = &mut self.press {
             press.long = true;
             let at = press.pos;
-            self.happen_at(at, Event::LongPress);
+            if press.pointer == PointerId::MOUSE || !self.secondary(at) {
+                self.happen_at(at, Event::LongPress);
+            }
         }
     }
 

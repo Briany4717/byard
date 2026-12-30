@@ -114,6 +114,31 @@ impl<'a> Lower<'a> {
         Ok(entries)
     }
 
+    pub(super) fn context_menu(
+        &mut self,
+        el: &'a ElementNode,
+        env: &Bindings<'a>,
+    ) -> Result<(String, String), Failure> {
+        if !el.attrs.is_empty() || !el.content.is_empty() {
+            return Err((el.span, "unsupported context menu attribute"));
+        }
+        self.model.menus = true;
+        let owner = self.model.actions.len();
+        let open = self.run_by("_rvars.menu_open = Some(action); _rvars.menu_position = (_with.x as f32, _with.y as f32);",env);
+        let dismiss = self.run_by("_rvars.menu_open=None;", env);
+        let entries = self.menu_entries(&el.children, env, Some(owner))?;
+        let colors = Role::ALL
+            .map(|role| [false, true].map(|dark| self.expressions.theme.role_color(role, dark)));
+        let popup=format!("if _collect && _context == Some({open}) {{_bar({entries});}} else if !_collect && !NATIVE_MENUS {{
+            send(Node::Open {{props:&Props{{shape:Shape::ContextMenu,..Props::DEFAULT}}}});
+            if _rvars.menu_open == Some({open}) {{
+            draw_popup(&{entries},usize::MAX-({open}),Some(_rvars.menu_position),{dismiss},{colors:?}.map(|pair|byld_color(pair[usize::from(self.look().dark)])),&mut send);
+            }}
+            send(Node::Close);
+        }}");
+        Ok((open, popup))
+    }
+
     pub(super) fn menu_bar(
         &mut self,
         el: &'a ElementNode,
@@ -128,36 +153,44 @@ impl<'a> Lower<'a> {
             .map(|role| [false, true].map(|dark| self.expressions.theme.role_color(role, dark)));
         let _ = writeln!(
             self.scopes[self.cur_scope].visit_body,
-            "{{let entries={entries}; if _collect {{_bar(entries);}} else if !NATIVE_MENUS {{draw_bar(&entries,_rvars.menu_open,{colors:?}.map(|pair|byld_color(pair[usize::from(self.look().dark)])),&mut send);}}}}"
+            "{{let entries={entries}; if _collect {{if _context.is_none() {{_bar(entries);}}}} else if !NATIVE_MENUS {{draw_bar(&entries,_rvars.menu_open,{colors:?}.map(|pair|byld_color(pair[usize::from(self.look().dark)])),&mut send);}}}}"
         );
         Ok(())
     }
 }
 
 pub(super) const PORTABLE: &str = include_str!("menus.in");
+pub(super) const DESCRIPTORS: &str = r"
+fn menu_entries_for_host(entries: Vec<MenuEntry>)->Option<Vec<byard_core::menu::MenuEntry>>{
+    use byard_core::menu::{MenuDesc,MenuId,MenuItemDesc,MenuItemId,MenuRole,MenuEntry as Entry};
+    entries.into_iter().map(|entry|Some(match entry {
+        MenuEntry::Separator=>Entry::Separator,
+        MenuEntry::Menu(m)=>{
+            let mut menu=MenuDesc::new(MenuId(u32::try_from(m.id).ok()?),m.label);
+            menu.enabled=m.enabled;
+            menu.entries=menu_entries_for_host(m.children)?;
+            Entry::Submenu(menu)
+        }
+        MenuEntry::Item(i)=>{
+            let mut item=MenuItemDesc::new(MenuItemId(u32::try_from(i.id).ok()?),i.label);
+            item.enabled=i.enabled;
+            item.checked=i.checked;
+            item.shortcut=i.shortcut.and_then(|s|byard_core::KeyChord::parse(s).ok());
+            item.role=i.role.and_then(MenuRole::from_keyword);
+            Entry::Item(item)
+        }
+    })).collect()
+}
+";
 pub(super) const HOST: &str = r"
 fn menu_bar(&self)->Option<byard_core::menu::MenuBarDesc>{
-    use byard_core::menu::{MenuBarDesc,MenuDesc,MenuId,MenuItemDesc,MenuItemId,MenuRole,MenuEntry as Entry};
-    fn desc(m: MenuPart)->Option<MenuDesc>{
-        let mut menu=MenuDesc::new(MenuId(u32::try_from(m.id).ok()?),m.label);
-        menu.enabled=m.enabled;
-        for entry in m.children {
-            menu.entries.push(match entry {
-                MenuEntry::Separator=>Entry::Separator,
-                MenuEntry::Menu(child)=>Entry::Submenu(desc(child)?),
-                MenuEntry::Item(i)=>{
-                    let mut item=MenuItemDesc::new(MenuItemId(u32::try_from(i.id).ok()?),i.label);
-                    item.enabled=i.enabled;
-                    item.checked=i.checked;
-                    item.shortcut=i.shortcut.and_then(|s|byard_core::KeyChord::parse(s).ok());
-                    item.role=i.role.and_then(MenuRole::from_keyword);
-                    Entry::Item(item)
-                }
-            });
-        }
-        Some(menu)
-    }
-    let menus=self.menu_entries().into_iter().filter_map(|entry|if let MenuEntry::Menu(m)=entry {desc(m)}else{None}).collect();
+    use byard_core::menu::{MenuBarDesc,MenuEntry as Entry};
+    let menus=menu_entries_for_host(self.menu_entries())?.into_iter().filter_map(|entry|if let Entry::Submenu(m)=entry {Some(m)}else{None}).collect();
     Some(MenuBarDesc{menus})
+}
+fn context_menu(&self,owner:usize)->Option<byard_core::menu::ContextMenuDesc>{
+    if !NATIVE_MENUS {return None;}
+    let entries=menu_entries_for_host(self.collect_menu(Some(owner)))?;
+    (!entries.is_empty()).then_some(byard_core::menu::ContextMenuDesc{enabled:true,entries})
 }
 ";

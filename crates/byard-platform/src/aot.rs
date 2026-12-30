@@ -224,6 +224,11 @@ pub trait View: Send + 'static {
         None
     }
 
+    /// Native context menu for a secondary press. Returning None draws it in the view.
+    fn context_menu(&self, _owner: usize) -> Option<byard_core::menu::ContextMenuDesc> {
+        None
+    }
+
     /// Faces carried by the view for measurement and rendering.
     fn fonts(&self) -> FontTable {
         FontTable::default()
@@ -342,6 +347,7 @@ struct Composition {
 pub struct Runtime<V> {
     menu: Option<Box<menus::Bar>>,
     menu_dirty: bool,
+    context: Option<Box<menus::Context>>,
     transparent: bool,
     surface: SurfaceId,
     controllers: Option<controllers::Controllers>,
@@ -460,6 +466,7 @@ impl<V: View> Runtime<V> {
             surface,
             menu: None,
             menu_dirty: true,
+            context: None,
             transparent: false,
             controllers: None,
             vectors: vectors::Uploads::default(),
@@ -1069,6 +1076,14 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::PointerDown
+                if event.button == Some(PointerButton::Right)
+                    || (cfg!(target_os = "macos")
+                        && event.mods.ctrl
+                        && event.button == Some(PointerButton::Left)) =>
+            {
+                self.secondary(event.pos);
+            }
+            EventKind::PointerDown
                 if self.press.is_none() && event.button == Some(PointerButton::Left) =>
             {
                 self.by_key = false;
@@ -1295,7 +1310,7 @@ impl<V: View> Runtime<V> {
 
 impl<V: View> LogicRuntime for Runtime<V> {
     fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
-        self.menu_change().into_iter().collect()
+        self.menu_changes().collect()
     }
 
     fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {

@@ -19,13 +19,14 @@ pub struct MenuPart {
     pub children: Vec<MenuEntry>,
 }
 
+#[allow(dead_code)]
 fn draw_bar(
     entries: &[MenuEntry],
     open: Option<usize>,
     colors: [[f32; 4]; 5],
     send: &mut impl FnMut(Node<'_>),
 ) {
-    let [surface, popup, ink, _, _] = colors;
+    let [surface, _, ink, _, _] = colors;
     send(Node::Area(&Area {
         role: Some("menu_bar"),
         ..Area::DEFAULT
@@ -75,44 +76,7 @@ fn draw_bar(
         });
         if open == Some(m.id) && m.enabled {
             let dismiss = m.tap;
-            send(Node::Area(&Area {
-                id: Some(dismiss),
-                on: &[(Event::Dismiss, dismiss)],
-                ..Area::DEFAULT
-            }));
-            send(Node::Overlay {
-                modal: false,
-                outside: true,
-                scrim: None,
-            });
-            send(Node::Open {
-                props: &Props::DEFAULT,
-            });
-            send(Node::AnchorTo {
-                to: anchor,
-                edge: AnchorEdge::Below,
-                align: AnchorAlign::Start,
-                gap: 0.,
-                flip: true,
-                match_width: None,
-                dismiss: Some(dismiss),
-            });
-            send(Node::Area(&Area {
-                role: Some("menu"),
-                ..Area::DEFAULT
-            }));
-            send(Node::Open {
-                props: &Props {
-                    min_width: Some(180.),
-                    padding: [4.; 4],
-                    radius: [8.; 4],
-                    bg: Some(popup),
-                    ..Props::DEFAULT
-                },
-            });
-            draw_entries(&m.children, colors, send);
-            send(Node::Close);
-            send(Node::Close);
+            draw_popup(&m.children, anchor, None, dismiss, colors, send);
         }
         send(Node::Close);
     }
@@ -247,4 +211,56 @@ fn draw_entries(entries: &[MenuEntry], colors: [[f32; 4]; 5], send: &mut impl Fn
             }
         }
     }
+}
+
+fn draw_popup(
+    entries: &[MenuEntry],
+    anchor: usize,
+    point: Option<(f32, f32)>,
+    dismiss: usize,
+    colors: [[f32; 4]; 5],
+    send: &mut impl FnMut(Node<'_>),
+) {
+    let popup = colors[1];
+    send(Node::Area(&Area {
+        id: Some(dismiss),
+        on: &[(Event::Dismiss, dismiss)],
+        ..Area::DEFAULT
+    }));
+    send(Node::Overlay {
+        modal: false,
+        outside: true,
+        scrim: None,
+    });
+    send(Node::Open {
+        props: &Props::DEFAULT,
+    });
+    if let Some((x, y)) = point {
+        send(Node::AnchorPoint(x, y));
+    }
+    send(Node::AnchorTo {
+        to: anchor,
+        edge: AnchorEdge::Below,
+        align: AnchorAlign::Start,
+        gap: 0.,
+        flip: true,
+        match_width: None,
+        dismiss: Some(dismiss),
+    });
+    send(Node::Area(&Area {
+        role: Some("menu"),
+        ..Area::DEFAULT
+    }));
+    send(Node::Open {
+        props: &Props {
+            min_width: Some(180.),
+            padding: [4.; 4],
+            radius: [8.; 4],
+            bg: Some(popup),
+            ..Props::DEFAULT
+        },
+    });
+    draw_entries(entries, colors, send);
+    send(Node::Close);
+    send(Node::Close);
 }

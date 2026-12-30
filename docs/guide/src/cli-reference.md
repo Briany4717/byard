@@ -354,7 +354,8 @@ it through the system on macOS and Windows. On other desktops the window draws
 the dropdowns itself. Both use the same item actions, shortcuts and reactive
 labels, check marks and enabled states. In a standalone Rust module,
 `View::menu_entries()` returns the current bar when the source declares one.
-`ContextMenu` still requires the interpreter.
+A `ContextMenu` on a container opens at the pointer on a secondary click or
+a touch hold. Its commands belong to the window that opened it.
 
 The [counter](https://github.com/Briany4717/byard/tree/main/examples/aot_counter) is the smallest
 such app, and [Stockroom](https://github.com/Briany4717/byard/tree/main/examples/inventory) one

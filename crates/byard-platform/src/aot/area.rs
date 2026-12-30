@@ -17,6 +17,8 @@ pub enum Event {
     DoubleTap,
     /// A press held where it began.
     LongPress,
+    /// A secondary click or a held press on a context menu owner.
+    Context,
     /// The pointer came over it or over something in it.
     Enter,
     /// The pointer left it and all that is in it.

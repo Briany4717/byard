@@ -6659,6 +6659,58 @@ fn main(){
 }
 
 #[test]
+fn compiled_menu_at_pointer_closes_and_rejects_retired_taps() {
+    let project = Project::new("context-popup");
+    let source = r#"
+View Main() {
+    var pinned = false
+    Row #[width: 240, height: 60] {
+        Text("Tab")
+        ContextMenu { MenuItem("Pin") #[checked: pinned] => pinned = !pinned }
+        Text("Tail")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Details,Event,MenuEntry,Node,View};
+fn main(){
+    let mut view=View::default();
+    let mut owner=None;
+    view.visit(|node| if let Node::Area(area)=node {
+        for &(event,id) in area.on { if event==Event::Context {owner=Some(id);} }
+    });
+    let owner=owner.unwrap();
+    assert!(view.menu_entries().is_empty());
+    let item=|view:&View|match view.collect_menu(Some(owner)).pop().unwrap() {
+        MenuEntry::Item(item)=>item,
+        _=>panic!(),
+    };
+    let tap=item(&view).tap;
+    assert_eq!(item(&view).checked,Some(false));
+    assert!(view.tap(tap).is_none());
+    view.act(owner,&Details{x:25.,y:38.,..Default::default()}).unwrap();
+    let mut pos=None;
+    view.visit(|node| if let Node::AnchorPoint(x,y)=node {pos=Some((x,y));});
+    assert_eq!(pos,Some((25.,38.)));
+    assert!(view.tap(tap).unwrap().changed);
+    assert_eq!(item(&view).checked,Some(true));
+    assert!(view.tap(tap).is_none());
+    view.visit(|node|assert!(!matches!(node,Node::Overlay{..})));
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout, host);
+    }
+}
+
+#[test]
 fn split_prefix_is_total_only_with_a_nonempty_separator() {
     compare::assert_equivalent(
         "split-prefix",

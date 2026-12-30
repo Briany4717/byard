@@ -657,7 +657,15 @@ fn lower_with_scopes<'a>(
         begins: None,
         emptied: None,
     };
-    if anywhere(&|m| matches!(m,Member::Element(e) if e.name.as_str()=="MenuBar")) {
+    if anywhere(
+        &|m| matches!(m, Member::Element(e) if matches!(e.name.as_str(), "MenuBar" | "ContextMenu")),
+    ) {
+        if anywhere(&|m| matches!(m,Member::Element(e) if e.name.as_str()=="ContextMenu")) {
+            lower
+                .model
+                .fields
+                .push(("menu_position".into(), "(f32,f32)".into(), "(0.,0.)".into()));
+        }
         lower
             .model
             .fields
@@ -3268,7 +3276,13 @@ impl<'a> Lower<'a> {
             self.member(first, &header_env)?;
         }
         for (_, child) in drawn_children {
-            self.member(child, env)?;
+            if let Some(popup) = &parts.context
+                && matches!(child, Member::Element(e) if e.name.as_str()=="ContextMenu")
+            {
+                self.scopes[self.cur_scope].visit_body.push_str(popup);
+            } else {
+                self.member(child, env)?;
+            }
         }
         self.scopes[self.cur_scope]
             .visit_body
@@ -4350,6 +4364,7 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
                     el.name.as_str(),
                     "Window"
                         | "MenuBar"
+                        | "ContextMenu"
                         | "Panel"
                         | "TextField"
                         | "Toggle"

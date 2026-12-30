@@ -168,6 +168,7 @@ pub(super) struct Extra {
     pub anchor_name: Option<usize>,
     /// Anchor-driven placement of this element inside an overlay layer.
     pub anchor_to: Option<AnchorTo>,
+    pub anchor_point: Option<[f32; 2]>,
     /// Translation of a floating child from its layout position.
     pub anchor_shift: [f32; 2],
 }
@@ -374,6 +375,11 @@ impl Column<'_> {
     /// Place the overlay child that comes next relative to an anchor element.
     pub fn anchor_to(&mut self, spec: AnchorTo) {
         self.extra().anchor_to = Some(spec);
+    }
+
+    /// Place the next anchored overlay child at a surface-local pointer position.
+    pub fn anchor_point(&mut self, x: f32, y: f32) {
+        self.extra().anchor_point = Some([x, y]);
     }
 
     /// Whether the element that comes next was not in the last frame, whose values are
@@ -1036,12 +1042,24 @@ impl Scene {
             let Some(spec) = self.tree.extra(at).and_then(|extra| extra.anchor_to) else {
                 continue;
             };
-            let Some((_, anchor_rect)) = anchors.iter().rev().find(|(id, _)| *id == spec.to) else {
+            let Some(anchor_rect) = self
+                .tree
+                .extra(at)
+                .and_then(|e| e.anchor_point)
+                .map(|[x, y]| [x, y, 0., 0.])
+                .or_else(|| {
+                    anchors
+                        .iter()
+                        .rev()
+                        .find(|(id, _)| *id == spec.to)
+                        .map(|(_, r)| *r)
+                })
+            else {
                 continue;
             };
             let own = self.tree.items[at].rect;
             let (tx, ty) = anchor_placement_flipped(
-                *anchor_rect,
+                anchor_rect,
                 (own[2], own[3]),
                 spec.edge,
                 spec.align,

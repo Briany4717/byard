@@ -4,6 +4,7 @@ use super::{Delivery, Order, Runtime, View, Window, controllers::Controllers};
 use byard_core::bridge::{Dispatcher, contract::Interface};
 use byard_core::frame::{RenderFrame, TargetId};
 use byard_core::relay::{Relay, SurfaceTick};
+use byard_core::surface::{InputMode, InputRegion, Rect as RegionRect};
 use byard_core::{
     EventKind, InputEvent, InputPayload, LogicRuntime, SurfaceChange, SurfaceId, SurfaceSpec,
 };
@@ -62,6 +63,7 @@ struct Live<P: WindowProgram> {
     spec: SurfaceSpec,
     runtime: Runtime<P::Content>,
     access_hash: Option<u64>,
+    region: InputRegion,
     seen: bool,
     received: bool,
     precise: bool,
@@ -125,6 +127,67 @@ impl<P: WindowProgram> WindowRuntime<P> {
     /// True after an unhandled close or the last window goes away.
     pub fn quit_requested(&self) -> bool {
         self.quit
+    }
+
+    // Keep unpainted space around controls available to the windows underneath.
+    fn input_region(rt: &Runtime<P::Content>, mode: InputMode) -> InputRegion {
+        use super::{area::Event, touch::Use};
+        use byard_core::frame::Rect;
+        match mode {
+            InputMode::All => return InputRegion::All,
+            InputMode::None => return InputRegion::None,
+            InputMode::Auto => (),
+        }
+        let controls = rt.items.iter().skip(rt.layers.floor).filter_map(|item| {
+            if item.through {
+                return None;
+            }
+            if matches!(item.kind, Use::Actions)
+                && !item.tracked
+                && !item.drag_region
+                && !rt.scene.tree.handlers[item.on.start..item.on.end]
+                    .iter()
+                    .any(|(event, _)| {
+                        !matches!(
+                            event,
+                            Event::KeyDown
+                                | Event::KeyUp
+                                | Event::Chord
+                                | Event::Blur
+                                | Event::Focus
+                                | Event::FocusIn
+                                | Event::FocusOut
+                                | Event::Dismiss
+                        )
+                    })
+            {
+                return None;
+            }
+            let [x, y, w, h] = item.area;
+            let bounds = item.drawn.bounds_of(Rect::new(x, y, w, h));
+            Some(item.seen.map_or(bounds, |clip| bounds.intersect(clip)))
+        });
+        let viewport = Rect::new(0.0, 0.0, rt.size.0, rt.size.1);
+        let mut regions: Vec<_> = controls
+            .chain(rt.scrolling.scrollers.iter().map(|s| s.seen))
+            .filter_map(|bounds| {
+                let r = bounds.intersect(viewport);
+                if !(r.width > 0.0 && r.height > 0.0) {
+                    return None;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                let (x, y, right, bottom) = (
+                    r.x.floor() as i32,
+                    r.y.floor() as i32,
+                    (r.x + r.width).ceil() as i32,
+                    (r.y + r.height).ceil() as i32,
+                );
+                Some(RegionRect::new(x, y, right - x, bottom - y))
+            })
+            .collect();
+        regions.sort_unstable_by_key(|r| (r.x, r.y, r.width, r.height));
+        regions.dedup();
+        InputRegion::Rects(regions)
     }
 
     fn settle_panel(rt: &mut Runtime<P::Content>, spec: &mut SurfaceSpec) {
@@ -207,6 +270,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
                 spec,
                 runtime,
                 access_hash: None,
+                region: InputRegion::All,
                 seen: true,
                 received: false,
                 precise: false,
@@ -314,6 +378,16 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
                 .map(byard_core::access::AccessTree::content_hash);
             tick.access_changed |= hash.is_some() && window.access_hash != hash;
             window.access_hash = hash;
+            if let Some(layer) = &window.spec.layer {
+                let region = Self::input_region(rt, layer.input);
+                if window.region != region {
+                    window.region.clone_from(&region);
+                    self.changes.push(SurfaceChange::InputRegion {
+                        id: rt.surface,
+                        region,
+                    });
+                }
+            }
             relay.publish_to(rt.surface, frame);
             tick.painted += 1;
         }

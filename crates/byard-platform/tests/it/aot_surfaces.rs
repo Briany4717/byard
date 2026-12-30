@@ -559,6 +559,14 @@ mod windows {
                 1 => (),
                 _ => bar.size.1 = 52.0,
             }
+            if let Some(layer) = &mut bar.layer {
+                use byard_core::surface::InputMode;
+                layer.input = match self.revision() {
+                    3 => InputMode::None,
+                    4 => InputMode::All,
+                    _ => InputMode::Auto,
+                };
+            }
             visit((), bar);
         }
         fn mount(&self, (): &()) -> Content {
@@ -587,12 +595,34 @@ mod windows {
             relay.current_for(SurfaceId::MAIN).unwrap().ground(),
             [0.0; 4]
         );
-        assert_eq!(relay.drain_surface_changes().count(), 0);
+        let changes: Vec<_> = relay.drain_surface_changes().collect();
+        assert!(
+            matches!(changes.as_slice(),
+            [SurfaceChange::InputRegion {region:byard_core::surface::InputRegion::Rects(rects),..}]
+            if rects==&[byard_core::surface::Rect::new(0,0,100,40)]),
+            "{changes:?}"
+        );
         state.store(2, Relaxed);
         assert_eq!(rt.evaluate_surfaces(&relay, &[]).painted, 1);
         assert!(
             matches!(relay.drain_surface_changes().next(),Some(SurfaceChange::Configure{spec,..}) if spec.size==(0.0,52.0))
         );
+        use byard_core::surface::InputRegion;
+        // The expanded touch target now fits below the 40px button.
+        assert!(
+            matches!(relay.drain_surface_changes().collect::<Vec<_>>().as_slice(),
+            [SurfaceChange::InputRegion{region:InputRegion::Rects(rects),..}]
+            if rects==&[byard_core::surface::Rect::new(0,0,100,44)])
+        );
+        for (rev, want) in [(3, InputRegion::None), (4, InputRegion::All)] {
+            state.store(rev, Relaxed);
+            rt.evaluate_surfaces(&relay, &[]);
+            let changes = relay.drain_surface_changes().collect::<Vec<_>>();
+            assert!(
+                matches!(changes.as_slice(),[SurfaceChange::Configure{..},SurfaceChange::InputRegion{region,..}] if *region==want),
+                "{changes:?}"
+            );
+        }
         state.store(0, Relaxed);
         assert_eq!(rt.evaluate_surfaces(&relay, &[]).painted, 0);
         assert!(!rt.quit_requested());

@@ -7242,6 +7242,58 @@ View Main() {
 }
 
 #[test]
+fn panel_tracks_output_changes_and_does_not_reuse_a_disconnected_key() {
+    let project = Project::new("panel-output-changes");
+    let source = r#"
+View Main() {
+    for s in screens key s.name {
+        Panel #[screen: s, edge: top, height: 40] { Text("{s.name} {s.width}") }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{View,Node};
+fn outputs(v:&View)->Vec<(String,usize)> {
+    let mut active=Vec::new();
+    v.windows(|s| active.push((s.screen.unwrap(),s.key)));
+    active
+}
+fn main() {
+    let mut v=View::default();
+    let screen=|name:&str,width:f64|(name.to_owned(),String::new(),[0.,0.,width,900.,1.]);
+    let both=||[screen("left",1200.),screen("right",1600.)];
+    assert!(outputs(&v).is_empty());
+    assert!(v.set_screens(both()).unwrap().changed);
+    let original=outputs(&v);
+    assert_eq!(original.len(),2);
+    assert!(v.set_screens(both()).is_none());
+    v.set_screens([screen("right",1440.)]);
+    assert_eq!(outputs(&v),original[1..]);
+    v.select_window(original[1].1);
+    let mut text=String::new();
+    v.visit(|node|if let Node::Text{label,..}=node{text=label.to_string()});
+    assert!(text.starts_with("right 1440"),"{text}");
+    v.set_screens(both());
+    let again=outputs(&v);
+    assert_ne!(original[0].1,again[0].1);
+    assert_eq!(original[1],again[1]);
+    v.set_screens([]);
+    assert!(outputs(&v).is_empty());
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout, host);
+    }
+}
+
+#[test]
 fn window_actions_share_the_model_and_remount_with_a_fresh_key() {
     let project = Project::new("conditional-windows");
     let source = r#"

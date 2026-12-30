@@ -263,6 +263,10 @@ pub trait View: Send + 'static {
     fn window(&mut self, _window: Window) -> Option<Update> {
         None
     }
+    /// Update the focused element and its containing elements in the same layer.
+    fn focus_path(&mut self, _path: &mut dyn Iterator<Item = Target>) -> bool {
+        false
+    }
     /// Keep which elements the pointer and the keyboard are on, and say whether
     /// the view is drawn by it.
     fn touched(&mut self, _touch: Touch) -> bool {
@@ -706,6 +710,10 @@ impl<V: View> Runtime<V> {
             self.platform.sweep(&self.scene.tree, frame);
         }
         self.edit.sweep(self.seq);
+        // Layout changes can reparent the focused control without changing its ID.
+        if self.focus.is_some() {
+            self.dirty |= self.sync_focus_path();
+        }
     }
 
     fn refresh_rows(&mut self) {

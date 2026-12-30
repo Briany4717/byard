@@ -54,6 +54,7 @@ pub trait Mounted {
     /// Tells it what is hovered, pressed and focused, each a control or not and
     /// its number, whether the last one shows it and whether the second is
     /// dragged.
+    fn focus_path(&mut self, path: &[(bool, usize)]) -> bool;
     fn touch(&mut self, on: [Option<(bool, usize)>; 4], is: [bool; 2]) -> bool;
     /// Tells it `[width, height]` and `[focused, dark, less motion]`.
     fn window(&mut self, size: [f64; 2], is: [bool; 3], safe_insets: [f64; 4]) -> Answer;
@@ -749,6 +750,13 @@ macro_rules! mounted {
                 Self::animates(self)
             }
 
+            fn focus_path(&mut self, path: &[(bool, usize)]) -> bool {
+                use $crate::$module::Target;
+                Self::focus_path(self, path.iter().map(|&(control, id)| {
+                    if control { Target::Control(id) } else { Target::Action(id) }
+                }))
+            }
+
             fn touch(&mut self, on: [Option<(bool, usize)>; 4], is: [bool; 2]) -> bool {
                 use $crate::$module::{Target, Touch};
                 let [hovered, pressed, focused, drop_target] = on.map(|on| {
@@ -948,6 +956,13 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
         "look" => view.look().0,
         "fonts" => view.fonts().0,
         "animates" => view.animates().to_string(),
+        "focus_path" => {
+            let mut path = Vec::new();
+            for word in words {
+                path.push((word.starts_with('c'), number(word.get(1..))?));
+            }
+            view.focus_path(&path).to_string()
+        }
         "touch" => {
             let on = [(); 4].map(|()| {
                 let word = words.next()?;

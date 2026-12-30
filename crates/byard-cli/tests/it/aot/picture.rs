@@ -983,6 +983,18 @@ impl View for Remote {
         self.0.lock().unwrap().word("animates") == "true"
     }
 
+    fn focus_path(&mut self, path: &mut dyn Iterator<Item = Target>) -> bool {
+        let mut what = String::from("focus_path");
+        for target in path {
+            match target {
+                Target::Action(id) => write!(what, " a{id}"),
+                Target::Control(id) => write!(what, " c{id}"),
+            }
+            .unwrap();
+        }
+        self.0.lock().unwrap().word(&what) == "true"
+    }
+
     fn touched(&mut self, touch: Touch) -> bool {
         let mut what = String::from("touch");
         for on in [

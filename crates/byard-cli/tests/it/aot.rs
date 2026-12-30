@@ -7028,6 +7028,39 @@ fn main() {
 }
 
 #[test]
+fn focus_within_tracks_nested_fields_across_siblings() {
+    compare::assert_equivalent(
+        "focus-within",
+        r#"
+//# key: Tab
+//# append: 0 hello
+//# key: Tab
+//# append: 1 world
+//# key: Tab
+View Main() {
+    Column {
+        Field()
+        Field()
+        Button("Outside") => {}
+    }
+}
+View Field() {
+    var text = ""
+    ZStack #[bg: 0xFFFFFF] as wrapper {
+        on focus_within { bg: 0x6750A4 }
+        Row #[bg: 0x121212] {
+            on wrapper.focus_within { bg: 0x79747E }
+            TextField #[bind: text, width: 200, height: 50] {
+                on focus_within { border: 0xFF0000, border_width: 2 }
+            }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn forward_anchor_reads_follow_focus_in_each_component() {
     compare::assert_equivalent(
         "forward-focus",

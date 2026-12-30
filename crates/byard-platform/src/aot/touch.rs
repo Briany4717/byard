@@ -518,14 +518,30 @@ impl<V: View> Runtime<V> {
     /// shows.
     pub(super) fn touched(&mut self) {
         let touch = self.touch_now();
-        if std::mem::replace(&mut self.touch, touch) == touch {
+        let previous = std::mem::replace(&mut self.touch, touch);
+        if previous == touch {
             return;
         }
         self.dirty |= self.scene.glows.answers();
-        if self.view.touched(touch) {
+        let path_changed = previous.focused != touch.focused && self.sync_focus_path();
+        if self.view.touched(touch) || path_changed {
             self.dirty = true;
             self.refresh_rows();
         }
+    }
+
+    pub(super) fn sync_focus_path(&mut self) -> bool {
+        // Keep both scans lazy for views that never read focus_within.
+        let items = &self.items;
+        let mut path = self.focus.into_iter().flat_map(|target| {
+            let place = items.iter().find(|item| item.target == target);
+            items.iter().filter_map(move |item| {
+                let focused = place?;
+                (item.layer == focused.layer && item.within.contains(&focused.within.start))
+                    .then_some(item.target)
+            })
+        });
+        self.view.focus_path(&mut path)
     }
 
     /// What `leave` and `enter` run when the pointer or the keyboard goes from
@@ -1031,6 +1047,9 @@ impl<V: View> Runtime<V> {
         if focus {
             self.focus = None;
             self.focus_visible = false;
+            self.touch = self.touch_now();
+            self.view.touched(self.touch);
+            self.sync_focus_path();
             self.drop_unfocused_preedit();
             self.dirty = true;
         }

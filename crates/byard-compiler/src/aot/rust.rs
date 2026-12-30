@@ -2464,6 +2464,27 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     }
     out.push_str("}\n");
     super::nav::methods(lower, unhandled, &mut out);
+    out.push_str("    /// Update the layout ancestors of the focused element.\n    #[allow(dead_code)]\n    pub fn focus_path(&mut self, path: impl Iterator<Item = Target>) -> bool {\n");
+    out.push_str(if lower.focus_within {
+        r"        let current = &mut self.vars.focus_path;
+        let mut changed = false;
+        let mut len = 0;
+        for target in path {
+            if current.get(len) != Some(&target) {
+                changed = true;
+                current.truncate(len);
+                current.push(target);
+            }
+            len += 1;
+        }
+        changed |= current.len() != len;
+        current.truncate(len);
+        changed
+    }
+"
+    } else {
+        "let _ = path; false\n}\n"
+    });
     out.push_str(
         "    /// Keep which elements the pointer and the keyboard are on. Says whether the view is drawn by it.\n    pub fn touch(&mut self, touch: Touch) -> bool {\n",
     );
@@ -3078,6 +3099,13 @@ const WINDOW: &str = r"
 
     fn animates(&self) -> bool {
         View::animates(self)
+    }
+
+    fn focus_path(&mut self, path: &mut dyn Iterator<Item = byard_platform::aot::Target>) -> bool {
+        View::focus_path(self, path.map(|target| match target {
+            byard_platform::aot::Target::Action(id) => Target::Action(id),
+            byard_platform::aot::Target::Control(id) => Target::Control(id),
+        }))
     }
 
     fn touched(&mut self, touch: byard_platform::aot::Touch) -> bool {

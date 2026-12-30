@@ -380,6 +380,7 @@ struct Lower<'a> {
     has_nav: bool,
     /// Whether an element is drawn by what the pointer or the keyboard is on.
     touched: bool,
+    focus_within: bool,
     navs: Vec<nav::NavContainer>,
     var_owners: HashMap<usize, (usize, usize)>,
     /// Each `let` worked out in the one that reads it, and in how many places it is
@@ -675,6 +676,7 @@ fn lower_with_scopes<'a>(
         has_effects,
         has_nav,
         touched: false,
+        focus_within: false,
         navs: Vec::new(),
         var_owners: HashMap::new(),
         once: Vec::new(),
@@ -772,6 +774,11 @@ fn lower_with_scopes<'a>(
         lower.scopes[0].init_stmts.insert_str(0, &init);
         let field = ("touch".to_owned(), "Touch".into(), local);
         lower.model.fields.push(field);
+        lower.model.fields.push((
+            "focus_path".to_owned(),
+            "Vec<Target>".into(),
+            "Vec::new()".to_owned(),
+        ));
     }
     lower.finalize();
     Ok(lower)
@@ -3191,12 +3198,8 @@ impl<'a> Lower<'a> {
     }
 
     fn container(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
-        let allow_anchor = matches!(el.name.as_str(), "Box" | "Column" | "Row");
-        if !el.content.is_empty() || (el.anchor_name.is_some() && !allow_anchor) {
-            return Err((
-                el.span,
-                "expected a layout container without content or anchor",
-            ));
+        if !el.content.is_empty() {
+            return Err((el.span, "expected a layout container without content"));
         }
         let shape = match el.name.as_str() {
             "Row" => "Row",

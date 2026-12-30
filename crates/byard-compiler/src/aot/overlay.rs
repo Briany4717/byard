@@ -171,9 +171,9 @@ impl<'a> Lower<'a> {
         let visit = &mut self.scopes[self.cur_scope].visit_body;
         let sample = if let Some(target) = target {
             self.touched = true;
-            format!("let {on_var} = _rvars.touch.on({target}, {enabled});\n")
+            format!("let {on_var} = _rvars.touch.on({target}, {enabled}, &_rvars.focus_path);\n")
         } else {
-            format!("let {on_var} = [false; 5];\n")
+            format!("let {on_var} = [false; 7];\n")
         };
         if let Some((_, start)) = forward {
             visit.insert_str(start, &sample);

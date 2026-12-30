@@ -159,7 +159,7 @@ pub struct Touch {
 impl Touch {
     /// Whether an element is hovered, pressed, focused, shows that last one,
     /// is dragged or accepts a drop. One that takes no input is none of these.
-    fn on(&self, target: Target, enabled: bool) -> [bool; 6] {
+    fn on(&self, target: Target, enabled: bool, path: &[Target]) -> [bool; 7] {
         let is = |on: Option<Target>| enabled && on == Some(target);
         let (focused, pressed) = (is(self.focused), is(self.pressed));
         [
@@ -168,6 +168,7 @@ impl Touch {
             focused,
             focused && self.focus_visible,
             pressed && self.dragging, is(self.drop_target),
+            self.focused == Some(target) || path.contains(&target),
         ]
     }
 }
@@ -600,6 +601,10 @@ impl<'a> Lower<'a> {
                 StyleStateKind::FocusVisible => 3,
                 StyleStateKind::Dragging => 4,
                 StyleStateKind::DropTarget => 5,
+                StyleStateKind::FocusWithin => {
+                    self.focus_within = true;
+                    6
+                }
                 _ => return Err((remote.span, "unsupported state selector of another element")),
             };
             if let Some(anchor) = self.lookup_anchor(&remote.name) {
@@ -665,10 +670,8 @@ impl<'a> Lower<'a> {
                 },
                 StyleStateKind::DropTarget => format!("{}[5]", states.on),
                 StyleStateKind::FocusWithin => {
-                    return Err((
-                        block.span,
-                        "this state of an element is not supported in native views",
-                    ));
+                    self.focus_within = true;
+                    format!("{}[6]", states.on)
                 }
             });
         }
@@ -834,12 +837,12 @@ impl<'a> Lower<'a> {
             StyleStateKind::Pressed,
             StyleStateKind::Focused,
             StyleStateKind::FocusVisible,
+            StyleStateKind::FocusWithin,
             StyleStateKind::Dragging,
             StyleStateKind::DropTarget,
         ]);
-        // A layer and anchored Box/Column are known from one frame to the next by their number.
-        let anchored_container =
-            el.anchor_name.is_some() && matches!(el.name.as_str(), "Box" | "Column");
+        // A remote state selector needs a stable target even on a passive container.
+        let anchored_container = el.anchor_name.is_some();
         let numbered = control.is_none()
             && (button
                 || el.declaration.is_some()
@@ -966,7 +969,7 @@ impl<'a> Lower<'a> {
             states.on = format!("_on_{actions}_{controls}");
             let _ = writeln!(
                 before,
-                "let {} = _rvars.touch.on({target}, {enabled});",
+                "let {} = _rvars.touch.on({target}, {enabled}, &_rvars.focus_path);",
                 states.on
             );
         }

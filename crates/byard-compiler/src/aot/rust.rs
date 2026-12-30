@@ -3020,6 +3020,7 @@ const WINDOW: &str = r"
                     measured: area.measured,
                     enabled: area.enabled,
                     focused: area.focused,
+                    autofocus: area.autofocus,
                     tracked: area.tracked, drop_accept: area.drop_accept,
                 drag_region: area.drag_region,
                     through: area.through,

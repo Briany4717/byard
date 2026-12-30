@@ -1207,6 +1207,14 @@ impl Painter<'_> {
         item.through = under.through;
         item.layer = self.layers.at;
         (item.seen, item.scroller) = (under.seen, under.scroller);
+        if item.enabled
+            && item.focusable
+            && self.tree.items[at]
+                .area
+                .is_some_and(|id| self.tree.areas[id].autofocus)
+        {
+            self.layers.autofocus.push((self.items.len(), item.target));
+        }
         self.items.push(item);
     }
 

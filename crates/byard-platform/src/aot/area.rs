@@ -173,6 +173,8 @@ pub struct Area<'a> {
     pub enabled: bool,
     /// Whether the view asks for this element to have keyboard focus.
     pub focused: Option<bool>,
+    /// Whether this element requests initial focus on mount.
+    pub autofocus: bool,
     /// Whether it is drawn another way under the pointer or a press.
     pub tracked: bool,
     /// Accepted drop kinds in order of files, URLs, text and image.
@@ -217,6 +219,7 @@ impl Default for Area<'_> {
             measured: None,
             enabled: true,
             focused: None,
+            autofocus: false,
             tracked: false,
             drop_accept: [false; 4],
             drag_region: false,
@@ -241,6 +244,7 @@ impl Default for Area<'_> {
 /// An [`Area`] a tree keeps, with its words among the tree's.
 #[allow(clippy::struct_excessive_bools)]
 pub(super) struct Kept {
+    pub autofocus: bool,
     pub id: Option<usize>,
     /// Its handlers among the tree's.
     pub on: Range<usize>,
@@ -309,6 +313,7 @@ impl Tree {
             measured: area.measured,
             enabled: area.enabled,
             focused: area.focused,
+            autofocus: area.autofocus,
             tracked: area.tracked,
             drop_accept: area.drop_accept,
             drag_region: area.drag_region,

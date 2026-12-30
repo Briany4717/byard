@@ -7028,6 +7028,32 @@ fn main() {
 }
 
 #[test]
+fn autofocus_chooses_first_marked_field_once() {
+    compare::assert_equivalent(
+        "autofocus",
+        r#"
+//# append: 1 hello
+//# key: Tab
+//# append: 2 world
+View Main() {
+    var a = ""
+    var b = ""
+    var c = ""
+    Column {
+        TextField #[bind: a, width: 160, height: 40]
+        TextField #[bind: b, width: 160, height: 40, autofocus: true] {
+            on focused { bg: 0x123456 }
+        }
+        TextField #[bind: c, width: 160, height: 40, autofocus: true] {
+            on focused { bg: 0x654321 }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn focus_within_tracks_nested_fields_across_siblings() {
     compare::assert_equivalent(
         "focus-within",

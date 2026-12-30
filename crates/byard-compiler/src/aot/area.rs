@@ -186,6 +186,8 @@ pub struct Area<'a> {
     pub enabled: bool,
     /// Whether the view asks for this element to have keyboard focus.
     pub focused: Option<bool>,
+    /// Whether this element requests initial focus on mount.
+    pub autofocus: bool,
     /// Whether it is drawn another way under the pointer or a press.
     pub tracked: bool,
     /// Accepted drop kinds in order of files, URLs, text and image.
@@ -230,6 +232,7 @@ impl Area<'_> {
         measured: None,
         enabled: true,
         focused: None,
+        autofocus: false,
         tracked: false, drop_accept: [false; 4], drag_region: false,
         through: false,
         apart: false,
@@ -711,6 +714,7 @@ impl<'a> Lower<'a> {
         let mut states = States::default();
         let mut control = None;
         let mut focused = None;
+        let mut autofocus = None;
         let mut focus_attr = None;
         let mut drag_out = None;
         let mut drop_accept = [false; 4];
@@ -791,6 +795,9 @@ impl<'a> Lower<'a> {
                     drag_out = Some(value);
                 }
                 (_, "disabled") => states.disabled = Some(self.compile_bool_prop(attr, env)?),
+                (_, "autofocus") => {
+                    autofocus = Some(self.compile_bool_prop(attr, env)?);
+                }
                 (_, "focused") => {
                     focused = Some(self.compile_bool_prop(attr, env)?);
                     focus_attr = Some(attr);
@@ -808,6 +815,9 @@ impl<'a> Lower<'a> {
             told.fields.push_str("role: Some(\"button\"), ");
         }
         let mut area = told.fields();
+        if let Some(request) = &autofocus {
+            let _ = write!(area, "autofocus: {request}, ");
+        }
         // What the element itself does comes after what its attributes say.
         on.extend(el.action.iter().map(|action| Answer {
             what: "Tap",
@@ -854,6 +864,7 @@ impl<'a> Lower<'a> {
                 || touched
                 || !on.is_empty()
                 || states.disabled.is_some()
+                || autofocus.is_some()
                 || focused.is_some());
         let enabled = states
             .disabled

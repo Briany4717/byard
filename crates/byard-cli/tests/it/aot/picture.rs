@@ -150,6 +150,7 @@ impl Words<'_> {
         let drop_accept = [(); 4].map(|()| self.read());
         let apart = self.read();
         let focused = self.maybe();
+        let autofocus = self.read();
         let role = self.word();
         let role = AccessRole::KEYWORDS.into_iter().find(|word| *word == role);
         let hidden = self.read();
@@ -215,6 +216,7 @@ impl Words<'_> {
                 through,
                 apart,
                 focused,
+                autofocus,
                 role,
                 hidden,
                 label: label.is_some().then_some(format_args!("{l}")),

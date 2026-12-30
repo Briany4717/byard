@@ -48,6 +48,8 @@ pub(super) struct Layers {
     /// Light-dismiss entries for anchored overlay children: `(action, panel_rect, anchor_rect)`.
     light: Vec<(usize, [f32; 4], Option<[f32; 4]>)>,
     scopes: Vec<Scope>,
+    pub autofocus: Vec<(usize, Target)>,
+    autofocused: Vec<Target>,
     /// Whether the next dialog a reader is told of is the modal one.
     dialog: bool,
     /// The layer that is painted, one past its place in the tree, or the page.
@@ -63,6 +65,7 @@ impl Layers {
         self.escapes.clear();
         self.light.clear();
         self.scopes.clear();
+        self.autofocus.clear();
         self.dialog = false;
         self.at = 0;
     }
@@ -372,7 +375,11 @@ impl<V: View> Runtime<V> {
     /// answered, and back to what had it once that has gone (RFC-0066). Says whether
     /// that is still to be drawn.
     pub(super) fn settle_layers(&mut self) -> bool {
-        if self.layers.scopes.is_empty() && self.open.is_empty() {
+        if self.layers.scopes.is_empty()
+            && self.open.is_empty()
+            && self.layers.autofocus.is_empty()
+            && self.layers.autofocused.is_empty()
+        {
             return false;
         }
         let mut moved = false;
@@ -402,8 +409,35 @@ impl<V: View> Runtime<V> {
                 key: scope.key,
                 before: self.around_focus(),
             });
-            let first = self.first_stop(scope.first);
+            let first = self
+                .layers
+                .autofocus
+                .iter()
+                .find(|(at, _)| *at >= scope.first)
+                .map(|&(_, target)| target)
+                .or_else(|| self.first_stop(scope.first));
             self.move_focus(first);
+            moved = true;
+        }
+        // A request only applies on its first frame. Tab and pointer focus
+        // must not be undone by later redraws of the same field.
+        let start = scopes.last().map_or(0, |scope| scope.first);
+        let held = self
+            .focus
+            .and_then(|target| self.find(target))
+            .is_some_and(|at| at >= start);
+        let request = self
+            .layers
+            .autofocus
+            .iter()
+            .find(|(at, target)| *at >= start && !self.layers.autofocused.contains(target))
+            .map(|&(_, target)| target);
+        self.layers.autofocused.clear();
+        self.layers
+            .autofocused
+            .extend(self.layers.autofocus.iter().map(|&(_, target)| target));
+        if !held && let Some(target) = request {
+            self.move_focus(Some(target));
             moved = true;
         }
         moved

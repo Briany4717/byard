@@ -37,6 +37,7 @@ use super::editing::{SharedClipboard, SharedMeasurer};
 use super::paint::dim_alpha;
 use super::scroll::WheelTurns;
 use super::{Interpreter, WheelHandler};
+use crate::code::events::{CaretInfo, Observed};
 use crate::code::{Buffer, Document, Documents, Keymap, Outcome, Pos, Selection, Wrapping, motion};
 use crate::interp::edit::{EditStore, FieldFont};
 use crate::interp::env::Value;
@@ -197,20 +198,6 @@ impl Glide {
             to.1 + (self.from.1 - to.1) * left,
         ))
     }
-}
-
-/// What an editor tells the app about, compared frame to frame so each is
-/// told once per change.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Observed {
-    version: u64,
-    modified: bool,
-    sel: Selection,
-    scroll: (f32, f32),
-    /// The first line in view.
-    first: usize,
-    caret_xy: (f32, f32),
-    gutter: f32,
 }
 
 /// Widths of line prefixes, by the line's text and the prefix's length.
@@ -393,11 +380,11 @@ struct CodeHandle {
 }
 
 /// A record value, from its fields.
-fn record(fields: &[(&str, Value)]) -> Value {
+fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Record(
         fields
-            .iter()
-            .map(|(k, v)| (Symbol::intern(k), v.clone()))
+            .into_iter()
+            .map(|(k, v)| (Symbol::intern(k), v))
             .collect(),
     )
 }
@@ -408,39 +395,14 @@ fn int(n: usize) -> Value {
 
 /// What the `caret` event carries.
 fn caret_value(b: &Buffer, xy: (f32, f32), line_h: f32, tab: usize) -> Value {
-    let sel = b.selection();
-    let head = sel.head;
-    let line = b.text().line(head.line);
-    let (lo, hi) = sel.range();
-    let selected = if sel.is_empty() {
-        0
-    } else {
-        b.text().slice(lo, hi).chars().count()
-    };
-    // The word the caret ends, for a completion list to start from.
-    let before = &line[..head.col];
-    let word_start = before
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| motion::is_word_char(*c))
-        .last()
-        .map_or(before.len(), |(i, _)| i);
-    record(&[
-        ("line", int(head.line + 1)),
-        ("column", int(motion::visual_col(line, head.col, tab) + 1)),
-        ("offset", int(b.text().offset(head))),
-        ("selected", int(selected)),
-        ("word", Value::Str(before[word_start..].to_string())),
-        (
-            "before",
-            Value::Str(
-                before
-                    .chars()
-                    .next_back()
-                    .map(String::from)
-                    .unwrap_or_default(),
-            ),
-        ),
+    let caret = CaretInfo::read(b, tab);
+    record([
+        ("line", int(caret.line)),
+        ("column", int(caret.column)),
+        ("offset", int(caret.offset)),
+        ("selected", int(caret.selected)),
+        ("word", Value::Str(caret.word.to_owned())),
+        ("before", Value::Str(caret.before.to_owned())),
         ("x", Value::Float(f64::from(xy.0))),
         ("y", Value::Float(f64::from(xy.1))),
         ("height", Value::Float(f64::from(line_h))),
@@ -623,7 +585,7 @@ impl CodeHandle {
             // The app does something with a press beside a line, which with
             // Shift held still selects.
             if in_gutter && !mods.shift && !gutter.is_empty() {
-                let value = record(&[("line", int(pos.line + 1))]);
+                let value = record([("line", int(pos.line + 1))]);
                 for action in gutter.iter_mut().chain(&mut user) {
                     action(ctx, Some(&value));
                 }
@@ -664,7 +626,7 @@ impl CodeHandle {
             if Keymap::here().is_shortcut(mods) && !mods.shift && !in_gutter {
                 let value = self.doc.read(|b| {
                     let line = b.text().line(pos.line);
-                    record(&[
+                    record([
                         ("line", int(pos.line + 1)),
                         (
                             "column",
@@ -825,7 +787,7 @@ impl CodeHandle {
                         let line = b.text().line(p.line);
                         let mark = b.mark_at(p);
                         let (px, py) = self.place_of(b, scroll, p);
-                        record(&[
+                        record([
                             ("line", int(p.line + 1)),
                             ("column", int(motion::visual_col(line, p.col, geom.tab) + 1)),
                             ("offset", int(b.text().offset(p))),
@@ -844,7 +806,7 @@ impl CodeHandle {
                             ),
                         ])
                     }
-                    None => record(&[
+                    None => record([
                         ("line", Value::Int(0)),
                         ("column", Value::Int(0)),
                         ("offset", Value::Int(-1)),
@@ -1347,10 +1309,10 @@ impl Interpreter {
         // A document drawn for the first time tells where its caret and its
         // scroll are; its text has not changed yet.
         let wrote = |a: &str| attrs.iter().any(|x| x.name.as_str() == a);
-        let changed = last.is_some_and(|l| l.version != now.version || l.modified != now.modified);
-        if changed && wrote("change") {
+        let events = now.changes_since(last, moved);
+        if events.change && wrote("change") {
             let actions = self.field_actions(attrs, bounds, &["change"]);
-            let value = record(&[
+            let value = record([
                 (
                     "version",
                     Value::Int(i64::try_from(now.version).unwrap_or(i64::MAX)),
@@ -1359,26 +1321,19 @@ impl Interpreter {
             ]);
             self.code.borrow_mut().pending.push((actions, value));
         }
-        let caret = last.is_none_or(|l| {
-            l.sel != now.sel || l.version != now.version || l.caret_xy != now.caret_xy
-        });
-        if caret && wrote("caret") {
+        if events.caret && wrote("caret") {
             let actions = self.field_actions(attrs, bounds, &["caret"]);
             let value = doc.read(|b| caret_value(b, now.caret_xy, line_h, tab));
             self.code.borrow_mut().pending.push((actions, value));
         }
-        let scrolled = moved
-            || last.is_none_or(|l| {
-                l.scroll != now.scroll || l.gutter.to_bits() != now.gutter.to_bits()
-            });
-        if scrolled && wrote("scroll") {
+        if events.scroll && wrote("scroll") {
             let actions = self.field_actions(attrs, bounds, &["scroll"]);
             let tops = {
                 let state = self.code.borrow();
                 let tops = state.views.get(key).map_or(&[][..], |v| &v.tops);
                 tops.iter().map(|y| Value::Float(f64::from(*y))).collect()
             };
-            let value = record(&[
+            let value = record([
                 ("x", Value::Float(f64::from(now.scroll.0))),
                 ("y", Value::Float(f64::from(now.scroll.1))),
                 ("line", int(now.first + 1)),

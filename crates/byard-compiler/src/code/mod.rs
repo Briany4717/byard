@@ -12,6 +12,8 @@
 
 pub mod buffer;
 pub mod document;
+#[doc(hidden)]
+pub mod events;
 pub mod highlight;
 pub mod history;
 pub mod motion;

@@ -28,6 +28,7 @@ mod scroll;
 mod shortcut;
 mod theme;
 mod types;
+mod vector_icon;
 mod window;
 
 pub use app::App;
@@ -343,6 +344,8 @@ enum VectorSource<'a> {
 
 #[allow(clippy::struct_excessive_bools)]
 struct Lower<'a> {
+    includes: &'a [String],
+    dynamic_vectors: bool,
     vectors: Vec<VectorSource<'a>>,
     vector_slots: HashMap<&'a str, usize>,
     path_slots: HashMap<(&'a str, u32, u32), usize>,
@@ -430,7 +433,7 @@ pub fn compile<'a>(
     theme: &'a Theme,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate_path};
-    let mut lower = lower_with_scopes(program, theme, false, HashSet::new())?;
+    let mut lower = lower_with_scopes(program, theme, &[], false, HashSet::new())?;
     for source in &lower.vectors {
         match source {
             VectorSource::Asset(_, span) => {
@@ -459,7 +462,19 @@ pub fn compile_project<'a>(
     theme: &'a Theme,
     root: &std::path::Path,
 ) -> Result<CompiledView<'a>, String> {
-    compile_with_vectors(program, theme, |name| {
+    compile_project_with_includes(program, theme, root, &[])
+}
+
+/// Compile a project whose dynamic vector handles are closed by
+/// the manifest's `[assets.vectors] include` list.
+#[cfg(not(target_family = "wasm"))]
+pub fn compile_project_with_includes<'a>(
+    program: &'a ResolvedProgram,
+    theme: &'a Theme,
+    root: &std::path::Path,
+    includes: &'a [String],
+) -> Result<CompiledView<'a>, String> {
+    compile_assets(program, theme, includes, |name| {
         std::fs::read(root.join(name)).map_err(|e| format!("cannot read vector asset {name}: {e}"))
     })
 }
@@ -469,10 +484,20 @@ pub fn compile_project<'a>(
 pub fn compile_with_vectors<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
+    read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<CompiledView<'a>, String> {
+    compile_assets(program, theme, &[], read)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn compile_assets<'a>(
+    program: &'a ResolvedProgram,
+    theme: &'a Theme,
+    includes: &'a [String],
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate, generate_path};
-    let mut lower = lower_with_scopes(program, theme, false, HashSet::new())?;
+    let mut lower = lower_with_scopes(program, theme, includes, false, HashSet::new())?;
     for source in &lower.vectors {
         let field = match source {
             VectorSource::Asset(name, span) => {
@@ -579,6 +604,7 @@ impl CompiledView<'_> {
 fn lower_with_scopes<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
+    includes: &'a [String],
     controller_scopes: bool,
     empty: HashSet<Span>,
 ) -> Result<Lower<'a>, String> {
@@ -616,6 +642,8 @@ fn lower_with_scopes<'a>(
     let leaving_styles =
         anywhere(&|member| leaving::leaves(member, &leaving_styles)).then_some(leaving_styles);
     let mut lower = Lower {
+        includes,
+        dynamic_vectors: false,
         vectors: Vec::new(),
         vector_slots: HashMap::new(),
         path_slots: HashMap::new(),
@@ -715,7 +743,7 @@ fn lower_with_scopes<'a>(
         if let Some(var) = lower.emptied.take()
             && lower.empty.insert(var)
         {
-            return lower_with_scopes(program, theme, controller_scopes, lower.empty);
+            return lower_with_scopes(program, theme, includes, controller_scopes, lower.empty);
         }
         let known = lower.calls.reason.as_deref();
         let known = known.or(lower.expressions.reason.as_deref());
@@ -725,7 +753,7 @@ fn lower_with_scopes<'a>(
     // effect after its parent's sync arguments have already been emitted.
     // Regenerate those calls with the effect counter from the start.
     if !has_effects && !lower.model.effects.is_empty() {
-        return lower_with_scopes(program, theme, true, lower.empty);
+        return lower_with_scopes(program, theme, includes, true, lower.empty);
     }
     if theme.follows_system {
         // Its window takes the system's scheme, whatever the program reads.
@@ -2451,42 +2479,7 @@ impl<'a> Lower<'a> {
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
             Member::Element(el) if el.name.as_str() == "Image" => self.image(el, env)?,
             Member::Element(el) if el.name.as_str() == "VectorIcon" => {
-                use crate::vector::generate::GRID_SIZE;
-                use byard_core::encoder::vector_msdf::{ATLAS_LAYERS, ATLAS_SIZE};
-                let error = (
-                    el.span,
-                    "expected a single literal SVG path without anchors, children or actions",
-                );
-                let [arg] = el.content.as_slice() else {
-                    return Err(error);
-                };
-                if arg.bind
-                    || arg.name.is_some()
-                    || el.action.is_some()
-                    || el.anchor_name.is_some()
-                    || !el.children.is_empty()
-                {
-                    return Err(error);
-                }
-                let Expr::StrLit(parts, _) = &arg.value else {
-                    return Err(error);
-                };
-                let [StrPart::Text(path)] = parts.as_slice() else {
-                    return Err(error);
-                };
-                let slot = *self.vector_slots.entry(path.as_str()).or_insert_with(|| {
-                    self.vectors.push(VectorSource::Asset(path, el.span));
-                    self.vectors.len() - 1
-                });
-                if slot >= ((ATLAS_SIZE / GRID_SIZE).pow(2) * ATLAS_LAYERS) as usize {
-                    return Err((
-                        el.span,
-                        "too many distinct vector icons for the native atlas",
-                    ));
-                }
-                let props = self.props(el, layout::Role::Drawn, env)?;
-                let node = props.sent(|props|format!("send(Node::Vector {{ slot: {slot}, path: {path:?}, field: VECTOR_{slot}, props: {props} }});"));
-                self.scopes[self.cur_scope].visit_body.push_str(&node);
+                self.vector_icon(el, env)?;
             }
             Member::Element(el) if el.name.as_str() == "Spacer" => {
                 if !el.content.is_empty()

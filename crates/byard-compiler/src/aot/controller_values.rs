@@ -136,9 +136,17 @@ impl<'a> Lower<'a> {
         fields: &'a [byard_core::bridge::contract::Field],
         span: Span,
     ) -> Result<usize, Failure> {
-        if super::root_view(&self.program.views)
-            .is_some_and(|v| v.records.iter().any(|r| r.name.as_str() == name))
-        {
+        // Contract names are local to their interface. An unrelated view
+        // type with the same name must not replace the wire record.
+        if super::root_view(&self.program.views).is_some_and(|v| {
+            v.records.iter().any(|r| {
+                r.name.as_str() == name
+                    && r.type_params.is_empty()
+                    && r.fields
+                        .iter()
+                        .all(|local| fields.iter().any(|wire| wire.name == local.name.as_str()))
+            })
+        }) {
             return self.expressions.resolve_record_name(name, span);
         }
         let key = (std::ptr::from_ref(api), index);

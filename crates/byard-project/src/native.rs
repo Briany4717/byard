@@ -73,7 +73,12 @@ pub fn build_script() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let icon = icon(&manifest)?;
-    let view = aot::compile_project(&program, &manifest.theme, &manifest.project_root)?;
+    let view = aot::compile_project_with_includes(
+        &program,
+        &manifest.theme,
+        &manifest.project_root,
+        &manifest.vector_includes,
+    )?;
     for path in view.vector_paths() {
         println!(
             "cargo:rerun-if-changed={}",

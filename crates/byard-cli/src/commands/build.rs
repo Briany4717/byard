@@ -67,10 +67,11 @@ pub fn run_native(
     }
     let (program, _provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
     if output != Output::Atlas {
-        let view = byard_compiler::aot::compile_project(
+        let view = byard_compiler::aot::compile_project_with_includes(
             &program,
             &manifest.theme,
             &manifest.project_root,
+            &manifest.vector_includes,
         )?;
         return write_native(&manifest, &view, output, destination, source_map);
     }

@@ -5750,6 +5750,69 @@ fn main() {
 }
 
 #[test]
+fn vector_handles_from_the_manifest_switch_without_runtime_svg_access() {
+    let project = Project::new("vector-switch");
+    let source = r#"
+fn icon(name: Str) -> Str => "icons/{name}.svg"
+View Main(){
+    var name="up"
+    VectorIcon(icon(name)) #[a11y_hidden:true]
+    Button("Switch") => name="down"
+}
+"#;
+    fs::create_dir(project.0.join("icons")).unwrap();
+    for file in ["up.svg", "down.svg"] {
+        fs::write(
+            project.0.join("icons").join(file),
+            include_bytes!("../../examples/dev_loop/src/icon.svg"),
+        )
+        .unwrap();
+    }
+    let missing = project.emit("2027", source);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("[assets.vectors] include"));
+    let manifest = project.0.join("byard.toml");
+    let mut config = fs::read_to_string(&manifest).unwrap();
+    config.push_str(
+        r#"
+[assets.vectors]
+include=["icons/down.svg","icons/up.svg","icons/down.svg"]
+"#,
+    );
+    fs::write(manifest, config).unwrap();
+    let module = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .args(["build", "--emit-rust"])
+        .arg(&project.0)
+        .output()
+        .unwrap();
+    assert!(
+        module.status.success(),
+        "{}",
+        String::from_utf8_lossy(&module.stderr)
+    );
+    fs::remove_dir_all(project.0.join("icons")).unwrap();
+    let host = r#"
+pub mod native;
+use native::{Node,View};
+fn main(){
+let mut view=View::default();
+for (expected,key) in [("icons/up.svg",1),("icons/down.svg",0)]{
+let mut button=None;
+let mut icon=None;
+view.visit(|n|match n{
+Node::Vector{slot,path,field,..}=>icon=Some((path,slot,field.len())),
+Node::Button{action,..}=>button=Some(action),
+_=>{}
+});
+assert_eq!(icon,Some((expected,key,4096)));
+view.tap(button.unwrap()).unwrap();
+}
+}
+"#;
+    project.run(&module.stdout, host);
+}
+
+#[test]
 fn vector_fields_survive_removal_of_the_source_asset() {
     let project = Project::new("vector-fields");
     let source =

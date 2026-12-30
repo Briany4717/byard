@@ -769,6 +769,15 @@ pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
         "/// Native interface version.\npub const SCHEMA: u32 = {SCHEMA};\n/// Byld edition.\npub const EDITION: &str = {:?};\n",
         lower.edition()
     );
+    if lower.dynamic_vectors {
+        out.push_str("fn byld_vector(path:&str)->(u32,&'static str,&'static [u8]){match path {\n");
+        for (slot, source) in lower.vectors.iter().enumerate() {
+            if let super::VectorSource::Asset(path, _) = source {
+                let _ = writeln!(out, "{path:?}=>({slot},{path:?},VECTOR_{slot}),");
+            }
+        }
+        out.push_str("_=>(0,\"\",&[]),}}\n");
+    }
     for (slot, field) in lower.fields.iter().enumerate() {
         let _ = writeln!(out, "static VECTOR_{slot}: &[u8] = &{field:?};");
     }
@@ -1099,6 +1108,7 @@ pub enum Segment {
     Close,
 }
 /// Ordered call to a mounted view.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct PlatformCommand{
     /// Rust widget success and failure actions, if this targets a widget.
@@ -1127,6 +1137,7 @@ pub enum PlatformProp {
     /// Owned text.
     Str(String),
 }
+#[allow(dead_code)]
 impl PlatformProp{
     /// Look up an event field by name.
     pub fn field(&self,key:&str)->Option<&Self>{

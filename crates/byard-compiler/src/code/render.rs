@@ -12,6 +12,7 @@ use std::hash::{Hash, Hasher};
 mod input;
 pub mod look;
 pub(crate) mod paint;
+pub mod properties;
 type Measurer = RefCell<Option<TextMeasurer>>;
 fn dim_alpha(mut color: [f32; 4], opacity: f32) -> [f32; 4] {
     color[3] *= opacity;

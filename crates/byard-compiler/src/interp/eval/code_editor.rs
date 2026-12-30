@@ -639,10 +639,12 @@ impl Interpreter {
             .eval_float_prop(attrs, "line_height")
             .map_or((size * 1.7).round(), |h| h as f32)
             .max(size);
-        let palette = self.code_palette(attrs, opacity);
-        let look = self.code_look(attrs);
-        let feel = self.code_feel(attrs, &look);
-        let asked = self.code_asked_lines(attrs);
+        let crate::code::render::properties::Appearance {
+            palette,
+            look,
+            feel,
+            asked,
+        } = self.code_appearance(attrs, opacity);
         let is_focused = elem_idx.is_some_and(|i| self.router.is_focused(i));
         let seq = self.frame_seq;
 

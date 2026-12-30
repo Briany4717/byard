@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
+mod input;
 pub mod look;
 pub(crate) mod paint;
 type Measurer = RefCell<Option<TextMeasurer>>;
@@ -675,6 +676,17 @@ mod tests {
             );
             assert_eq!(hit, pos);
         });
+        let mut geom = after.geom;
+        geom.view_h = geom.line_h;
+        geom.feel.past = Past::None;
+        geom.feel.speed = 1.;
+        geom.feel.speed_alt = 2.;
+        assert_eq!(geom.page_lines(), 1);
+        assert!(geom.scroll_by(&doc, (0., -2.), true));
+        assert_eq!(doc.read(Buffer::scroll), (0., 4.));
+        assert!(geom.scroll_by(&doc, (0., -100.), false));
+        assert_eq!(doc.read(Buffer::scroll), (0., geom.line_h));
+        assert!(!geom.scroll_by(&doc, (0., -1.), false));
     }
 
     #[test]

@@ -27,7 +27,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use byard_core::KeyModifiers;
 use byard_core::edit::MULTI_PRESS_MS;
 use byard_core::frame::{RenderFrame, Transform};
 
@@ -73,18 +72,6 @@ const OWN_EVENTS: &[&str] = &[
     "pointer_move",
     "pointer_enter",
     "pointer_exit",
-];
-
-/// The keys a `completing:` editor hands to its own `key_down`, for the
-/// popup the app draws (RFC-0079 §5).
-const COMPLETION_KEYS: [&str; 7] = [
-    "ArrowUp",
-    "ArrowDown",
-    "PageUp",
-    "PageDown",
-    "Enter",
-    "Tab",
-    "Escape",
 ];
 
 /// What the editors share across frames: per document their view, and the
@@ -218,15 +205,10 @@ impl CodeHandle {
                 return;
             };
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
-            if Keymap::here().is_shortcut(mods) || self.geom.feel.read_only {
-                return;
-            }
-            // Tab, Enter and Backspace are keys; their characters are not text.
-            if text.chars().any(char::is_control) {
-                return;
-            }
             let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
-            let outcome = self.doc.update_in_view(|b| b.type_text(text, now));
+            let Some(outcome) = self.geom.feel.text_input(&self.doc, text, mods, now) else {
+                return;
+            };
             self.blink(outcome);
             for action in &mut typed {
                 action(ctx, payload);
@@ -240,24 +222,16 @@ impl CodeHandle {
                 return;
             };
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
-            let passed = self.geom.feel.completing && COMPLETION_KEYS.contains(&key.as_str());
-            if !passed {
-                let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
-                let page = (self.geom.view_h / self.geom.line_h).floor().max(1.0);
-                // A page of lines is a small count.
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let page = page as usize;
-                let read_only = self.geom.feel.read_only;
-                let mut clipboard = self.clipboard.borrow_mut();
-                let outcome = self.doc.update_in_view(|b| {
-                    if read_only && edits(key, mods) {
-                        return Outcome::None;
-                    }
-                    b.key(key, mods, Keymap::here(), &mut **clipboard, now, page)
-                });
-                drop(clipboard);
-                self.blink(outcome);
-            }
+            let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
+            let outcome = self.geom.feel.key_down(
+                &self.doc,
+                key,
+                mods,
+                &mut **self.clipboard.borrow_mut(),
+                now,
+                self.geom.page_lines(),
+            );
+            self.blink(outcome);
             for action in &mut keys {
                 action(ctx, payload);
             }
@@ -601,20 +575,7 @@ impl CodeHandle {
                 }
                 return true;
             }
-            let speed = if mods.alt {
-                geom.feel.speed_alt
-            } else {
-                geom.feel.speed
-            };
-            let (dx, dy) = (dx * speed, dy * speed);
-            self.doc.update_in_view(|b| {
-                let content = content_size(b, geom);
-                let before = b.scroll();
-                let x = (before.0 - dx).clamp(0.0, (content.0 - geom.view_w).max(0.0));
-                let y = (before.1 - dy).clamp(0.0, (content.1 - geom.view_h).max(0.0));
-                b.set_scroll((x, y));
-                (x - before.0).abs() > f32::EPSILON || (y - before.1).abs() > f32::EPSILON
-            })
+            geom.scroll_by(&self.doc, (dx, dy), mods.alt)
         })
     }
 }
@@ -626,17 +587,6 @@ impl Outcome {
             Self::None => Self::Moved,
             other => other,
         }
-    }
-}
-
-/// Whether `key` changes the text, which a read-only editor refuses.
-fn edits(key: &str, mods: KeyModifiers) -> bool {
-    match key {
-        "Backspace" | "Delete" | "Enter" | "Tab" => true,
-        _ if Keymap::here().is_shortcut(mods) => {
-            matches!(key.to_ascii_lowercase().as_str(), "x" | "v" | "z" | "y")
-        }
-        _ => false,
     }
 }
 
@@ -772,11 +722,7 @@ impl Interpreter {
         let enters = self.field_actions(attrs, bounds, &["pointer_enter"]);
         let exits = self.field_actions(attrs, bounds, &["pointer_exit"]);
         let zoom = self.field_actions(attrs, bounds, &["zoom"]);
-        let completing = feel.completing;
-        let filter: KeyFilter = Rc::new(move |key, mods| {
-            !(completing && COMPLETION_KEYS.contains(&key))
-                && Buffer::claims(key, mods, Keymap::here())
-        });
+        let filter: KeyFilter = Rc::new(move |key, mods| feel.claims(key, mods));
         self.router
             .on_filtered_key(idx, hit_rect, filter, Rc::clone(&handle).key_down(keys));
         for (kind, action) in [

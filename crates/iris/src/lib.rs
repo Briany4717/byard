@@ -49,6 +49,17 @@ pub use controller::{Iris, Start};
 pub use designer::Designer;
 pub use finder::Finder;
 
+/// Generated window module when built with `IRIS_AOT_CLI`.
+#[cfg(iris_aot)]
+#[allow(
+    dead_code,
+    missing_docs,
+    reason = "Generated window module exposes items for both binary and headless tests"
+)]
+pub mod compiled {
+    include!(concat!(env!("OUT_DIR"), "/iris_window.rs"));
+}
+
 /// Iris's application id: its window class, and the name of its data
 /// directory.
 pub const APP_ID: &str = "dev.byard.iris";

@@ -19,20 +19,15 @@ fn version() -> String {
     )
 }
 
-#[cfg(iris_aot)]
-#[expect(
-    dead_code,
-    reason = "The generated module also exposes contracts and variants for other hosts"
-)]
-mod compiled {
-    include!(concat!(env!("OUT_DIR"), "/iris_window.rs"));
-}
-
 fn run(start: iris::Start) -> Result<(), byard::ByardError> {
     let app = iris::app(start);
     #[cfg(iris_aot)]
     {
-        app.run_compiled_windows(compiled::APP, compiled::program(), compiled::services())
+        app.run_compiled_windows(
+            iris::compiled::APP,
+            iris::compiled::program(),
+            iris::compiled::services(),
+        )
     }
     #[cfg(not(iris_aot))]
     app.run()

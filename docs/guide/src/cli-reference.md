@@ -476,9 +476,12 @@ A wrong shape runs `err` with kind `shape` and the place it is wrong at. Other u
 
 ### Native language support
 
-Native schema 20 adds incoming and outgoing drag events. Hosts using struct
-literals should supply the new fields in `Area`, `Details` and `Touch` or use
-their defaults. Regenerate native modules together with their host.
+Native schema 21 adds table and tree accessibility roles (`table`,
+`column_header`, `row_header`, `cell`, `tree`, `tree_item`) and positional
+metadata (`a11y_set_size`, `a11y_pos_in_set`, `a11y_level`, `a11y_row_count`,
+`a11y_col_count`, `a11y_row_index`, `a11y_col_index`) in `Area::position`.
+Hosts using struct literals should supply `position` (or use `Area::default()`).
+Regenerate native modules together with their host.
 
 The following constructs are supported.
 

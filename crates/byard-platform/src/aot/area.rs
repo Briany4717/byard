@@ -4,7 +4,7 @@
 use std::fmt::Arguments;
 use std::ops::Range;
 
-use byard_core::access::{AccessLive, AccessRole, Declared};
+use byard_core::access::{AccessLive, AccessPosition, AccessRole, Declared};
 
 use super::scene::{Tree, Words};
 
@@ -210,6 +210,8 @@ pub struct Area<'a> {
     pub live: Option<&'static str>,
     /// The least and the most it holds, and by how much it moves.
     pub range: [Option<f64>; 3],
+    /// Logical set size, 1-based set position, depth, and table counts/indices.
+    pub position: [Option<usize>; 7],
 }
 
 impl Default for Area<'_> {
@@ -237,6 +239,7 @@ impl Default for Area<'_> {
             disabled: false,
             live: None,
             range: [None; 3],
+            position: [None; 7],
         }
     }
 }
@@ -270,6 +273,7 @@ pub(super) struct Kept {
     disabled: bool,
     live: Option<AccessLive>,
     range: [Option<f64>; 3],
+    position: [Option<usize>; 7],
 }
 
 impl Kept {
@@ -286,6 +290,7 @@ impl Kept {
             disabled: self.disabled,
             live: self.live,
             range: self.range,
+            position: AccessPosition::from_raw(self.position),
         }
     }
 
@@ -335,6 +340,7 @@ impl Tree {
                 _ => AccessLive::Off,
             }),
             range: area.range,
+            position: area.position,
         };
         self.areas.push(kept);
         self.areas.len() - 1

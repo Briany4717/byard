@@ -1,0 +1,158 @@
+// Virtualized table and lazy tree accessibility roles, positional metadata,
+// and logical selection preservation across sort, filter, and scroll.
+//# tap: Pick B
+//# tap: Sort
+//# tap: Filter
+//# wheel: 100 110 0 -3
+//# tap: Expand src
+//# tap: Pick main.rs
+//# tap: Collapse src
+
+type Entry = { id: Int, sku: Str, qty: Int, group: Int }
+
+View Main() {
+    var entries: List<Entry> = [
+        { id: 1, sku: "Alpha", qty: 10, group: 1 },
+        { id: 2, sku: "Bravo", qty: 20, group: 1 },
+        { id: 3, sku: "Charlie", qty: 30, group: 2 },
+        { id: 4, sku: "Delta", qty: 40, group: 1 },
+        { id: 5, sku: "Echo", qty: 50, group: 2 },
+        { id: 6, sku: "Foxtrot", qty: 60, group: 1 },
+        { id: 7, sku: "Golf", qty: 70, group: 2 },
+        { id: 8, sku: "Hotel", qty: 80, group: 1 },
+        { id: 9, sku: "India", qty: 90, group: 2 },
+        { id: 10, sku: "Juliett", qty: 100, group: 1 },
+    ]
+    var sort_desc = false
+    var only_g1 = false
+    var selected_id = 1
+    var down = 0.0
+    var src_open = false
+    var tree_selected = "src"
+
+    let filtered = only_g1 ? entries.filter(e => e.group == 1) : entries
+    let ordered = filtered.sortBy(e => e.sku)
+    let shown = sort_desc ? ordered.reverse() : ordered
+
+    Column #[gap: 6, p: 8] {
+        Row #[gap: 6] {
+            Button("Pick B") => selected_id = 2
+            Button("Sort") => sort_desc = !sort_desc
+            Button("Filter") => only_g1 = !only_g1
+            Button("Expand src") => src_open = true
+            Button("Collapse src") => src_open = false
+            Button("Pick main.rs") => tree_selected = "main.rs"
+        }
+        Column #[
+            a11y_role: table,
+            a11y_label: "Inventory",
+            a11y_row_count: shown.len + 1,
+            a11y_col_count: 3,
+            gap: 2,
+        ] {
+            Row #[a11y_role: row, a11y_row_index: 1, height: 24, gap: 4] {
+                Box #[
+                    a11y_role: column_header,
+                    a11y_col_index: 1,
+                    width: 110,
+                    height: 24,
+                    tap => sort_desc = !sort_desc,
+                ] {
+                    Text("SKU") #[size: 12]
+                }
+                Box #[a11y_role: column_header, a11y_col_index: 2, width: 60, height: 24] {
+                    Text("Qty") #[size: 12]
+                }
+                Box #[a11y_role: column_header, a11y_col_index: 3, width: 70, height: 24] {
+                    Text("State") #[size: 12]
+                }
+            }
+            ScrollView #[
+                width: 260,
+                height: 128,
+                offset: (0, down),
+                windowed: true,
+                row_height: 32,
+            ] {
+                Column {
+                    for idx, item in shown {
+                        Row #[
+                            a11y_role: row,
+                            a11y_row_index: idx + 2,
+                            a11y_selected: selected_id == item.id,
+                            height: 32,
+                            gap: 4,
+                            align: center,
+                        ] {
+                            Box #[
+                                a11y_role: row_header,
+                                a11y_col_index: 1,
+                                width: 110,
+                                height: 28,
+                                tap => selected_id = item.id,
+                            ] {
+                                Text(item.sku) #[size: 12]
+                            }
+                            Box #[a11y_role: cell, a11y_col_index: 2, width: 60, height: 28] {
+                                Text("{item.qty}") #[size: 12]
+                            }
+                            Box #[a11y_role: cell, a11y_col_index: 3, width: 70, height: 28] {
+                                Text(selected_id == item.id ? "picked" : "idle") #[size: 12]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Column #[a11y_role: tree, a11y_label: "Files", a11y_set_size: 2, gap: 2] {
+            Box #[
+                a11y_role: tree_item,
+                a11y_level: 1,
+                a11y_pos_in_set: 1,
+                a11y_set_size: 2,
+                a11y_expanded: src_open,
+                a11y_selected: tree_selected == "src",
+                height: 24,
+                tap => src_open = !src_open,
+            ] {
+                Text("src") #[size: 12]
+            }
+            when src_open {
+                Box #[
+                    a11y_role: tree_item,
+                    a11y_level: 2,
+                    a11y_pos_in_set: 1,
+                    a11y_set_size: 2,
+                    a11y_selected: tree_selected == "lib.rs",
+                    height: 24,
+                    tap => tree_selected = "lib.rs",
+                ] {
+                    Text("lib.rs") #[size: 12]
+                }
+                Box #[
+                    a11y_role: tree_item,
+                    a11y_level: 2,
+                    a11y_pos_in_set: 2,
+                    a11y_set_size: 2,
+                    a11y_selected: tree_selected == "main.rs",
+                    height: 24,
+                    tap => tree_selected = "main.rs",
+                ] {
+                    Text("main.rs") #[size: 12]
+                }
+            }
+            Box #[
+                a11y_role: tree_item,
+                a11y_level: 1,
+                a11y_pos_in_set: 2,
+                a11y_set_size: 2,
+                a11y_selected: tree_selected == "README.md",
+                height: 24,
+                tap => tree_selected = "README.md",
+            ] {
+                Text("README.md") #[size: 12]
+            }
+        }
+        Text("{selected_id} {sort_desc} {only_g1} {src_open} {tree_selected} {down.round()}")
+    }
+}

@@ -223,6 +223,8 @@ pub struct Area<'a> {
     pub live: Option<&'static str>,
     /// The least and the most it holds, and by how much it moves.
     pub range: [Option<f64>; 3],
+    /// Logical set size, 1-based set position, depth, and table counts/indices.
+    pub position: [Option<usize>; 7],
 }
 #[allow(dead_code)]
 impl Area<'_> {
@@ -248,6 +250,7 @@ impl Area<'_> {
         disabled: false,
         live: None,
         range: [None; 3],
+        position: [None; 7],
     };
 }
 "#;
@@ -272,6 +275,7 @@ pub(super) struct Told {
     /// The fields of an [`Area`](AREA).
     fields: String,
     range: [Option<String>; 3],
+    position: [Option<String>; 7],
 }
 
 impl Told {
@@ -284,6 +288,12 @@ impl Told {
                 None => "None".to_owned(),
             });
             let _ = write!(fields, "range: [{}], ", ends.join(", "));
+        }
+        if self.position.iter().any(Option::is_some) {
+            let entries = self
+                .position
+                .map(|entry| entry.unwrap_or_else(|| "None".to_owned()));
+            let _ = write!(fields, "position: [{}], ", entries.join(", "));
         }
         fields
     }
@@ -473,6 +483,26 @@ impl<'a> Lower<'a> {
                     _ => 2,
                 };
                 told.range[at] = Some(self.compile_f64_prop(attr, env)?);
+                return Ok(true);
+            }
+            "set_size" | "pos_in_set" | "level" | "row_count" | "col_count" | "row_index"
+            | "col_index" => {
+                let (at, one_based) = match name {
+                    "set_size" => (0, false),
+                    "pos_in_set" => (1, true),
+                    "level" => (2, true),
+                    "row_count" => (3, false),
+                    "col_count" => (4, false),
+                    "row_index" => (5, true),
+                    _ => (6, true),
+                };
+                let code = self.compile_int_prop(attr, env)?;
+                let expr = if one_based {
+                    format!("usize::try_from({code}).ok().filter(|&n| n > 0)")
+                } else {
+                    format!("usize::try_from({code}).ok()")
+                };
+                told.position[at] = Some(expr);
                 return Ok(true);
             }
             _ => return Err((attr.span, "native views do not tell a reader this")),

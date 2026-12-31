@@ -14,8 +14,9 @@ use accesskit::{
     TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use byard_core::access::{
-    AccessAction, AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRequest,
-    AccessRole, AccessSelection, AccessText, AccessTextPoint, AccessTree, AccessValue,
+    AccessAction, AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessPosition,
+    AccessRequest, AccessRole, AccessSelection, AccessText, AccessTextPoint, AccessTree,
+    AccessValue,
 };
 use byard_core::{PerSurface, PlatformHost, SurfaceId};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -132,6 +133,12 @@ fn role(role: AccessRole) -> Role {
         AccessRole::Grid => Role::Grid,
         AccessRole::Row => Role::Row,
         AccessRole::GridCell => Role::GridCell,
+        AccessRole::Table => Role::Table,
+        AccessRole::ColumnHeader => Role::ColumnHeader,
+        AccessRole::RowHeader => Role::RowHeader,
+        AccessRole::Cell => Role::Cell,
+        AccessRole::Tree => Role::Tree,
+        AccessRole::TreeItem => Role::TreeItem,
     }
 }
 
@@ -157,6 +164,31 @@ fn select_text(out: &mut Node, n: &AccessNode) {
         anchor: position(selection.anchor),
         focus: position(selection.focus),
     });
+}
+
+/// Applies 1-based positional metadata onto AccessKit's 0-based indices.
+fn set_position(out: &mut Node, p: AccessPosition) {
+    if let Some(size) = p.set_size {
+        out.set_size_of_set(size);
+    }
+    if let Some(pos) = p.pos_in_set.and_then(|v| v.checked_sub(1)) {
+        out.set_position_in_set(pos);
+    }
+    if let Some(level) = p.level.and_then(|v| v.checked_sub(1)) {
+        out.set_level(level);
+    }
+    if let Some(rows) = p.row_count {
+        out.set_row_count(rows);
+    }
+    if let Some(cols) = p.col_count {
+        out.set_column_count(cols);
+    }
+    if let Some(row) = p.row_index.and_then(|v| v.checked_sub(1)) {
+        out.set_row_index(row);
+    }
+    if let Some(col) = p.col_index.and_then(|v| v.checked_sub(1)) {
+        out.set_column_index(col);
+    }
 }
 
 /// One element as an AccessKit node, with its children as the tree gave them.
@@ -255,6 +287,7 @@ fn node(n: &AccessNode, children: Vec<NodeId>) -> Node {
     if let Some(target) = n.described_by {
         out.set_described_by(vec![node_id(target)]);
     }
+    set_position(&mut out, n.position);
     select_text(&mut out, n);
     if !children.is_empty() {
         out.set_children(children);
@@ -526,6 +559,7 @@ mod tests {
             actions: AccessActions::empty(),
             live: AccessLive::Off,
             described_by: None,
+            position: AccessPosition::default(),
             foreign: None,
         }
     }
@@ -585,10 +619,69 @@ mod tests {
             (R::Grid, Role::Grid),
             (R::Row, Role::Row),
             (R::GridCell, Role::GridCell),
+            (R::Table, Role::Table),
+            (R::ColumnHeader, Role::ColumnHeader),
+            (R::RowHeader, Role::RowHeader),
+            (R::Cell, Role::Cell),
+            (R::Tree, Role::Tree),
+            (R::TreeItem, Role::TreeItem),
         ];
         for (ours, theirs) in pairs {
             assert_eq!(role(ours), theirs);
         }
+    }
+
+    #[test]
+    fn table_and_tree_position_metadata_maps_to_zero_based_accesskit() {
+        let mut table = element(1, None, AccessRole::Table, "Inventory");
+        table.position.row_count = Some(1000);
+        table.position.col_count = Some(3);
+        let mut col_hdr = element(2, Some(1), AccessRole::ColumnHeader, "SKU");
+        col_hdr.position.col_index = Some(1);
+        let mut row = element(3, Some(1), AccessRole::Row, "Row 50");
+        row.position.row_index = Some(50);
+        let mut row_hdr = element(4, Some(3), AccessRole::RowHeader, "A-50");
+        row_hdr.position.col_index = Some(1);
+        let mut cell = element(5, Some(3), AccessRole::Cell, "12");
+        cell.position.col_index = Some(2);
+        let mut tree_node = element(6, None, AccessRole::Tree, "Files");
+        tree_node.position.set_size = Some(12);
+        let mut item = element(7, Some(6), AccessRole::TreeItem, "src");
+        item.position.level = Some(2);
+        item.position.set_size = Some(4);
+        item.position.pos_in_set = Some(3);
+        item.flags.insert(AccessFlags::EXPANDED);
+        item.flags.insert(AccessFlags::SELECTED);
+
+        let mut sender = TreeSender::default();
+        let initial = tree(vec![table, col_hdr, row, row_hdr, cell, tree_node, item]);
+        let Some(update) = sender.update(&initial, &window()) else {
+            panic!("a first tree is always sent");
+        };
+        let sent_table = find(&update, 1);
+        assert_eq!(sent_table.role(), Role::Table);
+        assert_eq!(sent_table.row_count(), Some(1000));
+        assert_eq!(sent_table.column_count(), Some(3));
+        assert_eq!(find(&update, 2).column_index(), Some(0));
+        assert_eq!(find(&update, 3).row_index(), Some(49));
+        assert_eq!(find(&update, 4).column_index(), Some(0));
+        assert_eq!(find(&update, 5).column_index(), Some(1));
+        assert_eq!(find(&update, 6).size_of_set(), Some(12));
+        let sent_item = find(&update, 7);
+        assert_eq!(sent_item.role(), Role::TreeItem);
+        assert_eq!(sent_item.level(), Some(1));
+        assert_eq!(sent_item.size_of_set(), Some(4));
+        assert_eq!(sent_item.position_in_set(), Some(2));
+        assert_eq!(sent_item.is_expanded(), Some(true));
+        assert_eq!(sent_item.is_selected(), Some(true));
+
+        let mut moved = initial;
+        moved.nodes[2].position.row_index = Some(51);
+        let Some(diff) = sender.update(&moved, &window()) else {
+            panic!("changing row_index emits an update");
+        };
+        assert_eq!(diff.nodes.len(), 1);
+        assert_eq!(find(&diff, 3).row_index(), Some(50));
     }
 
     #[test]

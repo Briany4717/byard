@@ -615,6 +615,17 @@ fn add_universal(m: &mut HashMap<&'static str, PropDef>) {
     for range in ["a11y_value_min", "a11y_value_max", "a11y_value_step"] {
         m.insert(range, pnt(PropType::Float));
     }
+    for pos in [
+        "a11y_set_size",
+        "a11y_pos_in_set",
+        "a11y_level",
+        "a11y_row_count",
+        "a11y_col_count",
+        "a11y_row_index",
+        "a11y_col_index",
+    ] {
+        m.insert(pos, pnt(PropType::Int));
+    }
     // RFC-0066 §1 and §5: the element focus goes to when its overlay opens, and
     // an element the pointer passes through.
     m.insert("autofocus", pnt(PropType::Bool));

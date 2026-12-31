@@ -129,6 +129,21 @@ impl<'a> Lower<'a> {
         Ok(format!("({})", self.expressions.code(val)))
     }
 
+    pub(super) fn compile_int_prop(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let expr = prop(attr)?;
+        let val =
+            self.expressions
+                .compile_in(expr, &env.values, Some(ValType::plain(Kind::Int)))?;
+        if val.optional || val.kind != Kind::Int {
+            return Err((attr.span, "expected an integer property"));
+        }
+        Ok(format!("({})", self.expressions.code(val)))
+    }
+
     pub(super) fn compile_placeholder(
         &mut self,
         attr: &'a Attr,

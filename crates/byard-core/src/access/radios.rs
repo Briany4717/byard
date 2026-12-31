@@ -106,6 +106,7 @@ pub fn group<K: Copy + PartialEq>(tree: &mut AccessTree, radios: &[(usize, K)]) 
                 actions: AccessActions::empty(),
                 live: AccessLive::Off,
                 described_by: None,
+                position: super::AccessPosition::default(),
                 foreign: None,
             },
             tops,

@@ -112,13 +112,25 @@ pub enum AccessRole {
     Row,
     /// One cell of a [`Grid`](Self::Grid) (RFC-0067).
     GridCell,
+    /// A static or virtualized data table.
+    Table,
+    /// A header cell of a column in a [`Table`](Self::Table) or [`Grid`](Self::Grid).
+    ColumnHeader,
+    /// A header cell of a row in a [`Table`](Self::Table) or [`Grid`](Self::Grid).
+    RowHeader,
+    /// One cell of a [`Table`](Self::Table).
+    Cell,
+    /// A hierarchical tree container.
+    Tree,
+    /// One item of a [`Tree`](Self::Tree).
+    TreeItem,
 }
 
 impl AccessRole {
     /// The keywords `a11y_role:` accepts (RFC-0052 §2), each with the role it
     /// names. The one list the checker, [`from_keyword`](Self::from_keyword)
     /// and the tests share.
-    pub const KEYWORDS: [&'static str; 28] = [
+    pub const KEYWORDS: [&'static str; 34] = [
         "button",
         "toggle_button",
         "switch",
@@ -147,6 +159,12 @@ impl AccessRole {
         "grid",
         "row",
         "grid_cell",
+        "table",
+        "column_header",
+        "row_header",
+        "cell",
+        "tree",
+        "tree_item",
     ];
 
     /// The role a `a11y_role:` keyword names, or `None` for a word outside the
@@ -182,6 +200,12 @@ impl AccessRole {
             "grid" => Self::Grid,
             "row" => Self::Row,
             "grid_cell" => Self::GridCell,
+            "table" => Self::Table,
+            "column_header" => Self::ColumnHeader,
+            "row_header" => Self::RowHeader,
+            "cell" => Self::Cell,
+            "tree" => Self::Tree,
+            "tree_item" => Self::TreeItem,
             _ => return None,
         })
     }
@@ -220,6 +244,12 @@ impl AccessRole {
             Self::Grid => "Grid",
             Self::Row => "Row",
             Self::GridCell => "GridCell",
+            Self::Table => "Table",
+            Self::ColumnHeader => "ColumnHeader",
+            Self::RowHeader => "RowHeader",
+            Self::Cell => "Cell",
+            Self::Tree => "Tree",
+            Self::TreeItem => "TreeItem",
         }
     }
 
@@ -245,6 +275,11 @@ impl AccessRole {
                 | Self::SpinButton
                 | Self::Grid
                 | Self::GridCell
+                | Self::Table
+                | Self::ColumnHeader
+                | Self::RowHeader
+                | Self::Tree
+                | Self::TreeItem
         )
     }
 
@@ -264,7 +299,107 @@ impl AccessRole {
                 | Self::MenuItem
                 | Self::Link
                 | Self::GridCell
+                | Self::ColumnHeader
+                | Self::RowHeader
+                | Self::Cell
+                | Self::TreeItem
         )
+    }
+}
+
+/// Positional and hierarchical metadata for virtualized lists, tables,
+/// grids, and trees.
+///
+/// Counts (`set_size`, `row_count`, `col_count`) are exact totals (`0` is
+/// valid for an empty collection). Indices and depth (`pos_in_set`, `level`,
+/// `row_index`, `col_index`) are 1-based, matching WAI-ARIA; platforms that
+/// use 0-based indices (such as AccessKit) subtract one at their boundary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct AccessPosition {
+    /// Total number of items in the logical set (`a11y_set_size`).
+    pub set_size: Option<usize>,
+    /// 1-based position within the logical set (`a11y_pos_in_set`).
+    pub pos_in_set: Option<usize>,
+    /// 1-based depth within a hierarchy (`a11y_level`).
+    pub level: Option<usize>,
+    /// Total number of rows in a table or grid (`a11y_row_count`).
+    pub row_count: Option<usize>,
+    /// Total number of columns in a table or grid (`a11y_col_count`).
+    pub col_count: Option<usize>,
+    /// 1-based row index within a table or grid (`a11y_row_index`).
+    pub row_index: Option<usize>,
+    /// 1-based column index within a table or grid (`a11y_col_index`).
+    pub col_index: Option<usize>,
+}
+
+impl AccessPosition {
+    /// Whether every field is unset.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.set_size.is_none()
+            && self.pos_in_set.is_none()
+            && self.level.is_none()
+            && self.row_count.is_none()
+            && self.col_count.is_none()
+            && self.row_index.is_none()
+            && self.col_index.is_none()
+    }
+
+    /// Builds positional metadata from `[set_size, pos_in_set, level,
+    /// row_count, col_count, row_index, col_index]`, discarding `0` for
+    /// 1-based positions and indices.
+    #[must_use]
+    pub fn from_raw(raw: [Option<usize>; 7]) -> Self {
+        let [
+            set_size,
+            pos_in_set,
+            level,
+            row_count,
+            col_count,
+            row_index,
+            col_index,
+        ] = raw;
+        Self {
+            set_size,
+            pos_in_set: pos_in_set.filter(|&n| n >= 1),
+            level: level.filter(|&n| n >= 1),
+            row_count,
+            col_count,
+            row_index: row_index.filter(|&n| n >= 1),
+            col_index: col_index.filter(|&n| n >= 1),
+        }
+    }
+
+    /// Builds positional metadata from signed integer attributes, discarding
+    /// negative values and `0` for 1-based positions and indices.
+    #[must_use]
+    pub fn from_i64(raw: [Option<i64>; 7]) -> Self {
+        Self::from_raw(raw.map(|value| value.and_then(|v| usize::try_from(v).ok())))
+    }
+
+    /// Replaces each field where `other` carries a value.
+    pub fn merge(&mut self, other: Self) {
+        if other.set_size.is_some() {
+            self.set_size = other.set_size;
+        }
+        if other.pos_in_set.is_some() {
+            self.pos_in_set = other.pos_in_set;
+        }
+        if other.level.is_some() {
+            self.level = other.level;
+        }
+        if other.row_count.is_some() {
+            self.row_count = other.row_count;
+        }
+        if other.col_count.is_some() {
+            self.col_count = other.col_count;
+        }
+        if other.row_index.is_some() {
+            self.row_index = other.row_index;
+        }
+        if other.col_index.is_some() {
+            self.col_index = other.col_index;
+        }
     }
 }
 
@@ -726,6 +861,8 @@ pub struct AccessNode {
     /// The node that describes this one (RFC-0066 §5, `a11y_described_by`):
     /// a tooltip's text, say. A reader says its name after this node's own.
     pub described_by: Option<AccessId>,
+    /// Positional and hierarchical metadata for virtualized collections.
+    pub position: AccessPosition,
     /// The view this node belongs to, when a native or platform view
     /// described it rather than the language (RFC-0069 §8). `None` for an
     /// ordinary element.
@@ -799,6 +936,7 @@ impl AccessTree {
             n.actions.hash(&mut h);
             n.live.hash(&mut h);
             n.described_by.hash(&mut h);
+            n.position.hash(&mut h);
             n.foreign.hash(&mut h);
         }
         h.finish()
@@ -875,6 +1013,7 @@ impl AccessTree {
                     }
                 }
             }
+            write_position(&mut out, n.position);
             if !n.flags.is_empty() {
                 out.push_str(" [");
                 let mut first = true;
@@ -951,6 +1090,40 @@ fn float(v: f64) -> String {
         format!("{v:.0}")
     } else {
         format!("{v}")
+    }
+}
+
+fn write_position(out: &mut String, p: AccessPosition) {
+    use std::fmt::Write as _;
+    if p.is_empty() {
+        return;
+    }
+    if let Some(level) = p.level {
+        let _ = write!(out, " level {level}");
+    }
+    match (p.pos_in_set, p.set_size) {
+        (Some(pos), Some(size)) => {
+            let _ = write!(out, " {pos}/{size}");
+        }
+        (Some(pos), None) => {
+            let _ = write!(out, " pos {pos}");
+        }
+        (None, Some(size)) => {
+            let _ = write!(out, " size {size}");
+        }
+        (None, None) => {}
+    }
+    if let Some(rows) = p.row_count {
+        let _ = write!(out, " rows {rows}");
+    }
+    if let Some(cols) = p.col_count {
+        let _ = write!(out, " cols {cols}");
+    }
+    if let Some(row) = p.row_index {
+        let _ = write!(out, " row {row}");
+    }
+    if let Some(col) = p.col_index {
+        let _ = write!(out, " col {col}");
     }
 }
 
@@ -1255,6 +1428,7 @@ mod tests {
             actions: AccessActions::empty(),
             live: AccessLive::Off,
             described_by: None,
+            position: AccessPosition::default(),
             foreign: None,
         }
     }
@@ -1298,6 +1472,63 @@ mod tests {
              Tab (unnamed) @ 10,20 30x40\n\
              Slider (unnamed) = 0.5 in 0..1 step 0.25 @ 10,20 30x40\n"
         );
+    }
+
+    #[test]
+    fn table_and_tree_positions_validate_format_and_hash() {
+        let pos = AccessPosition::from_i64([
+            Some(0),
+            Some(0),
+            Some(-1),
+            Some(0),
+            Some(3),
+            Some(12),
+            Some(2),
+        ]);
+        assert_eq!(pos.set_size, Some(0));
+        assert_eq!(pos.pos_in_set, None);
+        assert_eq!(pos.level, None);
+        assert_eq!(pos.row_count, Some(0));
+        assert_eq!(pos.col_count, Some(3));
+        assert_eq!(pos.row_index, Some(12));
+        assert_eq!(pos.col_index, Some(2));
+
+        let mut table = node(1, None, AccessRole::Table);
+        table.name = Some("Inventory".into());
+        table.position = AccessPosition {
+            row_count: Some(500),
+            col_count: Some(3),
+            ..AccessPosition::default()
+        };
+        let mut row = node(2, Some(1), AccessRole::Row);
+        row.position.row_index = Some(42);
+        let mut cell = node(3, Some(2), AccessRole::Cell);
+        cell.name = Some("Bolts".into());
+        cell.position.col_index = Some(1);
+        let mut tree_item = node(4, None, AccessRole::TreeItem);
+        tree_item.name = Some("src".into());
+        tree_item.position = AccessPosition {
+            level: Some(2),
+            pos_in_set: Some(3),
+            set_size: Some(7),
+            ..AccessPosition::default()
+        };
+        let tree = AccessTree {
+            nodes: vec![table, row, cell, tree_item],
+            focus: None,
+        };
+        let before_hash = tree.content_hash();
+        let text = tree.to_text();
+        assert_eq!(
+            text,
+            "Table \"Inventory\" rows 500 cols 3 @ 10,20 30x40\n  \
+             Row row 42 @ 10,20 30x40\n    \
+             Cell \"Bolts\" col 1 @ 10,20 30x40\n\
+             TreeItem \"src\" level 2 3/7 @ 10,20 30x40\n"
+        );
+        let mut shifted = tree;
+        shifted.nodes[1].position.row_index = Some(43);
+        assert_ne!(before_hash, shifted.content_hash());
     }
 
     #[test]

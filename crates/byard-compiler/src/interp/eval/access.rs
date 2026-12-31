@@ -20,8 +20,8 @@ use super::animation::AnimSlot;
 use super::layout::Pools;
 use crate::Symbol;
 use byard_core::access::{
-    AccessActions, AccessFlags, AccessForeign, AccessId, AccessLive, AccessNode, AccessRole,
-    AccessSelection, AccessText, AccessValue, Declared, NativeAccessible,
+    AccessActions, AccessFlags, AccessForeign, AccessId, AccessLive, AccessNode, AccessPosition,
+    AccessRole, AccessSelection, AccessText, AccessValue, Declared, NativeAccessible,
 };
 use byard_core::frame::{Rect as FrameRect, RenderFrame, Transform};
 use byard_core::render::Layout;
@@ -454,6 +454,7 @@ impl Interpreter {
                 actions: child.node.actions(),
                 live: AccessLive::Off,
                 described_by: None,
+                position: AccessPosition::default(),
                 foreign: Some(AccessForeign::Native(slot)),
             };
             let _ = self.push_node(frame, node);
@@ -870,6 +871,18 @@ impl Interpreter {
             live,
             range: ["a11y_value_min", "a11y_value_max", "a11y_value_step"]
                 .map(|end| self.eval_float_prop(attrs, end)),
+            position: AccessPosition::from_i64(
+                [
+                    "a11y_set_size",
+                    "a11y_pos_in_set",
+                    "a11y_level",
+                    "a11y_row_count",
+                    "a11y_col_count",
+                    "a11y_row_index",
+                    "a11y_col_index",
+                ]
+                .map(|name| self.eval_int_prop(attrs, name)),
+            ),
         };
         node.declare(said, built_in);
         if attrs.iter().any(|a| a.name.as_str() == "a11y_described_by")

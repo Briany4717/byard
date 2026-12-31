@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 20;
+pub(super) const SCHEMA: u32 = 21;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -3288,6 +3288,7 @@ const WINDOW_REST: &str = r"
                     disabled: area.disabled,
                     live: area.live,
                     range: area.range,
+                    position: area.position,
                 };
                 column.area(&area, on);
             }

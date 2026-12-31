@@ -2,7 +2,10 @@
 //! which nodes and containers enclose it, whose name the text inside is, and
 //! the label a control in a row takes from beside it.
 
-use super::{AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessTree};
+use super::{
+    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessPosition, AccessRole,
+    AccessTree,
+};
 use crate::frame::Rect;
 
 /// A node with a role whose subtree is being walked.
@@ -136,6 +139,7 @@ impl Walk {
             },
             live: AccessLive::Off,
             described_by: None,
+            position: AccessPosition::default(),
             foreign: None,
         }
     }

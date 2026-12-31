@@ -619,7 +619,7 @@ macro_rules! mounted {
                     Node::Area(area) => {
                         let &Area {
                             id, on, measured, enabled, focused, autofocus, tracked, drop_accept, drag_region, through, apart, role, hidden, label, description,
-                            value, checked, mixed, selected, expanded, disabled, live, range,
+                            value, checked, mixed, selected, expanded, disabled, live, range, position,
                         } = area;
                         let said = none().say(id).say(measured).say(enabled).say(tracked).say(through).say(drag_region);
                         let said = drop_accept.into_iter().fold(said, |out, flag| out.say(flag));
@@ -629,6 +629,9 @@ macro_rules! mounted {
                         let mut said = said.say(disabled).word(live);
                         for end in range {
                             said = said.say(end);
+                        }
+                        for pos in position {
+                            said = said.say(pos);
                         }
                         for &(event, action) in on {
                             said = said.case(event).say(action);

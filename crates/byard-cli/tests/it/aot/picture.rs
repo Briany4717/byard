@@ -168,6 +168,7 @@ impl Words<'_> {
             .into_iter()
             .find(|word| *word == live);
         let range = [(); 3].map(|()| self.maybe());
+        let position = [(); 7].map(|()| self.maybe());
         let mut on = Vec::new();
         while let Some(event) = self.0.next() {
             let event = match event {
@@ -229,6 +230,7 @@ impl Words<'_> {
                 disabled,
                 live,
                 range,
+                position,
             },
             on,
         );
@@ -1560,6 +1562,9 @@ fn told(frame: &RenderFrame) -> Vec<String> {
             if let Some(said) = said {
                 let _ = write!(line, " {what}={said}");
             }
+        }
+        if !node.position.is_empty() {
+            let _ = write!(line, " pos={:?}", node.position);
         }
         let _ = write!(
             line,

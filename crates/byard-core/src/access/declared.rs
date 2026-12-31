@@ -1,7 +1,7 @@
 //! What an author writes about an element for a reader (RFC-0052 §1,
 //! RFC-0066), laid over what the element says by itself.
 
-use super::{AccessFlags, AccessLive, AccessNode, AccessRole, AccessValue};
+use super::{AccessFlags, AccessLive, AccessNode, AccessPosition, AccessRole, AccessValue};
 
 /// Which of Space and Enter presses a focused element (RFC-0052 §3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,10 @@ impl AccessRole {
                 | Self::Link
                 // RFC-0067: a cell of a grid is pressed and reached as a tab is.
                 | Self::GridCell
+                | Self::ColumnHeader
+                | Self::RowHeader
+                | Self::Cell
+                | Self::TreeItem
                 // A list item you can tap opens something, as a row in a
                 // settings list does; one without a `tap` stays out, like the
                 // others.
@@ -83,6 +87,9 @@ pub struct Declared {
     pub live: Option<AccessLive>,
     /// `a11y_value_min`, `a11y_value_max` and `a11y_value_step`.
     pub range: [Option<f64>; 3],
+    /// `a11y_set_size`, `a11y_pos_in_set`, `a11y_level`, `a11y_row_count`,
+    /// `a11y_col_count`, `a11y_row_index` and `a11y_col_index`.
+    pub position: AccessPosition,
 }
 
 impl AccessNode {
@@ -144,6 +151,7 @@ impl AccessNode {
         if let Some(live) = said.live {
             self.live = live;
         }
+        self.position.merge(said.position);
         self.declare_range(said.range);
     }
 

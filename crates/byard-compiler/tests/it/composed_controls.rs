@@ -591,3 +591,214 @@ fn an_unknown_state_suggests_focus_visible() {
         "{e:?}"
     );
 }
+
+const TABLE_TREE: &str = r#"
+View Main() {
+    var desc = false
+    var only_even = false
+    var selected_id = 4
+    var src_open = false
+    var down = 0.0
+    let total = only_even ? 250 : 500
+    Column #[gap: 4] {
+        Row #[gap: 4] {
+            Button("Sort") => desc = !desc
+            Button("Filter") => only_even = !only_even
+            Button("ToggleSrc") => src_open = !src_open
+        }
+        Column #[
+            a11y_role: table,
+            a11y_label: "Inventory",
+            a11y_row_count: total + 1,
+            a11y_col_count: 2,
+        ] {
+            Row #[a11y_role: row, a11y_row_index: 1, height: 24] {
+                Box #[a11y_role: column_header, a11y_col_index: 1, width: 120, height: 24] {
+                    Text("Item")
+                }
+                Box #[a11y_role: column_header, a11y_col_index: 2, width: 80, height: 24] {
+                    Text("ID")
+                }
+            }
+            ScrollView #[
+                width: 240,
+                height: 160,
+                offset: (0, down),
+                windowed: true,
+                row_height: 32,
+            ] {
+                Column {
+                    for i in 0..total {
+                        let base = desc ? (total - 1 - i) : i
+                        let logical_id = only_even ? (base * 2) : base
+                        Row #[
+                            a11y_role: row,
+                            a11y_row_index: i + 2,
+                            a11y_selected: selected_id == logical_id,
+                            height: 32,
+                        ] {
+                            Box #[a11y_role: row_header, a11y_col_index: 1, width: 120, height: 28] {
+                                Text("Row {logical_id}")
+                            }
+                            Box #[a11y_role: cell, a11y_col_index: 2, width: 80, height: 28] {
+                                Text("{logical_id}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Column #[a11y_role: tree, a11y_label: "Files", a11y_set_size: 2] {
+            Box #[
+                a11y_role: tree_item,
+                a11y_level: 1,
+                a11y_pos_in_set: 1,
+                a11y_set_size: 2,
+                a11y_expanded: src_open,
+                height: 24,
+                tap => src_open = !src_open,
+            ] {
+                Text("src")
+            }
+            when src_open {
+                Box #[
+                    a11y_role: tree_item,
+                    a11y_level: 2,
+                    a11y_pos_in_set: 1,
+                    a11y_set_size: 2,
+                    a11y_selected: true,
+                    height: 24,
+                ] {
+                    Text("lib.rs")
+                }
+                Box #[
+                    a11y_role: tree_item,
+                    a11y_level: 2,
+                    a11y_pos_in_set: 2,
+                    a11y_set_size: 2,
+                    height: 24,
+                ] {
+                    Text("main.rs")
+                }
+            }
+            Box #[
+                a11y_role: tree_item,
+                a11y_level: 1,
+                a11y_pos_in_set: 2,
+                a11y_set_size: 2,
+                height: 24,
+            ] {
+                Text("README.md")
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn virtualized_table_and_lazy_tree_expose_positions_and_preserve_selection() {
+    let mut app = App::new(TABLE_TREE);
+
+    let Some(tree) = app.frame.access() else {
+        panic!("expected accessibility tree");
+    };
+    let table = app.named("Inventory");
+    assert_eq!(table.role, AccessRole::Table);
+    assert_eq!(table.position.row_count, Some(501));
+    assert_eq!(table.position.col_count, Some(2));
+    let row_count = tree
+        .nodes
+        .iter()
+        .filter(|n| n.role == AccessRole::Row)
+        .count();
+    assert!(
+        row_count < 30,
+        "virtualized table mounted {row_count} rows instead of O(visible)"
+    );
+    let selected_row = tree
+        .nodes
+        .iter()
+        .find(|n| n.role == AccessRole::Row && n.flags.contains(AccessFlags::SELECTED));
+    let Some(selected_row) = selected_row else {
+        panic!(
+            "selected row 4 should be visible initially:\n{}",
+            tree.to_text()
+        );
+    };
+    assert_eq!(selected_row.position.row_index, Some(6));
+    let dump = tree.to_text();
+    assert!(
+        dump.contains("Table \"Inventory\" rows 501 cols 2"),
+        "{dump}"
+    );
+    assert!(dump.contains("TreeItem \"src\" level 1 1/2"), "{dump}");
+    assert!(!dump.contains("lib.rs"), "{dump}");
+
+    // Filter to even IDs: logical ID 4 moves from row index 6 to row index 4.
+    app.tap("Filter");
+    let Some(tree) = app.frame.access() else {
+        panic!("expected accessibility tree after filter");
+    };
+    assert_eq!(app.named("Inventory").position.row_count, Some(251));
+    let selected_row = tree
+        .nodes
+        .iter()
+        .find(|n| n.role == AccessRole::Row && n.flags.contains(AccessFlags::SELECTED));
+    let Some(selected_row) = selected_row else {
+        panic!(
+            "selected row 4 should remain visible after filter:\n{}",
+            tree.to_text()
+        );
+    };
+    assert_eq!(selected_row.position.row_index, Some(4));
+
+    // Toggle sort descending and lazily expand the tree branch.
+    app.tap("Sort");
+    app.tap("ToggleSrc");
+    let Some(tree) = app.frame.access() else {
+        panic!("expected accessibility tree after sort and expand");
+    };
+    assert!(
+        tree.nodes
+            .iter()
+            .all(|n| !(n.role == AccessRole::Row && n.flags.contains(AccessFlags::SELECTED))),
+        "row 4 should be off-screen after reversing 250 filtered rows"
+    );
+    let src_item = app.named("src");
+    assert_eq!(src_item.role, AccessRole::TreeItem);
+    assert!(src_item.flags.contains(AccessFlags::EXPANDED));
+    let lib_item = app.named("lib.rs");
+    assert_eq!(lib_item.position.level, Some(2));
+    assert_eq!(lib_item.position.pos_in_set, Some(1));
+    assert_eq!(lib_item.position.set_size, Some(2));
+    assert!(lib_item.flags.contains(AccessFlags::SELECTED));
+
+    // Scroll to the end (250 * 32 = 8000 px) and confirm logical ID 4 returns selected.
+    let mut wheel = app.event(EventKind::Wheel, None, false);
+    wheel.pos = (100.0, 120.0);
+    wheel.delta = (0.0, -7900.0);
+    app.send(&[wheel]);
+    let Some(tree) = app.frame.access() else {
+        panic!("expected accessibility tree after scroll");
+    };
+    let selected_row = tree
+        .nodes
+        .iter()
+        .find(|n| n.role == AccessRole::Row && n.flags.contains(AccessFlags::SELECTED));
+    let Some(selected_row) = selected_row else {
+        panic!(
+            "selected row 4 should reappear at bottom:\n{}",
+            tree.to_text()
+        );
+    };
+    assert_eq!(selected_row.position.row_index, Some(249));
+    let scrolled_rows = tree
+        .nodes
+        .iter()
+        .filter(|n| n.role == AccessRole::Row)
+        .count();
+    assert!(
+        scrolled_rows < 30,
+        "mounted {scrolled_rows} rows after scroll"
+    );
+}

@@ -1012,4 +1012,55 @@ mod windows {
         assert!(relay.current_for(SurfaceId::MAIN).is_none());
         assert!(relay.current_for(second).is_none());
     }
+
+    #[test]
+    fn closing_a_window_discards_same_batch_and_late_events_without_affecting_others() {
+        let relay = Relay::new().unwrap();
+        let state = Arc::new(AtomicU64::new(3));
+        let mut runtime = WindowRuntime::new(Program(Arc::clone(&state)));
+        assert_eq!(runtime.evaluate_surfaces(&relay, &[]).painted, 2);
+        relay.drain_surface_changes().for_each(drop);
+        let second = SurfaceId::new(1);
+        let tap_for = |surface| {
+            [EventKind::PointerDown, EventKind::PointerUp].map(|kind| InputEvent {
+                surface,
+                kind,
+                pos: (25.0, 20.0),
+                button: Some(byard_core::PointerButton::Left),
+                ..Default::default()
+            })
+        };
+        // Window 2 handles close synchronously and drops key 2 immediately.
+        // A tap placed after CloseRequest in the very same batch must NOT run.
+        let [down, up] = tap_for(second);
+        let batch = [close(second), down, up];
+        runtime.evaluate_surfaces(&relay, &batch);
+        assert!(!runtime.quit_requested());
+        assert_eq!(state.load(Relaxed), 1);
+        assert!(relay.current_for(second).is_none());
+        assert!(relay.current_for(SurfaceId::MAIN).is_some());
+        let changes: Vec<_> = relay.drain_surface_changes().collect();
+        assert!(
+            matches!(changes.as_slice(), [SurfaceChange::Destroy { id }] if *id == second),
+            "{changes:?}"
+        );
+
+        // Late events after the window is gone do nothing to window 1 or state.
+        let [late_down, late_up] = tap_for(second);
+        runtime.evaluate_surfaces(&relay, &[late_down, late_up, close(second)]);
+        assert!(!runtime.quit_requested());
+        assert_eq!(state.load(Relaxed), 1);
+
+        // Window 1 remains interactive and keeps its own state.
+        let [w1_down, w1_up] = tap_for(SurfaceId::MAIN);
+        assert_eq!(
+            runtime.evaluate_surfaces(&relay, &[w1_down, w1_up]).painted,
+            1
+        );
+        assert_eq!(state.load(Relaxed), 5);
+        assert_eq!(
+            relay.current_for(SurfaceId::MAIN).unwrap().texts()[0].text,
+            "1:1"
+        );
+    }
 }

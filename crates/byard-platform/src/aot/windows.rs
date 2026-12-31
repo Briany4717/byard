@@ -338,6 +338,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
                     _ => {}
                 }
             }
+            let mut closed = false;
             for window in &mut self.live {
                 let rt = &mut window.runtime;
                 if !global && rt.surface != event.surface {
@@ -346,6 +347,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
                 if event.kind == EventKind::CloseRequest {
                     if window.spec.handles_close {
                         self.program.close(&window.key);
+                        closed = true;
                     } else {
                         self.quit = true;
                         return;
@@ -360,6 +362,14 @@ impl<P: WindowProgram> WindowRuntime<P> {
                 }
                 if !global {
                     break;
+                }
+            }
+            if closed {
+                // If close unmounted the window immediately, drop it before
+                // later events in the same batch reach its surface id.
+                self.reconcile();
+                if self.quit {
+                    return;
                 }
             }
         }

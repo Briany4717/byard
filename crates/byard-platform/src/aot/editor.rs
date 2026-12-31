@@ -287,7 +287,6 @@ impl Editor {
                 }
                 if let Some(id) = self.handler("key_down") {
                     self.pending.push((id, HostValue::Str(key.to_owned())));
-                    return true;
                 }
                 feel.claims(key, ev.mods)
             }
@@ -450,14 +449,25 @@ mod tests {
     use byard_core::{LogicRuntime, code::Buffer};
 
     #[derive(Default)]
-    struct Page(Vec<(usize, HostValue)>);
+    struct Page {
+        events: Vec<(usize, HostValue)>,
+        shortcuts: Vec<(byard_core::KeyModifiers, String)>,
+    }
     impl View for Page {
         fn native_result(
             &mut self,
             action: usize,
             value: HostValue,
         ) -> Option<super::super::Update> {
-            self.0.push((action, value));
+            self.events.push((action, value));
+            None
+        }
+        fn shortcut(
+            &mut self,
+            mods: byard_core::KeyModifiers,
+            key: &str,
+        ) -> Option<super::super::Update> {
+            self.shortcuts.push((mods, key.to_owned()));
             None
         }
         fn draw(&self, column: &mut Column<'_>) {
@@ -516,7 +526,7 @@ mod tests {
         assert!(initial.texts().iter().any(|run| run.text == "alpha"));
         assert!(initial.text_input().is_none());
         let actions = |runtime: &mut Runtime<Page>| {
-            std::mem::take(&mut runtime.view.0)
+            std::mem::take(&mut runtime.view.events)
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>()
@@ -562,5 +572,44 @@ mod tests {
         tick(&mut runtime, &[text(EventKind::TextInput, "x")]);
         assert_eq!(first.read(Buffer::to_text), "alphaXか!");
         assert_eq!(second.read(Buffer::to_text), "xbeta");
+    }
+
+    #[test]
+    fn focused_editor_with_key_down_lets_unclaimed_shortcuts_bubble() {
+        let docs = Arc::new(Documents::new());
+        let doc = docs.open("main", "alpha", None);
+        let mut shared = Shared::new();
+        shared.insert(docs);
+        let mut runtime = Runtime::new_with_shared(Page::default(), (300., 120.), shared);
+        tick(&mut runtime, &[]);
+        let pointer = |kind| InputEvent {
+            kind,
+            pos: (7., 5.),
+            button: Some(PointerButton::Left),
+            ..Default::default()
+        };
+        tick(
+            &mut runtime,
+            &[
+                pointer(EventKind::PointerDown),
+                pointer(EventKind::PointerUp),
+            ],
+        );
+        runtime.view.events.clear();
+        let (save_mods, save_key) = byard_core::KeyModifiers::parse_chord("mod+s").unwrap();
+        let save = InputEvent {
+            kind: EventKind::KeyDown,
+            payload: Some(InputPayload::Key(save_key.as_str().to_owned())),
+            mods: save_mods,
+            ..Default::default()
+        };
+        tick(&mut runtime, &[save]);
+        assert_eq!(runtime.view.shortcuts, vec![(save_mods, save_key)]);
+        assert!(runtime.view.events.iter().any(|(id, _)| *id == 4));
+        runtime.view.shortcuts.clear();
+        runtime.view.events.clear();
+        tick(&mut runtime, &[text(EventKind::KeyDown, "Enter")]);
+        assert_eq!(runtime.view.shortcuts, []);
+        assert_eq!(doc.read(Buffer::to_text), "\nalpha");
     }
 }

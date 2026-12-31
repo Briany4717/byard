@@ -631,6 +631,37 @@ impl App {
         registry
     }
 
+    /// Builds a headless runtime for a compiled window model with the
+    /// controllers and shared native resources registered on this builder.
+    /// Contract checks run before the runtime or any surface is created.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registration or contract error if startup validation fails.
+    pub fn compiled_windows_runtime<P: byard_platform::aot::WindowProgram>(
+        self,
+        program: P,
+        services: ControllerRegistry,
+        relay: &byard_core::relay::Relay,
+    ) -> Result<byard_platform::aot::WindowRuntime<P>, ByardError> {
+        self.check_registrations()?;
+        let registry = self.register_controllers(if self.defaults {
+            services
+        } else {
+            ControllerRegistry::new()
+        });
+        byard_platform::aot::check_contracts(program.contracts(), &registry)?;
+        let dispatcher = byard_core::bridge::Dispatcher::new(
+            registry,
+            relay.io_handle(),
+            relay.io_result_sender(),
+        );
+        Ok(
+            byard_platform::aot::WindowRuntime::new_with_shared(program, self.shared)
+                .with_dispatcher(dispatcher),
+        )
+    }
+
     /// Runs a compiled window model with the controllers and shared native
     /// resources registered on this builder. Pass the generated module's
     /// `APP`, `program()` and `services()`. The module supplies the window

@@ -42,10 +42,14 @@ pub enum Reply {
 /// A call id, generated method index and delivery.
 pub type Delivery = (u64, usize, Reply);
 
-pub(super) fn check(
-    contracts: Vec<Interface>,
-    registry: &ControllerRegistry,
-) -> Result<(), ByardError> {
+/// Checks every contract declared by a compiled view against `registry`
+/// before any surface is created.
+///
+/// # Errors
+///
+/// Returns an error if a required controller or descriptor is missing, or if
+/// its contract does not match the registered controller.
+pub fn check(contracts: Vec<Interface>, registry: &ControllerRegistry) -> Result<(), ByardError> {
     let mut mismatches = Vec::new();
     for need in contracts {
         let controller = registry.id_of(&need.name).and_then(|id| registry.get(id));

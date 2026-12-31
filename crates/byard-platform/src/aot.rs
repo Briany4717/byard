@@ -33,7 +33,7 @@ mod fields;
 mod layers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
 pub use byard_core::{KeyChord, menu};
-pub use controllers::{Delivery, Order, Reply};
+pub use controllers::{Delivery, Order, Reply, check as check_contracts};
 mod look;
 mod menus;
 mod native;

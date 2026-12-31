@@ -1567,7 +1567,7 @@ impl<'a> Lower<'a> {
         self.model.sync_fns.push_str(&self.scopes[id].init_stmts);
         let _ = writeln!(
             self.model.sync_fns,
-            "_branch.state = Some({init_struct});\n}}"
+            "_branch.state = Some(Box::new({init_struct}));\n}}"
         );
         self.model.sync_fns.push_str("_branch.mounted = true;\n");
         if has_children || !reflect.is_empty() {

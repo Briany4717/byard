@@ -1451,6 +1451,7 @@ impl Relay {
         let relay = Arc::clone(relay);
         thread::Builder::new()
             .name("byard-logic-thread".to_string())
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 while !relay.is_shutdown() {
                     let mut frame = relay.acquire_recycled();
@@ -1490,6 +1491,7 @@ impl Relay {
         let relay = Arc::clone(relay);
         thread::Builder::new()
             .name("byard-logic-thread".to_string())
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 // The arena and the runtime that borrows it both live for the
                 // thread body only; neither is ever observed off this thread.

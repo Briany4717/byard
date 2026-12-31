@@ -507,7 +507,7 @@ struct WhenState<T> {
     mounted: bool,
     // Whether it has gone and is still drawn.
     leaving: bool,
-    state: Option<T>,
+    state: Option<Box<T>>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
@@ -517,7 +517,7 @@ impl<T> WhenState<T> {
 
     fn leave(&mut self, gone: impl Fn(&T) -> bool) {
         self.leaving |= self.mounted;
-        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.leaving &= self.state.as_deref().is_some_and(|state| !gone(state));
         self.mounted = false;
     }
 }
@@ -594,7 +594,7 @@ struct WhenState<T> {
     mounted: bool,
     // Whether it has gone and is still drawn.
     leaving: bool,
-    state: Option<T>,
+    state: Option<Box<T>>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
@@ -604,7 +604,7 @@ impl<T> WhenState<T> {
 
     fn leave(&mut self, gone: impl Fn(&T) -> bool) {
         self.leaving |= self.mounted;
-        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.leaving &= self.state.as_deref().is_some_and(|state| !gone(state));
         self.mounted = false;
     }
 }
@@ -681,7 +681,7 @@ struct WhenState<T> {
     mounted: bool,
     // Whether it has gone and is still drawn.
     leaving: bool,
-    state: Option<T>,
+    state: Option<Box<T>>,
 }
 #[allow(dead_code)]
 impl<T> WhenState<T> {
@@ -691,7 +691,7 @@ impl<T> WhenState<T> {
 
     fn leave(&mut self, gone: impl Fn(&T) -> bool) {
         self.leaving |= self.mounted;
-        self.leaving &= self.state.as_ref().is_some_and(|state| !gone(state));
+        self.leaving &= self.state.as_deref().is_some_and(|state| !gone(state));
         self.mounted = false;
     }
 }

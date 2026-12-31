@@ -461,16 +461,25 @@ macro_rules! mounted {
                         let mut line=none().say(id).say(native).text(name).text(anchor.unwrap_or_default()).say(events.len());
                         for (event,action) in events {line=line.text(event).say(action);}
                         line=line.say(values.len());
+                        fn property(line: Said, value: Prop) -> Said {
+                            match value {
+                                Prop::Int(n) => line.word(Some("int")).say(n),
+                                Prop::Float(n) => line.word(Some("float")).say(n),
+                                Prop::Bool(v) => line.word(Some("bool")).say(v),
+                                Prop::Str(s) => line.word(Some("str")).text(s),
+                                Prop::Floats(ns) => { let start = line.word(Some("floats")).say(ns.len()); ns.into_iter().fold(start, |l,n| l.say(n)) },
+                                Prop::List(items) => {
+                                    let start = line.word(Some("list")).say(items.len());
+                                    items.into_iter().fold(start, property)
+                                }
+                                Prop::Record(fields) => {
+                                    let start = line.word(Some("record")).say(fields.len());
+                                    fields.into_iter().fold(start, |l,(key,v)| property(l.text(key),v))
+                                }
+                            }
+                        }
                         for (key,v) in values {
-                            line=line.text(key);
-                            line=match v {
-                                Prop::Int(n)=>line.word(Some("int")).say(n),
-                                Prop::Record(_)=>panic!("unexpected record property"),
-                                Prop::Floats(ns)=>{let start=line.word(Some("floats")).say(ns.len());ns.into_iter().fold(start,|l,n|l.say(n))},
-                                Prop::Float(n)=>line.word(Some("float")).say(n),
-                                Prop::Bool(v)=>line.word(Some("bool")).say(v),
-                                Prop::Str(s)=>line.word(Some("str")).text(s),
-                            };
+                            line = property(line.text(key),v);
                         }
                         screen.sent("platform",&line.also(all(p)));
                     }

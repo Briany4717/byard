@@ -20,6 +20,10 @@ fn version() -> String {
 }
 
 #[cfg(iris_aot)]
+#[expect(
+    dead_code,
+    reason = "The generated module also exposes contracts and variants for other hosts"
+)]
 mod compiled {
     include!(concat!(env!("OUT_DIR"), "/iris_window.rs"));
 }

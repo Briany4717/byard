@@ -1,4 +1,4 @@
-//! Set IRIS_AOT_CLI to the absolute path of a matching byard-cli binary
+//! Set `IRIS_AOT_CLI` to the absolute path of a matching byard-cli binary
 //! to compile the shipping view with its own Rust controllers.
 use std::path::PathBuf;
 use std::process::Command;

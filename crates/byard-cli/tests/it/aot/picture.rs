@@ -760,8 +760,51 @@ impl Remote {
     }
 }
 
-fn platform_element(words: &mut Words<'_>, column: &mut Column<'_>) {
+fn platform_property(words: &mut Words<'_>) -> byard_core::bridge::HostValue {
     use byard_core::bridge::HostValue;
+    match words.word() {
+        "int" => HostValue::Int(words.read()),
+        "float" => HostValue::Float(words.read()),
+        "floats" => HostValue::List(
+            (0..words.read::<usize>())
+                .map(|_| HostValue::Float(words.read()))
+                .collect(),
+        ),
+        "list" => HostValue::List(
+            (0..words.read::<usize>())
+                .map(|_| platform_property(words))
+                .collect(),
+        ),
+        "record" => HostValue::Record(
+            (0..words.read::<usize>())
+                .map(|_| (words.text(), platform_property(words)))
+                .collect(),
+        ),
+        "bool" => HostValue::Bool(words.read()),
+        "str" => HostValue::Str(words.text()),
+        other => panic!("unknown platform property {other}"),
+    }
+}
+
+#[test]
+fn nested_platform_properties_preserve_order_and_boundaries() {
+    use byard_core::bridge::HostValue;
+    let mut words =
+        Words("list 2 record 2 x61 bool true x62 list 0 floats 2 1.5 2.5 int 42".split(' '));
+    assert_eq!(
+        platform_property(&mut words),
+        HostValue::List(vec![
+            HostValue::Record(vec![
+                ("a".into(), HostValue::Bool(true)),
+                ("b".into(), HostValue::List(vec![]))
+            ]),
+            HostValue::List(vec![HostValue::Float(1.5), HostValue::Float(2.5)])
+        ])
+    );
+    assert_eq!(platform_property(&mut words), HostValue::Int(42));
+}
+
+fn platform_element(words: &mut Words<'_>, column: &mut Column<'_>) {
     let id = words.read();
     let native: bool = words.read();
     let name = words.text();
@@ -772,18 +815,7 @@ fn platform_element(words: &mut Words<'_>, column: &mut Column<'_>) {
     let values = (0..words.read::<usize>())
         .map(|_| {
             let key = words.text();
-            let value = match words.word() {
-                "int" => HostValue::Int(words.read()),
-                "float" => HostValue::Float(words.read()),
-                "floats" => HostValue::List(
-                    (0..words.read::<usize>())
-                        .map(|_| HostValue::Float(words.read()))
-                        .collect(),
-                ),
-                "bool" => HostValue::Bool(words.read()),
-                "str" => HostValue::Str(words.text()),
-                other => panic!("unknown platform property {other}"),
-            };
+            let value = platform_property(words);
             (key, value)
         })
         .collect();

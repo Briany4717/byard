@@ -442,6 +442,7 @@ pub(super) struct Expressions<'a> {
     cache: HashMap<(bool, usize, Vec<Option<ValType>>), usize>,
     active: HashSet<(bool, usize)>,
     records: Vec<RecordInfo<'a>>,
+    synthetic_records: Vec<usize>,
     pub(super) screens: Option<usize>,
     source_map: Option<&'a crate::resolve::SourceMap>,
     plain_strings: bool,
@@ -489,6 +490,7 @@ impl<'a> Expressions<'a> {
             cache: HashMap::new(),
             active: HashSet::new(),
             records: Vec::new(),
+            synthetic_records: Vec::new(),
             screens: None,
             source_map: None,
             plain_strings: false,
@@ -980,8 +982,16 @@ impl<'a> Expressions<'a> {
     }
 
     pub fn add_synthetic_record(&mut self, fields: Vec<RecordFieldInfo<'a>>) -> usize {
+        if let Some(&existing) = self
+            .synthetic_records
+            .iter()
+            .find(|&&id| self.records[id].fields == fields)
+        {
+            return existing;
+        }
         let id = self.records.len();
         self.records.push(RecordInfo { fields });
+        self.synthetic_records.push(id);
         id
     }
 
@@ -5366,5 +5376,85 @@ mod tests {
         };
         let next = expressions.compile(update_init, &scope).expect("updateAt");
         assert_eq!(next.kind, Kind::List(inner));
+    }
+
+    #[test]
+    fn synthetic_records_with_identical_fields_share_one_id() {
+        let view = view("View Main() {}");
+        let desugared = Desugared::default();
+        let theme = Theme::byard_base();
+        let mut expressions = Expressions::new(&view, &desugared, &theme);
+        let first = expressions.add_synthetic_record(vec![
+            RecordFieldInfo {
+                name: Cow::Borrowed("kind"),
+                kind: Kind::Str,
+                optional: false,
+            },
+            RecordFieldInfo {
+                name: Cow::Borrowed("message"),
+                kind: Kind::Str,
+                optional: false,
+            },
+            RecordFieldInfo {
+                name: Cow::Borrowed("detail"),
+                kind: Kind::Str,
+                optional: true,
+            },
+        ]);
+        let second = expressions.add_synthetic_record(vec![
+            RecordFieldInfo {
+                name: Cow::Borrowed("kind"),
+                kind: Kind::Str,
+                optional: false,
+            },
+            RecordFieldInfo {
+                name: Cow::Borrowed("message"),
+                kind: Kind::Str,
+                optional: false,
+            },
+            RecordFieldInfo {
+                name: Cow::Borrowed("detail"),
+                kind: Kind::Str,
+                optional: true,
+            },
+        ]);
+        let different_optional = expressions.add_synthetic_record(vec![
+            RecordFieldInfo {
+                name: Cow::Borrowed("kind"),
+                kind: Kind::Str,
+                optional: false,
+            },
+            RecordFieldInfo {
+                name: Cow::Borrowed("message"),
+                kind: Kind::Str,
+                optional: false,
+            },
+            RecordFieldInfo {
+                name: Cow::Borrowed("detail"),
+                kind: Kind::Str,
+                optional: false,
+            },
+        ]);
+        let different_name = expressions.add_synthetic_record(vec![
+            RecordFieldInfo {
+                name: Cow::Borrowed("code"),
+                kind: Kind::Str,
+                optional: false,
+            },
+            RecordFieldInfo {
+                name: Cow::Borrowed("message"),
+                kind: Kind::Str,
+                optional: false,
+            },
+            RecordFieldInfo {
+                name: Cow::Borrowed("detail"),
+                kind: Kind::Str,
+                optional: true,
+            },
+        ]);
+        assert_eq!(first, second);
+        assert_ne!(first, different_optional);
+        assert_ne!(first, different_name);
+        assert_ne!(different_optional, different_name);
     }
 }

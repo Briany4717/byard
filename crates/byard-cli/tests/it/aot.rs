@@ -7157,6 +7157,26 @@ View Main() {
 }
 
 #[test]
+fn iris_emits_a_window_module_with_only_the_platform_host() {
+    let iris = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../iris");
+    let output = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .args(["build", "--emit-window"])
+        .arg(iris)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let source = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(source.contains("pub fn program()"));
+    assert!(source.contains("Node::CodeEditor"));
+    assert!(!source.contains("byard_core::"));
+    assert!(!source.contains("byard_compiler::"));
+}
+
+#[test]
 fn iris_launch_projects_preferences_from_the_shipping_contract() {
     let project = Project::new("iris-launch");
     let descriptors = project.0.join("controllers");
@@ -8146,4 +8166,136 @@ fn main() {
 "#,
         );
     }
+}
+
+#[test]
+fn windowed_groups_keep_nested_loops_local() {
+    let project = Project::new("groups");
+    let source = r#"
+View Main() {
+    var active = true
+    ScrollView #[height: 60, windowed: true, row_height: 20] {
+        Column {
+            when active {
+                for a in ["A","B"] key a {
+                    Row { for b in ["1","2"] key b { Text("{a}{b}") } }
+                }
+            }
+            for c in ["C","D"] key c {
+                Row #[tap => active = false] { Text(c) }
+            }
+            Text("footer")
+        }
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::{Node,View};
+fn main() {
+    let view = View::default();
+    let mut lines = Vec::new();
+    view.visit(|node| match node {
+        Node::Rows {shown,..} => { assert_eq!(*shown,0..2); *shown = 1..2; }
+        Node::EndRows => lines.push(String::from("end")),
+        Node::Text {label,..} => lines.push(format!("{label}")),
+        _ => {}
+    });
+    assert_eq!(lines, ["B1","B2","end","D","end","footer"]);
+}
+"#,
+        );
+    }
+}
+
+#[test]
+fn shortcut_keeps_its_row_binding() {
+    let project = Project::new("row_keys");
+    let source = r#"
+View Main() {
+    var last = ""
+    for entry in ["ctrl+k", "ctrl+p"] key entry {
+        shortcut "mod+j" #[keys: entry] => last = entry
+    }
+    Text(last)
+}
+"#;
+    let output = project.emit("2027", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    project.run(
+        &output.stdout,
+        r#"
+pub mod native;
+fn main() {
+    let mut view = native::View::default();
+    for key in ["p","k"] {
+        assert!(view.shortcut(2,key).is_some_and(|u| u.changed));
+        let mut text = String::new();
+        view.visit(|node| if let native::Node::Text {label,..} = node { text = format!("{label}"); });
+        assert_eq!(text, format!("ctrl+{key}"));
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn controller_batches_across_action_groups_keep_delivery_order() {
+    use std::fmt::Write as _;
+    let project = Project::new("many-actions");
+    let descriptors = project.0.join("controllers");
+    fs::create_dir(&descriptors).unwrap();
+    fs::write(
+        descriptors.join("Tests.json"),
+        r#"{
+        "format":[1,0], "name":"Tests", "types":{},
+        "methods":{"read":{"params":[],"ok":"Str"}}
+    }"#,
+    )
+    .unwrap();
+    let mut source =
+        String::from("View Main() {\n inject Tests as tests\n var log = \"\"\n Column {\n");
+    for i in 0..65 {
+        writeln!(source, "Button(\"{i}\") => {{ tests.read() ok reply => {{ log = \"{{log}}{i}:{{reply}};\" }} }}").unwrap();
+    }
+    source.push_str("Text(log)\n}\n}");
+    let output = project.emit("2027", &source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    project.run(
+        &output.stdout,
+        r#"
+pub mod native;
+use native::*;
+fn main() {
+    let mut view = View::default();
+    let mut actions = Vec::new();
+    view.visit(|node| if let Node::Button {action,..} = node { actions.push(action); });
+    assert_eq!(actions.len(), 65);
+    for i in [0,31,32,64] { view.tap(actions[i]).unwrap(); }
+    assert_eq!(view.take_orders().len(),4);
+    let batch = [4,2,3,1].map(|id|(id,Answer::M0(Ok(id.to_string()))));
+    assert!(view.answer(Vec::from(batch)).unwrap().changed);
+    let mut log = String::new();
+    view.visit(|node| if let Node::Text {label,..} = node { log = label.to_string(); });
+    assert_eq!(log, "64:4;31:2;32:3;0:1;");
+}
+"#,
+    );
 }

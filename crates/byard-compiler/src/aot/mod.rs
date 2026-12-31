@@ -34,6 +34,9 @@ mod window;
 
 pub use app::App;
 
+// Bound the work rustc performs on a single generated dispatch body.
+const HANDLERS_PER_FUNCTION: usize = 32;
+
 use crate::Span;
 use crate::diagnostics::CompileError;
 use crate::edition::Edition;
@@ -370,7 +373,7 @@ struct Lower<'a> {
     /// Whether what is said now of an element changes where things are.
     laid: bool,
     /// What is known of the rows of the list that comes next.
-    rows: Option<scroll::Rows>,
+    rows: Vec<scroll::Rows<'a>>,
     /// The lights in it whose colours are the theme's.
     shines: Vec<byard_core::light::Shine>,
     /// The styles that say what only one element is.
@@ -682,7 +685,7 @@ fn lower_with_scopes<'a>(
         site: 0,
         motions: 0,
         laid: false,
-        rows: None,
+        rows: Vec::new(),
         shines: Vec::new(),
         own_styles: area::own_styles(&program.views),
         leaving_styles,
@@ -3025,7 +3028,7 @@ impl<'a> Lower<'a> {
         let Kind::List(elem_kind) = iter_val.kind else {
             return Err((iter.span(), "expected a list"));
         };
-        let rows = self.rows.take();
+        let rows = self.rows.iter().rposition(|list| list.contains(iter));
         let literal = if iter_val.place {
             env.list_literals.get(&iter_val.code).copied()
         } else if let Expr::Array(items, _) = iter {
@@ -3097,7 +3100,7 @@ impl<'a> Lower<'a> {
             let list = self.expressions.code_by_id(iter_code_id);
             let out = &mut self.scopes[parent].visit_body;
             if let Some(rows) = &rows {
-                out.push_str(&rows.ask(tmp, &format!("({list}).len()")));
+                out.push_str(&self.rows[*rows].ask(tmp, &format!("({list}).len()")));
                 let _ = writeln!(
                     out,
                     "for ({idx_name}, {item_name}) in ({list}).iter().enumerate().take(_shown_{tmp}.end).skip(_shown_{tmp}.start) {{\nlet _ = {idx_name};"
@@ -3146,6 +3149,11 @@ impl<'a> Lower<'a> {
             self.rows_stack.pop();
             result?;
             self.scopes[parent].visit_body.push_str("}\n");
+            if rows.is_some() {
+                self.scopes[parent]
+                    .visit_body
+                    .push_str("send(Node::EndRows);\n");
+            }
             return Ok(());
         }
         let (sync_key, visit_key) = if let Some((kind, code)) = &computed {
@@ -3240,7 +3248,7 @@ impl<'a> Lower<'a> {
         }
         let visible = format!("{parent_prefix}r_{id}.visible");
         let (ask, some) = rows.map_or_else(Default::default, |rows| {
-            let ask = rows.ask(tmp, &format!("{visible}.len()"));
+            let ask = self.rows[rows].ask(tmp, &format!("{visible}.len()"));
             (
                 ask,
                 format!(".take(_shown_{tmp}.end).skip(_shown_{tmp}.start)"),
@@ -3274,6 +3282,11 @@ impl<'a> Lower<'a> {
         let body_visit = std::mem::take(&mut self.scopes[id].visit_body);
         self.scopes[parent].visit_body.push_str(&body_visit);
         self.scopes[parent].visit_body.push_str("}\n");
+        if rows.is_some() {
+            self.scopes[parent]
+                .visit_body
+                .push_str("send(Node::EndRows);\n");
+        }
         Ok(())
     }
 
@@ -3347,9 +3360,8 @@ impl<'a> Lower<'a> {
         let drawn = |(i, child): (usize, &'a Member)| {
             Some(i) != mask_index && !matches!(child, Member::Measure { .. })
         };
-        if rows.is_some() {
-            self.rows = rows;
-        }
+        let depth = self.rows.len();
+        self.rows.extend(rows);
         let mut drawn_children = el.children.iter().enumerate().filter(|&item| drawn(item));
         if let Some(frac_id) = collapse_id
             && let Some((_, first)) = drawn_children.next()
@@ -3374,6 +3386,7 @@ impl<'a> Lower<'a> {
                 self.member(child, env)?;
             }
         }
+        self.rows.truncate(depth);
         self.scopes[self.cur_scope]
             .visit_body
             .push_str("send(Node::Close);\n");
@@ -4450,6 +4463,7 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
         | Member::Var { .. }
         | Member::Lifecycle { .. }
         | Member::Timer { .. }
+        | Member::Shortcut { .. }
         | Member::Change { .. } => true,
         Member::Element(el) => {
             el.action.is_some()
@@ -4462,6 +4476,7 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
                         | "MenuBar"
                         | "ContextMenu"
                         | "Panel"
+                        | "CodeEditor"
                         | "TextField"
                         | "Toggle"
                         | "Checkbox"

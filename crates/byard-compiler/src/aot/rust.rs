@@ -1390,6 +1390,8 @@ pub enum Node<'a> {
         /// Which there are, and where to put which come.
         shown: &'a mut std::ops::Range<usize>,
     },
+    /// Place the remaining offscreen rows before the next sibling.
+    EndRows,
     /// A value of the element that comes next goes to another.
     Move {
         /// The motion, from one visit to the next.
@@ -2459,35 +2461,53 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     if model.actions.iter().all(|(_, code)| code.is_empty()) {
         out.push_str("let _ = action; None\n");
     } else {
-        if model.uses_clock {
-            out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
-        }
-        if lower.has_nav {
-            out.push_str("let _rns = &mut self.navs;\n");
-        }
-        out.push_str("let mut update=Update { changed:false, overflow:None");
-        out.push_str(unhandled);
-        out.push_str(" }; match action % ACTION_COUNT {\n");
-        for (id, (dynamic, code)) in model.actions.iter().enumerate() {
-            if code.is_empty() {
-                continue;
+        // Bound each Rust body independently of the number of event sites.
+        let group_size = super::HANDLERS_PER_FUNCTION;
+        let split = model.actions.len() > group_size;
+        if split {
+            let _ = writeln!(out, "match (action % ACTION_COUNT) / {group_size} {{");
+            for group in 0..model.actions.len().div_ceil(group_size) {
+                let _ = writeln!(out, "{group} => self.act_{group}(action, _with),");
             }
-            if *dynamic {
-                let _ = writeln!(
-                    out,
-                    "{id} => {{ let _token = action / ACTION_COUNT; {code} }}"
-                );
-            } else {
-                let _ = writeln!(out, "{id} if action / ACTION_COUNT == 0 => {{ {code} }}");
+            out.push_str("_ => None, }\n");
+        }
+        for (group, actions) in model.actions.chunks(group_size).enumerate() {
+            if split {
+                let _ = writeln!(out, "}}
+    #[allow(unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]
+    fn act_{group}(&mut self, action: usize, _with: &Details<'_>) -> Option<Update> {{");
             }
+            if model.uses_clock {
+                out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+            }
+            if lower.has_nav {
+                out.push_str("let _rns = &mut self.navs;\n");
+            }
+            out.push_str("let mut update=Update { changed:false, overflow:None");
+            out.push_str(unhandled);
+            out.push_str(" }; match action % ACTION_COUNT {\n");
+            for (offset, (dynamic, code)) in actions.iter().enumerate() {
+                let id = group * group_size + offset;
+                if code.is_empty() {
+                    continue;
+                }
+                if *dynamic {
+                    let _ = writeln!(
+                        out,
+                        "{id} => {{ let _token = action / ACTION_COUNT; {code} }}"
+                    );
+                } else {
+                    let _ = writeln!(out, "{id} if action / ACTION_COUNT == 0 => {{ {code} }}");
+                }
+            }
+            out.push_str("_=>return None, }");
+            if lower.has_effects {
+                out.push_str("if update.changed { self.settle(&mut update); }");
+            } else if model.has_dynamic() {
+                out.push_str("if update.changed { self.sync_rows(); }");
+            }
+            out.push_str("Some(update)\n");
         }
-        out.push_str("_=>return None, }");
-        if lower.has_effects {
-            out.push_str("if update.changed { self.settle(&mut update); }");
-        } else if model.has_dynamic() {
-            out.push_str("if update.changed { self.sync_rows(); }");
-        }
-        out.push_str("Some(update)\n");
     }
     out.push_str("}\n");
     super::nav::methods(lower, unhandled, &mut out);
@@ -3047,6 +3067,7 @@ const WINDOW_REST: &str = r"
             Node::Leaving { id } => column.leaving(id),
             Node::Left => column.left(),
             Node::Rows { tall, room, shown } => column.rows(tall, room, shown),
+            Node::EndRows => column.end_rows(),
             Node::Move { id, laid, curve: how, plays, value } => {
                 column.go(id, laid, curve(how), plays.map(played).as_ref(), moving(value));
             }

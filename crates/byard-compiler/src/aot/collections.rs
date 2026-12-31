@@ -802,7 +802,7 @@ impl<'a> super::Lower<'a> {
         body: &'a [crate::parser::ast::Member],
         env: &super::Bindings<'a>,
     ) -> Result<(), Failure> {
-        let rows = self.rows.take();
+        let rows = self.rows.iter().rfind(|list| list.contains(iter));
         super::leaving::refuse(
             self.any_leaves(body, env),
             iter.span(),
@@ -859,7 +859,8 @@ impl<'a> super::Lower<'a> {
         let idx_name = format!("_pidx_{tmp}");
         let mut nested = env.child();
         let list = self.expressions.code_by_id(iter_code_id);
-        let slice = match rows.as_ref() {
+        let windowed = rows.is_some();
+        let slice = match rows {
             Some(rows) => {
                 let ask = rows.ask(tmp, &format!("({list}).len()"));
                 self.scopes[parent].visit_body.push_str(&ask);
@@ -943,6 +944,11 @@ impl<'a> super::Lower<'a> {
         self.rows_stack.pop();
         result?;
         self.scopes[parent].visit_body.push_str("}\n");
+        if windowed {
+            self.scopes[parent]
+                .visit_body
+                .push_str("send(Node::EndRows);\n");
+        }
         Ok(())
     }
 }

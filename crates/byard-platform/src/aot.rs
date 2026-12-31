@@ -11,8 +11,8 @@ use byard_core::frame::{PaintDigest, RenderFrame, TargetId, TextInputState};
 pub use byard_core::render::Shared;
 use byard_core::{
     ByardError, Clipboard, Engine, EventKind, GesturePhase, ImeEvent, InputEvent, InputPayload,
-    KeyChord, LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState,
-    SurfaceId, SwipeDirection, WindowSize,
+    LogicRuntime, MemoryClipboard, PlatformHost, PointerButton, PointerId, PointerState, SurfaceId,
+    SwipeDirection, WindowSize,
 };
 use rustc_hash::FxHashMap;
 mod app;
@@ -32,6 +32,7 @@ mod effects;
 mod fields;
 mod layers;
 pub use byard_core::bridge::{ControllerRegistry, HostValue, contract};
+pub use byard_core::{KeyChord, menu};
 pub use controllers::{Delivery, Order, Reply};
 mod look;
 mod menus;

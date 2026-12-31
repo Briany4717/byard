@@ -161,8 +161,8 @@ impl<'a> Lower<'a> {
 
 pub(super) const PORTABLE: &str = include_str!("menus.in");
 pub(super) const DESCRIPTORS: &str = r"
-fn menu_entries_for_host(entries: Vec<MenuEntry>)->Option<Vec<byard_core::menu::MenuEntry>>{
-    use byard_core::menu::{MenuDesc,MenuId,MenuItemDesc,MenuItemId,MenuRole,MenuEntry as Entry};
+fn menu_entries_for_host(entries: Vec<MenuEntry>)->Option<Vec<byard_platform::aot::menu::MenuEntry>>{
+    use byard_platform::aot::menu::{MenuDesc,MenuId,MenuItemDesc,MenuItemId,MenuRole,MenuEntry as Entry};
     entries.into_iter().map(|entry|Some(match entry {
         MenuEntry::Separator=>Entry::Separator,
         MenuEntry::Menu(m)=>{
@@ -175,7 +175,7 @@ fn menu_entries_for_host(entries: Vec<MenuEntry>)->Option<Vec<byard_core::menu::
             let mut item=MenuItemDesc::new(MenuItemId(u32::try_from(i.id).ok()?),i.label);
             item.enabled=i.enabled;
             item.checked=i.checked;
-            item.shortcut=i.shortcut.and_then(|s|byard_core::KeyChord::parse(s).ok());
+            item.shortcut=i.shortcut.and_then(|s|byard_platform::aot::KeyChord::parse(s).ok());
             item.role=i.role.and_then(MenuRole::from_keyword);
             Entry::Item(item)
         }
@@ -183,14 +183,14 @@ fn menu_entries_for_host(entries: Vec<MenuEntry>)->Option<Vec<byard_core::menu::
 }
 ";
 pub(super) const HOST: &str = r"
-fn menu_bar(&self)->Option<byard_core::menu::MenuBarDesc>{
-    use byard_core::menu::{MenuBarDesc,MenuEntry as Entry};
+fn menu_bar(&self)->Option<byard_platform::aot::menu::MenuBarDesc>{
+    use byard_platform::aot::menu::{MenuBarDesc,MenuEntry as Entry};
     let menus=menu_entries_for_host(self.menu_entries())?.into_iter().filter_map(|entry|if let Entry::Submenu(m)=entry {Some(m)}else{None}).collect();
     Some(MenuBarDesc{menus})
 }
-fn context_menu(&self,owner:usize)->Option<byard_core::menu::ContextMenuDesc>{
+fn context_menu(&self,owner:usize)->Option<byard_platform::aot::menu::ContextMenuDesc>{
     if !NATIVE_MENUS {return None;}
     let entries=menu_entries_for_host(self.collect_menu(Some(owner)))?;
-    (!entries.is_empty()).then_some(byard_core::menu::ContextMenuDesc{enabled:true,entries})
+    (!entries.is_empty()).then_some(byard_platform::aot::menu::ContextMenuDesc{enabled:true,entries})
 }
 ";

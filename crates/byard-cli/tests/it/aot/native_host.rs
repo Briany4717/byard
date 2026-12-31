@@ -441,6 +441,7 @@ macro_rules! mounted {
                     Node::Enter { id, first } => screen.enter(id, first),
                     Node::Leaving { id } => screen.sent("leaving", &none().say(id)),
                     Node::Left => screen.sent("left", &none()),
+                    Node::EndRows => screen.sent("end_rows", &none()),
                     Node::Rows { tall, room, shown } => screen.rows(none().say(tall).say(room), shown),
                     Node::Move { id, laid, curve: how, plays, value } => {
                         let how = played(curve(none().say(id).say(laid), how), plays).word(None);

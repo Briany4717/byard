@@ -117,17 +117,47 @@ fn offset<'a>(attrs: &[&'a Attr], at: usize, name: &str) -> Result<Option<&'a Ex
 
 /// What is known of the rows of a list before they are visited, when only the ones
 /// in view are.
-pub(super) struct Rows {
+pub(super) struct Rows<'a> {
+    groups: Vec<&'a Expr>,
     /// How tall each of them is, or none while all of them are visited.
     tall: String,
     /// How tall the view is, or none for what the window has room for.
     room: String,
 }
 
-impl Rows {
+impl<'a> Rows<'a> {
+    // Only immediate row producers share a viewport. A loop inside a row
+    // belongs to that row, even when both loops read the same collection.
+    fn collect(children: &'a [Member], groups: &mut Vec<&'a Expr>) -> bool {
+        children.iter().all(|child| match child {
+            Member::For { iter, body, .. } => {
+                groups.push(iter);
+                let mut drawn = body
+                    .iter()
+                    .filter(|m| !matches!(m, Member::Let { .. } | Member::Inject { .. }));
+                matches!(
+                    (drawn.next(), drawn.next()),
+                    (Some(Member::Element(_)), None)
+                )
+            }
+            Member::When { then, els, .. } => {
+                Self::collect(then, groups)
+                    && els
+                        .as_ref()
+                        .is_none_or(|other| Self::collect(other, groups))
+            }
+            Member::Element(_) | Member::Let { .. } | Member::Inject { .. } => true,
+            _ => false,
+        })
+    }
+
+    pub(super) fn contains(&self, iter: &Expr) -> bool {
+        self.groups.iter().any(|group| std::ptr::eq(*group, iter))
+    }
+
     /// Asks the host which of `count` rows are in view, into `_shown_{id}`.
     pub(super) fn ask(&self, id: usize, count: &str) -> String {
-        let Self { tall, room } = self;
+        let Self { tall, room, .. } = self;
         format!(
             "let _rows_{id} = {count};\nlet mut _shown_{id} = 0.._rows_{id};\nsend(Node::Rows {{ tall: {tall}, room: {room}, shown: &mut _shown_{id} }});\n"
         )
@@ -144,7 +174,7 @@ impl<'a> Lower<'a> {
         el: &'a ElementNode,
         attrs: &mut Vec<&'a Attr>,
         env: &Bindings<'a>,
-    ) -> Result<Option<Rows>, Failure> {
+    ) -> Result<Option<Rows<'a>>, Failure> {
         let mut said = [None; 2];
         attrs.retain(|attr| {
             let at = match attr.name.as_str() {
@@ -169,19 +199,14 @@ impl<'a> Lower<'a> {
         let (Some(Member::Element(list)), None) = (inside.next(), inside.next()) else {
             return Ok(None);
         };
-        let one = match list.children.as_slice() {
-            [Member::For { body, .. }] => body
-                .iter()
-                .filter(|member| !matches!(member, Member::Let { .. } | Member::Inject { .. }))
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        };
+        let mut groups = Vec::new();
         if !matches!(list.name.as_str(), "Column" | "Box")
-            || !matches!(one[..], [Member::Element(_)])
+            || !Rows::collect(&list.children, &mut groups)
+            || groups.is_empty()
         {
             return Err((
                 span,
-                "a windowed ScrollView has a Column of one `for`, with one element in it, in native views",
+                "a windowed ScrollView needs a Column or Box with one element per loop iteration in native views",
             ));
         }
         let given = self.given_layout(el);
@@ -194,6 +219,7 @@ impl<'a> Lower<'a> {
             None
         };
         Ok(Some(Rows {
+            groups,
             tall: format!("{windowed}.then_some({tall})"),
             room: room.map_or_else(|| "None".to_owned(), |room| format!("Some({room})")),
         }))

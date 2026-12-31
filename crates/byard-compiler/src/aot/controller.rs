@@ -16,7 +16,7 @@ pub(super) struct Calls<'a> {
     contracts: String,
     variants: String,
     answers: String,
-    resumes: String,
+    resumes: Vec<(usize, String)>,
     captures: String,
     count: usize,
     pub first: Option<Span>,
@@ -37,7 +37,7 @@ impl<'a> Calls<'a> {
             contracts: String::new(),
             variants: String::new(),
             answers: String::new(),
-            resumes: String::new(),
+            resumes: Vec::new(),
             captures: String::new(),
             count: 0,
             first: None,
@@ -122,22 +122,25 @@ impl<'a> Calls<'a> {
         }
         out.push_str(r"
             let Ok(index) = self.bridge.waiting.binary_search_by_key(&id, |w| w.id) else { continue };
-            let waiting = &self.bridge.waiting[index];
-            let _token = waiting.owner.unwrap_or(0);
 ");
-        if clock {
-            out.push_str("let _clock = self.clock; let _now_ms = self.now_ms;");
+        // Keep type checking local even when a project inlines thousands of
+        // controller continuations. Dispatch by site without moving captures
+        // out of a stream that can receive another answer.
+        let group_size = super::HANDLERS_PER_FUNCTION;
+        out.push_str("applied |= match &self.bridge.waiting[index].site {\n");
+        for (group, sites) in self.resumes.chunks(group_size).enumerate() {
+            for (i, (site, _)) in sites.iter().enumerate() {
+                if i != 0 {
+                    out.push_str(" | ");
+                }
+                let _ = write!(out, "Resume::C{site} {{ .. }}");
+            }
+            let _ = writeln!(
+                out,
+                " => self.reply_{group}(index,answer,&mut update,&mut report),"
+            );
         }
-        if self.uses_data() {
-            out.push_str("let mut answer=answer; loop {");
-        }
-        out.push_str("match (&self.bridge.waiting[index].site, answer) {");
-        out.push_str(&self.resumes);
-        if self.uses_data() {
-            out.push_str("_=>break, } applied=true;break; }");
-        } else {
-            out.push_str("_=>continue, } applied=true;");
-        }
+        out.push_str("_ => false, };\n");
         out.push_str("} if !applied {return None;}");
         if effects {
             out.push_str("self.settle(&mut update);");
@@ -145,6 +148,28 @@ impl<'a> Calls<'a> {
             out.push_str("self.sync_rows();");
         }
         out.push_str("Some(update) }\n");
+        for (group, sites) in self.resumes.chunks(group_size).enumerate() {
+            let _ = writeln!(out, "#[allow(unused_variables, unused_mut, unused_assignments, unused_parens, unreachable_patterns, clippy::used_underscore_binding, clippy::redundant_closure_call)]
+    fn reply_{group}(&mut self,index:usize,mut answer:Answer,mut update:&mut Update,report:&mut impl FnMut(std::ops::Range<u32>,&str,&str))->bool {{
+        let _token = self.bridge.waiting[index].owner.unwrap_or(0);");
+            if clock {
+                out.push_str("let _clock = self.clock; let _now_ms = self.now_ms;");
+            }
+            if self.uses_data() {
+                out.push_str("loop {");
+            }
+            out.push_str("match (&self.bridge.waiting[index].site, answer) {");
+            for (_, arms) in sites {
+                out.push_str(arms);
+            }
+            out.push_str("_=>return false, }\n");
+            if self.uses_data() {
+                out.push_str("break true; }");
+            } else {
+                out.push_str("true");
+            }
+            out.push_str("}\n");
+        }
     }
 }
 
@@ -789,7 +814,7 @@ impl<'a> Lower<'a> {
             }
             resumes.push_str("}\n");
         }
-        self.calls.resumes.push_str(&resumes);
+        self.calls.resumes.push((id, resumes));
         Ok(Some(code))
     }
 }

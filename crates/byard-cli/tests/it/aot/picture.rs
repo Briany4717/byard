@@ -846,6 +846,7 @@ fn element(line: &str, column: &mut Column<'_>) {
             column.open_grid(&style, &words.text(), &words.text());
         }
         "open" => column.open(&words.style()),
+        "end_rows" => column.end_rows(),
         "close" => column.close(),
         "platform" => platform_element(&mut words, column),
         "canvas" => column.canvas(&words.style()),

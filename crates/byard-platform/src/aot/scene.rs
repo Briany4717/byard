@@ -261,6 +261,15 @@ impl Tree {
     }
 }
 
+struct Cut {
+    list: usize,
+    // First sibling after the last completed group.
+    next: usize,
+    rows: usize,
+    headers: f32,
+    trailing: Option<f32>,
+}
+
 /// Collects the node events of one visit into a tree.
 pub struct Column<'a> {
     native: &'a mut super::native::Views,
@@ -268,7 +277,7 @@ pub struct Column<'a> {
     /// The containers that are open, the innermost last.
     open: &'a mut Vec<usize>,
     /// The lists whose last rows are not there, and the place those take.
-    cut: Vec<(usize, f32)>,
+    cut: Vec<Cut>,
     /// How tall the window is.
     tall: f32,
     motions: &'a mut Motions,
@@ -549,10 +558,9 @@ impl Column<'_> {
 
     /// End the innermost open container.
     pub fn close(&mut self) {
+        self.end_rows();
         if let Some(id) = self.open.pop() {
-            if let Some((_, height)) = self.cut.pop_if(|(at, _)| *at == id) {
-                self.gap(height);
-            }
+            self.cut.pop_if(|cut| cut.list == id);
             self.tree.items[id].end = self.tree.items.len();
         }
     }
@@ -579,17 +587,52 @@ impl Column<'_> {
             return;
         };
         let room = room.unwrap_or(self.tall);
-        let Some(rows) = rows_in_view(placed.at[1], room, row, shown.len()) else {
+        let mut prior: usize = 0;
+        let mut headers = 0.0;
+        let mut next = list + 1;
+        if let Some(cut) = self.cut.last().filter(|cut| cut.list == list) {
+            prior = cut.rows;
+            headers = cut.headers;
+            next = cut.next;
+        }
+        // Count headers once, skipping all their descendants.
+        while let Some(item) = self.tree.items.get(next) {
+            headers += item.style.height.unwrap_or(row);
+            next = item.end.max(next + 1);
+        }
+        // Include earlier groups in the range so groups far below the
+        // viewport do not each mount their first screen of rows.
+        let count = prior.saturating_add(shown.len());
+        let Some(global) = rows_in_view(placed.at[1] - headers, room, row, count) else {
             return;
         };
+        let rows = global.start.saturating_sub(prior)..global.end.saturating_sub(prior);
         // The rows are placed by how tall they are, and a gap would put them
         // somewhere else.
         self.tree.items[list].style.gap = 0.0;
         #[allow(clippy::cast_precision_loss)]
         let tall = |rows: usize| rows as f32 * row;
-        self.cut.push((list, tall(shown.len() - rows.end)));
+        self.cut.pop_if(|cut| cut.list == list);
+        self.cut.push(Cut {
+            list,
+            next,
+            rows: count,
+            headers,
+            trailing: Some(tall(shown.len() - rows.end)),
+        });
         self.gap(tall(rows.start));
         *shown = rows;
+    }
+
+    /// Finish a group before any footer or following group is drawn.
+    pub fn end_rows(&mut self) {
+        if let Some(cut) = self.cut.last_mut()
+            && self.open.last() == Some(&cut.list)
+            && let Some(height) = cut.trailing.take()
+        {
+            cut.next = self.tree.items.len() + 1;
+            self.gap(height);
+        }
     }
 
     /// Place the paths supplied since the previous element in a drawing surface.
@@ -1789,5 +1832,53 @@ mod grid_tests {
         assert!((menu[1] - 40.0).abs() < 0.01, "{menu:?}");
         assert!((submenu[0] - 126.0).abs() < 0.01, "{submenu:?}");
         assert!((submenu[1] - 40.0).abs() < 0.01, "{submenu:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::scroll::Along;
+    use super::*;
+
+    #[test]
+    fn groups_share_one_scroll_offset_and_place_the_footer_last() {
+        for (offset, expected) in [(0.0, 0..0), (2214.0, 8..16)] {
+            Scene::default().collect(60.0, |column| {
+                column.scroll(&Scroll {
+                    id: 1,
+                    along: [Along::Still, Along::At(offset)],
+                    ..Scroll::default()
+                });
+                column.open(&Style {
+                    scrolls: [false, true],
+                    ..Style::default()
+                });
+                column.open(&Style::default());
+                let mut first = 0..100;
+                column.rows(Some(20.0), None, &mut first);
+                for _ in first {
+                    column.gap(20.0);
+                }
+                column.end_rows();
+                column.open(&Style {
+                    height: Some(14.0),
+                    ..Style::default()
+                });
+                column.gap(20.0);
+                column.close();
+                let mut second = 0..100;
+                column.rows(Some(20.0), None, &mut second);
+                assert_eq!(second, expected);
+                for _ in second {
+                    column.gap(20.0);
+                }
+                column.end_rows();
+                column.gap(12.0);
+                let footer = column.tree.items.len() - 1;
+                column.close();
+                assert_eq!(column.tree.items.len(), footer + 1);
+                column.close();
+            });
+        }
     }
 }

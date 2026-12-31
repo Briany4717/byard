@@ -1951,6 +1951,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         );
     }
     out.push_str("#[allow(dead_code, unused_parens)]\nimpl View {\n");
+    lower.emit_scope_finders(&mut out);
     if controllers {
         lower.calls.methods(
             &mut out,

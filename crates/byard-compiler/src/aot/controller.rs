@@ -87,6 +87,9 @@ impl<'a> Calls<'a> {
             self.contracts, self.variants, self.answers
         );
         let _ = writeln!(out, "enum Resume {{ {} }}", self.captures);
+        out.push_str(
+            "#[inline(never)]\n#[allow(dead_code)]\nfn byld_report_unhandled(span: std::ops::Range<u32>, kind: &str, message: &str) {\n    eprintln!(\"Unhandled controller failure at {span:?}: {kind}: {message}\");\n}\n",
+        );
         out.push_str(&self.declarations);
         out.push_str(include_str!("orders.in"));
     }
@@ -98,10 +101,10 @@ impl<'a> Calls<'a> {
     pub fn take_orders(&mut self) -> Vec<Order> { std::mem::take(&mut self.bridge.orders) }
     /// Apply one frame of replies before retiring any scopes.
     pub fn answer(&mut self, answers: Vec<(u64, Answer)>) -> Option<Update> {
-        self.apply_answers(answers, |_,_,_| {})
+        self.apply_answers(answers, false)
     }
     #[allow(unused_variables, unused_mut, unused_assignments, unused_parens, unreachable_patterns, clippy::used_underscore_binding, clippy::redundant_closure_call)]
-    fn apply_answers(&mut self, answers: Vec<(u64, Answer)>, mut report:impl FnMut(std::ops::Range<u32>,&str,&str)) -> Option<Update> {
+    fn apply_answers(&mut self, answers: Vec<(u64, Answer)>, report_unhandled: bool) -> Option<Update> {
         let mut update = Update {changed:false, overflow:None, unhandled:None};
         let mut applied = false;
 ",
@@ -137,7 +140,7 @@ impl<'a> Calls<'a> {
             }
             let _ = writeln!(
                 out,
-                " => self.reply_{group}(index,answer,&mut update,&mut report),"
+                " => self.reply_{group}(index,answer,&mut update,report_unhandled),"
             );
         }
         out.push_str("_ => false, };\n");
@@ -150,7 +153,7 @@ impl<'a> Calls<'a> {
         out.push_str("Some(update) }\n");
         for (group, sites) in self.resumes.chunks(group_size).enumerate() {
             let _ = writeln!(out, "#[allow(unused_variables, unused_mut, unused_assignments, unused_parens, unreachable_patterns, clippy::used_underscore_binding, clippy::redundant_closure_call)]
-    fn reply_{group}(&mut self,index:usize,mut answer:Answer,mut update:&mut Update,report:&mut impl FnMut(std::ops::Range<u32>,&str,&str))->bool {{
+    fn reply_{group}(&mut self,index:usize,mut answer:Answer,mut update:&mut Update,report_unhandled:bool)->bool {{
         let _token = self.bridge.waiting[index].owner.unwrap_or(0);");
             if clock {
                 out.push_str("let _clock = self.clock; let _now_ms = self.now_ms;");
@@ -570,9 +573,22 @@ impl<'a> Lower<'a> {
                 api.name
             );
         }
+        let project_fn = !payload.projection.is_empty()
+            && payload.projection != "_value"
+            && payload.projection != "Str::Owned(_value)";
         if mid == self.calls.methods.len() {
             let i = mid;
             self.calls.declarations.push_str(&payload.declaration);
+            if project_fn {
+                let target_ty = self
+                    .expressions
+                    .rust_value_type(payload.kind, payload.optional);
+                let _ = writeln!(
+                    self.calls.declarations,
+                    "#[inline(never)]\n#[allow(dead_code, unused_variables, clippy::redundant_closure_call)]\nfn byld_project_{i}(_value: {rust}) -> {target_ty} {{ {} }}",
+                    payload.projection
+                );
+            }
             self.calls.methods.push((api, method));
             let _ = write!(
                 self.calls.variants,
@@ -740,7 +756,11 @@ impl<'a> Lower<'a> {
                     }
                     0 if payload.projection.is_empty() => Kind::None,
                     0 => {
-                        let _ = write!(resumes, "let _payload = {};", payload.projection);
+                        if project_fn {
+                            let _ = write!(resumes, "let _payload = byld_project_{mid}(_value);");
+                        } else {
+                            let _ = write!(resumes, "let _payload = {};", payload.projection);
+                        }
                         payload.kind
                     }
                     _ => Kind::None,
@@ -807,7 +827,7 @@ impl<'a> Lower<'a> {
             } else if which == 2 {
                 let _ = write!(
                     resumes,
-                    "let span={}..{}; report(span.start..span.end,&_value.kind,&_value.message);update.unhandled.get_or_insert(span);",
+                    "let span={}..{}; if report_unhandled {{ byld_report_unhandled(span.start..span.end,&_value.kind,&_value.message); }} update.unhandled.get_or_insert(span);",
                     expr.span().start,
                     expr.span().end
                 );
@@ -1103,7 +1123,7 @@ impl Calls<'_> {
         }
         out.push_str(r#"_=>Answer::Failed(Failure{kind:"shape".into(),message:"unexpected controller answer".into()})
             })).collect();
-            let update=self.apply_answers(answers,|span,kind,message|eprintln!("Unhandled controller failure at {span:?}: {kind}: {message}"))?;
+            let update=self.apply_answers(answers,true)?;
             Some(byard_platform::aot::Update{changed:update.changed,overflow:update.overflow})
         }
 "#);

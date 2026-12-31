@@ -426,6 +426,8 @@ struct Lower<'a> {
     begins: Option<(Span, String)>,
     /// One that was found to be such a `var` and is not in `empty` yet.
     emptied: Option<Span>,
+    /// Scopes that need a generated `byld_find_{id}` helper.
+    scope_finders: std::collections::BTreeSet<usize>,
 }
 
 /// Emit a standalone model and visitor with no platform dependency.
@@ -688,6 +690,7 @@ fn lower_with_scopes<'a>(
         },
         calls,
         made_records: HashMap::new(),
+        scope_finders: std::collections::BTreeSet::new(),
         stack: Vec::new(),
         scopes: vec![ScopeNode::new(None, ScopeKind::Root)],
         cur_scope: 0,
@@ -3624,7 +3627,12 @@ impl<'a> Lower<'a> {
         flow::reads(codes, &env.lets, &self.lets, &self.expressions)
     }
 
-    fn build_dur_setup(&self, dur_code: usize, dur_is_float: bool, env: &Bindings<'a>) -> String {
+    fn build_dur_setup(
+        &mut self,
+        dur_code: usize,
+        dur_is_float: bool,
+        env: &Bindings<'a>,
+    ) -> String {
         let cur = self.cur_scope;
         let chain = self.ancestors(cur);
         // The rows on the way are bound again, each from its list.
@@ -3653,82 +3661,8 @@ impl<'a> Lower<'a> {
             let _ = writeln!(out, "{conv}({})", self.expressions.code_by_id(dur_code));
             return out;
         }
-        let row_ids: Vec<usize> = chain
-            .iter()
-            .copied()
-            .filter(|&id| {
-                matches!(
-                    self.scopes[id].kind,
-                    ScopeKind::Row { .. } | ScopeKind::NavCase { .. }
-                )
-            })
-            .collect();
-        let mut out = String::from("let mut _found = None;\n'search: {\n");
-        let mut closes = 0usize;
-        for (idx, &id) in chain.iter().enumerate() {
-            if id == 0 {
-                continue;
-            }
-            let parent = self.scopes[id].parent.unwrap_or(0);
-            let prefix = self.scope_child_prefix(parent);
-            let is_last = idx + 1 == chain.len();
-            match &self.scopes[id].kind {
-                ScopeKind::Row { .. } => {
-                    let _ = writeln!(
-                        out,
-                        "for (ri_{id}, &(ii_{id}, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
-                    );
-                    if is_last {
-                        out.push_str("if _tok_");
-                        let _ = write!(out, "{id} == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    } else {
-                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
-                    }
-                    closes += 1;
-                }
-                ScopeKind::Branch => {
-                    let _ = writeln!(
-                        out,
-                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
-                    );
-                    if is_last {
-                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    }
-                    closes += 1;
-                }
-                ScopeKind::NavCase { nav_id, case_idx } => {
-                    let _ = writeln!(
-                        out,
-                        "for ri_{id} in {prefix}n_{nav_id}.on_screen() {{\nlet ii_{id} = ri_{id};\nif let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get(ri_{id}) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
-                    );
-                    if is_last {
-                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    }
-                    closes += 2;
-                }
-                ScopeKind::Root => unreachable!(),
-            }
-        }
-        for _ in 0..closes {
-            out.push_str("}\n");
-        }
-        out.push_str("}\nlet Some((");
-        for &rid in &row_ids {
-            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
-        }
-        out.push_str(")) = _found else { return 0; };\n");
+        let row_ids = self.scope_row_ids(&chain);
+        let mut out = self.call_scope_finder(cur, &row_ids, true, "return 0");
         if !self.model.integers.is_empty() {
             out.push_str("let _rstate = &self.state;\n");
         }
@@ -3784,86 +3718,13 @@ impl<'a> Lower<'a> {
         out
     }
 
-    fn build_set_timer_code(&self, cur: usize, local_slot: usize) -> String {
+    fn build_set_timer_code(&mut self, cur: usize, local_slot: usize) -> String {
         if cur == 0 {
             return format!("self.effects[{local_slot}].timer = _tid;\n");
         }
         let chain = self.ancestors(cur);
-        let row_ids: Vec<usize> = chain
-            .iter()
-            .copied()
-            .filter(|&id| {
-                matches!(
-                    self.scopes[id].kind,
-                    ScopeKind::Row { .. } | ScopeKind::NavCase { .. }
-                )
-            })
-            .collect();
-        let mut out = String::from("let mut _found = None;\n'search: {\n");
-        let mut closes = 0usize;
-        for (idx, &id) in chain.iter().enumerate() {
-            if id == 0 {
-                continue;
-            }
-            let parent = self.scopes[id].parent.unwrap_or(0);
-            let prefix = self.scope_child_prefix(parent);
-            let is_last = idx + 1 == chain.len();
-            match &self.scopes[id].kind {
-                ScopeKind::Row { .. } => {
-                    let _ = writeln!(
-                        out,
-                        "for (ri_{id}, &(_, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
-                    );
-                    if is_last {
-                        let _ = write!(out, "if _tok_{id} == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    } else {
-                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
-                    }
-                    closes += 1;
-                }
-                ScopeKind::Branch => {
-                    let _ = writeln!(
-                        out,
-                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
-                    );
-                    if is_last {
-                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    }
-                    closes += 1;
-                }
-                ScopeKind::NavCase { nav_id, case_idx } => {
-                    let _ = writeln!(
-                        out,
-                        "for ri_{id} in {prefix}n_{nav_id}.on_screen() {{\nlet ii_{id} = ri_{id};\nif let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get(ri_{id}) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
-                    );
-                    if is_last {
-                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    }
-                    closes += 2;
-                }
-                ScopeKind::Root => unreachable!(),
-            }
-        }
-        for _ in 0..closes {
-            out.push_str("}\n");
-        }
-        out.push_str("}\nlet Some((");
-        for &rid in &row_ids {
-            let _ = write!(out, "ri_{rid}, ");
-        }
-        out.push_str(")) = _found else { return; };\n");
+        let row_ids = self.scope_row_ids(&chain);
+        let mut out = self.call_scope_finder(cur, &row_ids, false, "return");
         for &id in &chain {
             if id == 0 {
                 continue;
@@ -3891,6 +3752,142 @@ impl<'a> Lower<'a> {
         }
         let _ = writeln!(out, "_s{cur}.effects[{local_slot}].timer = _tid;");
         out
+    }
+
+    fn scope_row_ids(&self, chain: &[usize]) -> Vec<usize> {
+        chain
+            .iter()
+            .copied()
+            .filter(|&id| {
+                matches!(
+                    self.scopes[id].kind,
+                    ScopeKind::Row { .. } | ScopeKind::NavCase { .. }
+                )
+            })
+            .collect()
+    }
+
+    fn top_scope_field(&self, top: usize) -> (String, String) {
+        if let ScopeKind::NavCase { nav_id, .. } = &self.scopes[top].kind {
+            (
+                format!("n_{nav_id}"),
+                format!("ByldNav<ByldNavBody{nav_id}>"),
+            )
+        } else {
+            let (field, ty, _) = self.scope_field_desc(top);
+            (field, ty)
+        }
+    }
+
+    fn call_scope_finder(
+        &mut self,
+        cur: usize,
+        row_ids: &[usize],
+        with_items: bool,
+        miss: &str,
+    ) -> String {
+        let chain = self.ancestors(cur);
+        let (top_field, _) = self.top_scope_field(chain[1]);
+        self.scope_finders.insert(cur);
+        if row_ids.is_empty() {
+            return format!(
+                "if Self::byld_find_{cur}(&self.{top_field}, _token).is_none() {{ {miss}; }}\n"
+            );
+        }
+        let mut out = String::from("let Some((");
+        for &rid in row_ids {
+            if with_items {
+                let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+            } else {
+                let _ = write!(out, "ri_{rid}, _, ");
+            }
+        }
+        let _ = writeln!(
+            out,
+            ")) = Self::byld_find_{cur}(&self.{top_field}, _token) else {{ {miss}; }};"
+        );
+        out
+    }
+
+    pub(super) fn emit_scope_finders(&self, out: &mut String) {
+        for &cur in &self.scope_finders {
+            let chain = self.ancestors(cur);
+            let row_ids = self.scope_row_ids(&chain);
+            let (top_field, top_ty) = self.top_scope_field(chain[1]);
+            let ret_ty = if row_ids.is_empty() {
+                "()".to_owned()
+            } else {
+                format!("({})", "usize, usize, ".repeat(row_ids.len()))
+            };
+            let _ = writeln!(
+                out,
+                "#[inline(never)]\n#[allow(dead_code, unused_variables)]\nfn byld_find_{cur}({top_field}: &{top_ty}, _token: usize) -> Option<{ret_ty}> {{"
+            );
+            let mut closes = 0usize;
+            for (idx, &id) in chain.iter().enumerate() {
+                if id == 0 {
+                    continue;
+                }
+                let parent = self.scopes[id].parent.unwrap_or(0);
+                let prefix = if parent == 0 {
+                    String::new()
+                } else {
+                    self.scope_child_prefix(parent)
+                };
+                let is_last = idx + 1 == chain.len();
+                match &self.scopes[id].kind {
+                    ScopeKind::Row { .. } => {
+                        let _ = writeln!(
+                            out,
+                            "for (ri_{id}, &(ii_{id}, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
+                        );
+                        if is_last {
+                            let _ = write!(out, "if _tok_{id} == _token {{ return Some((");
+                            for &rid in &row_ids {
+                                let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                            }
+                            out.push_str(")); }\n");
+                        } else {
+                            let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
+                        }
+                        closes += 1;
+                    }
+                    ScopeKind::Branch => {
+                        let _ = writeln!(
+                            out,
+                            "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
+                        );
+                        if is_last {
+                            let _ = write!(out, "if _s{id}.token == _token {{ return Some((");
+                            for &rid in &row_ids {
+                                let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                            }
+                            out.push_str(")); }\n");
+                        }
+                        closes += 1;
+                    }
+                    ScopeKind::NavCase { nav_id, case_idx } => {
+                        let _ = writeln!(
+                            out,
+                            "for ri_{id} in {prefix}n_{nav_id}.on_screen() {{\nlet ii_{id} = ri_{id};\nif let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get(ri_{id}) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
+                        );
+                        if is_last {
+                            let _ = write!(out, "if _s{id}.token == _token {{ return Some((");
+                            for &rid in &row_ids {
+                                let _ = write!(out, "ri_{rid}, ii_{rid}, ");
+                            }
+                            out.push_str(")); }\n");
+                        }
+                        closes += 2;
+                    }
+                    ScopeKind::Root => unreachable!(),
+                }
+            }
+            for _ in 0..closes {
+                out.push_str("}\n");
+            }
+            out.push_str("None\n}\n");
+        }
     }
 
     fn build_unmount_action_code(&mut self, body: &str, env: &Bindings<'a>) -> (bool, String) {
@@ -4054,83 +4051,8 @@ impl<'a> Lower<'a> {
         }
         let chain = self.ancestors(cur);
         // Phase 1: find the live mounted path matching `_token`.
-        let row_ids: Vec<usize> = chain
-            .iter()
-            .copied()
-            .filter(|&id| {
-                matches!(
-                    self.scopes[id].kind,
-                    ScopeKind::Row { .. } | ScopeKind::NavCase { .. }
-                )
-            })
-            .collect();
-        let mut out = String::from("let mut _found = None;\n'search: {\n");
-        let mut closes = 0usize;
-        for (idx, &id) in chain.iter().enumerate() {
-            if id == 0 {
-                continue;
-            }
-            let parent = self.scopes[id].parent.unwrap_or(0);
-            let prefix = self.scope_child_prefix(parent);
-            let is_last = idx + 1 == chain.len();
-            match &self.scopes[id].kind {
-                ScopeKind::Row { .. } => {
-                    let _ = writeln!(
-                        out,
-                        "for (ri_{id}, &(ii_{id}, _tok_{id})) in {prefix}r_{id}.visible.iter().enumerate() {{"
-                    );
-                    if is_last {
-                        out.push_str("if _tok_");
-                        let _ = write!(out, "{id} == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    } else {
-                        let _ = writeln!(out, "let _s{id} = &{prefix}r_{id}.state[ri_{id}];");
-                    }
-                    closes += 1;
-                }
-                ScopeKind::Branch => {
-                    let _ = writeln!(
-                        out,
-                        "if {prefix}b_{id}.mounted && let Some(_s{id}) = &{prefix}b_{id}.state {{"
-                    );
-                    if is_last {
-                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    }
-                    closes += 1;
-                }
-                ScopeKind::NavCase { nav_id, case_idx } => {
-                    let _ = writeln!(
-                        out,
-                        "for ri_{id} in {prefix}n_{nav_id}.on_screen() {{\nlet ii_{id} = ri_{id};\nif let Some(_ne_{id}) = {prefix}n_{nav_id}.entries.get(ri_{id}) && let ByldNavBody{nav_id}::C{case_idx}(_s{id}, _) = &_ne_{id}.body {{"
-                    );
-                    if is_last {
-                        let _ = write!(out, "if _s{id}.token == _token {{ _found = Some((");
-                        for &rid in &row_ids {
-                            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
-                        }
-                        out.push_str(")); break 'search; }\n");
-                    }
-                    closes += 2;
-                }
-                ScopeKind::Root => unreachable!(),
-            }
-        }
-        for _ in 0..closes {
-            out.push_str("}\n");
-        }
-        out.push_str("}\n");
-        out.push_str("let Some((");
-        for &rid in &row_ids {
-            let _ = write!(out, "ri_{rid}, ii_{rid}, ");
-        }
-        out.push_str(")) = _found else { return None; };\n");
+        let row_ids = self.scope_row_ids(&chain);
+        let mut out = self.call_scope_finder(cur, &row_ids, true, "return None");
 
         // Phase 2: snapshot any referenced loop items BEFORE mutating state.
         let mut needed: HashSet<usize> = HashSet::new();

@@ -36,6 +36,9 @@ pub use app::App;
 
 // Bound the work rustc performs on a single generated dispatch body.
 const HANDLERS_PER_FUNCTION: usize = 32;
+// Move large `when` visit bodies behind a non-inlined closure call so debug
+// builds do not stack their frames inside one giant function.
+const OUTLINE_BRANCH_BYTES: usize = 1024;
 
 use crate::Span;
 use crate::diagnostics::CompileError;
@@ -2798,7 +2801,12 @@ impl<'a> Lower<'a> {
             let Some(id) = ids[which] else {
                 let before = std::mem::take(&mut self.scopes[parent].visit_body);
                 self.passive_branch(members, env, guard)?;
-                bodies[which] = std::mem::replace(&mut self.scopes[parent].visit_body, before);
+                let body = std::mem::replace(&mut self.scopes[parent].visit_body, before);
+                bodies[which] = if body.len() >= OUTLINE_BRANCH_BYTES {
+                    format!("byld_branch(|| {{\n{body}}});\n")
+                } else {
+                    body
+                };
                 continue;
             };
             self.cur_scope = id;
@@ -2813,14 +2821,27 @@ impl<'a> Lower<'a> {
             let at = at(id);
             bodies[which] = if goes[which] {
                 let on = ["_on", "!_on"][which];
-                self.drawn_until_gone(id, &at, on, &body)
+                let outlined = if body.len() >= OUTLINE_BRANCH_BYTES {
+                    format!("byld_branch(|| {{\n{body}}});\n")
+                } else {
+                    body
+                };
+                self.drawn_until_gone(id, &at, on, &outlined)
             } else {
                 let vars = if self.scopes[id].vars.is_empty() {
                     String::new()
                 } else {
                     format!("let _v{id} = &_s{id}.vars;\n")
                 };
-                format!("if {at}.mounted && let Some(_s{id}) = &{at}.state {{\n{vars}{body}}}\n")
+                if vars.len() + body.len() >= OUTLINE_BRANCH_BYTES {
+                    format!(
+                        "if {at}.mounted && let Some(_s{id}) = &{at}.state {{\nbyld_branch(|| {{\n{vars}{body}}});\n}}\n"
+                    )
+                } else {
+                    format!(
+                        "if {at}.mounted && let Some(_s{id}) = &{at}.state {{\n{vars}{body}}}\n"
+                    )
+                }
             };
         }
         let [then, other] = bodies;

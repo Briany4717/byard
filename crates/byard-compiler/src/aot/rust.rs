@@ -1929,7 +1929,13 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("; view.sync_rows(); view");
         }
     }
-    out.push_str("\n}}\n#[allow(dead_code, unused_parens)]\nimpl View {\n");
+    out.push_str("\n}}\n");
+    if model.visit.contains("byld_branch(") {
+        out.push_str(
+            "#[inline(never)]\n#[allow(dead_code)]\nfn byld_branch(run: impl FnOnce()) { run(); }\n",
+        );
+    }
+    out.push_str("#[allow(dead_code, unused_parens)]\nimpl View {\n");
     if controllers {
         lower.calls.methods(
             &mut out,
@@ -2095,27 +2101,30 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             ""
         };
         let current = if model.windows {
-            "self.selected, |_| {}, "
+            "self.selected, &mut |_| {}, "
         } else {
             ""
         };
         let params = if model.windows {
-            "_active:Option<usize>,mut _found:impl FnMut(NativeWindow),"
+            "_active:Option<usize>,_found:&mut dyn FnMut(NativeWindow),"
         } else {
             ""
         };
-        let _=writeln!(out,"self.visit_bar({active}&mut send,false,None,|_|{{}});
+        let _ = writeln!(
+            out,
+            "self.visit_bar({active}&mut send,false,None,&mut |_|{{}});
         }}
         pub fn menu_entries(&self)->Vec<MenuEntry>{{
             self.collect_menu(None)
         }}
         pub fn collect_menu(&self,context:Option<usize>)->Vec<MenuEntry>{{
             let mut entries=Vec::new();
-            self.visit_bar({current}|_|{{}},true,context,|bar|entries=bar);
+            self.visit_bar({current}&mut |_|{{}},true,context,&mut |bar|entries=bar);
             entries
         }}
         #[allow(unused_variables,unused_mut,unused_assignments,unused_parens)]
-        fn visit_bar(&self,{params}mut send:impl FnMut(Node<'_>),_collect:bool,_context:Option<usize>,mut _bar:impl FnMut(Vec<MenuEntry>)){{");
+        fn visit_bar(&self,{params}mut send:&mut dyn FnMut(Node<'_>),_collect:bool,_context:Option<usize>,_bar:&mut dyn FnMut(Vec<MenuEntry>)){{"
+        );
     }
     if !model.integers.is_empty() {
         out.push_str("let _rstate = &self.state;\n");
@@ -2222,40 +2231,86 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             } else {
                 ("", "")
             };
-            let _ = writeln!(
-                out,
-                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn {fn_name}(&mut self, effect: usize, _token: usize, {more}update: &mut Update){answer} {{"
-            );
-            if watches {
-                out.push_str("let mut _fired = false;\n");
-            }
-            if model.uses_clock {
-                out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
-            }
-            if lower.has_nav {
-                out.push_str("let _rns = &mut self.navs;\n");
-            }
-            out.push_str("match effect {\n");
-            for (eid, fx) in model.effects.iter().enumerate() {
-                let want = match fx.kind {
-                    super::EffectKind::Mount => matches_kind == 0,
-                    super::EffectKind::Unmount => matches_kind == 1,
-                    super::EffectKind::Timer { .. } => matches_kind == 2,
-                    super::EffectKind::Change => watches,
-                    super::EffectKind::MemoryPressure
-                    | super::EffectKind::NotificationClick
-                    | super::EffectKind::Shortcut => false,
-                };
-                if want {
+            let arms: Vec<(usize, &str)> = model
+                .effects
+                .iter()
+                .enumerate()
+                .filter_map(|(eid, fx)| {
+                    let want = match fx.kind {
+                        super::EffectKind::Mount => matches_kind == 0,
+                        super::EffectKind::Unmount => matches_kind == 1,
+                        super::EffectKind::Timer { .. } => matches_kind == 2,
+                        super::EffectKind::Change => watches,
+                        super::EffectKind::MemoryPressure
+                        | super::EffectKind::NotificationClick
+                        | super::EffectKind::Shortcut => false,
+                    };
+                    want.then_some((eid, fx.action_code.as_str()))
+                })
+                .collect();
+            let batch_allow = "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]";
+            if watches && arms.len() > 16 {
+                for (chunk_idx, chunk) in arms.chunks(16).enumerate() {
                     let _ = writeln!(
                         out,
-                        "{eid} => {{ let _ = (|| -> Option<()> {{ {} Some(()) }})(); }}",
-                        fx.action_code
+                        "#[inline(never)]\n{batch_allow}\nfn {fn_name}_{chunk_idx}(&mut self, effect: usize, _token: usize, _fresh: bool, update: &mut Update) -> bool {{"
+                    );
+                    out.push_str("let mut _fired = false;\n");
+                    if model.uses_clock {
+                        out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+                    }
+                    if lower.has_nav {
+                        out.push_str("let _rns = &mut self.navs;\n");
+                    }
+                    out.push_str("match effect {\n");
+                    for &(eid, action_code) in chunk {
+                        let _ = writeln!(
+                            out,
+                            "{eid} => {{ let _ = (|| -> Option<()> {{ {action_code} Some(()) }})(); }}"
+                        );
+                    }
+                    out.push_str("_ => {}\n}\n_fired\n}\n");
+                }
+                let _ = writeln!(
+                    out,
+                    "{batch_allow}\nfn {fn_name}(&mut self, effect: usize, _token: usize, _fresh: bool, update: &mut Update) -> bool {{\nmatch effect {{"
+                );
+                for (chunk_idx, chunk) in arms.chunks(16).enumerate() {
+                    let pat = chunk
+                        .iter()
+                        .map(|(eid, _)| eid.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    let _ = writeln!(
+                        out,
+                        "{pat} => self.{fn_name}_{chunk_idx}(effect, _token, _fresh, update),"
                     );
                 }
+                out.push_str("_ => false,\n}\n}\n");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{batch_allow}\nfn {fn_name}(&mut self, effect: usize, _token: usize, {more}update: &mut Update){answer} {{"
+                );
+                if watches {
+                    out.push_str("let mut _fired = false;\n");
+                }
+                if model.uses_clock {
+                    out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+                }
+                if lower.has_nav {
+                    out.push_str("let _rns = &mut self.navs;\n");
+                }
+                out.push_str("match effect {\n");
+                for &(eid, action_code) in &arms {
+                    let _ = writeln!(
+                        out,
+                        "{eid} => {{ let _ = (|| -> Option<()> {{ {action_code} Some(()) }})(); }}"
+                    );
+                }
+                out.push_str("_ => {}\n}\n");
+                out.push_str(if watches { "_fired\n}\n" } else { "}\n" });
             }
-            out.push_str("_ => {}\n}\n");
-            out.push_str(if watches { "_fired\n}\n" } else { "}\n" });
         }
         if let (Some(_), Some((mp_id, moderate_idx, critical_idx))) = (&memory_pressure, mp_enum) {
             let _ = writeln!(
@@ -2312,26 +2367,73 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             );
         }
         if shortcuts.is_some() {
-            out.push_str(
-                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn run_shortcut(&mut self, effect: usize, _token: usize, _mods: u8, _key: &str, _held: bool, update: &mut Update) -> u8 {\nlet mut _outcome_val = 0u8;\nlet _outcome = &mut _outcome_val;\n",
-            );
-            if model.uses_clock {
-                out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
-            }
-            if lower.has_nav {
-                out.push_str("let _rns = &mut self.navs;\n");
-            }
-            out.push_str("match effect {\n");
-            for (eid, fx) in model.effects.iter().enumerate() {
-                if matches!(fx.kind, super::EffectKind::Shortcut) {
+            let shortcut_arms: Vec<(usize, &str)> = model
+                .effects
+                .iter()
+                .enumerate()
+                .filter_map(|(eid, fx)| {
+                    matches!(fx.kind, super::EffectKind::Shortcut)
+                        .then_some((eid, fx.action_code.as_str()))
+                })
+                .collect();
+            let batch_allow = "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]";
+            if shortcut_arms.len() > 16 {
+                for (chunk_idx, chunk) in shortcut_arms.chunks(16).enumerate() {
                     let _ = writeln!(
                         out,
-                        "{eid} => {{ let _ = (|| -> Option<()> {{ {} Some(()) }})(); }}",
-                        fx.action_code
+                        "#[inline(never)]\n{batch_allow}\nfn run_shortcut_{chunk_idx}(&mut self, effect: usize, _token: usize, _mods: u8, _key: &str, _held: bool, update: &mut Update) -> u8 {{\nlet mut _outcome_val = 0u8;\nlet _outcome = &mut _outcome_val;"
+                    );
+                    if model.uses_clock {
+                        out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+                    }
+                    if lower.has_nav {
+                        out.push_str("let _rns = &mut self.navs;\n");
+                    }
+                    out.push_str("match effect {\n");
+                    for &(eid, action_code) in chunk {
+                        let _ = writeln!(
+                            out,
+                            "{eid} => {{ let _ = (|| -> Option<()> {{ {action_code} Some(()) }})(); }}"
+                        );
+                    }
+                    out.push_str("_ => {}\n}\n_outcome_val\n}\n");
+                }
+                let _ = writeln!(
+                    out,
+                    "{batch_allow}\nfn run_shortcut(&mut self, effect: usize, _token: usize, _mods: u8, _key: &str, _held: bool, update: &mut Update) -> u8 {{\nmatch effect {{"
+                );
+                for (chunk_idx, chunk) in shortcut_arms.chunks(16).enumerate() {
+                    let pat = chunk
+                        .iter()
+                        .map(|(eid, _)| eid.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    let _ = writeln!(
+                        out,
+                        "{pat} => self.run_shortcut_{chunk_idx}(effect, _token, _mods, _key, _held, update),"
                     );
                 }
+                out.push_str("_ => 0u8,\n}\n}\n");
+            } else {
+                out.push_str(batch_allow);
+                out.push_str(
+                    "\nfn run_shortcut(&mut self, effect: usize, _token: usize, _mods: u8, _key: &str, _held: bool, update: &mut Update) -> u8 {\nlet mut _outcome_val = 0u8;\nlet _outcome = &mut _outcome_val;\n",
+                );
+                if model.uses_clock {
+                    out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
+                }
+                if lower.has_nav {
+                    out.push_str("let _rns = &mut self.navs;\n");
+                }
+                out.push_str("match effect {\n");
+                for &(eid, action_code) in &shortcut_arms {
+                    let _ = writeln!(
+                        out,
+                        "{eid} => {{ let _ = (|| -> Option<()> {{ {action_code} Some(()) }})(); }}"
+                    );
+                }
+                out.push_str("_ => {}\n}\n_outcome_val\n}\n");
             }
-            out.push_str("_ => {}\n}\n_outcome_val\n}\n");
             let _ = write!(
                 out,
                 "/// Fire the innermost mounted, enabled shortcut matching `(mods, key)`.\n\
@@ -2551,6 +2653,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     fn apply_input(&mut self, event: Input<'_>, _exact: bool) -> Option<Update> {
 ",
     );
+    let mut helpers = String::new();
     if model
         .controls
         .iter()
@@ -2567,39 +2670,104 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("let mut update = Update { changed: false, overflow: None");
         out.push_str(unhandled);
         out.push_str(" };\nmatch event {\n");
-        let emit_arms = |out: &mut String, kind: ControlKind, submit: bool| {
-            for (id, ctrl) in model.controls.iter().enumerate() {
-                let matches_kind = matches!(
-                    (kind, &ctrl.kind),
-                    (ControlKind::TextField, ControlKind::TextField)
-                        | (ControlKind::Toggle, ControlKind::Toggle)
-                        | (ControlKind::Slider, ControlKind::Slider)
+        let mut emit_input_kind = |out: &mut String,
+                                   tag: &str,
+                                   extra_sig: &str,
+                                   extra_call: &str,
+                                   kind: ControlKind,
+                                   submit: bool| {
+            let arms: Vec<(usize, &super::controls::ControlCode)> = model
+                .controls
+                .iter()
+                .enumerate()
+                .filter(|(_, ctrl)| {
+                    matches!(
+                        (kind, &ctrl.kind),
+                        (ControlKind::TextField, ControlKind::TextField)
+                            | (ControlKind::Toggle, ControlKind::Toggle)
+                            | (ControlKind::Slider, ControlKind::Slider)
+                    )
+                })
+                .collect();
+            if arms.len() <= 16 {
+                for (id, ctrl) in arms {
+                    let body = if submit { &ctrl.submit } else { &ctrl.code };
+                    if ctrl.dynamic {
+                        let _ = writeln!(
+                            out,
+                            "{id} => {{ let _token = control / CONTROL_COUNT; {body} }}"
+                        );
+                    } else {
+                        let _ =
+                            writeln!(out, "{id} if control / CONTROL_COUNT == 0 => {{ {body} }}");
+                    }
+                }
+                return;
+            }
+            let batch_allow = "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]";
+            for (chunk_idx, chunk) in arms.chunks(16).enumerate() {
+                let _ = writeln!(
+                    helpers,
+                    "#[inline(never)]\n{batch_allow}\nfn apply_input_{tag}_{chunk_idx}(&mut self, control: usize, {extra_sig}update: &mut Update) -> Option<()> {{"
                 );
-                if !matches_kind {
-                    continue;
+                if model.uses_clock {
+                    helpers.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
                 }
-                let body = if submit { &ctrl.submit } else { &ctrl.code };
-                if ctrl.dynamic {
-                    let _ = writeln!(
-                        out,
-                        "{id} => {{ let _token = control / CONTROL_COUNT; {body} }}"
-                    );
-                } else {
-                    let _ = writeln!(out, "{id} if control / CONTROL_COUNT == 0 => {{ {body} }}");
+                if lower.has_nav {
+                    helpers.push_str("let _rns = &mut self.navs;\n");
                 }
+                helpers.push_str("match control % CONTROL_COUNT {\n");
+                for &(id, ctrl) in chunk {
+                    let body = if submit { &ctrl.submit } else { &ctrl.code };
+                    if ctrl.dynamic {
+                        let _ = writeln!(
+                            helpers,
+                            "{id} => {{ let _token = control / CONTROL_COUNT; {body} Some(()) }}"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            helpers,
+                            "{id} if control / CONTROL_COUNT == 0 => {{ {body} Some(()) }}"
+                        );
+                    }
+                }
+                helpers.push_str("_ => None,\n}\n}\n");
+                let pat = chunk
+                    .iter()
+                    .map(|(id, _)| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let _ = writeln!(
+                    out,
+                    "{pat} => {{ self.apply_input_{tag}_{chunk_idx}(control, {extra_call}&mut update)?; }},"
+                );
             }
         };
         out.push_str("Input::Text { control, value: _text } => match control % CONTROL_COUNT {\n");
-        emit_arms(&mut out, ControlKind::TextField, false);
+        emit_input_kind(
+            &mut out,
+            "text",
+            "_text: &str, ",
+            "_text, ",
+            ControlKind::TextField,
+            false,
+        );
         out.push_str("_ => return None,\n},\n");
         out.push_str("Input::Submit { control } => match control % CONTROL_COUNT {\n");
-        emit_arms(&mut out, ControlKind::TextField, true);
+        emit_input_kind(&mut out, "submit", "", "", ControlKind::TextField, true);
         out.push_str("_ => return None,\n},\n");
         out.push_str("Input::Toggle { control } => match control % CONTROL_COUNT {\n");
-        emit_arms(&mut out, ControlKind::Toggle, false);
+        emit_input_kind(&mut out, "toggle", "", "", ControlKind::Toggle, false);
         out.push_str("_ => return None,\n},\n");
         out.push_str("Input::Slide { control, value: _raw } => match control % CONTROL_COUNT {\n");
-        emit_arms(&mut out, ControlKind::Slider, false);
+        emit_input_kind(
+            &mut out,
+            "slide",
+            "_raw: f64, ",
+            "_raw, ",
+            ControlKind::Slider,
+            false,
+        );
         out.push_str("_ => return None,\n},\n");
         out.push_str("}\n");
         if lower.has_effects {
@@ -2610,6 +2778,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("Some(update)\n");
     }
     out.push_str("}\n");
+    out.push_str(&helpers);
     if model.platform_commands {
         out.push_str("    /// Drain platform commands in source order.\n    pub fn take_platform_commands(&mut self)->Vec<PlatformCommand>{std::mem::take(&mut self.vars.platform_commands)}\n");
     }

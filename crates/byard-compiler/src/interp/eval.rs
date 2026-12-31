@@ -1199,6 +1199,9 @@ pub struct Interpreter {
     /// How far each scroll view drawn in this frame can go, by the `var` its
     /// offset is: past counting while it holds nothing.
     scroll_ends: Vec<(SignalId, f32)>,
+    /// Per-`ScrollView` measured row height metrics for windowed lists, keyed
+    /// by element uid with the last `frame_seq` that visited it.
+    row_metrics: std::collections::HashMap<u32, (byard_core::controls::scroll::RowMetrics, u64)>,
     /// The code editors' views, measured widths and events to fire
     /// (RFC-0079).
     #[cfg(feature = "code-editor")]
@@ -3211,6 +3214,10 @@ impl Interpreter {
         self.anim_slot = AnimSlot::default();
         // Every scroll view has said by now how far it can go.
         self.hold_offsets_to_the_end();
+        if shared.is_none() && !self.row_metrics.is_empty() {
+            let seq = self.frame_seq;
+            self.row_metrics.retain(|_, (_, seen)| *seen == seq);
+        }
         if self.popup.frame.is_some() {
             self.end_popup_frame();
         }

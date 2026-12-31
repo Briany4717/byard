@@ -1265,7 +1265,8 @@ impl Interpreter {
                     ..
                 } => {
                     if name.as_str() == "ScrollView" {
-                        dirtied |= self.prepare_row_window(attrs, children, env_snapshot.as_ref());
+                        dirtied |=
+                            self.prepare_row_window(*uid, attrs, children, env_snapshot.as_ref());
                     }
                     let moved = self.reconcile_structure(children, depth + 1);
                     // RFC-0068 §5: a window whose own structure moved has to be
@@ -2092,6 +2093,7 @@ impl Interpreter {
                     .flatten();
                 let subtree_start = flat_ids.len();
                 let out = self.build_box_layout(
+                    *uid,
                     name,
                     attrs,
                     StateSource {
@@ -2258,8 +2260,10 @@ impl Interpreter {
 
     /// The `Box`-family layout body, split out so its one caller can bracket it
     /// with the box's restored instance environment across every early return.
+    #[allow(clippy::too_many_arguments)]
     fn build_box_layout(
         &mut self,
+        uid: u32,
         name: &Symbol,
         attrs: &[Attr],
         states: StateSource<'_>,
@@ -2401,7 +2405,7 @@ impl Interpreter {
                 // the concrete row nodes, then window over them, so
                 // virtualization still lays out only the visible slice.
                 let rows = self.expand_concrete(rows_raw, pools);
-                if let Some(win) = self.list_window(attrs, rows_raw, pools, rows.len()) {
+                if let Some(win) = self.list_window(uid, attrs, rows_raw, pools, rows.len()) {
                     let parent = flat_ids.len();
                     let opened = self.record_open();
                     let list_id = self
@@ -2716,10 +2720,8 @@ impl Interpreter {
         flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
-        #[allow(clippy::cast_precision_loss)]
-        let top_h = win.start as f32 * win.row_height;
-        #[allow(clippy::cast_precision_loss)]
-        let bottom_h = (win.n - win.end) as f32 * win.row_height;
+        let top_h = win.top_spacer;
+        let bottom_h = win.bottom_spacer;
 
         let mut child_ids = self.retained.take_children(win.end - win.start + 2);
         let parent = flat_ids.len();

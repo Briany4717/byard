@@ -131,6 +131,7 @@ impl Placed {
 pub(super) struct Offsets {
     visit: u64,
     pending: Vec<(usize, usize, f32)>,
+    control_adjust: Vec<(usize, f32)>,
     ends: FxHashMap<usize, (f32, f32)>,
     kept: FxHashMap<usize, ([f32; 2], u64)>,
     fractions: FxHashMap<usize, (f32, u64)>,
@@ -142,7 +143,29 @@ impl Offsets {
         self.visit += 1;
         self.ends.clear();
         self.pending.clear();
+        self.control_adjust.clear();
         self.fraction_changed = false;
+    }
+
+    pub const fn visit(&self) -> u64 {
+        self.visit
+    }
+
+    pub fn push_adjust(&mut self, id: usize, axis: usize, value: f32) {
+        self.pending.push((id, axis, value));
+    }
+
+    pub fn push_control_adjust(&mut self, control: usize, value: f32) {
+        self.control_adjust.push((control, value));
+    }
+
+    #[cfg(test)]
+    pub fn pending_for(&self, id: usize, axis: usize) -> Option<f32> {
+        self.pending
+            .iter()
+            .rev()
+            .find(|&&(p_id, p_axis, _)| p_id == id && p_axis == axis)
+            .map(|&(_, _, val)| val)
     }
 
     /// Forgets the ones this visit did not have: one that comes back starts
@@ -508,6 +531,13 @@ impl<V: View> Runtime<V> {
         while let Some((id, axis, end)) = offsets.pending.pop() {
             changed |= offsets.set(id, axis, end);
         }
+        while let Some((control, value)) = offsets.control_adjust.pop() {
+            Self::report_overflow(self.view.input(Input::Slide {
+                control,
+                value: f64::from(value),
+            }));
+            changed = true;
+        }
         for (&control, &(at, end)) in &offsets.ends {
             if at > end + OFFSET_SLACK {
                 Self::report_overflow(self.view.input(Input::Slide {
@@ -518,6 +548,7 @@ impl<V: View> Runtime<V> {
             }
         }
         changed |= offsets.fraction_changed;
+        changed |= self.scene.row_metrics_changed;
         // Keep this frame's layout until the next visit. The offset is
         // current, but labels and other readers still show the drawn value.
         self.dirty |= changed;
@@ -1195,7 +1226,7 @@ impl<V: View> Runtime<V> {
 
 impl Offsets {
     /// Puts axis `i` of `id` at `to`, and says whether there is such a one.
-    fn set(&mut self, id: usize, i: usize, to: f32) -> bool {
+    pub(super) fn set(&mut self, id: usize, i: usize, to: f32) -> bool {
         let kept = self.kept.get_mut(&id);
         kept.map(|(at, _)| at[i] = to).is_some()
     }

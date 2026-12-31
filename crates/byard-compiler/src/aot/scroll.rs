@@ -185,12 +185,18 @@ impl<'a> Lower<'a> {
             said[at] = Some(*attr);
             false
         });
-        let [Some(windowed), Some(tall)] = said else {
+        let [Some(windowed), tall_attr] = said else {
             return Ok(None);
         };
         let span = windowed.span;
         let windowed = self.compile_bool_prop(windowed, env)?;
-        let tall = self.number(prop(tall)?, env)?;
+        let tall = match tall_attr {
+            Some(tall) => self.number(prop(tall)?, env)?,
+            None => format!(
+                "{:.1}_f32",
+                byard_core::controls::scroll::DEFAULT_ROW_HEIGHT
+            ),
+        };
         if axes(attrs)? != [false, true] {
             return Ok(None);
         }

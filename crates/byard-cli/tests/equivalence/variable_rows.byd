@@ -1,0 +1,50 @@
+//# wheel: 60 60 0 -5
+//# wheel: 60 60 0 2
+//# tap: Expand
+//# tap: Fewer
+//# wheel: 200 60 0 -4
+//# window: width=320 height=180
+
+// Windowed lists with variable row heights and with no explicit `row_height`.
+View Main() {
+    var down = 0.0
+    var expanded = false
+    var most = 80
+
+    Column #[gap: 8, p: 8] {
+        Row #[gap: 8, height: 110] {
+            ScrollView #[
+                width: 120,
+                height: 110,
+                offset: (0, down),
+                windowed: true,
+                row_height: 30,
+            ] {
+                Column {
+                    for i in 0..most {
+                        Row #[
+                            height: (expanded && i == 0) ? 64 : (i % 3 == 0 ? 52 : 24),
+                            align: center,
+                        ] {
+                            Text("Var {i}") #[size: 12]
+                        }
+                    }
+                }
+            }
+            ScrollView #[width: 120, height: 110, windowed: true] {
+                Column {
+                    for i in 0..most {
+                        Row #[height: 28, align: center] {
+                            Text("Def {i}") #[size: 12]
+                        }
+                    }
+                }
+            }
+        }
+        Row #[gap: 8] {
+            Button("Expand") => expanded = !expanded
+            Button("Fewer") => most = 12
+            Text("{down.round()}")
+        }
+    }
+}

@@ -15,7 +15,7 @@ use crate::diagnostics::Span;
 use crate::interp::env::{Captured, Scope, SignalId, Value};
 use crate::parser::ast::{Attr, AttrKind, Expr, Member};
 use byard_core::controls::scroll::{
-    OFFSET_SLACK, can_scroll, offset_limit, rows_in_view, scrolled,
+    DEFAULT_ROW_HEIGHT, OFFSET_SLACK, RowMetrics, can_scroll, offset_limit, scrolled,
 };
 
 /// RFC-0021 pull-to-refresh geometry, in logical px. The pull region resists with
@@ -182,10 +182,20 @@ pub(super) struct WindowSpec {
     pub(super) start: usize,
     /// One past the last materialised row (`start..end` is the live slice).
     pub(super) end: usize,
-    /// Fixed per-row extent in logical px (spacing folded in).
+    /// Estimated per-row extent in logical px.
     pub(super) row_height: f32,
-    /// Total row count, so the trailing spacer covers `n − end` rows.
+    /// Leading spacer height covering rows `0..start`.
+    pub(super) top_spacer: f32,
+    /// Trailing spacer height covering rows `end..n`.
+    pub(super) bottom_spacer: f32,
+    /// Total row count.
     pub(super) n: usize,
+    /// Owning `ScrollView` element uid for row metric lookup.
+    pub(super) scroll_uid: u32,
+    /// Vertical scroll offset used to compute this window.
+    pub(super) offset_y: f32,
+    /// Signal backing vertical scroll offset, when writable.
+    pub(super) offset_y_sig: Option<SignalId>,
 }
 
 impl WindowSpec {
@@ -486,6 +496,7 @@ impl Interpreter {
     /// offset within one render, identically in build and render.
     pub(super) fn scroll_window(
         &mut self,
+        sv_uid: u32,
         sv_attrs: &[Attr],
         child_count: usize,
     ) -> Option<WindowSpec> {
@@ -501,7 +512,11 @@ impl Interpreter {
         ) {
             return None;
         }
-        let row_height = self.eval_px_prop(sv_attrs, "row_height").unwrap_or(0.0);
+        let row_height = if sv_attrs.iter().any(|a| a.name.as_str() == "row_height") {
+            self.eval_px_prop(sv_attrs, "row_height").unwrap_or(0.0)
+        } else {
+            DEFAULT_ROW_HEIGHT
+        };
         // The rows to build are chosen before layout has run, so the viewport's
         // own height is not known yet. An explicit `height` is exact. Without
         // one the view's size comes from `grow`, its parent, or min/max, none
@@ -513,14 +528,48 @@ impl Interpreter {
             .eval_px_prop(sv_attrs, "height")
             .unwrap_or(self.viewport.1);
         let (_, offset_y) = self.resolve_axis_pair(sv_attrs, "offset", (0.0, 0.0));
-        let rows = rows_in_view(offset_y, viewport_h, row_height, child_count)?;
+        let (_, offset_y_sig) = self.resolve_offset_sigs(sv_attrs);
+        let seq = self.frame_seq;
+        let entry = self
+            .row_metrics
+            .entry(sv_uid)
+            .or_insert_with(|| (RowMetrics::new(row_height, child_count), seq));
+        entry.1 = seq;
+        entry.0.sync(row_height, child_count);
+        let win = entry.0.window(offset_y, viewport_h)?;
         Some(WindowSpec {
             recycled: false,
-            start: rows.start,
-            end: rows.end,
+            start: win.range.start,
+            end: win.range.end,
             row_height,
+            top_spacer: win.top_spacer,
+            bottom_spacer: win.bottom_spacer,
             n: child_count,
+            scroll_uid: sv_uid,
+            offset_y,
+            offset_y_sig,
         })
+    }
+
+    /// Feeds laid-out heights of the visible slice back into `RowMetrics` and
+    /// preserves the scroll anchor when rows strictly above the viewport change
+    /// height.
+    pub(super) fn record_measured_rows(&mut self, win: WindowSpec, heights: &[f32]) {
+        let Some((metrics, _)) = self.row_metrics.get_mut(&win.scroll_uid) else {
+            return;
+        };
+        let (changed, anchor_shift) = metrics.record_batch(win.start, win.offset_y, heights);
+        if !changed {
+            return;
+        }
+        self.retained.invalidated = true;
+        self.any_active = true;
+        if anchor_shift.abs() > 0.5
+            && let Some(sig) = win.offset_y_sig
+        {
+            let next = (self.peek_scroll(sig) + anchor_shift).max(0.0);
+            self.write_scroll(sig, next);
+        }
     }
 
     /// The transform a `ScrollView` child is drawn under: the one it inherits
@@ -1489,6 +1538,7 @@ impl Interpreter {
     /// this exact window, even when adjacent items have equal values.
     pub(super) fn prepare_row_window(
         &mut self,
+        sv_uid: u32,
         attrs: &[Attr],
         children: &[RenderNode],
         env: Option<&Captured>,
@@ -1511,10 +1561,12 @@ impl Interpreter {
             let count = items.len();
             let base = self.env.len();
             self.env.restore(env);
-            let window = self.scroll_window(attrs, count).map(|w| WindowSpec {
-                recycled: true,
-                ..w
-            });
+            let window = self
+                .scroll_window(sv_uid, attrs, count)
+                .map(|w| WindowSpec {
+                    recycled: true,
+                    ..w
+                });
             self.env.truncate(base);
             window
         } else {
@@ -1555,6 +1607,7 @@ impl Interpreter {
 
     pub(super) fn list_window(
         &mut self,
+        sv_uid: u32,
         attrs: &[Attr],
         rows: &[RenderNode],
         pools: super::layout::Pools<'_>,
@@ -1565,7 +1618,7 @@ impl Interpreter {
         {
             return Some(window);
         }
-        self.scroll_window(attrs, count)
+        self.scroll_window(sv_uid, attrs, count)
     }
 }
 

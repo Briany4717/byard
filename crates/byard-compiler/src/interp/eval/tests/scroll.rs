@@ -2141,3 +2141,198 @@ fn an_align_is_kept_on_either_side_of_the_axis() {
     assert_eq!(left("axis: horizontal, align: center"), 80);
     assert_eq!(left("align: center, axis: horizontal"), 80);
 }
+
+#[test]
+fn windowed_variable_height_rows_measure_exact_extent_and_positions() {
+    let src = format!(
+        "View V() {{ var y: Float = 0.0 \
+             ScrollView #[width: 200, height: 100, row_height: 30, windowed: true, offset: (0, y)] {{ \
+                 Column {{ \
+                     for i in [{}] {{ \
+                         Box #[bg: 0x6495ED, width: 180, height: i % 3 == 0 ? 60 : 24] {{}} \
+                     }} \
+                 }} \
+             }} }}",
+        (0..100)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let (mut interp, tree) = lower_named(&src, "V");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let y = interp
+        .var_signal(&Symbol::intern("y"))
+        .unwrap_or_else(|| panic!("y signal"));
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    // Second frame applies measured deltas and settles.
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert!(
+        interp.atlas_node_count() < 40,
+        "expected O(visible) nodes, got {}",
+        interp.atlas_node_count()
+    );
+    let ys: Vec<f32> = frame
+        .instances()
+        .iter()
+        .map(|b| b.rect[1] + b.transform.translate[1])
+        .collect();
+    assert!(ys.len() >= 3, "got {ys:?}");
+    assert!((ys[0] - 0.0).abs() < 0.5, "{ys:?}");
+    assert!((ys[1] - 60.0).abs() < 0.5, "{ys:?}");
+    assert!((ys[2] - 84.0).abs() < 0.5, "{ys:?}");
+
+    // Jumping past the end clamps to the measured-so-far total (top + bottom
+    // slices measured, middle rows still at the 30 px estimate), never the
+    // naive 100 * 30 = 3000.
+    interp.write_var(y, Value::Float(100_000.0));
+    for _ in 0..4 {
+        interp.tick();
+        frame.clear();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+    }
+    let Value::Float(clamped_jump) = interp.peek(y) else {
+        panic!("expected float offset");
+    };
+    assert!(
+        clamped_jump > 2900.0,
+        "measured top+bottom rows must extend max scroll past 2900, got {clamped_jump}"
+    );
+    assert!(
+        interp.atlas_node_count() < 40,
+        "expected O(visible) nodes after jumping to end, got {}",
+        interp.atlas_node_count()
+    );
+
+    // Stepping through the list measures every row so total converges to the
+    // exact sum of row heights (3524 px -> max scroll 3424 px).
+    let mut expected_total = 0.0_f32;
+    for i in 0..100 {
+        expected_total += if i % 3 == 0 { 60.0 } else { 24.0 };
+    }
+    let mut pos = 0.0_f64;
+    while pos <= f64::from(expected_total) {
+        interp.write_var(y, Value::Float(pos));
+        interp.tick();
+        frame.clear();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        pos += 80.0;
+    }
+    interp.write_var(y, Value::Float(100_000.0));
+    for _ in 0..4 {
+        interp.tick();
+        frame.clear();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+    }
+    let Value::Float(clamped) = interp.peek(y) else {
+        panic!("expected float offset");
+    };
+    assert!(
+        (clamped - f64::from(expected_total - 100.0)).abs() < 2.0,
+        "clamped={clamped}, expected={}",
+        expected_total - 100.0
+    );
+}
+
+#[test]
+fn windowed_without_row_height_uses_default_estimate_and_refines() {
+    let src = format!(
+        "View V() {{ var y: Float = 0.0 \
+             ScrollView #[width: 200, height: 100, windowed: true, offset: (0, y)] {{ \
+                 Column {{ \
+                     for i in [{}] {{ \
+                         Box #[bg: 0x2288FF, width: 180, height: 25] {{}} \
+                     }} \
+                 }} \
+             }} }}",
+        (0..200)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let (mut interp, tree) = lower_named(&src, "V");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert!(
+        interp.atlas_node_count() < 40,
+        "expected O(visible) nodes without row_height, got {}",
+        interp.atlas_node_count()
+    );
+    let ys: Vec<f32> = frame
+        .instances()
+        .iter()
+        .map(|b| b.rect[1] + b.transform.translate[1])
+        .collect();
+    assert!(ys.len() >= 4, "got {ys:?}");
+    assert!((ys[0] - 0.0).abs() < 0.5, "{ys:?}");
+    assert!((ys[1] - 25.0).abs() < 0.5, "{ys:?}");
+    assert!((ys[2] - 50.0).abs() < 0.5, "{ys:?}");
+}
+
+#[test]
+fn windowed_variable_height_preserves_scroll_anchor_when_above_rows_grow() {
+    let src = format!(
+        "View V() {{ \
+             var y: Float = 300.0 \
+             var expand = false \
+             ScrollView #[width: 200, height: 100, row_height: 20, windowed: true, offset: (0, y)] {{ \
+                 Column {{ \
+                     for i in [{}] {{ \
+                         Box #[bg: i == 15 ? 0xFF5500 : 0x6495ED, width: 180, height: (expand && i < 15) ? 50 : 20] {{}} \
+                     }} \
+                 }} \
+             }} }}",
+        (0..100)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let (mut interp, tree) = lower_named(&src, "V");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let y = interp
+        .var_signal(&Symbol::intern("y"))
+        .unwrap_or_else(|| panic!("y signal"));
+    let expand = interp
+        .var_signal(&Symbol::intern("expand"))
+        .unwrap_or_else(|| panic!("expand signal"));
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    // Find row 15's Y position before expanding rows above it.
+    let orange_y = |f: &byard_core::frame::RenderFrame| -> f32 {
+        let Some(b) = f
+            .instances()
+            .iter()
+            .find(|b| b.color[0] > 0.8 && b.color[2] < 0.2)
+        else {
+            panic!("anchor row 15 should be visible");
+        };
+        b.rect[1] + b.transform.translate[1]
+    };
+    let before = orange_y(&frame);
+    interp.write_var(expand, Value::Bool(true));
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let Value::Float(after_y) = interp.peek(y) else {
+        panic!("expected float offset");
+    };
+    assert!(
+        (after_y - 360.0).abs() < 1.0,
+        "expected offset shifted by +60 from overscan rows 13 and 14, got {after_y}"
+    );
+    let after = orange_y(&frame);
+    assert!(
+        (after - before).abs() < 1.0,
+        "anchor row moved from {before} to {after}"
+    );
+}

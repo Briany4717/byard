@@ -1637,7 +1637,7 @@ impl Interpreter {
                             // RFC-0018: count the expanded rows (a reactive `for`
                             // is one node that expands to N), mirroring the build.
                             let n = self.expand_concrete(rows, pools).len();
-                            self.list_window(attrs, rows, pools, n)
+                            self.list_window(*uid, attrs, rows, pools, n)
                         }
                         _ => None,
                     }
@@ -1701,11 +1701,21 @@ impl Interpreter {
                         child_clip,
                         pools,
                     );
+                    let mut measured = Vec::with_capacity(win.end.saturating_sub(win.start));
                     for (i, row) in rows.visible(win).enumerate() {
+                        let child_id = flat_ids[*flat_idx].id;
+                        let h = self
+                            .atlas
+                            .resolved_rect(child_id)
+                            .ok()
+                            .flatten()
+                            .map_or(win.row_height, |r| r.height);
+                        measured.push(h);
                         let out = left_out.get(i) == Some(&true);
                         render_child(self, row, out, frame, flat_idx);
                     }
                     *flat_idx += 1;
+                    self.record_measured_rows(win, &measured);
                 } else if let Some(pin) = header_pin {
                     // RFC-0021 collapsing header: the first child (the header) is
                     // pinned to the viewport top (its scroll translate undone on Y)

@@ -14,10 +14,11 @@ use byard_core::atlas::{
     TextLeaf,
 };
 use byard_core::controls::overlay::{self, Anchor};
-use byard_core::controls::scroll::rows_in_view;
+use byard_core::controls::scroll::{RowMetrics, rows_in_view};
 use byard_core::frame::{MotionCurve, Shadow, Viewport};
 use byard_core::light::{Glow, Glows};
 use byard_core::text::TextMeasurer;
+use rustc_hash::FxHashMap;
 
 use super::area::{Area, Event, Kept};
 use super::effects::{Effects, Motions, Moving, Plays, Start};
@@ -270,6 +271,17 @@ struct Cut {
     trailing: Option<f32>,
 }
 
+struct MeasuredGroup {
+    scroll_id: usize,
+    scroll_at: usize,
+    list: usize,
+    first_row_item: usize,
+    start: usize,
+    end: usize,
+    headers: f32,
+    offset_y: f32,
+}
+
 /// Collects the node events of one visit into a tree.
 pub struct Column<'a> {
     native: &'a mut super::native::Views,
@@ -278,6 +290,8 @@ pub struct Column<'a> {
     open: &'a mut Vec<usize>,
     /// The lists whose last rows are not there, and the place those take.
     cut: Vec<Cut>,
+    row_metrics: &'a mut FxHashMap<usize, (RowMetrics, u64)>,
+    row_groups: &'a mut Vec<MeasuredGroup>,
     /// How tall the window is.
     tall: f32,
     motions: &'a mut Motions,
@@ -581,7 +595,7 @@ impl Column<'_> {
         let [.., view, list] = self.open.as_slice() else {
             return;
         };
-        let (list, extra) = (*list, self.tree.items[*view].extra);
+        let (scroll_at, list, extra) = (*view, *list, self.tree.items[*view].extra);
         let placed = extra.and_then(|extra| self.tree.extras[extra].scroll.as_ref());
         let (Some(placed), Some(row)) = (placed, row) else {
             return;
@@ -603,6 +617,47 @@ impl Column<'_> {
         // Include earlier groups in the range so groups far below the
         // viewport do not each mount their first screen of rows.
         let count = prior.saturating_add(shown.len());
+        if prior == 0 {
+            let (scroll_id, offset_y) = (placed.scroll.id, placed.at[1]);
+            let visit = self.offsets.visit();
+            let entry = self
+                .row_metrics
+                .entry(scroll_id)
+                .or_insert_with(|| (RowMetrics::new(row, count), visit));
+            entry.1 = visit;
+            entry.0.sync(row, count);
+            let Some(win) = entry.0.window(offset_y - headers, room) else {
+                return;
+            };
+            // The rows are placed by how tall they are, and a gap would put them
+            // somewhere else.
+            self.tree.items[list].style.gap = 0.0;
+            self.cut.pop_if(|cut| cut.list == list);
+            self.cut.push(Cut {
+                list,
+                next,
+                rows: count,
+                headers,
+                trailing: Some(win.bottom_spacer),
+            });
+            self.gap(win.top_spacer);
+            let first_row_item = self.tree.items.len();
+            self.row_groups.push(MeasuredGroup {
+                scroll_id,
+                scroll_at,
+                list,
+                first_row_item,
+                start: win.range.start,
+                end: win.range.end,
+                headers,
+                offset_y,
+            });
+            *shown = win.range;
+            return;
+        }
+        // Multi-group lists stay on the uniform window path so interleaved
+        // headers remain consistent across groups.
+        self.row_groups.retain(|group| group.list != list);
         let Some(global) = rows_in_view(placed.at[1] - headers, room, row, count) else {
             return;
         };
@@ -930,6 +985,9 @@ pub(super) struct Scene {
     pub glows: Glows,
     pub ripples: super::paint::Ripples,
     pub cursors: super::cursor::Cursors,
+    row_metrics: FxHashMap<usize, (RowMetrics, u64)>,
+    row_groups: Vec<MeasuredGroup>,
+    pub row_metrics_changed: bool,
     atlas: LayoutAtlas,
     /// The window the atlas was last computed for.
     size: Option<(f32, f32)>,
@@ -955,10 +1013,22 @@ impl Scene {
         scene
     }
     /// Visits the view with `draw` and places what it drew in a window of
-    /// `size`.
+    /// `size`, measuring windowed rows after layout.
+    #[cfg(test)]
     pub fn update(&mut self, size: (f32, f32), draw: impl FnOnce(&mut Column<'_>)) {
+        self.update_measured(size, true, draw);
+    }
+
+    /// Visits and lays out the view, optionally skipping row metric updates
+    /// during intermediate `visit(None)` refreshes before paint.
+    pub fn update_measured(
+        &mut self,
+        size: (f32, f32),
+        measure_rows: bool,
+        draw: impl FnOnce(&mut Column<'_>),
+    ) {
         self.collect(size.1, draw);
-        if self.place(size).is_err() {
+        if self.place(size, measure_rows).is_err() {
             self.atlas.clear();
             self.size = None;
         }
@@ -990,6 +1060,7 @@ impl Scene {
         self.tree.clear();
         self.open.clear();
         self.offsets.begin();
+        self.row_groups.clear();
         self.native.begin();
         let mut column = Column {
             native: &mut self.native,
@@ -999,6 +1070,8 @@ impl Scene {
             offsets: &mut self.offsets,
             turns: &mut self.turns,
             cut: Vec::new(),
+            row_metrics: &mut self.row_metrics,
+            row_groups: &mut self.row_groups,
             tall,
             next: None,
             extra: None,
@@ -1010,9 +1083,16 @@ impl Scene {
         }
         self.motions.end();
         self.offsets.end();
+        if !self.row_metrics.is_empty() {
+            let visit = self.offsets.visit();
+            self.row_metrics.retain(|_, (_, seen)| *seen == visit);
+        }
     }
 
-    fn place(&mut self, size: (f32, f32)) -> Result<(), AtlasError> {
+    fn place(&mut self, size: (f32, f32), measure_rows: bool) -> Result<(), AtlasError> {
+        if measure_rows {
+            self.row_metrics_changed = false;
+        }
         let viewport = Viewport::new(size.0, size.1);
         // Only what differs from the last tree is laid out again, unless it
         // has another shape.
@@ -1049,11 +1129,52 @@ impl Scene {
                 }
             }
         }
+        if measure_rows {
+            self.measure_windowed_rows();
+        }
         self.apply_anchors(size, viewport)?;
         if has_headers {
             self.update_collapse_fractions();
         }
         Ok(())
+    }
+
+    fn measure_windowed_rows(&mut self) {
+        use super::scroll::Along;
+        for group in &self.row_groups {
+            let count = group.end.saturating_sub(group.start);
+            let mut heights = Vec::with_capacity(count);
+            let mut idx = group.first_row_item;
+            for _ in 0..count {
+                let Some(item) = self.tree.items.get(idx) else {
+                    break;
+                };
+                heights.push(item.rect[3]);
+                idx = item.end.max(idx + 1);
+            }
+            let Some((metrics, _)) = self.row_metrics.get_mut(&group.scroll_id) else {
+                continue;
+            };
+            let (changed, anchor_shift) =
+                metrics.record_batch(group.start, group.offset_y - group.headers, &heights);
+            if !changed {
+                continue;
+            }
+            self.row_metrics_changed = true;
+            if anchor_shift.abs() > 0.5
+                && let Some(placed) = self
+                    .tree
+                    .extra(group.scroll_at)
+                    .and_then(|extra| extra.scroll.as_ref())
+            {
+                let target = (group.offset_y + anchor_shift).max(0.0);
+                match placed.scroll.along[1] {
+                    Along::Own => self.offsets.push_adjust(group.scroll_id, 1, target),
+                    Along::Kept(_, control) => self.offsets.push_control_adjust(control, target),
+                    Along::Still | Along::At(_) => {}
+                }
+            }
+        }
     }
 
     /// Computes `scroll_fraction` (`0.0..=1.0`) for every `ScrollView` with
@@ -1880,5 +2001,106 @@ mod tests {
                 column.close();
             });
         }
+    }
+
+    #[test]
+    fn variable_height_windowed_rows_measure_exact_spacers_and_adjust_anchor() {
+        let mut scene = Scene::default();
+        let draw_list = |scene: &mut Scene, offset: f32, tall_prefix: bool| {
+            scene.update((200.0, 100.0), |column| {
+                column.scroll(&Scroll {
+                    id: 7,
+                    along: [Along::Still, Along::At(offset)],
+                    ..Scroll::default()
+                });
+                column.open(&Style {
+                    width: Some(200.0),
+                    height: Some(100.0),
+                    scrolls: [false, true],
+                    ..Style::default()
+                });
+                column.open(&Style::default());
+                let mut shown = 0..100;
+                column.rows(Some(20.0), Some(100.0), &mut shown);
+                for i in shown {
+                    let h = if tall_prefix && i < 15 {
+                        50.0
+                    } else if i % 3 == 0 {
+                        60.0
+                    } else {
+                        20.0
+                    };
+                    column.open(&Style {
+                        width: Some(200.0),
+                        height: Some(h),
+                        ..Style::default()
+                    });
+                    column.close();
+                }
+                column.end_rows();
+                column.close();
+                column.close();
+            });
+        };
+
+        // Pass 1 measures visible variable rows and marks metrics changed.
+        draw_list(&mut scene, 0.0, false);
+        assert!(scene.row_metrics_changed);
+        // Pass 2 uses refined Fenwick spacers and settles without changes.
+        draw_list(&mut scene, 0.0, false);
+        assert!(!scene.row_metrics_changed);
+        let top_spacer = scene.tree.items[2].rect[3];
+        let bottom_spacer = scene.tree.items[scene.tree.items.len() - 1].rect[3];
+        assert!((top_spacer - 0.0).abs() < 0.01);
+        let metrics = &scene
+            .row_metrics
+            .get(&7)
+            .unwrap_or_else(|| panic!("row metrics"))
+            .0;
+        assert!(metrics.is_variable());
+        assert!((metrics.offset_of(1) - 60.0).abs() < 0.01);
+        assert!((metrics.offset_of(2) - 80.0).abs() < 0.01);
+        assert!(bottom_spacer > 0.0);
+
+        // Fresh scene scrolled to 300px: growing rows above the viewport shifts the anchor.
+        let mut anchored = Scene::default();
+        let draw_own = |scene: &mut Scene, offset: f32, grow_above: bool| {
+            scene.update((200.0, 100.0), |column| {
+                column.scroll(&Scroll {
+                    id: 9,
+                    along: [Along::Still, Along::Own],
+                    ..Scroll::default()
+                });
+                column.offsets.set(9, 1, offset);
+                column.open(&Style {
+                    width: Some(200.0),
+                    height: Some(100.0),
+                    scrolls: [false, true],
+                    ..Style::default()
+                });
+                column.open(&Style::default());
+                let mut shown = 0..100;
+                column.rows(Some(20.0), Some(100.0), &mut shown);
+                for i in shown {
+                    let h = if grow_above && i < 15 { 50.0 } else { 20.0 };
+                    column.open(&Style {
+                        width: Some(200.0),
+                        height: Some(h),
+                        ..Style::default()
+                    });
+                    column.close();
+                }
+                column.end_rows();
+                column.close();
+                column.close();
+            });
+        };
+        draw_own(&mut anchored, 300.0, false);
+        assert!(!anchored.row_metrics_changed);
+        draw_own(&mut anchored, 300.0, true);
+        assert!(anchored.row_metrics_changed);
+        // Overscan exposes rows 13 and 14 strictly above anchor row 15 (+30 each = +60).
+        let pending_target = anchored.offsets.pending_for(9, 1);
+        assert_eq!(pending_target, Some(360.0));
     }
 }

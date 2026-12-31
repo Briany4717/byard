@@ -703,7 +703,8 @@ impl<V: View> Runtime<V> {
         };
         self.scene.motions.begin(self.now_ms, calm);
         self.scene.turns.begin(self.now_ms);
-        self.scene.update(self.size, |column| view.draw(column));
+        self.scene
+            .update_measured(self.size, frame.is_some(), |column| view.draw(column));
         self.scene.turns.end();
         // Read once the view has drawn, which is what moves its colours on.
         let look = view.look();

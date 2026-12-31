@@ -1276,14 +1276,11 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             props.insert("axis", lay(PropType::Enum(AXIS)));
             props.insert("offset", lay(PropType::Vec2));
             // RFC-0005 windowed layout: opt-in list virtualization. `windowed`
-            // materialises only the visible slice of a uniform-height vertical
-            // list; `row_height` is that fixed per-row **stride** the window math
-            // indexes by. It MUST equal each row's laid-out outer height, because
-            // windowing lays the list out gap-free (a flex `gap` can't survive
-            // virtualization), so fold any inter-row spacing into the row itself
-            // (its `height` or a `mb` margin), not the container's `gap`. A
-            // `row_height` that disagrees with the real stride makes the content
-            // jump as rows scroll past the edge.
+            // materialises only the visible slice of a vertical list; optional
+            // `row_height` (default 44 px) sets the initial height estimate and
+            // is refined from laid-out row heights for variable-height rows.
+            // Windowing lays the list out gap-free (a flex `gap` can't survive
+            // virtualization), so fold inter-row spacing into the row itself.
             props.insert("windowed", lay(PropType::Bool));
             props.insert("row_height", lay(PropType::Int));
             // RFC-0021 advanced scroll behaviours (all default to off, a plain

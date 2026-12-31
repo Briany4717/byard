@@ -13,6 +13,258 @@ const OVERSCAN: usize = 2;
 /// Half a pixel accommodates whole-pixel bindings rounded after layout.
 pub const OFFSET_SLACK: f32 = 0.5;
 
+/// Default estimated row height in logical pixels when `windowed: true` omits
+/// an explicit `row_height`.
+pub const DEFAULT_ROW_HEIGHT: f32 = 44.0;
+
+/// Difference below which a measured row height is treated as unchanged.
+const HEIGHT_EPS: f32 = 0.5;
+
+/// Visible row range and exact leading/trailing spacer heights in logical px.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowWindow {
+    /// Half-open index range of rows to mount and lay out.
+    pub range: Range<usize>,
+    /// Leading spacer height covering rows `0..range.start`.
+    pub top_spacer: f32,
+    /// Trailing spacer height covering rows `range.end..count`.
+    pub bottom_spacer: f32,
+}
+
+#[derive(Clone, Debug)]
+struct VariableHeights {
+    deltas: Vec<f32>,
+    /// 1-indexed Fenwick tree storing prefix sums of `deltas` in `f64`.
+    bit: Vec<f64>,
+    total_delta: f64,
+}
+
+impl VariableHeights {
+    fn new(count: usize) -> Self {
+        Self {
+            deltas: vec![0.0; count],
+            bit: vec![0.0; count + 1],
+            total_delta: 0.0,
+        }
+    }
+
+    fn add(&mut self, index: usize, diff: f64) {
+        let mut i = index + 1;
+        while i < self.bit.len() {
+            self.bit[i] += diff;
+            i += i & i.wrapping_neg();
+        }
+    }
+
+    fn prefix_sum(&self, count: usize) -> f64 {
+        let mut sum = 0.0_f64;
+        let mut i = count.min(self.deltas.len());
+        while i > 0 {
+            sum += self.bit[i];
+            i -= i & i.wrapping_neg();
+        }
+        sum
+    }
+}
+
+/// Row height tracker for windowed vertical lists.
+///
+/// Uniform lists stay on an allocation-free `O(1)` path. As soon as any
+/// measured row differs from `estimate` past [`HEIGHT_EPS`], a lazy Fenwick
+/// tree tracks exact per-row deltas in `O(log N)` per lookup and update.
+#[derive(Clone, Debug)]
+pub struct RowMetrics {
+    estimate: f32,
+    count: usize,
+    variable: Option<VariableHeights>,
+}
+
+impl RowMetrics {
+    /// Creates metrics for `count` rows initially estimated at `estimate` px.
+    #[must_use]
+    pub fn new(estimate: f32, count: usize) -> Self {
+        Self {
+            estimate,
+            count,
+            variable: None,
+        }
+    }
+
+    /// Whether any row has been measured away from the uniform estimate.
+    #[must_use]
+    pub const fn is_variable(&self) -> bool {
+        self.variable.is_some()
+    }
+
+    /// Updates the row estimate and count, resetting measured deltas when
+    /// either changes.
+    pub fn sync(&mut self, estimate: f32, count: usize) {
+        if (self.estimate - estimate).abs() > HEIGHT_EPS || self.count != count {
+            self.estimate = estimate;
+            self.count = count;
+            self.variable = None;
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn offset_of_f64(&self, index: usize) -> f64 {
+        let i = index.min(self.count);
+        let base = i as f64 * f64::from(self.estimate);
+        match &self.variable {
+            Some(v) => base + v.prefix_sum(i),
+            None => base,
+        }
+    }
+
+    /// Exact start offset in logical pixels of row `index`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn offset_of(&self, index: usize) -> f32 {
+        self.offset_of_f64(index) as f32
+    }
+
+    /// Total content height in logical pixels across all rows.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    pub fn total_height(&self) -> f32 {
+        let base = self.count as f64 * f64::from(self.estimate);
+        (base + self.variable.as_ref().map_or(0.0, |v| v.total_delta)) as f32
+    }
+
+    /// Index of the row containing `offset`, or `count` past the end.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn row_at(&self, offset: f32) -> usize {
+        if self.count == 0 || !self.estimate.is_finite() || self.estimate <= 0.0 || offset <= 0.0 {
+            return 0;
+        }
+        if self.variable.is_none() {
+            return ((offset / self.estimate).floor().max(0.0) as usize).min(self.count);
+        }
+        let target = f64::from(offset.max(0.0));
+        let (mut lo, mut hi) = (0_usize, self.count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.offset_of_f64(mid + 1) <= target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// Computes the visible row range and exact spacer heights for a viewport
+    /// `room` px tall scrolled to `offset`.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn window(&self, offset: f32, room: f32) -> Option<RowWindow> {
+        if !self.estimate.is_finite() || self.estimate <= 0.0 {
+            return None;
+        }
+        if self.count == 0 {
+            return Some(RowWindow {
+                range: 0..0,
+                top_spacer: 0.0,
+                bottom_spacer: 0.0,
+            });
+        }
+        if self.variable.is_none() {
+            let range = rows_in_view(offset, room, self.estimate, self.count)?;
+            let top_spacer = range.start as f32 * self.estimate;
+            let bottom_spacer = (self.count - range.end) as f32 * self.estimate;
+            return Some(RowWindow {
+                range,
+                top_spacer,
+                bottom_spacer,
+            });
+        }
+        let total = self.total_height();
+        let view = room.max(0.0);
+        let off = offset.clamp(0.0, (total - view).max(0.0));
+        let first_vis = self.row_at(off).min(self.count.saturating_sub(1));
+        let end_edge = off + view;
+        let last_idx = self.row_at(end_edge);
+        let last_excl = if last_idx < self.count && self.offset_of(last_idx) < end_edge {
+            last_idx + 1
+        } else {
+            last_idx.max(first_vis + 1)
+        }
+        .min(self.count);
+        let start = first_vis.saturating_sub(OVERSCAN);
+        let end = last_excl.saturating_add(OVERSCAN).min(self.count);
+        let top_spacer = self.offset_of(start);
+        let bottom_spacer = (total - self.offset_of(end)).max(0.0);
+        Some(RowWindow {
+            range: start..end,
+            top_spacer,
+            bottom_spacer,
+        })
+    }
+
+    /// Records the measured height of row `index`, returning the signed delta
+    /// applied to its stored height (`0.0` if within [`HEIGHT_EPS`]).
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn record(&mut self, index: usize, height: f32) -> f32 {
+        if index >= self.count
+            || !height.is_finite()
+            || !self.estimate.is_finite()
+            || self.estimate <= 0.0
+        {
+            return 0.0;
+        }
+        let h = height.max(1.0);
+        if self.variable.is_none() {
+            if (h - self.estimate).abs() <= HEIGHT_EPS {
+                return 0.0;
+            }
+            self.variable = Some(VariableHeights::new(self.count));
+        }
+        let Some(v) = self.variable.as_mut() else {
+            return 0.0;
+        };
+        let target_delta = h - self.estimate;
+        let old_delta = v.deltas[index];
+        if (target_delta - old_delta).abs() <= HEIGHT_EPS {
+            return 0.0;
+        }
+        let diff = f64::from(target_delta) - f64::from(old_delta);
+        v.deltas[index] = target_delta;
+        v.add(index, diff);
+        v.total_delta += diff;
+        diff as f32
+    }
+
+    /// Records a contiguous slice of measured row heights starting at `start`,
+    /// returning `(changed, anchor_shift)`. `anchor_shift` is the net height
+    /// delta of rows strictly above the row anchored at `scroll_offset`.
+    pub fn record_batch(
+        &mut self,
+        start: usize,
+        scroll_offset: f32,
+        heights: &[f32],
+    ) -> (bool, f32) {
+        let anchor_row = if scroll_offset > 0.0 {
+            self.row_at(scroll_offset)
+        } else {
+            0
+        };
+        let mut changed = false;
+        let mut anchor_shift = 0.0_f32;
+        for (i, &h) in heights.iter().enumerate() {
+            let row_idx = start + i;
+            let diff = self.record(row_idx, h);
+            if diff != 0.0 {
+                changed = true;
+                if row_idx < anchor_row {
+                    anchor_shift += diff;
+                }
+            }
+        }
+        (changed, anchor_shift)
+    }
+}
+
 /// An empty view may still be waiting for its data. Keep the requested offset
 /// until there is content to measure.
 #[must_use]
@@ -100,5 +352,70 @@ mod tests {
         assert_eq!(rows_in_view(205.0, 100.0, 20.0, 3), Some(0..3));
         assert_eq!(rows_in_view(0.0, 100.0, 0.0, 1000), None);
         assert_eq!(rows_in_view(0.0, 100.0, f32::NAN, 1000), None);
+    }
+
+    #[test]
+    fn uniform_row_metrics_stay_allocation_free_and_match_rows_in_view() {
+        let mut metrics = RowMetrics::new(20.0, 1000);
+        assert!(!metrics.is_variable());
+        let (changed, shift) = metrics.record_batch(0, 0.0, &[20.0, 20.2, 19.7]);
+        assert!(!changed);
+        assert!((shift).abs() < f32::EPSILON);
+        assert!(!metrics.is_variable());
+        let win = metrics
+            .window(205.0, 100.0)
+            .unwrap_or_else(|| panic!("window"));
+        assert_eq!(
+            win.range,
+            rows_in_view(205.0, 100.0, 20.0, 1000).unwrap_or(0..0)
+        );
+        assert!((win.top_spacer - 160.0).abs() < f32::EPSILON);
+        assert!((win.bottom_spacer - 982.0 * 20.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn variable_row_metrics_scale_to_100k_with_exact_offsets_and_anchor_shift() {
+        let count = 100_000_usize;
+        let mut metrics = RowMetrics::new(30.0, count);
+        let mut heights = Vec::with_capacity(20);
+        let mut expected_prefix = 0.0_f32;
+        for i in 0..20 {
+            let h = if i % 3 == 0 { 60.0 } else { 24.0 };
+            heights.push(h);
+            expected_prefix += h;
+        }
+        // Scroll at 300px -> anchor_row is 10 before mutation.
+        let (changed, shift) = metrics.record_batch(0, 300.0, &heights);
+        assert!(changed);
+        assert!(metrics.is_variable());
+        // Rows 0..10: 4 rows of 60 (+30 each = +120) and 6 rows of 24 (-6 each = -36) -> +84.
+        assert!((shift - 84.0).abs() < 1e-3, "shift={shift}");
+        assert!((metrics.offset_of(20) - expected_prefix).abs() < 1e-3);
+        let expected_total = expected_prefix + 99_980.0 * 30.0;
+        assert!((metrics.total_height() - expected_total).abs() < 0.5);
+        assert_eq!(metrics.row_at(0.0), 0);
+        assert_eq!(metrics.row_at(59.9), 0);
+        assert_eq!(metrics.row_at(60.0), 1);
+        assert_eq!(metrics.row_at(84.0), 2);
+        let win = metrics
+            .window(0.0, 100.0)
+            .unwrap_or_else(|| panic!("window"));
+        let mut vis_sum = 0.0_f32;
+        for i in win.range.start..win.range.end {
+            vis_sum += metrics.offset_of(i + 1) - metrics.offset_of(i);
+        }
+        assert!(
+            ((win.top_spacer + vis_sum + win.bottom_spacer) - metrics.total_height()).abs() < 0.5
+        );
+
+        // At scroll_offset == 0.0 anchor_shift stays 0.0.
+        let (changed2, shift2) = metrics.record_batch(0, 0.0, &[80.0]);
+        assert!(changed2);
+        assert!((shift2).abs() < f32::EPSILON);
+
+        // Changing count or estimate resets back to uniform mode.
+        metrics.sync(30.0, 50);
+        assert!(!metrics.is_variable());
+        assert!((metrics.total_height() - 1500.0).abs() < f32::EPSILON);
     }
 }

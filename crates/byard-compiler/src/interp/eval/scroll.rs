@@ -1545,7 +1545,7 @@ impl Interpreter {
     fn check_stateless_keys(&mut self, pool: usize, list: ScopeId, seq: u64, len: usize) -> bool {
         use super::layout::{KeyRepr, key_text};
         use crate::diagnostics::CompileError;
-        use std::collections::HashSet;
+        use rustc_hash::{FxBuildHasher, FxHashSet};
 
         let Some(mut keyed) = self.for_pools[pool].keyed.take() else {
             return false;
@@ -1556,7 +1556,7 @@ impl Interpreter {
         };
         let key_item = keyed.key_item;
         let key_span = keyed.key_span;
-        let mut seen: HashSet<KeyRepr> = HashSet::with_capacity(len);
+        let mut seen: FxHashSet<KeyRepr> = FxHashSet::with_capacity_and_hasher(len, FxBuildHasher);
         let mut live: Vec<usize> = Vec::new();
         let mut has_dups = false;
         for i in 0..len {
@@ -1566,8 +1566,8 @@ impl Interpreter {
             self.ctx.swap_row(key_item, &mut snap);
             let repr = KeyRepr::of(&key_fn(&mut self.ctx));
             self.ctx.swap_row(key_item, &mut snap);
-            if seen.contains(&repr) {
-                let key = key_text(&repr);
+            if let Some(dup) = seen.replace(repr) {
+                let key = key_text(&dup);
                 let already = self.errors.iter().any(|e| {
                     matches!(e, CompileError::DuplicateForKey { span, key: k }
                         if *span == key_span && *k == key)
@@ -1582,11 +1582,8 @@ impl Interpreter {
                     has_dups = true;
                     live.extend(0..i);
                 }
-            } else {
-                if has_dups {
-                    live.push(i);
-                }
-                seen.insert(repr);
+            } else if has_dups {
+                live.push(i);
             }
         }
         keyed.key_fn = Some(key_fn);

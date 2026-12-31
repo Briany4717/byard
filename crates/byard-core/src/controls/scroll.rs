@@ -65,6 +65,32 @@ impl VariableHeights {
         }
         sum
     }
+
+    /// Finds `(row_index, exact_offset)` for `target` in `O(log N)` using
+    /// Fenwick binary lifting. Valid because every stored row height is
+    /// strictly positive (`>= 1.0`).
+    #[allow(clippy::cast_precision_loss)]
+    fn find_row(&self, estimate: f64, target: f64) -> (usize, f64) {
+        let n = self.deltas.len();
+        if n == 0 || target <= 0.0 {
+            return (0, 0.0);
+        }
+        let mut step = 1_usize << (usize::BITS - 1 - n.leading_zeros());
+        let mut idx = 0_usize;
+        let mut acc = 0.0_f64;
+        while step > 0 {
+            let next = idx + step;
+            if next <= n {
+                let next_acc = acc + (step as f64) * estimate + self.bit[next];
+                if next_acc <= target {
+                    idx = next;
+                    acc = next_acc;
+                }
+            }
+            step >>= 1;
+        }
+        (idx, acc)
+    }
 }
 
 /// Row height tracker for windowed vertical lists.
@@ -131,33 +157,36 @@ impl RowMetrics {
         (base + self.variable.as_ref().map_or(0.0, |v| v.total_delta)) as f32
     }
 
+    /// Index of the row containing `offset` together with its exact start
+    /// offset in `f64`, computed in `O(1)` when uniform and `O(log N)` when
+    /// variable.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn row_at_with_offset(&self, offset: f32) -> (usize, f64) {
+        if self.count == 0 || !self.estimate.is_finite() || self.estimate <= 0.0 || offset <= 0.0 {
+            return (0, 0.0);
+        }
+        let est = f64::from(self.estimate);
+        let Some(v) = &self.variable else {
+            let idx = ((offset / self.estimate).floor().max(0.0) as usize).min(self.count);
+            return (idx, idx as f64 * est);
+        };
+        v.find_row(est, f64::from(offset.max(0.0)))
+    }
+
     /// Index of the row containing `offset`, or `count` past the end.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn row_at(&self, offset: f32) -> usize {
-        if self.count == 0 || !self.estimate.is_finite() || self.estimate <= 0.0 || offset <= 0.0 {
-            return 0;
-        }
-        if self.variable.is_none() {
-            return ((offset / self.estimate).floor().max(0.0) as usize).min(self.count);
-        }
-        let target = f64::from(offset.max(0.0));
-        let (mut lo, mut hi) = (0_usize, self.count);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.offset_of_f64(mid + 1) <= target {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        lo
+        self.row_at_with_offset(offset).0
     }
 
     /// Computes the visible row range and exact spacer heights for a viewport
     /// `room` px tall scrolled to `offset`.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub fn window(&self, offset: f32, room: f32) -> Option<RowWindow> {
         if !self.estimate.is_finite() || self.estimate <= 0.0 {
             return None;
@@ -184,8 +213,8 @@ impl RowMetrics {
         let off = offset.clamp(0.0, (total - view).max(0.0));
         let first_vis = self.row_at(off).min(self.count.saturating_sub(1));
         let end_edge = off + view;
-        let last_idx = self.row_at(end_edge);
-        let last_excl = if last_idx < self.count && self.offset_of(last_idx) < end_edge {
+        let (last_idx, last_offset) = self.row_at_with_offset(end_edge);
+        let last_excl = if last_idx < self.count && (last_offset as f32) < end_edge {
             last_idx + 1
         } else {
             last_idx.max(first_vis + 1)
@@ -193,8 +222,16 @@ impl RowMetrics {
         .min(self.count);
         let start = first_vis.saturating_sub(OVERSCAN);
         let end = last_excl.saturating_add(OVERSCAN).min(self.count);
-        let top_spacer = self.offset_of(start);
-        let bottom_spacer = (total - self.offset_of(end)).max(0.0);
+        let top_spacer = if start == 0 {
+            0.0
+        } else {
+            self.offset_of(start)
+        };
+        let bottom_spacer = if end >= self.count {
+            0.0
+        } else {
+            (total - self.offset_of(end)).max(0.0)
+        };
         Some(RowWindow {
             range: start..end,
             top_spacer,
@@ -244,6 +281,17 @@ impl RowMetrics {
         scroll_offset: f32,
         heights: &[f32],
     ) -> (bool, f32) {
+        self.record_iter(start, scroll_offset, heights.iter().copied())
+    }
+
+    /// Allocation-free counterpart to [`Self::record_batch`] accepting any
+    /// iterator of contiguous measured row heights starting at `start`.
+    pub fn record_iter(
+        &mut self,
+        start: usize,
+        scroll_offset: f32,
+        heights: impl IntoIterator<Item = f32>,
+    ) -> (bool, f32) {
         let anchor_row = if scroll_offset > 0.0 {
             self.row_at(scroll_offset)
         } else {
@@ -251,7 +299,7 @@ impl RowMetrics {
         };
         let mut changed = false;
         let mut anchor_shift = 0.0_f32;
-        for (i, &h) in heights.iter().enumerate() {
+        for (i, h) in heights.into_iter().enumerate() {
             let row_idx = start + i;
             let diff = self.record(row_idx, h);
             if diff != 0.0 {
@@ -417,5 +465,34 @@ mod tests {
         metrics.sync(30.0, 50);
         assert!(!metrics.is_variable());
         assert!((metrics.total_height() - 1500.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn fenwick_lifting_matches_linear_prefix_scan_at_every_boundary() {
+        let heights: [f32; 17] = [
+            18.0, 44.0, 12.0, 95.0, 30.0, 30.0, 61.0, 15.0, 82.0, 27.0, 44.0, 100.0, 19.0, 33.0,
+            51.0, 22.0, 70.0,
+        ];
+        let mut metrics = RowMetrics::new(30.0, heights.len());
+        let (changed, _) = metrics.record_iter(0, 0.0, heights);
+        assert!(changed);
+
+        let mut prefix = [0.0_f32; 18];
+        for (i, &h) in heights.iter().enumerate() {
+            prefix[i + 1] = prefix[i] + h;
+        }
+        for (i, &expected) in prefix.iter().enumerate() {
+            assert!((metrics.offset_of(i) - expected).abs() < 1e-3);
+        }
+        for i in 0..heights.len() {
+            let start = prefix[i];
+            let mid = start + heights[i] * 0.5;
+            let before_end = prefix[i + 1] - 0.01;
+            assert_eq!(metrics.row_at(start), i, "exact start of row {i}");
+            assert_eq!(metrics.row_at(mid), i, "midpoint of row {i}");
+            assert_eq!(metrics.row_at(before_end), i, "end-eps of row {i}");
+        }
+        assert_eq!(metrics.row_at(prefix[heights.len()]), heights.len());
+        assert_eq!(metrics.row_at(prefix[heights.len()] + 500.0), heights.len());
     }
 }

@@ -6,18 +6,18 @@
 //! expression, which goes wherever the other language needs it.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 use byard_core::i18n::{LayoutDirection, Locale, PluralForms};
+use rustc_hash::FxHashMap;
 
 use crate::lexer::{Token, lex};
 
 /// Texts by what the source writes between their quotes, with what goes there instead.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalog {
-    texts: HashMap<Box<str>, Box<str>>,
+    texts: FxHashMap<Box<str>, Box<str>>,
     locale: Option<Locale>,
-    plurals: HashMap<Box<str>, PluralForms>,
+    plurals: FxHashMap<Box<str>, PluralForms>,
 }
 
 impl<K: Into<Box<str>>, V: Into<Box<str>>> FromIterator<(K, V)> for Catalog {
@@ -26,7 +26,7 @@ impl<K: Into<Box<str>>, V: Into<Box<str>>> FromIterator<(K, V)> for Catalog {
         Self {
             texts: texts.collect(),
             locale: None,
-            plurals: HashMap::new(),
+            plurals: FxHashMap::default(),
         }
     }
 }
@@ -65,10 +65,8 @@ impl Catalog {
     #[must_use]
     pub fn plural(&self, key: &str, count: i64) -> Option<String> {
         let forms = self.plurals.get(key)?;
-        if let Some(locale) = &self.locale {
-            return Some(forms.format(locale, count));
-        }
-        Locale::parse("en").map(|en| forms.format(&en, count))
+        let locale = self.locale.as_ref().unwrap_or_else(|| Locale::english());
+        Some(forms.format(locale, count))
     }
 
     /// What `text` is in the other language, when that is known.

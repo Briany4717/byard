@@ -289,7 +289,7 @@ pub struct Column<'a> {
     /// The containers that are open, the innermost last.
     open: &'a mut Vec<usize>,
     /// The lists whose last rows are not there, and the place those take.
-    cut: Vec<Cut>,
+    cut: &'a mut Vec<Cut>,
     row_metrics: &'a mut FxHashMap<usize, (RowMetrics, u64)>,
     row_groups: &'a mut Vec<MeasuredGroup>,
     /// How tall the window is.
@@ -987,6 +987,9 @@ pub(super) struct Scene {
     pub cursors: super::cursor::Cursors,
     row_metrics: FxHashMap<usize, (RowMetrics, u64)>,
     row_groups: Vec<MeasuredGroup>,
+    row_heights: Vec<f32>,
+    cut: Vec<Cut>,
+    anchors: Vec<(usize, [f32; 4])>,
     pub row_metrics_changed: bool,
     atlas: LayoutAtlas,
     /// The window the atlas was last computed for.
@@ -1061,6 +1064,7 @@ impl Scene {
         self.open.clear();
         self.offsets.begin();
         self.row_groups.clear();
+        self.cut.clear();
         self.native.begin();
         let mut column = Column {
             native: &mut self.native,
@@ -1069,7 +1073,7 @@ impl Scene {
             motions: &mut self.motions,
             offsets: &mut self.offsets,
             turns: &mut self.turns,
-            cut: Vec::new(),
+            cut: &mut self.cut,
             row_metrics: &mut self.row_metrics,
             row_groups: &mut self.row_groups,
             tall,
@@ -1141,22 +1145,28 @@ impl Scene {
 
     fn measure_windowed_rows(&mut self) {
         use super::scroll::Along;
+        if self.row_groups.is_empty() {
+            return;
+        }
         for group in &self.row_groups {
             let count = group.end.saturating_sub(group.start);
-            let mut heights = Vec::with_capacity(count);
+            self.row_heights.clear();
             let mut idx = group.first_row_item;
             for _ in 0..count {
                 let Some(item) = self.tree.items.get(idx) else {
                     break;
                 };
-                heights.push(item.rect[3]);
+                self.row_heights.push(item.rect[3]);
                 idx = item.end.max(idx + 1);
             }
             let Some((metrics, _)) = self.row_metrics.get_mut(&group.scroll_id) else {
                 continue;
             };
-            let (changed, anchor_shift) =
-                metrics.record_batch(group.start, group.offset_y - group.headers, &heights);
+            let (changed, anchor_shift) = metrics.record_batch(
+                group.start,
+                group.offset_y - group.headers,
+                &self.row_heights,
+            );
             if !changed {
                 continue;
             }
@@ -1202,20 +1212,24 @@ impl Scene {
     }
 
     fn apply_anchors(&mut self, size: (f32, f32), viewport: Viewport) -> Result<(), AtlasError> {
-        let mut has_anchor_to = false;
-        let mut anchors: Vec<(usize, [f32; 4])> = Vec::new();
-        for item in &self.tree.items {
-            if let Some(extra) = item.extra.and_then(|idx| self.tree.extras.get(idx)) {
-                if let Some(id) = extra.anchor_name {
-                    anchors.push((id, item.rect));
-                }
-                if extra.anchor_to.is_some() || extra.anchor_point.is_some() {
-                    has_anchor_to = true;
-                }
-            }
-        }
-        if !has_anchor_to {
+        if !self
+            .tree
+            .extras
+            .iter()
+            .any(|e| e.anchor_to.is_some() || e.anchor_point.is_some())
+        {
             return Ok(());
+        }
+        let mut anchors = std::mem::take(&mut self.anchors);
+        anchors.clear();
+        for item in &self.tree.items {
+            if let Some(id) = item
+                .extra
+                .and_then(|idx| self.tree.extras.get(idx))
+                .and_then(|extra| extra.anchor_name)
+            {
+                anchors.push((id, item.rect));
+            }
         }
 
         // Two-pass width matching (`width: match(anchor)`).
@@ -1244,17 +1258,32 @@ impl Scene {
         }
         if width_changed {
             let measurer = self.measurer.get_or_insert_with(TextMeasurer::new);
-            self.atlas.recompute_dirty_with_text(viewport, measurer)?;
+            if let Err(err) = self.atlas.recompute_dirty_with_text(viewport, measurer) {
+                self.anchors = anchors;
+                return Err(err);
+            }
             for (item, node) in self.tree.items.iter_mut().zip(&self.nodes) {
-                if let Some(node) = node
-                    && let Some(rect) = self.atlas.resolved_rect(*node)?
-                {
+                if let Some(node) = node {
+                    let rect = match self.atlas.resolved_rect(*node) {
+                        Ok(Some(rect)) => rect,
+                        Ok(None) => continue,
+                        Err(err) => {
+                            self.anchors = anchors;
+                            return Err(err);
+                        }
+                    };
                     item.rect = [rect.x, rect.y, rect.width, rect.height];
                     let extra = item.extra.map(|extra| &mut self.tree.extras[extra]);
-                    if let Some(placed) = extra.and_then(|extra| extra.scroll.as_mut())
-                        && let Some((width, height)) = self.atlas.content_size(*node)?
-                    {
-                        placed.content = [width, height];
+                    if let Some(placed) = extra.and_then(|extra| extra.scroll.as_mut()) {
+                        let content = match self.atlas.content_size(*node) {
+                            Ok(Some(content)) => content,
+                            Ok(None) => continue,
+                            Err(err) => {
+                                self.anchors = anchors;
+                                return Err(err);
+                            }
+                        };
+                        placed.content = [content.0, content.1];
                         placed.fit([rect.width, rect.height], &mut self.offsets);
                     }
                 }
@@ -1272,6 +1301,7 @@ impl Scene {
         }
 
         self.shift_anchors(size, &mut anchors);
+        self.anchors = anchors;
         Ok(())
     }
 

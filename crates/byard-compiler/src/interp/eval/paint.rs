@@ -1701,7 +1701,7 @@ impl Interpreter {
                         child_clip,
                         pools,
                     );
-                    let mut measured = Vec::with_capacity(win.end.saturating_sub(win.start));
+                    let mut measured: smallvec::SmallVec<[f32; 64]> = smallvec::SmallVec::new();
                     for (i, row) in rows.visible(win).enumerate() {
                         let child_id = flat_ids[*flat_idx].id;
                         let h = self

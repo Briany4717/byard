@@ -2,6 +2,7 @@
 //! and basic `BiDi` direction helpers.
 
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 /// Writing and layout flow direction for containers and text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -67,6 +68,18 @@ pub struct Locale {
 }
 
 impl Locale {
+    /// Returns a shared static English (`"en"`) locale without heap allocation
+    /// after initialization.
+    #[must_use]
+    pub fn english() -> &'static Self {
+        static EN: OnceLock<Locale> = OnceLock::new();
+        EN.get_or_init(|| Self {
+            language: Box::from("en"),
+            script: None,
+            region: None,
+        })
+    }
+
     /// Parses a BCP-47 locale tag such as `"en"`, `"es-MX"`, `"ar_SA"`, or
     /// `"zh-Hans-CN"`. Returns `None` for empty or malformed tags.
     #[must_use]
@@ -81,7 +94,11 @@ impl Locale {
         {
             return None;
         }
-        let language: Box<str> = raw_lang.to_ascii_lowercase().into_boxed_str();
+        let mut lang_buf = String::with_capacity(raw_lang.len());
+        for b in raw_lang.bytes() {
+            lang_buf.push(b.to_ascii_lowercase() as char);
+        }
+        let language: Box<str> = lang_buf.into_boxed_str();
         let mut script: Option<Box<str>> = None;
         let mut region: Option<Box<str>> = None;
 
@@ -93,9 +110,14 @@ impl Locale {
                 if script.is_some() || region.is_some() {
                     return None;
                 }
-                let mut normalized = part.to_ascii_lowercase();
-                if let Some(first) = normalized.get_mut(0..1) {
-                    first.make_ascii_uppercase();
+                let mut normalized = String::with_capacity(4);
+                for (i, b) in part.bytes().enumerate() {
+                    let c = if i == 0 {
+                        b.to_ascii_uppercase()
+                    } else {
+                        b.to_ascii_lowercase()
+                    };
+                    normalized.push(c as char);
                 }
                 script = Some(normalized.into_boxed_str());
             } else if (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
@@ -104,7 +126,11 @@ impl Locale {
                 if region.is_some() {
                     return None;
                 }
-                region = Some(part.to_ascii_uppercase().into_boxed_str());
+                let mut reg_buf = String::with_capacity(part.len());
+                for b in part.bytes() {
+                    reg_buf.push(b.to_ascii_uppercase() as char);
+                }
+                region = Some(reg_buf.into_boxed_str());
             } else {
                 return None;
             }
@@ -325,15 +351,18 @@ impl NumberFormat {
         currency_sep: "",
     };
 
-    /// Formats a signed 64-bit integer with 3-digit grouping.
+    /// Formats a signed 64-bit integer with 3-digit grouping in a single allocation.
     #[must_use]
     pub fn format_int(self, value: i64) -> String {
-        let mut out = String::new();
+        let mut buf = [0_u8; 20];
+        let digits = u64_ascii_digits(value.unsigned_abs(), &mut buf);
+        let sep_count = digits.len().saturating_sub(1) / 3;
+        let cap = usize::from(value < 0) + digits.len() + sep_count * self.grouping.len_utf8();
+        let mut out = String::with_capacity(cap);
         if value < 0 {
             out.push('-');
         }
-        let digits = value.unsigned_abs().to_string();
-        push_grouped(&mut out, &digits, self.grouping);
+        push_grouped_ascii(&mut out, digits, self.grouping);
         out
     }
 
@@ -345,25 +374,8 @@ impl NumberFormat {
         if !value.is_finite() {
             return value.to_string();
         }
-        let digits = fraction_digits.min(12);
-        let negative = value.is_sign_negative();
-        let abs = value.abs();
-        let raw = format!("{abs:.digits$}");
-        let (int_part, frac_part) = match raw.split_once('.') {
-            Some((i, f)) => (i, Some(f)),
-            None => (raw.as_str(), None),
-        };
-        let all_zero = int_part.bytes().all(|b| b == b'0')
-            && frac_part.is_none_or(|f| f.bytes().all(|b| b == b'0'));
-        let mut out = String::with_capacity(raw.len() + raw.len() / 3 + 1);
-        if negative && !all_zero {
-            out.push('-');
-        }
-        push_grouped(&mut out, int_part, self.grouping);
-        if let Some(frac) = frac_part {
-            out.push(self.decimal);
-            out.push_str(frac);
-        }
+        let mut out = String::new();
+        self.write_decimal(&mut out, value, fraction_digits, "", "");
         out
     }
 
@@ -373,44 +385,140 @@ impl NumberFormat {
         if !ratio.is_finite() {
             return ratio.to_string();
         }
-        let mut out = self.format_decimal(ratio * 100.0, fraction_digits);
-        out.push_str(self.percent_sep);
+        let mut out = String::new();
+        self.write_decimal(
+            &mut out,
+            ratio * 100.0,
+            fraction_digits,
+            "",
+            self.percent_sep,
+        );
         out.push('%');
         out
     }
 
-    /// Formats a currency amount using the locale's symbol placement and sign.
+    /// Formats a currency amount using the locale's symbol placement and sign
+    /// in a single output allocation for normal finite magnitudes.
     #[must_use]
     pub fn format_currency(self, amount: f64, symbol: &str, fraction_digits: usize) -> String {
         if !amount.is_finite() {
             return amount.to_string();
         }
-        let digits = fraction_digits.min(12);
-        let formatted_abs = self.format_decimal(amount.abs(), digits);
-        let is_zero = formatted_abs
-            .chars()
-            .all(|ch| !ch.is_ascii_digit() || ch == '0');
-        let negative = amount.is_sign_negative() && !is_zero;
-        let mut out = String::with_capacity(formatted_abs.len() + symbol.len() + 4);
-        if negative {
-            out.push('-');
-        }
+        let mut out = String::new();
         if self.currency_suffix {
-            let _ = write!(out, "{formatted_abs}{}{symbol}", self.currency_sep);
+            self.write_decimal(&mut out, amount, fraction_digits, "", self.currency_sep);
+            out.push_str(symbol);
         } else {
-            let _ = write!(out, "{symbol}{}{formatted_abs}", self.currency_sep);
+            self.write_decimal(&mut out, amount, fraction_digits, symbol, "");
         }
         out
     }
+
+    fn write_decimal(
+        self,
+        out: &mut String,
+        value: f64,
+        fraction_digits: usize,
+        prefix_after_sign: &str,
+        suffix: &str,
+    ) {
+        let digits = fraction_digits.min(12);
+        let negative = value.is_sign_negative();
+        let abs = value.abs();
+        let mut stack = StackAscii::<64>::new();
+        let heap;
+        let raw = if write!(stack, "{abs:.digits$}").is_ok() {
+            stack.as_str()
+        } else {
+            heap = format!("{abs:.digits$}");
+            heap.as_str()
+        };
+        let (int_part, frac_part) = match raw.split_once('.') {
+            Some((i, f)) => (i, Some(f)),
+            None => (raw, None),
+        };
+        let all_zero = int_part.bytes().all(|b| b == b'0')
+            && frac_part.is_none_or(|f| f.bytes().all(|b| b == b'0'));
+        let sep_count = int_part.len().saturating_sub(1) / 3;
+        let prefix_sep = if prefix_after_sign.is_empty() {
+            ""
+        } else {
+            self.currency_sep
+        };
+        let needed = usize::from(negative && !all_zero)
+            + prefix_after_sign.len()
+            + prefix_sep.len()
+            + int_part.len()
+            + sep_count * self.grouping.len_utf8()
+            + frac_part.map_or(0, |f| self.decimal.len_utf8() + f.len())
+            + suffix.len();
+        out.reserve(needed);
+        if negative && !all_zero {
+            out.push('-');
+        }
+        if !prefix_after_sign.is_empty() {
+            out.push_str(prefix_after_sign);
+            out.push_str(prefix_sep);
+        }
+        push_grouped_ascii(out, int_part.as_bytes(), self.grouping);
+        if let Some(frac) = frac_part {
+            out.push(self.decimal);
+            out.push_str(frac);
+        }
+        out.push_str(suffix);
+    }
 }
 
-fn push_grouped(out: &mut String, digits: &str, sep: char) {
+struct StackAscii<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackAscii<N> {
+    const fn new() -> Self {
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> std::fmt::Write for StackAscii<N> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        if self.len + bytes.len() > N {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+fn u64_ascii_digits(mut value: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    &buf[pos..]
+}
+
+fn push_grouped_ascii(out: &mut String, digits: &[u8], sep: char) {
     let len = digits.len();
-    for (idx, ch) in digits.chars().enumerate() {
+    for (idx, &b) in digits.iter().enumerate() {
         if idx > 0 && (len - idx) % 3 == 0 {
             out.push(sep);
         }
-        out.push(ch);
+        out.push(b as char);
     }
 }
 
@@ -484,14 +592,32 @@ impl PluralForms {
     }
 
     /// Picks the template matching `count` in `locale` and substitutes `{n}`
-    /// and `{count}` with the locale-formatted integer.
+    /// and `{count}` in a single pass with the locale-formatted integer.
     #[must_use]
     pub fn format(&self, locale: &Locale, count: i64) -> String {
         let template = self.select(locale.plural_category(count));
+        if !template.contains('{') {
+            return String::from(template);
+        }
         let formatted = locale.format_int(count);
-        template
-            .replace("{n}", &formatted)
-            .replace("{count}", &formatted)
+        let mut out = String::with_capacity(template.len() + formatted.len());
+        let mut rest = template;
+        while let Some(pos) = rest.find('{') {
+            out.push_str(&rest[..pos]);
+            let after = &rest[pos..];
+            if let Some(tail) = after.strip_prefix("{n}") {
+                out.push_str(&formatted);
+                rest = tail;
+            } else if let Some(tail) = after.strip_prefix("{count}") {
+                out.push_str(&formatted);
+                rest = tail;
+            } else {
+                out.push('{');
+                rest = &after[1..];
+            }
+        }
+        out.push_str(rest);
+        out
     }
 }
 
@@ -650,17 +776,20 @@ mod tests {
 
     #[test]
     fn plural_forms_select_fallback_and_format() {
-        let forms = PluralForms::new("{count} files")
+        let forms = PluralForms::new("{count} files ({n})")
             .with_zero("no files")
             .with_one("{n} file")
             .with_two("two files");
         let en = Locale::parse("en-US").unwrap();
         let ar = Locale::parse("ar-SA").unwrap();
         assert_eq!(forms.format(&en, 1), "1 file");
-        assert_eq!(forms.format(&en, 1200), "1,200 files");
+        assert_eq!(forms.format(&en, 1200), "1,200 files (1,200)");
         assert_eq!(forms.format(&ar, 0), "no files");
         assert_eq!(forms.format(&ar, 2), "two files");
-        assert_eq!(forms.format(&ar, 5), "5 files");
+        assert_eq!(forms.format(&ar, 5), "5 files (5)");
+        assert_eq!(Locale::english().language(), "en");
+        let huge = en.format_decimal(1e70, 2);
+        assert!(huge.ends_with(".00") && huge.contains(','));
     }
 
     #[test]

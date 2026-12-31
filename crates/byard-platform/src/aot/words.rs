@@ -6,19 +6,33 @@
 //! text segments.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use byard_core::i18n::{LayoutDirection, Locale, PluralForms};
+use rustc_hash::FxHashMap;
+
+#[derive(Debug)]
+struct Entry {
+    raw: Arc<str>,
+    plain: Box<str>,
+}
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl Eq for Entry {}
 
 /// Read-only translation entries keyed by exact Byld source text between quotes.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Table {
-    entries: HashMap<Box<str>, Arc<str>>,
+    entries: FxHashMap<Box<str>, Entry>,
     locale: Option<Locale>,
-    plurals: HashMap<Box<str>, PluralForms>,
+    plurals: FxHashMap<Box<str>, PluralForms>,
 }
 
 impl Table {
@@ -28,12 +42,16 @@ impl Table {
     ) -> Self {
         let entries = entries
             .into_iter()
-            .map(|(k, v)| (k.into(), v.into()))
+            .map(|(k, v)| {
+                let raw: Arc<str> = v.into();
+                let plain = unescape_byld(&raw).into_boxed_str();
+                (k.into(), Entry { raw, plain })
+            })
             .collect();
         Self {
             entries,
             locale: None,
-            plurals: HashMap::new(),
+            plurals: FxHashMap::default(),
         }
     }
 
@@ -70,16 +88,14 @@ impl Table {
     #[must_use]
     pub fn plural(&self, key: &str, count: i64) -> Option<String> {
         let forms = self.plurals.get(key)?;
-        if let Some(locale) = &self.locale {
-            return Some(forms.format(locale, count));
-        }
-        Locale::parse("en").map(|en| forms.format(&en, count))
+        let locale = self.locale.as_ref().unwrap_or_else(|| Locale::english());
+        Some(forms.format(locale, count))
     }
 
     /// Returns the raw replacement text for `key`, if present.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Arc<str>> {
-        self.entries.get(key)
+        self.entries.get(key).map(|entry| &entry.raw)
     }
 
     /// Returns `true` when the table has no entries.
@@ -156,17 +172,23 @@ impl Slot {
 }
 
 thread_local! {
+    static ACTIVE_SET: Cell<bool> = const { Cell::new(false) };
     static ACTIVE: RefCell<Option<Arc<Table>>> = const { RefCell::new(None) };
 }
 
 /// Restores the previously active translation table when dropped.
 pub struct Guard {
     previous: Option<Arc<Table>>,
+    touched: bool,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        if !self.touched {
+            return;
+        }
         let prev = self.previous.take();
+        ACTIVE_SET.with(|flag| flag.set(prev.is_some()));
         ACTIVE.with(|slot| {
             *slot.borrow_mut() = prev;
         });
@@ -176,8 +198,18 @@ impl Drop for Guard {
 /// Activates `table` on the current thread until the returned guard drops.
 #[must_use]
 pub fn enter(table: Option<Arc<Table>>) -> Guard {
+    if table.is_none() && !ACTIVE_SET.with(Cell::get) {
+        return Guard {
+            previous: None,
+            touched: false,
+        };
+    }
+    ACTIVE_SET.with(|flag| flag.set(table.is_some()));
     let previous = ACTIVE.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), table));
-    Guard { previous }
+    Guard {
+        previous,
+        touched: true,
+    }
 }
 
 /// Runs `run` with translations suspended so literals nested inside a matched
@@ -198,13 +230,17 @@ pub fn tr(fallback: &'static str) -> Cow<'static, str> {
 #[inline]
 #[must_use]
 pub fn tr_key(key: &str, fallback: &'static str) -> Cow<'static, str> {
+    if !ACTIVE_SET.with(Cell::get) {
+        return Cow::Borrowed(fallback);
+    }
     let found = ACTIVE.with(|slot| {
         slot.borrow()
             .as_ref()
-            .and_then(|table| table.get(key).map(Arc::clone))
+            .and_then(|table| table.entries.get(key))
+            .map(|entry| String::from(&*entry.plain))
     });
     match found {
-        Some(text) => Cow::Owned(unescape_byld(&text)),
+        Some(text) => Cow::Owned(text),
         None => Cow::Borrowed(fallback),
     }
 }
@@ -213,6 +249,9 @@ pub fn tr_key(key: &str, fallback: &'static str) -> Cow<'static, str> {
 #[inline]
 #[must_use]
 pub fn template(key: &str) -> Option<Arc<str>> {
+    if !ACTIVE_SET.with(Cell::get) {
+        return None;
+    }
     ACTIVE.with(|slot| {
         slot.borrow()
             .as_ref()
@@ -224,7 +263,8 @@ pub fn template(key: &str) -> Option<Arc<str>> {
 /// unescapes Byld escape sequences in literal segments only.
 #[must_use]
 pub fn fill(template: &str, args: &[(&str, String)]) -> String {
-    let mut out = String::with_capacity(template.len());
+    let extra: usize = args.iter().map(|(_, v)| v.len()).sum();
+    let mut out = String::with_capacity(template.len() + extra);
     let bytes = template.as_bytes();
     let mut at = 0usize;
     while at < bytes.len() {
@@ -425,5 +465,22 @@ mod tests {
 
         let rtl = Table::default().with_locale(he);
         assert_eq!(rtl.direction(), LayoutDirection::Rtl);
+
+        let fallback = Table::default()
+            .with_plural("items", PluralForms::new("{n} items").with_one("{n} item"));
+        assert_eq!(fallback.plural("items", 1).as_deref(), Some("1 item"));
+        assert_eq!(fallback.plural("items", 4).as_deref(), Some("4 items"));
+    }
+
+    #[test]
+    fn inactive_enter_none_stays_borrowed_and_preserves_state() {
+        assert!(!ACTIVE_SET.with(Cell::get));
+        {
+            let _g = enter(None);
+            assert!(!ACTIVE_SET.with(Cell::get));
+            assert!(matches!(tr("Hello"), Cow::Borrowed("Hello")));
+            assert!(template("{n} items").is_none());
+        }
+        assert!(!ACTIVE_SET.with(Cell::get));
     }
 }

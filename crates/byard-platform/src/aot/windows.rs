@@ -89,6 +89,7 @@ pub struct WindowRuntime<P: WindowProgram> {
     changes: Vec<SurfaceChange>,
     words: Option<std::sync::Arc<super::words::Slot>>,
     words_revision: Option<u64>,
+    words_table: Option<std::sync::Arc<super::words::Table>>,
 }
 
 impl<P: WindowProgram> WindowRuntime<P> {
@@ -116,22 +117,24 @@ impl<P: WindowProgram> WindowRuntime<P> {
             changes: Vec::new(),
             words,
             words_revision: None,
+            words_table: None,
         }
     }
 
     fn enter_words(&mut self) -> super::words::Guard {
-        let table = self.words.as_ref().and_then(|slot| {
-            let rev = slot.revision();
-            if self.words_revision != Some(rev) {
-                self.words_revision = Some(rev);
-                self.revision = None;
-                for window in &mut self.live {
-                    window.runtime.dirty = true;
-                }
+        let Some(slot) = &self.words else {
+            return super::words::enter(None);
+        };
+        let rev = slot.revision();
+        if self.words_revision != Some(rev) {
+            self.words_revision = Some(rev);
+            self.words_table = slot.table();
+            self.revision = None;
+            for window in &mut self.live {
+                window.runtime.dirty = true;
             }
-            slot.table()
-        });
-        super::words::enter(table)
+        }
+        super::words::enter(self.words_table.as_ref().map(std::sync::Arc::clone))
     }
 
     /// Attach a dispatcher after checking the program's contracts. Startup

@@ -66,13 +66,14 @@ def _is_enum_cls(cls: Any) -> bool:
     return isinstance(cls, type) and issubclass(cls, enum.Enum)
 
 
-def _is_stream_type(ann: Any) -> tuple[bool, Any]:
-    origin = get_origin(ann)
-    if origin in _STREAM_ORIGINS:
-        args = get_args(ann)
-        item = args[0] if args else Any
-        return True, item
-    return False, ann
+def _stream_signature(fn: Any, ann: Any, mode: str | None) -> tuple[bool, Any]:
+    """Use the same return shape in the descriptor and the dispatcher."""
+    annotated = (get_origin(ann) or ann) in _STREAM_ORIGINS
+    stream = annotated or inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn)
+    if (stream and mode in ("complete", "read")) or (not stream and mode in ("state", "latest")):
+        raise TypeError(f"{fn.__name__}: {mode} requires a {'call' if stream else 'stream'}")
+    args = get_args(ann) if annotated else ()
+    return stream, args[0] if args else Any
 
 
 def _type_text_and_ranges(
@@ -249,10 +250,7 @@ def build_descriptor(target: Any) -> dict[str, Any]:
             params.append(entry)
 
         ret_ann = hints.get("return", sig.return_annotation)
-        is_gen = inspect.isasyncgenfunction(attr_val) or inspect.isgeneratorfunction(
-            attr_val
-        )
-        is_stream_ann, item_ann = _is_stream_type(ret_ann)
+        is_stream, item_ann = _stream_signature(attr_val, ret_ann, mmeta.mode)
 
         method_desc: dict[str, Any] = {}
         doc = (inspect.getdoc(attr_val) or "").strip()
@@ -262,8 +260,8 @@ def build_descriptor(target: Any) -> dict[str, Any]:
                 method_desc["doc"] = first_para
         method_desc["params"] = params
 
-        if is_gen or is_stream_ann:
-            ans = _answer_node(item_ann if is_stream_ann else Any, types_out)
+        if is_stream:
+            ans = _answer_node(item_ann, types_out)
             method_desc["each"] = ans
         else:
             method_desc["ok"] = _answer_node(ret_ann, types_out)

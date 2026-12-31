@@ -8,15 +8,26 @@ import json
 import sys
 import threading
 import traceback
-from typing import Any, Callable, TextIO, get_args, get_origin, get_type_hints
+from typing import Any, Callable, TextIO
 
 from .codec import decode_value, encode_value
-from .descriptor import build_descriptor
+from .descriptor import _resolve_hints, _stream_signature, build_descriptor
 from .types import Error, MethodMeta, snake_to_camel
 
 SDK_VERSION = "byard-python 0.1.0"
 PROTOCOL_VERSION = [1, 0]
 MAX_LINE_BYTES = 64 * 1024 * 1024
+
+
+def _compatible_hello(message: dict[str, Any]) -> bool:
+    version = message.get("protocol")
+    return (
+        message.get("t") == "hello"
+        and isinstance(version, list)
+        and len(version) == 2
+        and all(type(n) is int and 0 <= n <= 65535 for n in version)
+        and version[0] == PROTOCOL_VERSION[0]
+    )
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -38,6 +49,10 @@ def _read_message(inp: TextIO) -> dict[str, Any] | None:
     line = getattr(inp, "buffer", inp).readline(MAX_LINE_BYTES + 2)
     if isinstance(line, str):
         line = line.encode("utf-8")
+    return _decode_line(line)
+
+
+def _decode_line(line: bytes) -> dict[str, Any] | None:
     if not line.endswith(b"\n"):
         return None
     body = line[:-1].removesuffix(b"\r")
@@ -69,17 +84,8 @@ class _MethodEntry:
             if name != "self"
         ]
         self.return_ann = hints.get("return", sig.return_annotation)
-        self.is_stream = inspect.isasyncgenfunction(fn) or inspect.isgeneratorfunction(fn)
+        self.is_stream, self.stream_item_ann = _stream_signature(fn, self.return_ann, meta.mode)
         self.is_async = inspect.iscoroutinefunction(fn)
-        self.stream_item_ann = _stream_item_ann(self.return_ann)
-
-
-def _stream_item_ann(ann: Any) -> Any:
-    origin = get_origin(ann)
-    args = get_args(ann)
-    if origin is not None and args:
-        return args[0]
-    return Any
 
 
 def _collect_methods(controller: Any) -> dict[str, _MethodEntry]:
@@ -91,10 +97,7 @@ def _collect_methods(controller: Any) -> dict[str, _MethodEntry]:
             continue
         wire_name = meta.name or snake_to_camel(attr_name)
         sig = inspect.signature(attr_val)
-        try:
-            hints = get_type_hints(attr_val)
-        except Exception:
-            hints = getattr(attr_val, "__annotations__", {})
+        hints = _resolve_hints(attr_val)
         bound = getattr(controller, attr_name)
         out[wire_name] = _MethodEntry(wire_name, bound, meta, sig, hints)
     return out
@@ -151,12 +154,17 @@ class _WireServer:
 
     def send(self, obj: dict[str, Any]) -> None:
         line = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        if len(line.encode("utf-8")) > MAX_LINE_BYTES:
+        encoded = line.encode("utf-8")
+        if len(encoded) > MAX_LINE_BYTES:
             raise ValueError("message exceeds the controller line limit")
         with self.write_lock:
-            self.out.write(line)
-            self.out.write("\n")
-            self.out.flush()
+            # A pipe can use a non-UTF-8 locale, especially on Windows.
+            if hasattr(self.out, "buffer"):
+                self.out.buffer.write(encoded + b"\n")
+                self.out.buffer.flush()
+            else:
+                self.out.write(line + "\n")
+                self.out.flush()
 
     def _error_payload(self, exc: Exception) -> dict[str, Any]:
         if isinstance(exc, Error):
@@ -226,14 +234,29 @@ class _WireServer:
                     self.send(message)
                 return not state.cancelled
 
-            if inspect.isasyncgenfunction(entry.fn):
-                async for item in entry.fn(*args):
-                    if not await offer(item):
-                        return
+            source = entry.fn(*args)
+            if inspect.isawaitable(source):
+                source = await source
+            if hasattr(source, "__aiter__"):
+                iterator = aiter(source)
+                try:
+                    async for item in iterator:
+                        if not await offer(item):
+                            return
+                finally:
+                    close = getattr(iterator, "aclose", None)
+                    if close is not None:
+                        await close()
             else:
-                for item in entry.fn(*args):
-                    if not await offer(item):
-                        return
+                iterator = iter(source)
+                try:
+                    for item in iterator:
+                        if not await offer(item):
+                            return
+                finally:
+                    close = getattr(iterator, "close", None)
+                    if close is not None:
+                        close()
             await state.drained.wait()
             if not state.cancelled:
                 self.send({"t": "done", "id": wire_id})
@@ -248,12 +271,7 @@ class _WireServer:
 
     async def run(self) -> None:
         hello = await asyncio.to_thread(_read_message, self.inp)
-        if not hello or hello.get("t") != "hello":
-            return
-        proto = hello.get("protocol")
-        if (not isinstance(proto, list) or len(proto) != 2
-                or not all(type(n) is int and 0 <= n <= 65535 for n in proto)
-                or proto[0] != PROTOCOL_VERSION[0]):
+        if not hello or not _compatible_hello(hello):
             return
 
         descriptor = build_descriptor(self.controller)

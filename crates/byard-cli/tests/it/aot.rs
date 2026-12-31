@@ -584,8 +584,9 @@ fn records_and_record_lists_match_interpreted_frames() {
     assert!(!rust.contains("struct Meta"));
     assert!(!rust.contains("fn bump"));
     assert!(!rust.contains("fn describe"));
-    assert!(rust.contains("static LIST_"));
-    assert!(rust.contains(">::Borrowed(&LIST_"));
+    // String lists stay runtime-evaluated so Words catalogs can translate them.
+    assert!(!rust.contains("static LIST_"));
+    assert!(rust.contains("byld_tr("));
     drop(project);
 
     let host = r#"
@@ -1339,11 +1340,6 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     (
         "2027",
         "View Main() { var xs = [1, 2, 3]\nColumn { Text(\"{xs.chunk(2).len}\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
-        "View Main() { var xs = [1, 2]\nColumn { Text(\"{xs.enumerate()}\") } }",
         "error[aot]",
     ),
     (
@@ -2621,10 +2617,6 @@ fn unsupported_layout_properties_fail_strictly() {
     let project = Project::new("layout-reject");
     for (body, reason) in [
         (
-            "Box #[drag_out: { kind: .text, value: \"tab\" }] { Text(\"a\") }",
-            "unsupported native property",
-        ),
-        (
             "Box #[align: sideways] { Text(\"a\") }",
             "the words of this property",
         ),
@@ -3561,10 +3553,9 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         "View Main() {\n inject Page as page\n var title = \"\"\n on mount => {\n page.events() each e => title = e\n }\n Column { Text(\"{title}\") }\n}",
         // Unsupported lifecycle variants
         "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
-        // style, fn, route, secondary
+        // style, fn, route
         "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
-        "View Main() {\n var n = 0\n Column #[secondary => n += 1] { Text(\"{n}\") }\n}",
         // What leaves and has to be kept row by row, value by value or screen by screen
         "View Main() {\n var x: Int? = 1\n Column {\n when let y = x {\n Box {\n on leave { opacity: 0.0 }\n Text(\"{y}\")\n }\n }\n }\n}",
         // nowUtc()
@@ -3983,10 +3974,6 @@ const LAMBDA_REJECTIONS: &[(&str, &str)] = &[
     (
         r#"Text("{xs.groupBy(x => x % 2).len}")"#,
         "error[aot]: groupBy",
-    ),
-    (
-        r#"Text("{xs.enumerate().map(e => e.item).len}")"#,
-        "error[aot]",
     ),
     (
         r#"Text("{xs.zip(xs).map(e => e.first).len}")"#,

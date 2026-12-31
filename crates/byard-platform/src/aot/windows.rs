@@ -39,6 +39,9 @@ pub trait WindowProgram {
         Vec::new()
     }
 
+    /// Deliver system memory pressure once to the shared program model.
+    fn memory_pressure(&mut self, _level: super::MemoryPressure) {}
+
     /// Drain the shared queue, including startup and close actions. Calls from
     /// content views use this same queue and a program-wide continuation id.
     fn take_orders(&mut self) -> Vec<Order> {
@@ -354,6 +357,16 @@ impl<P: WindowProgram> WindowRuntime<P> {
                 self.program.outputs(screens);
                 continue;
             }
+            if event.kind == EventKind::MemoryPressure {
+                if let Some(InputPayload::MemoryPressure(level)) = event.payload {
+                    self.program.memory_pressure(level);
+                    self.dispatch();
+                    for window in &mut self.live {
+                        window.runtime.handle_memory_pressure(level, false);
+                    }
+                }
+                continue;
+            }
             let global = matches!(
                 event.kind,
                 EventKind::SystemScheme | EventKind::ReducedMotion
@@ -385,7 +398,11 @@ impl<P: WindowProgram> WindowRuntime<P> {
                     }
                     rt.input_event(event);
                     rt.dispatch();
-                    window.received = true;
+                    if event.kind == EventKind::SurfaceVisibility {
+                        window.received |= !rt.is_hidden();
+                    } else {
+                        window.received = true;
+                    }
                 }
                 if !global {
                     break;
@@ -439,6 +456,10 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
             let rt = &mut window.runtime;
             // A stretched panel cannot paint before the compositor configures it.
             if window.spec.layer.is_some() && (rt.size.0 <= 0.0 || rt.size.1 <= 0.0) {
+                continue;
+            }
+            if rt.is_hidden() {
+                window.received = false;
                 continue;
             }
             if !std::mem::take(&mut window.received) && !rt.dirty && !rt.wants_another_frame() {
@@ -538,6 +559,28 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
                     .live
                     .iter()
                     .any(|window| window.runtime.wants_another_frame()))
+    }
+
+    fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        for window in &mut self.live {
+            window.runtime.on_texture_lost(lost);
+        }
+    }
+
+    fn at_rest(&self) -> Option<std::time::Duration> {
+        if self.wants_another_frame()
+            || self
+                .live
+                .iter()
+                .any(|w| !w.runtime.is_hidden() && w.runtime.at_rest().is_none())
+        {
+            return None;
+        }
+        let Some(at) = self.next_wake() else {
+            return Some(super::NO_TIMER);
+        };
+        let left = at.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
     }
 
     fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {

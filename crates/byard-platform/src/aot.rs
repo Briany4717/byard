@@ -426,6 +426,7 @@ pub struct Runtime<V> {
     focus: Option<Target>,
     /// Whether what has the keyboard shows it.
     focus_visible: bool,
+    hidden: bool,
     dirty: bool,
     seq: u64,
     epoch: std::time::Instant,
@@ -435,6 +436,40 @@ pub struct Runtime<V> {
 }
 
 impl<V: View> Runtime<V> {
+    /// Whether this runtime's surface is currently hidden.
+    #[must_use]
+    pub const fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Number of laid-out items in the latest scene tree.
+    #[must_use]
+    pub fn scene_item_count(&self) -> usize {
+        self.scene.tree.items.len()
+    }
+
+    /// Attach a controller dispatcher after contract checks and run startup calls.
+    #[must_use]
+    pub fn with_dispatcher(mut self, dispatcher: byard_core::bridge::Dispatcher) -> Self {
+        self.controllers = Some(controllers::Controllers::new(dispatcher));
+        self.dispatch();
+        self
+    }
+
+    pub(super) fn handle_memory_pressure(&mut self, level: MemoryPressure, notify_view: bool) {
+        if let Some(measurer) = self.scene.measurer.as_mut() {
+            measurer.trim_pressure(level);
+        }
+        if notify_view && let Some(update) = self.view.memory_pressure(level) {
+            Self::report_overflow(update.overflow);
+            self.dirty |= update.changed;
+        }
+        self.scene.native.on_memory_pressure(level);
+        if level == MemoryPressure::Critical {
+            byard_core::telemetry::request_heap_trim();
+        }
+    }
+
     /// Set the initial viewport in logical pixels.
     pub fn new(view: V, size: (f32, f32)) -> Self {
         Self::for_surface(view, size, SurfaceId::MAIN)
@@ -544,6 +579,7 @@ impl<V: View> Runtime<V> {
             dragging_slider: None,
             focus: None,
             focus_visible: false,
+            hidden: false,
             dirty: true,
             seq: 0,
             epoch: std::time::Instant::now(),
@@ -1071,12 +1107,22 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::AccessAction => self.access_action(event),
+            EventKind::SurfaceVisibility => {
+                if let Some(InputPayload::Bool(visible)) = event.payload {
+                    let hidden = !visible;
+                    if self.hidden != hidden {
+                        self.hidden = hidden;
+                        if !hidden {
+                            self.paint = PaintDigest::default();
+                            self.dirty = true;
+                        }
+                        self.scene.native.set_visibility(visible);
+                    }
+                }
+            }
             EventKind::MemoryPressure => {
-                if let Some(InputPayload::MemoryPressure(level)) = event.payload
-                    && let Some(update) = self.view.memory_pressure(level)
-                {
-                    Self::report_overflow(update.overflow);
-                    self.dirty |= update.changed;
+                if let Some(InputPayload::MemoryPressure(level)) = event.payload {
+                    self.handle_memory_pressure(level, true);
                 }
             }
             EventKind::NotificationClick => {
@@ -1384,6 +1430,10 @@ impl<V: View> Runtime<V> {
         }
         self.arrive();
         self.let_go();
+        if self.hidden {
+            self.sizes.told = false;
+            return;
+        }
         let captured = self.press.as_ref().and_then(|press| press.cursor);
         let needs_draw = self.dirty
             || self.scene.native.dirty()
@@ -1486,7 +1536,18 @@ impl<V: View> LogicRuntime for Runtime<V> {
         self.advance_view()
     }
 
+    fn is_surface_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        self.scene.native.on_texture_lost(lost);
+    }
+
     fn wants_another_frame(&self) -> bool {
+        if self.hidden {
+            return false;
+        }
         self.scene.native.dirty()
             || self.sizes.told
             || self.scrolling.corrected
@@ -1495,7 +1556,14 @@ impl<V: View> LogicRuntime for Runtime<V> {
     }
 
     fn at_rest(&self) -> Option<std::time::Duration> {
-        if self.dirty || self.moves() || self.scrolling.is_settling() {
+        if !self.hidden
+            && (self.dirty
+                || self.moves()
+                || self.scrolling.is_settling()
+                || self.scene.native.dirty()
+                || self.sizes.told
+                || self.scrolling.corrected)
+        {
             return None;
         }
         let Some(at) = self.deadline() else {
@@ -3775,5 +3843,188 @@ mod tests {
         runtime.evaluate_tick_inner(&mut RenderFrame::new(), &[]);
         assert!(!runtime.scrolling.corrected);
         assert!((runtime.view.seen_fraction.get() - 0.25).abs() < 1e-4);
+    }
+
+    #[derive(Default)]
+    struct LifecycleProbeLog {
+        visibility: Vec<bool>,
+        pressure: Vec<MemoryPressure>,
+        lost: Vec<u64>,
+    }
+
+    #[derive(Default)]
+    struct AotLifecycleProbe;
+
+    static AOT_LIFECYCLE_LOG: std::sync::Mutex<Option<LifecycleProbeLog>> =
+        std::sync::Mutex::new(None);
+
+    fn with_lifecycle_log<R>(f: impl FnOnce(&mut LifecycleProbeLog) -> R) -> R {
+        let mut guard = AOT_LIFECYCLE_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let log = guard.get_or_insert_with(LifecycleProbeLog::default);
+        f(log)
+    }
+
+    impl byard_core::render::NativeProps for AotLifecycleProbe {}
+
+    impl byard_core::render::NativeView for AotLifecycleProbe {
+        fn render(
+            &mut self,
+            _layout: byard_core::render::Layout,
+            _cx: &mut byard_core::render::RenderCtx<'_>,
+        ) {
+        }
+
+        fn on_visibility(&mut self, visible: bool) {
+            with_lifecycle_log(|log| log.visibility.push(visible));
+        }
+
+        fn on_memory_pressure(&mut self, level: MemoryPressure) {
+            with_lifecycle_log(|log| log.pressure.push(level));
+        }
+
+        fn on_texture_lost(&mut self, key: byard_core::render::TextureKey) {
+            with_lifecycle_log(|log| log.lost.push(key.raw()));
+        }
+    }
+
+    impl byard_core::render::registry::NativeViewMeta for AotLifecycleProbe {
+        const INFO: byard_core::render::registry::NativeViewInfo =
+            byard_core::render::registry::NativeViewInfo {
+                name: "AotLifecycleProbe",
+                props: &[],
+                events: &[],
+                commands: &[],
+            };
+
+        fn create() -> Box<dyn byard_core::render::NativeView> {
+            Box::new(Self)
+        }
+    }
+
+    struct HiddenLifecycleView {
+        ticks: u64,
+        pressures: Vec<MemoryPressure>,
+    }
+
+    impl View for HiddenLifecycleView {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.text(format_args!("ticks={}", self.ticks), &Style::default());
+            column.native_view(7, "AotLifecycleProbe", None, Vec::new(), &Style::default());
+        }
+
+        fn animates(&self) -> bool {
+            true
+        }
+
+        fn next_wake(&self) -> Option<u64> {
+            (self.ticks == 0).then_some(1000)
+        }
+
+        fn advance(&mut self, now_ms: u64) -> Option<Update> {
+            if self.ticks == 0 && now_ms >= 1000 {
+                self.ticks = 1;
+                return Some(Update {
+                    changed: true,
+                    overflow: None,
+                });
+            }
+            None
+        }
+
+        fn memory_pressure(&mut self, level: MemoryPressure) -> Option<Update> {
+            self.pressures.push(level);
+            Some(Update {
+                changed: true,
+                overflow: None,
+            })
+        }
+
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+    }
+
+    #[test]
+    fn hidden_runtime_pauses_painting_keeps_timers_and_notifies_native_views() {
+        byard_core::render::registry::register::<AotLifecycleProbe>();
+        with_lifecycle_log(|log| {
+            log.visibility.clear();
+            log.pressure.clear();
+            log.lost.clear();
+        });
+
+        let mut runtime = Runtime::new(
+            HiddenLifecycleView {
+                ticks: 0,
+                pressures: Vec::new(),
+            },
+            (200.0, 100.0),
+        );
+        runtime.set_now_ms(0);
+
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick(&mut frame, &[], &[]);
+        assert_eq!(frame.texts().len(), 1);
+        assert_eq!(frame.texts()[0].text, "ticks=0");
+        assert!(runtime.wants_another_frame());
+        let Some(probe_id) = runtime.scene.native.id_for(7) else {
+            panic!("native probe should be mounted");
+        };
+
+        let hide = InputEvent {
+            kind: EventKind::SurfaceVisibility,
+            payload: Some(InputPayload::Bool(false)),
+            ..Default::default()
+        };
+        let mut hidden_frame = RenderFrame::new();
+        runtime.evaluate_tick(&mut hidden_frame, &[hide], &[]);
+        assert!(runtime.is_surface_hidden());
+        assert!(!runtime.wants_another_frame());
+        assert!(runtime.at_rest().is_some());
+        assert!(hidden_frame.texts().is_empty());
+        assert!(hidden_frame.instances().is_empty());
+
+        // Wall-clock timer fires while hidden without requesting repaint.
+        assert!(runtime.set_now_ms(1000));
+        assert_eq!(runtime.view.ticks, 1);
+        assert!(!runtime.wants_another_frame());
+        let mut still_hidden = RenderFrame::new();
+        runtime.evaluate_tick(&mut still_hidden, &[], &[]);
+        assert!(still_hidden.texts().is_empty());
+
+        let pressure = InputEvent {
+            kind: EventKind::MemoryPressure,
+            payload: Some(InputPayload::MemoryPressure(MemoryPressure::Critical)),
+            ..Default::default()
+        };
+        let mut after_pressure = RenderFrame::new();
+        runtime.evaluate_tick(&mut after_pressure, &[pressure], &[]);
+        assert!(after_pressure.texts().is_empty());
+        assert_eq!(runtime.view.pressures, vec![MemoryPressure::Critical]);
+
+        let lost_key = byard_core::render::TextureKey::new(42);
+        runtime.on_texture_lost(&[byard_core::render::TextureLost {
+            view: probe_id,
+            key: lost_key,
+        }]);
+
+        let reveal = InputEvent {
+            kind: EventKind::SurfaceVisibility,
+            payload: Some(InputPayload::Bool(true)),
+            ..Default::default()
+        };
+        let mut revealed = RenderFrame::new();
+        runtime.evaluate_tick(&mut revealed, &[reveal], &[]);
+        assert!(!runtime.is_surface_hidden());
+        assert_eq!(revealed.texts().len(), 1);
+        assert_eq!(revealed.texts()[0].text, "ticks=1");
+
+        with_lifecycle_log(|log| {
+            assert_eq!(log.visibility, vec![false, true]);
+            assert_eq!(log.pressure, vec![MemoryPressure::Critical]);
+            assert_eq!(log.lost, vec![42]);
+        });
     }
 }

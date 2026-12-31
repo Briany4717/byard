@@ -313,6 +313,27 @@ impl Views {
             entry.seen
         });
     }
+    pub fn set_visibility(&mut self, visible: bool) {
+        for entry in self.live.values_mut() {
+            entry.view.on_visibility(visible);
+        }
+    }
+    pub fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        for entry in self.live.values_mut() {
+            entry.view.on_memory_pressure(level);
+        }
+    }
+    pub fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        for item in lost {
+            if let Some(entry) = self.live.values_mut().find(|entry| entry.id == item.view) {
+                entry.view.on_texture_lost(item.key);
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn id_for(&self, key: usize) -> Option<NativeViewId> {
+        self.live.get(&key).map(|entry| entry.id)
+    }
     pub fn dirty(&self) -> bool {
         #[cfg(feature = "code-editor")]
         if self.editors.dirty() {

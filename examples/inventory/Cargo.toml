@@ -17,6 +17,10 @@ native = ["dep:byard-platform", "dep:byard-project"]
 name = "stockroom-native"
 required-features = ["native"]
 
+[[test]]
+name = "native_budgets"
+required-features = ["native"]
+
 [dependencies]
 byard = { path = "../../crates/byard" }
 byard-platform = { path = "../../crates/byard-platform", features = ["a11y"], optional = true }

@@ -1063,4 +1063,277 @@ mod windows {
             "1:1"
         );
     }
+
+    #[derive(Default)]
+    struct SurfaceProbeState {
+        visibility: Vec<(u64, bool)>,
+        pressure: Vec<(u64, byard_core::MemoryPressure)>,
+    }
+
+    static SURFACE_PROBE_LOG: std::sync::Mutex<Option<SurfaceProbeState>> =
+        std::sync::Mutex::new(None);
+
+    fn with_surface_probe<R>(f: impl FnOnce(&mut SurfaceProbeState) -> R) -> R {
+        let mut guard = SURFACE_PROBE_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = guard.get_or_insert_with(SurfaceProbeState::default);
+        f(state)
+    }
+
+    #[derive(Default)]
+    struct AotSurfaceLifecycleProbe {
+        tag: u64,
+    }
+
+    impl byard_core::render::NativeProps for AotSurfaceLifecycleProbe {
+        fn set_prop(&mut self, name: &str, value: &byard_core::bridge::HostValue) {
+            if name == "tag"
+                && let byard_core::bridge::HostValue::Int(tag) = value
+            {
+                self.tag = u64::try_from(*tag).unwrap_or(0);
+            }
+        }
+    }
+
+    impl byard_core::render::NativeView for AotSurfaceLifecycleProbe {
+        fn render(
+            &mut self,
+            _layout: byard_core::render::Layout,
+            _cx: &mut byard_core::render::RenderCtx<'_>,
+        ) {
+        }
+
+        fn on_visibility(&mut self, visible: bool) {
+            with_surface_probe(|s| s.visibility.push((self.tag, visible)));
+        }
+
+        fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+            with_surface_probe(|s| s.pressure.push((self.tag, level)));
+        }
+    }
+
+    impl byard_core::render::registry::NativeViewMeta for AotSurfaceLifecycleProbe {
+        const INFO: byard_core::render::registry::NativeViewInfo =
+            byard_core::render::registry::NativeViewInfo {
+                name: "AotSurfaceLifecycleProbe",
+                props: &[byard_core::render::NativeProp {
+                    name: "tag",
+                    ty: byard_core::render::NativePropType::Int,
+                    layout: false,
+                }],
+                events: &[],
+                commands: &[],
+            };
+
+        fn create() -> Box<dyn byard_core::render::NativeView> {
+            Box::new(Self::default())
+        }
+    }
+
+    struct SharedMultiModel {
+        selected: usize,
+        mask: u64,
+        pressures: Arc<std::sync::Mutex<Vec<byard_core::MemoryPressure>>>,
+        counter: u64,
+    }
+
+    impl View for SharedMultiModel {
+        fn draw(&self, column: &mut Column<'_>) {
+            let key = self.selected;
+            column.text(format_args!("w{key}:{}", self.counter), &Style::default());
+            column.native_view(
+                key,
+                "AotSurfaceLifecycleProbe",
+                None,
+                vec![(
+                    "tag".to_owned(),
+                    byard_core::bridge::HostValue::Int(i64::try_from(key).unwrap_or(0)),
+                )],
+                &Style::default(),
+            );
+        }
+
+        fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+            None
+        }
+
+        fn memory_pressure(
+            &mut self,
+            level: byard_core::MemoryPressure,
+        ) -> Option<byard_platform::aot::Update> {
+            let mut list = self
+                .pressures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            list.push(level);
+            self.counter += 1;
+            Some(byard_platform::aot::Update {
+                changed: true,
+                overflow: None,
+            })
+        }
+    }
+
+    impl byard_platform::aot::WindowModel for SharedMultiModel {
+        fn roots(&self, mut visit: impl FnMut(usize, SurfaceSpec)) {
+            for key in [1_usize, 2_usize, 3_usize] {
+                if self.mask & (1_u64 << key) != 0 {
+                    let mut spec = SurfaceSpec::window(format!("Win {key}"));
+                    spec.size = (240.0, 120.0);
+                    visit(key, spec);
+                }
+            }
+        }
+
+        fn select(&mut self, key: usize) {
+            self.selected = key;
+        }
+    }
+
+    struct Swappable {
+        inner: byard_platform::aot::SharedProgram<SharedMultiModel>,
+        mask: Arc<AtomicU64>,
+    }
+
+    impl WindowProgram for Swappable {
+        type Key = usize;
+        type Content =
+            <byard_platform::aot::SharedProgram<SharedMultiModel> as WindowProgram>::Content;
+        fn revision(&self) -> u64 {
+            self.inner.revision() + self.mask.load(Relaxed)
+        }
+        fn windows(&self, mut visit: impl FnMut(usize, SurfaceSpec)) {
+            let mask = self.mask.load(Relaxed);
+            for key in [1_usize, 2_usize, 3_usize] {
+                if mask & (1_u64 << key) != 0 {
+                    let mut spec = SurfaceSpec::window(format!("Win {key}"));
+                    spec.size = (240.0, 120.0);
+                    visit(key, spec);
+                }
+            }
+        }
+        fn mount(&self, key: &usize) -> Self::Content {
+            self.inner.mount(key)
+        }
+        fn close(&mut self, key: &usize) {
+            self.inner.close(key);
+        }
+        fn memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+            self.inner.memory_pressure(level);
+        }
+    }
+
+    #[test]
+    fn hidden_window_pauses_only_that_surface_and_memory_pressure_runs_once_after_main_closes() {
+        byard_core::render::registry::register::<AotSurfaceLifecycleProbe>();
+        with_surface_probe(|s| {
+            s.visibility.clear();
+            s.pressure.clear();
+        });
+        let model_pressures = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mask = Arc::new(AtomicU64::new(1 << 1));
+        let shared = byard_platform::aot::SharedProgram::new(SharedMultiModel {
+            selected: 1,
+            mask: 0,
+            pressures: Arc::clone(&model_pressures),
+            counter: 0,
+        });
+        let Ok(relay) = Relay::new() else {
+            panic!("relay");
+        };
+        let mut rt = WindowRuntime::new(Swappable {
+            inner: shared,
+            mask: Arc::clone(&mask),
+        });
+        assert_eq!(rt.evaluate_surfaces(&relay, &[]).painted, 1);
+        relay.drain_surface_changes().for_each(drop);
+
+        // Close SurfaceId::MAIN (key 1) and open SurfaceId(1) (key 2) and SurfaceId(2) (key 3).
+        mask.store((1 << 2) | (1 << 3), Relaxed);
+        assert_eq!(rt.evaluate_surfaces(&relay, &[]).painted, 2);
+        let win_a = SurfaceId::new(1);
+        let win_b = SurfaceId::new(2);
+        let changes: Vec<_> = relay.drain_surface_changes().collect();
+        assert!(changes.contains(&SurfaceChange::Destroy {
+            id: SurfaceId::MAIN
+        }));
+
+        with_surface_probe(|s| {
+            s.visibility.clear();
+            s.pressure.clear();
+        });
+
+        // Hide win_a only.
+        let hide_a = InputEvent {
+            surface: win_a,
+            kind: EventKind::SurfaceVisibility,
+            payload: Some(InputPayload::Bool(false)),
+            ..Default::default()
+        };
+        assert_eq!(rt.evaluate_surfaces(&relay, &[hide_a]).painted, 0);
+        with_surface_probe(|s| assert_eq!(s.visibility, vec![(2, false)]));
+
+        // Deliver memory pressure tagged with already-closed SurfaceId::MAIN.
+        let pressure = InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::MemoryPressure,
+            payload: Some(InputPayload::MemoryPressure(
+                byard_core::MemoryPressure::Moderate,
+            )),
+            ..Default::default()
+        };
+        // Only visible win_b repaints; hidden win_a stays paused.
+        assert_eq!(rt.evaluate_surfaces(&relay, &[pressure]).painted, 1);
+        assert_eq!(
+            *model_pressures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![byard_core::MemoryPressure::Moderate]
+        );
+        with_surface_probe(|s| {
+            let mut tags: Vec<u64> = s.pressure.iter().map(|(t, _)| *t).collect();
+            tags.sort_unstable();
+            assert_eq!(tags, vec![2, 3]);
+            assert!(
+                s.pressure
+                    .iter()
+                    .all(|(_, lvl)| *lvl == byard_core::MemoryPressure::Moderate)
+            );
+        });
+        assert_eq!(
+            relay
+                .current_for(win_b)
+                .unwrap_or_else(|| panic!("win_b frame"))
+                .texts()[0]
+                .text,
+            "w3:1"
+        );
+        assert_eq!(
+            relay
+                .current_for(win_a)
+                .unwrap_or_else(|| panic!("win_a frame"))
+                .texts()[0]
+                .text,
+            "w2:0"
+        );
+
+        // Reveal win_a: it paints once with the updated shared state.
+        let reveal_a = InputEvent {
+            surface: win_a,
+            kind: EventKind::SurfaceVisibility,
+            payload: Some(InputPayload::Bool(true)),
+            ..Default::default()
+        };
+        assert_eq!(rt.evaluate_surfaces(&relay, &[reveal_a]).painted, 1);
+        assert_eq!(
+            relay
+                .current_for(win_a)
+                .unwrap_or_else(|| panic!("win_a frame after reveal"))
+                .texts()[0]
+                .text,
+            "w2:1"
+        );
+        with_surface_probe(|s| assert_eq!(s.visibility, vec![(2, false), (2, true)]));
+    }
 }

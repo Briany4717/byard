@@ -114,6 +114,15 @@ impl<V: WindowModel> WindowProgram for SharedProgram<V> {
         }
         update.changed
     }
+    fn memory_pressure(&mut self, level: MemoryPressure) {
+        let mut state = self.state();
+        if let Some(update) = state.view.memory_pressure(level) {
+            super::Runtime::<V>::report_overflow(update.overflow);
+            if update.changed {
+                state.revision = state.revision.wrapping_add(1);
+            }
+        }
+    }
     fn contracts(&self) -> Vec<Interface> {
         self.state().view.contracts()
     }

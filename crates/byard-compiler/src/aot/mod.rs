@@ -12,6 +12,7 @@ mod color;
 mod controller;
 mod controller_values;
 mod controls;
+mod editor;
 mod effects;
 mod expr;
 mod flow;
@@ -283,6 +284,7 @@ struct Model {
     scroll_controls: HashMap<(usize, String), usize>,
     has_controlled_sliders: bool,
     has_drag_out: bool,
+    code_editor: bool,
     platform_events: bool,
     platform_commands: bool,
     has_platform_targets: bool,
@@ -556,6 +558,12 @@ impl CompiledView<'_> {
     pub fn module(&self) -> String {
         rust::emit(&self.0, None)
     }
+    /// Whether the generated window host needs the optional code editor.
+    #[must_use]
+    pub fn uses_code_editor(&self) -> bool {
+        self.0.model.code_editor
+    }
+
     /// Whether the program declares explicit windows.
     #[must_use]
     pub fn has_windows(&self) -> bool {
@@ -2506,6 +2514,7 @@ impl<'a> Lower<'a> {
             Member::Element(el) if matches!(el.name.as_str(), "Window" | "Panel") => {
                 self.native_window(el, env)?;
             }
+            Member::Element(el) if el.name.as_str() == "CodeEditor" => self.code_editor(el, env)?,
             Member::Element(el) if el.declaration.is_some() => self.platform_view(el, env)?,
             Member::Element(el) if el.name.as_str() == "MenuBar" => self.menu_bar(el, env)?,
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,

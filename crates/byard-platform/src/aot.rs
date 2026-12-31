@@ -25,6 +25,8 @@ mod cursor;
 #[cfg(feature = "code-editor")]
 mod editor;
 #[cfg(feature = "code-editor")]
+pub use byard_core::code::render::properties::Theme as EditorTheme;
+#[cfg(feature = "code-editor")]
 pub use editor::CodeEditor;
 mod effects;
 mod fields;
@@ -1312,6 +1314,13 @@ impl<V: View> Runtime<V> {
 
 impl<V: View> Runtime<V> {
     fn dispatch(&mut self) {
+        #[cfg(feature = "code-editor")]
+        self.scene.native.editors.deliver(|id, value| {
+            if let Some(update) = self.view.native_result(id, value) {
+                Self::report_overflow(update.overflow);
+                self.dirty |= update.changed;
+            }
+        });
         // Bound re-entrant command handlers just as the interpreter does.
         for _ in 0..1024 {
             let commands = self.view.take_platform_commands();
@@ -1394,6 +1403,11 @@ impl<V: View> Runtime<V> {
             frame.begin_access();
         }
         self.visit(Some(&mut *frame));
+        #[cfg(feature = "code-editor")]
+        if !self.scene.native.editors.is_empty() {
+            self.dispatch();
+            self.scene.native.repaint |= self.dirty;
+        }
         if let Some(c) = &mut self.controllers {
             self.scene.native.dispatch(c);
         }

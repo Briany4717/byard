@@ -190,6 +190,59 @@ fn static_labels_compile_without_state_or_actions() {
 }
 
 #[test]
+fn compiled_editor_preserves_document_and_conditional_lists() {
+    let project = Project::new("editor");
+    let source = r#"
+View Main() {
+    var locked = false
+    CodeEditor #[
+        document: "main",
+        width: 360, height: 160,
+        size: 14, line_height: 20, read_only: locked,
+        line_numbers: true, caret_shape: block,
+        syntax: (keyword: 0xFF2200, string: 0x00AA33),
+        rulers: [80, 100], place_lines: [1, 2],
+        scrollbar_marks: (locked ? [] : ["found"]) + (locked ? ["error"] : []),
+        wrap_lines: "edge",
+        change(c) => locked = c.modified,
+    ]
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout, r#"
+mod native;
+use native::{Node, PlatformProp, View};
+fn main() {
+    assert_eq!(native::SCHEMA, 20);
+    assert!(matches!(native::EDITION, "2026" | "2027"));
+    let mut view = View::default();
+    for mark in ["found","error"] {
+    let mut change = None;
+    view.visit(|node| if let Node::CodeEditor { document, line_height, values, events, .. } = node {
+        change = events.iter().find(|(name,_)| *name == "change").map(|(_,id)|*id);
+        assert_eq!(document, "main");
+        assert_eq!(line_height, Some(20.));
+        assert!(values.contains(&("scrollbar_marks", PlatformProp::List(vec![PlatformProp::Str(mark.into())]))));
+        assert!(values.contains(&("place_lines", PlatformProp::List(vec![PlatformProp::Int(1),PlatformProp::Int(2)]))));
+    });
+    if mark == "found" {
+        let payload = PlatformProp::Record(vec![("version".into(), PlatformProp::Int(1)),("modified".into(),PlatformProp::Bool(true))]);
+        let update = view.act(change.unwrap(), &native::Details{reply:Some(&payload),..native::Details::default()}).unwrap();
+        assert!(update.changed && update.overflow.is_none());
+    }
+    }
+}
+"#);
+    }
+}
+
+#[test]
 fn window_mode_emits_an_entry_point_and_rejects_conflicting_modes() {
     let project = Project::new("window");
     let file = project.0.join("counter.byd");

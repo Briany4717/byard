@@ -866,6 +866,7 @@ impl<'a> Lower<'a> {
         let anchored_container = el.anchor_name.is_some() || !self.anchor_aliases(el).is_empty();
         let numbered = control.is_none()
             && (button
+                || el.name.as_str() == "CodeEditor"
                 || el.declaration.is_some()
                 || layer
                 || drag_region.is_some()

@@ -21,6 +21,22 @@ pub struct Theme {
     pub surface: i64,
 }
 
+impl Theme {
+    /// Convert a host's linear colours back to packed ARGB.
+    #[must_use]
+    pub fn from_linear(primary: [f32; 4], on_surface: [f32; 4], surface: [f32; 4]) -> Self {
+        let packed = |color| {
+            let [r, g, b, a] = crate::color::pack_srgb(color).to_le_bytes();
+            i64::from(u32::from_be_bytes([a, r, g, b])) | crate::color::ALPHA_TAG
+        };
+        Self {
+            primary: packed(primary),
+            on_surface: packed(on_surface),
+            surface: packed(surface),
+        }
+    }
+}
+
 pub struct Appearance {
     pub look: Look,
     pub feel: Feel,

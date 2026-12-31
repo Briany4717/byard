@@ -1126,6 +1126,8 @@ pub struct PlatformCommand{
 pub enum PlatformProp {
     /// Named fields of a platform event.
     Record(Vec<(String,PlatformProp)>),
+    /// Typed lists supplied to the editor.
+    List(Vec<PlatformProp>),
     /// Numeric series.
     Floats(Vec<f64>),
     /// Integer or packed color.
@@ -1148,6 +1150,31 @@ impl PlatformProp{
 /// One event of the compiled view tree, in source order.
 #[allow(dead_code)]
 pub enum Node<'a> {
+"#,
+    );
+    if model.code_editor {
+        out.push_str(
+            r"    /// A document owned by the application's controllers.
+    CodeEditor {
+        /// Stable interaction identity.
+        id: usize,
+        /// Shared document key.
+        document: String,
+        /// Explicit line height in logical pixels.
+        line_height: Option<f32>,
+        /// Optional family selected by the app.
+        font: Option<String>,
+        /// Handlers for document and input events.
+        events: Vec<(&'static str, usize)>,
+        /// Editor preferences.
+        values: Vec<(&'static str, PlatformProp)>,
+        /// Layout and lettering.
+        props: &'a Props<'a>,
+    },
+",
+        );
+    }
+    out.push_str(r"
     /// A platform view, including the properties this visit provided.
     Platform {
         /// Drawn by a Rust widget in the frame.
@@ -1551,7 +1578,7 @@ pub struct Update {
     pub changed: bool,
     /// Source byte range of an overflowing assignment.
     pub overflow: Option<std::ops::Range<u32>>,
-"#,
+",
     );
     if controllers {
         out.push_str("    /// First failed call without an error arm.\n    pub unhandled: Option<std::ops::Range<u32>>,\n");
@@ -2573,12 +2600,13 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     if let Some(app) = app {
         out.push_str(
             "impl PlatformProp {
-            fn host(self)->byard_core::bridge::HostValue{
-                use byard_core::bridge::HostValue;
+            fn host(self)->byard_platform::aot::HostValue{
+                use byard_platform::aot::HostValue;
                 match self{
                     Self::Int(n)=>HostValue::Int(n),
                     Self::Float(n)=>HostValue::Float(n),
                     Self::Record(fields)=>HostValue::Record(fields.into_iter().map(|(k,v)|(k,v.host())).collect()),
+                    Self::List(v)=>HostValue::List(v.into_iter().map(Self::host).collect()),
                     Self::Floats(v)=>HostValue::List(v.into_iter().map(HostValue::Float).collect()),
                     Self::Str(s)=>HostValue::Str(s),
                     Self::Bool(v)=>HostValue::Bool(v),
@@ -2596,13 +2624,14 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("fn take_drag_out(&mut self) -> Option<(&'static str, String)> { View::take_drag_out(self) }\n");
         }
         if model.platform_commands || model.platform_events {
-            out.push_str("fn native_result(&mut self,action:usize,value:byard_core::bridge::HostValue)->Option<byard_platform::aot::Update>{
-use byard_core::bridge::HostValue;
+            out.push_str("fn native_result(&mut self,action:usize,value:byard_platform::aot::HostValue)->Option<byard_platform::aot::Update>{
+use byard_platform::aot::HostValue;
 fn decode(value:HostValue)->Option<PlatformProp>{match value{
 HostValue::Int(n)=>Some(PlatformProp::Int(n)),
 HostValue::Float(n)=>Some(PlatformProp::Float(n)),
 HostValue::Bool(v)=>Some(PlatformProp::Bool(v)),
 HostValue::Str(s)=>Some(PlatformProp::Str(s)),
+HostValue::List(values)=>Some(PlatformProp::Floats(values.into_iter().map(|v|match v{HostValue::Float(n)=>Some(n),_=>None}).collect::<Option<Vec<_>>>()?)),
 HostValue::Record(fields)=>Some(PlatformProp::Record(fields.into_iter().filter_map(|(k,v)|decode(v).map(|p|(k,p))).collect())),
 _=>None,
 }}
@@ -2621,6 +2650,10 @@ self.act(action,&Details{reply:reply.as_ref(),..Details::default()}).map(|u|byar
             out.push_str(super::menus::HOST);
         }
         out.push_str(WINDOW);
+        if model.code_editor {
+            out.push_str(EDITOR);
+        }
+        out.push_str(WINDOW_REST);
         if memory_pressure.is_some() {
             out.push_str(
                 "    fn memory_pressure(&mut self, level: byard_platform::aot::MemoryPressure) -> Option<byard_platform::aot::Update> {\n        View::memory_pressure(self, level.as_str()).map(|update| byard_platform::aot::Update {\n            changed: update.changed,\n            overflow: update.overflow,\n        })\n    }\n",
@@ -2880,6 +2913,18 @@ const WINDOW: &str = r"
             Node::Light(&Glow { color, halo, rest, clear, at, reach, hand, aurora, first }) => {
                 column.light(host::Glow { color, halo, rest, clear, at, reach, hand, aurora, first });
             }
+";
+const EDITOR: &str = r"
+            Node::CodeEditor { id, document, line_height, font, events, values, props } => {
+                let look = View::look(self);
+                column.code_editor(id, host::CodeEditor {
+                    document, line_height, font, events,
+                    theme: host::EditorTheme::from_linear(look.accent, look.ink, look.ground),
+                    props: values.into_iter().map(|(k,v)|(k.to_owned(),v.host())).collect(),
+                }, &style(props));
+            }
+";
+const WINDOW_REST: &str = r"
             Node::Platform{id,native,events,name,anchor,values,props}=>{
                 let values=values.into_iter().map(|(key,v)|(key.to_owned(), v.host())).collect();
                 if native { column.native_view(id,name,anchor,values,&style(props)); }

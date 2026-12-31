@@ -3,7 +3,9 @@ use byard_core::{
     Clipboard, EventKind, InputEvent, InputPayload, PointerButton,
     bridge::HostValue,
     code::{
-        Document, Documents,
+        Document, Documents, Keymap, Pos,
+        events::{CaretInfo, Observed},
+        motion,
         render::{
             Draw, Geom, Glide, Renderer,
             properties::{Appearance, Theme},
@@ -22,12 +24,16 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc};
 pub struct CodeEditor {
     /// Key in the application’s shared documents.
     pub document: String,
+    /// Dynamic font family overriding the theme's lettering.
+    pub font: Option<String>,
     /// Line height in logical pixels, or the default for this font.
     pub line_height: Option<f32>,
     /// Default text, selection and surface colours.
     pub theme: Theme,
     /// Editor-specific named values in source order.
     pub props: Vec<(String, HostValue)>,
+    /// Typed editor handlers bound to this instance.
+    pub events: Vec<(&'static str, usize)>,
 }
 
 #[derive(Default)]
@@ -36,11 +42,13 @@ pub(super) struct Editors {
     revision: u64,
     pending: Option<u64>,
     live: HashMap<usize, Editor>,
+    order: Vec<usize>,
 }
 
 impl Editors {
     pub fn begin(&mut self) {
         self.pending = None;
+        self.order.clear();
         for editor in self.live.values_mut() {
             editor.seen = false;
         }
@@ -54,10 +62,22 @@ impl Editors {
             self.docs = None;
         }
     }
+    pub fn deliver(&mut self, mut send: impl FnMut(usize, HostValue)) {
+        for key in &self.order {
+            if let Some(editor) = self.live.get_mut(key) {
+                for (id, value) in editor.pending.drain(..) {
+                    send(id, value);
+                }
+            }
+        }
+    }
     pub fn dirty(&self) -> bool {
         self.docs
             .as_ref()
             .is_some_and(|docs| docs.frame_revision() != self.revision)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.live.is_empty()
     }
     pub fn contains(&self, key: usize) -> bool {
         self.live.get(&key).is_some_and(|editor| editor.seen)
@@ -76,7 +96,7 @@ impl Editors {
     pub fn mount(
         &mut self,
         key: usize,
-        config: CodeEditor,
+        mut config: CodeEditor,
         shared: &Shared,
         hub: Option<&Arc<WakeHub>>,
     ) {
@@ -91,13 +111,19 @@ impl Editors {
         };
         self.pending.get_or_insert_with(|| docs.frame_revision());
         let doc = docs.get(&config.document);
+        self.order.push(key);
         let state = self.live.entry(key).or_default();
         if !matches!((&state.doc, &doc), (Some(old), Some(new)) if Arc::ptr_eq(old, new)) {
             state.geom = None;
+            state.last = None;
+            state.hover = None;
+            state.zoom = 0.;
+            state.pending.clear();
             state.preedit.clear();
             state.glide = Glide::default();
         }
         state.doc = doc;
+        state.handlers = std::mem::take(&mut config.events);
         state.config = Some(config);
         state.seen = true;
     }
@@ -112,9 +138,90 @@ pub(super) struct Editor {
     renderer: Renderer,
     glide: Glide,
     preedit: String,
+    last: Option<Observed>,
+    tops: Vec<f32>,
+    hover: Option<Pos>,
+    zoom: f32,
+    handlers: Vec<(&'static str, usize)>,
+    pending: Vec<(usize, HostValue)>,
+}
+
+fn int(n: usize) -> HostValue {
+    HostValue::Int(i64::try_from(n).unwrap_or(i64::MAX))
+}
+fn number(n: f32) -> HostValue {
+    HostValue::Float(f64::from(n))
+}
+fn record<const N: usize>(fields: [(&str, HostValue); N]) -> HostValue {
+    HostValue::Record(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 impl Editor {
+    fn handler(&self, event: &str) -> Option<usize> {
+        self.handlers
+            .iter()
+            .find(|(name, _)| *name == event)
+            .map(|(_, id)| *id)
+    }
+
+    fn observe(&mut self, now: Observed, tops: Vec<f32>, geom: &Geom) {
+        let events = now.changes_since(self.last.replace(now), self.tops != tops);
+        self.tops = tops;
+        // The change handler runs first so the caret handler sees whether
+        // this motion was an edit or only navigation.
+        if events.change
+            && let Some(id) = self.handler("change")
+        {
+            self.pending.push((
+                id,
+                record([
+                    (
+                        "version",
+                        HostValue::Int(i64::try_from(now.version).unwrap_or(i64::MAX)),
+                    ),
+                    ("modified", HostValue::Bool(now.modified)),
+                ]),
+            ));
+        }
+        if events.caret
+            && let Some(id) = self.handler("caret")
+            && let Some(doc) = &self.doc
+        {
+            let payload = doc.read(|buffer| {
+                let c = CaretInfo::read(buffer, geom.tab);
+                record([
+                    ("line", int(c.line)),
+                    ("column", int(c.column)),
+                    ("offset", int(c.offset)),
+                    ("selected", int(c.selected)),
+                    ("word", HostValue::Str(c.word.to_owned())),
+                    ("before", HostValue::Str(c.before.to_owned())),
+                    ("x", number(now.caret_xy.0)),
+                    ("y", number(now.caret_xy.1)),
+                    ("height", number(geom.line_h)),
+                ])
+            });
+            self.pending.push((id, payload));
+        }
+        if events.scroll
+            && let Some(id) = self.handler("scroll")
+        {
+            self.pending.push((
+                id,
+                record([
+                    ("x", number(now.scroll.0)),
+                    ("y", number(now.scroll.1)),
+                    ("line", int(now.first + 1)),
+                    ("gutter", number(now.gutter)),
+                    (
+                        "tops",
+                        HostValue::List(self.tops.iter().copied().map(number).collect()),
+                    ),
+                ]),
+            ));
+        }
+    }
+
     pub fn paint(
         &mut self,
         frame: &mut RenderFrame,
@@ -131,6 +238,9 @@ impl Editor {
         }
         let appearance = Appearance::from_props(&config.props, config.theme, spot.opacity);
         let [x, y, w, h] = spot.rect;
+        if let Some(family) = config.font.filter(|v| !v.is_empty()) {
+            font.family = Some(Arc::from(family));
+        }
         font.size = font.size.max(1.);
         let line_height = config
             .line_height
@@ -161,6 +271,7 @@ impl Editor {
             },
         );
         *measurer = metrics.into_inner();
+        self.observe(result.observed, result.tops, &result.geom);
         self.geom = Some(result.geom);
     }
 
@@ -170,11 +281,15 @@ impl Editor {
         };
         let feel = g.feel;
         match (&ev.kind, &ev.payload) {
-            (EventKind::KeyDown, Some(InputPayload::Key(key))) if feel.claims(key, ev.mods) => {
+            (EventKind::KeyDown, Some(InputPayload::Key(key))) => {
                 if self.preedit.is_empty() {
                     feel.key_down(doc, key, ev.mods, clipboard, ev.time_ms, g.page_lines());
                 }
-                true
+                if let Some(id) = self.handler("key_down") {
+                    self.pending.push((id, HostValue::Str(key.to_owned())));
+                    return true;
+                }
+                feel.claims(key, ev.mods)
             }
             (EventKind::Composition, Some(InputPayload::Preedit { text, .. }))
                 if !feel.read_only =>
@@ -194,12 +309,33 @@ impl Editor {
                     self.preedit.clear();
                 }
                 if self.preedit.is_empty() {
-                    return feel.text_input(doc, text, ev.mods, ev.time_ms).is_some();
+                    let accepted = feel.text_input(doc, text, ev.mods, ev.time_ms).is_some();
+                    if accepted && let Some(id) = self.handler("text_input") {
+                        self.pending.push((id, HostValue::Str(text.to_owned())));
+                    }
+                    return accepted;
                 }
                 true
             }
             _ => false,
         }
+    }
+
+    fn zoom_by(&mut self, ev: &InputEvent) -> bool {
+        if Keymap::here().is_shortcut(ev.mods)
+            && let Some(id) = self.handler("zoom")
+        {
+            const STEP: f32 = 24.;
+            self.zoom += ev.delta.1;
+            #[allow(clippy::cast_possible_truncation)]
+            let steps = (self.zoom / STEP).trunc() as i64;
+            self.zoom %= STEP;
+            if steps != 0 {
+                self.pending.push((id, HostValue::Int(steps)));
+            }
+            return true;
+        }
+        false
     }
 
     pub fn pointer(
@@ -208,33 +344,102 @@ impl Editor {
         held: bool,
         measurer: &mut Option<TextMeasurer>,
     ) -> bool {
+        if matches!(ev.kind, EventKind::Wheel | EventKind::Scroll) && self.zoom_by(ev) {
+            return true;
+        }
         let (Some(doc), Some(g)) = (&self.doc, &self.geom) else {
             return false;
         };
         match ev.kind {
-            EventKind::Wheel | EventKind::Scroll => return g.scroll_by(doc, ev.delta, ev.mods.alt),
+            EventKind::Wheel | EventKind::Scroll => {
+                return g.scroll_by(doc, ev.delta, ev.mods.alt);
+            }
             EventKind::PointerUp if held => {
                 doc.update_in_view(byard_core::code::Buffer::release);
                 return true;
             }
             EventKind::PointerDown if ev.button == Some(PointerButton::Left) => (),
             EventKind::PointerMove if held => (),
+            EventKind::PointerMove | EventKind::Hover if self.handler("hover_at").is_some() => (),
             _ => return false,
         }
         let [x, y] = g.frame.unwrap_or_default().undo_point([ev.pos.0, ev.pos.1]);
         let metrics = RefCell::new(measurer.take());
+        let gutter = x < g.text_x - byard_core::code::render::TEXT_GAP / 2.;
+        let gutter_tap = self
+            .handler("gutter_tap")
+            .filter(|_| gutter && !ev.mods.shift);
+        let navigate = self
+            .handler("navigate")
+            .filter(|_| !gutter && !ev.mods.shift && Keymap::here().is_shortcut(ev.mods));
+        let hover = self.handler("hover_at");
         doc.update_in_view(|buffer| {
             let pos = self
                 .renderer
                 .place_at(g, &metrics, buffer, buffer.scroll(), (x, y));
             if held {
                 buffer.drag_to(pos);
-            } else {
-                buffer.press(pos, ev.mods.shift, ev.clicks.max(1));
+            } else if ev.kind == EventKind::PointerDown {
+                if let Some(id) = gutter_tap {
+                    self.pending
+                        .push((id, record([("line", int(pos.line + 1))])));
+                } else {
+                    buffer.press(
+                        pos,
+                        ev.mods.shift,
+                        if gutter { 3 } else { ev.clicks.max(1) },
+                    );
+                    if let Some(id) = navigate {
+                        let col = motion::visual_col(buffer.text().line(pos.line), pos.col, g.tab);
+                        self.pending.push((
+                            id,
+                            record([
+                                ("line", int(pos.line + 1)),
+                                ("column", int(col + 1)),
+                                ("offset", int(buffer.text().offset(pos))),
+                            ]),
+                        ));
+                    }
+                }
+            } else if let Some(id) = hover {
+                let point = (!gutter && x >= g.text_x && x < g.text_x + g.view_w).then_some(pos);
+                if self.hover != point {
+                    self.hover = point;
+                    let (px, py) =
+                        self.renderer
+                            .place_of(g, &metrics, buffer, buffer.scroll(), pos);
+                    let mark = point.and_then(|p| buffer.mark_at(p));
+                    let col = motion::visual_col(buffer.text().line(pos.line), pos.col, g.tab);
+                    self.pending.push((
+                        id,
+                        record([
+                            ("line", int(point.map_or(0, |p| p.line + 1))),
+                            ("column", int(point.map_or(0, |_| col + 1))),
+                            (
+                                "offset",
+                                point.map_or(HostValue::Int(-1), |p| int(buffer.text().offset(p))),
+                            ),
+                            ("x", number(px)),
+                            ("y", number(py)),
+                            (
+                                "message",
+                                HostValue::Str(
+                                    mark.map_or_else(String::new, |m| m.message.clone()),
+                                ),
+                            ),
+                            (
+                                "severity",
+                                HostValue::Str(
+                                    mark.map_or_else(String::new, |m| m.severity.name().to_owned()),
+                                ),
+                            ),
+                        ]),
+                    ));
+                }
             }
         });
         *measurer = metrics.into_inner();
-        true
+        held || ev.kind == EventKind::PointerDown
     }
 }
 
@@ -244,13 +449,30 @@ mod tests {
     use super::*;
     use byard_core::{LogicRuntime, code::Buffer};
 
-    struct Page;
+    #[derive(Default)]
+    struct Page(Vec<(usize, HostValue)>);
     impl View for Page {
+        fn native_result(
+            &mut self,
+            action: usize,
+            value: HostValue,
+        ) -> Option<super::super::Update> {
+            self.0.push((action, value));
+            None
+        }
         fn draw(&self, column: &mut Column<'_>) {
             column.code_editor(
                 7,
                 CodeEditor {
                     document: "main".into(),
+                    font: None,
+                    events: vec![
+                        ("change", 1),
+                        ("caret", 2),
+                        ("scroll", 3),
+                        ("key_down", 4),
+                        ("text_input", 5),
+                    ],
                     line_height: Some(20.),
                     theme: Theme {
                         primary: 0x0000_ff00,
@@ -289,10 +511,17 @@ mod tests {
         let first = docs.open("main", "alpha", None);
         let mut shared = Shared::new();
         shared.insert(Arc::clone(&docs));
-        let mut runtime = Runtime::new_with_shared(Page, (300., 120.), shared);
+        let mut runtime = Runtime::new_with_shared(Page::default(), (300., 120.), shared);
         let initial = tick(&mut runtime, &[]);
         assert!(initial.texts().iter().any(|run| run.text == "alpha"));
         assert!(initial.text_input().is_none());
+        let actions = |runtime: &mut Runtime<Page>| {
+            std::mem::take(&mut runtime.view.0)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(actions(&mut runtime), [2, 3]);
         let pointer = |kind| InputEvent {
             kind,
             pos: (7., 5.),
@@ -317,9 +546,11 @@ mod tests {
             ],
         );
         assert!(focused.text_input().is_some());
+        assert_eq!(actions(&mut runtime), [4, 5, 1, 2]);
         assert_eq!(first.read(Buffer::to_text), "alphaX");
         tick(&mut runtime, &[text(EventKind::CompositionCommit, "か")]);
         assert_eq!(first.read(Buffer::to_text), "alphaXか");
+        assert_eq!(actions(&mut runtime), [5, 1, 2]);
         first.update(|buffer| buffer.type_text("!", 3));
         assert!(runtime.wants_another_frame());
         let changed = tick(&mut runtime, &[]);

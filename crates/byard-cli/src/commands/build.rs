@@ -174,7 +174,7 @@ fn write_native(
         {
             return Err("--output and --source-map must name different files".into());
         }
-        compile_window(&source, destination)?;
+        compile_window(&source, destination, view.uses_code_editor())?;
         if let (Some(path), Some(map)) = (source_map, map) {
             write_file(path, map.as_bytes())?;
         }
@@ -209,7 +209,11 @@ fn resolved_path(path: &Path) -> Result<std::path::PathBuf, String> {
 
 /// Build only the compiler's emitted entry point against the checked-out host.
 /// The manifest is constructed here and never read from the Byld project.
-pub(super) fn compile_window(source: &str, destination: &Path) -> Result<(), String> {
+pub(super) fn compile_window(
+    source: &str,
+    destination: &Path,
+    code_editor: bool,
+) -> Result<(), String> {
     use sha2::{Digest as _, Sha256};
 
     let cli_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -230,10 +234,11 @@ pub(super) fn compile_window(source: &str, destination: &Path) -> Result<(), Str
     // TOML serialization quotes paths correctly on all supported platforms.
     let mut dependency = toml::map::Map::new();
     dependency.insert("path".into(), toml::Value::String(platform.into()));
-    dependency.insert(
-        "features".into(),
-        toml::Value::Array(vec![toml::Value::String("a11y".into())]),
-    );
+    let mut features = vec![toml::Value::String("a11y".into())];
+    if code_editor {
+        features.push(toml::Value::String("code-editor".into()));
+    }
+    dependency.insert("features".into(), toml::Value::Array(features));
     let dependency = toml::to_string(&dependency).map_err(|e| e.to_string())?;
     // A package outside the workspace has no profile of it, so it names the same.
     let manifest = format!(

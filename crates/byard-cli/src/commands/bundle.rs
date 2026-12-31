@@ -94,13 +94,13 @@ fn compile_native(
 ) -> Result<PathBuf, String> {
     let icon = byard_project::native::icon(manifest).map_err(|e| e.to_string())?;
     let app = byard_project::native::app(manifest, &icon);
-    let source = byard_compiler::aot::compile_project_with_includes(
+    let view = byard_compiler::aot::compile_project_with_includes(
         program,
         &manifest.theme,
         &manifest.project_root,
         &manifest.vector_includes,
-    )?
-    .executable(&app)?;
+    )?;
+    let source = view.executable(&app)?;
     if manifest.name.is_empty()
         || !manifest
             .name
@@ -114,7 +114,7 @@ fn compile_native(
         manifest.name,
         std::env::consts::EXE_SUFFIX
     ));
-    super::build::compile_window(&source, &compiled)?;
+    super::build::compile_window(&source, &compiled, view.uses_code_editor())?;
     Ok(compiled)
 }
 

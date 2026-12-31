@@ -1797,7 +1797,20 @@ impl<'a> Expressions<'a> {
                         }
                     }
                 }
-                let yes = self.compile_in(then, yes_scope, expected)?;
+                // Infer an empty first arm from its sibling. Only compilation
+                // order changes: the generated conditional evaluates one arm.
+                let inferred = if expected.is_none()
+                    && matches!(then.as_ref(), Expr::Array(items, _) if items.is_empty())
+                {
+                    Some(self.compile_in(els, no_scope, None)?)
+                } else {
+                    None
+                };
+                let yes = self.compile_in(
+                    then,
+                    yes_scope,
+                    expected.or_else(|| inferred.map(|v| ValType::plain(v.kind))),
+                )?;
                 let no_exp = expected.or(if yes.kind == Kind::None {
                     None
                 } else {
@@ -1817,6 +1830,8 @@ impl<'a> Expressions<'a> {
                         return Err((*span, "native match needs an else arm for this scrutinee"));
                     }
                     yes
+                } else if let Some(no) = inferred {
+                    no
                 } else {
                     self.compile_in(els, no_scope, no_exp)?
                 };
@@ -2268,7 +2283,8 @@ impl<'a> Expressions<'a> {
                 self.compile_in(rhs, scope, None)?,
             )
         } else {
-            let left = self.compile_token(lhs, scope, None)?;
+            let list = expected.filter(|v| op == BinOp::Add && matches!(v.kind, Kind::List(_)));
+            let left = self.compile_token(lhs, scope, list)?;
             // A side that is known settles the answer, or leaves it to the
             // other one.
             let logical = matches!(op, BinOp::And | BinOp::Or);
@@ -2277,7 +2293,9 @@ impl<'a> Expressions<'a> {
             if known.is_some_and(settles) {
                 return Ok(left);
             }
-            let right = self.compile_token(rhs, scope, None)?;
+            let rhs_type = (op == BinOp::Add && matches!(left.kind, Kind::List(_)))
+                .then(|| ValType::plain(left.kind));
+            let right = self.compile_token(rhs, scope, rhs_type)?;
             let plain = |side: Value| side.kind == Kind::Bool && !side.optional;
             if logical && plain(left) && plain(right) {
                 match (known, self.known(right)) {

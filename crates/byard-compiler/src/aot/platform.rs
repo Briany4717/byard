@@ -214,7 +214,7 @@ impl<'a> Lower<'a> {
                 let AttrKind::Event { payload, action } = &attr.kind else {
                     continue;
                 };
-                let id = self.platform_handler(payload.as_ref(), action, env)?;
+                let id = self.platform_handler(payload.as_ref(), action, env, None)?;
                 let _ = write!(events, "({event:?}.into(),{id}),");
                 self.model.platform_events = true;
             }
@@ -330,17 +330,22 @@ impl<'a> Payload<'a> {
     }
 }
 impl<'a> Lower<'a> {
-    fn platform_handler(
+    pub(super) fn platform_handler(
         &mut self,
         payload: Option<&'a Symbol>,
         action: &'a Expr,
         env: &Bindings<'a>,
+        declared: Option<&[(&'a str, Kind)]>,
     ) -> Result<String, Failure> {
         let mut local = env.child();
         let mut body = String::new();
         if let Some(name) = payload {
             let mut shape = Payload::default();
-            shape.infer(&self.expressions, env, name, action, None)?;
+            if let Some(parts) = declared {
+                shape.parts.extend_from_slice(parts);
+            } else {
+                shape.infer(&self.expressions, env, name, action, None)?;
+            }
             let mut fields = Vec::new();
             let mut init = String::new();
             let mut scalar = None;
@@ -363,6 +368,9 @@ impl<'a> Lower<'a> {
                     }
                     Kind::Str => "Some(PlatformProp::Str(s))=>Str::Owned(s.to_string())",
                     Kind::Bool => "Some(PlatformProp::Bool(v))=>*v",
+                    Kind::List(super::expr::ElemKind::FLOAT) => {
+                        "Some(PlatformProp::Floats(v))=>std::borrow::Cow::Owned(v.to_vec())"
+                    }
                     _ => return Err((action.span(), "unsupported platform payload")),
                 };
                 let _ = write!(body, "let _part{i}=match {src}{{{expr},_=>return None}};");

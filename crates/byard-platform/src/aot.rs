@@ -106,6 +106,7 @@ mod style;
 mod touch;
 mod vectors;
 mod windows;
+pub mod words;
 pub use app::{App, services};
 pub use area::{Area, Details, Event, Target, Touch};
 pub use byard_core::CursorIcon;

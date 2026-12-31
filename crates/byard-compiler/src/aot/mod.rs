@@ -443,7 +443,7 @@ pub fn compile<'a>(
     theme: &'a Theme,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate_path};
-    let mut lower = lower_with_scopes(program, theme, &[], false, HashSet::new())?;
+    let mut lower = lower_with_scopes(program, theme, &[], false, false, HashSet::new())?;
     for source in &lower.vectors {
         match source {
             VectorSource::Asset(_, span) => {
@@ -507,7 +507,7 @@ fn compile_assets<'a>(
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate, generate_path};
-    let mut lower = lower_with_scopes(program, theme, includes, false, HashSet::new())?;
+    let mut lower = lower_with_scopes(program, theme, includes, false, true, HashSet::new())?;
     for source in &lower.vectors {
         let field = match source {
             VectorSource::Asset(name, span) => {
@@ -622,6 +622,7 @@ fn lower_with_scopes<'a>(
     theme: &'a Theme,
     includes: &'a [String],
     controller_scopes: bool,
+    translatable: bool,
     empty: HashSet<Span>,
 ) -> Result<Lower<'a>, String> {
     if let Some(error) = program.errors.iter().find(|e| !e.is_warning()) {
@@ -665,13 +666,20 @@ fn lower_with_scopes<'a>(
         path_slots: HashMap::new(),
         fields: Vec::new(),
         program,
-        expressions: Expressions::new(root, &program.desugared, theme).with_source_size(
-            program
-                .source_map
-                .files()
-                .map(|file| file.source.len())
-                .sum(),
-        ),
+        expressions: {
+            let exprs = Expressions::new(root, &program.desugared, theme).with_source_size(
+                program
+                    .source_map
+                    .files()
+                    .map(|file| file.source.len())
+                    .sum(),
+            );
+            if translatable {
+                exprs.with_source_map(&program.source_map)
+            } else {
+                exprs
+            }
+        },
         model: Model {
             has_platform_targets: anywhere(
                 &|member| matches!(member,Member::Element(el) if el.anchor_name.is_some() && el.declaration.as_ref().is_some_and(|d|!d.commands.is_empty())),
@@ -766,7 +774,14 @@ fn lower_with_scopes<'a>(
         if let Some(var) = lower.emptied.take()
             && lower.empty.insert(var)
         {
-            return lower_with_scopes(program, theme, includes, controller_scopes, lower.empty);
+            return lower_with_scopes(
+                program,
+                theme,
+                includes,
+                controller_scopes,
+                translatable,
+                lower.empty,
+            );
         }
         let known = lower.calls.reason.as_deref();
         let known = known.or(lower.expressions.reason.as_deref());
@@ -776,7 +791,7 @@ fn lower_with_scopes<'a>(
     // effect after its parent's sync arguments have already been emitted.
     // Regenerate those calls with the effect counter from the start.
     if !has_effects && !lower.model.effects.is_empty() {
-        return lower_with_scopes(program, theme, includes, true, lower.empty);
+        return lower_with_scopes(program, theme, includes, true, translatable, lower.empty);
     }
     if theme.follows_system {
         // Its window takes the system's scheme, whatever the program reads.
@@ -4343,7 +4358,17 @@ impl<'a> Lower<'a> {
     ) -> Result<(String, String), Failure> {
         let mut args = String::new();
         let mut count = 0usize;
-        if let Expr::StrLit(items, _) = &arg.value {
+        if let Expr::StrLit(items, span) = &arg.value {
+            if self.expressions.source_text_literal(*span).is_some() {
+                let value = self.expressions.text(items, *span, &env.values)?;
+                let formatted = format!("format_args!(\"{{}}\", {})", self.expressions.code(value));
+                let fixed = items.iter().all(|item| matches!(item, StrPart::Text(_)));
+                return Ok(if fixed {
+                    (String::new(), formatted)
+                } else {
+                    self.kept_label(formatted)
+                });
+            }
             for item in items {
                 if count > 0 {
                     args.push_str(", ");

@@ -137,7 +137,14 @@ impl<'a> Lower<'a> {
         let expr = prop(attr)?;
         let mut args = String::new();
         let mut count = 0usize;
-        if let Expr::StrLit(items, _) = expr {
+        if let Expr::StrLit(items, span) = expr {
+            if self.expressions.source_text_literal(*span).is_some() {
+                let value = self.expressions.text(items, *span, &env.values)?;
+                return Ok(format!(
+                    "format_args!(\"{{}}\", {})",
+                    self.expressions.code(value)
+                ));
+            }
             for item in items {
                 if count > 0 {
                     args.push_str(", ");

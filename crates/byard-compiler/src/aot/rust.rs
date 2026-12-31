@@ -769,6 +769,21 @@ pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
         "/// Native interface version.\npub const SCHEMA: u32 = {SCHEMA};\n/// Byld edition.\npub const EDITION: &str = {:?};\n",
         lower.edition()
     );
+    if lower.expressions.has_words() {
+        out.push_str(if app.is_some() {
+            "#[inline]\n#[allow(dead_code)]\nfn byld_tr(fallback: &'static str) -> Str { byard_platform::aot::words::tr(fallback) }\n\
+#[inline]\n#[allow(dead_code)]\nfn byld_tr_key(key: &str, fallback: &'static str) -> Str { byard_platform::aot::words::tr_key(key, fallback) }\n\
+#[inline]\n#[allow(dead_code)]\nfn byld_tr_tpl(key: &str) -> Option<std::sync::Arc<str>> { byard_platform::aot::words::template(key) }\n\
+#[inline]\n#[allow(dead_code)]\nfn byld_tr_fill(template: &str, args: &[(&str, String)]) -> String { byard_platform::aot::words::fill(template, args) }\n\
+#[inline]\n#[allow(dead_code)]\nfn byld_tr_plain<R>(run: impl FnOnce() -> R) -> R { byard_platform::aot::words::with_plain(run) }\n"
+        } else {
+            "#[inline]\n#[allow(dead_code)]\nfn byld_tr(fallback: &'static str) -> Str { Str::Borrowed(fallback) }\n\
+#[inline]\n#[allow(dead_code)]\nfn byld_tr_key(_key: &str, fallback: &'static str) -> Str { Str::Borrowed(fallback) }\n\
+#[inline]\n#[allow(dead_code)]\nfn byld_tr_tpl(_key: &str) -> Option<std::sync::Arc<str>> { None }\n\
+#[inline]\n#[allow(dead_code)]\nfn byld_tr_fill(_template: &str, _args: &[(&str, String)]) -> String { String::new() }\n\
+#[inline]\n#[allow(dead_code)]\nfn byld_tr_plain<R>(run: impl FnOnce() -> R) -> R { run() }\n"
+        });
+    }
     if lower.dynamic_vectors {
         out.push_str("fn byld_vector(path:&str)->(u32,&'static str,&'static [u8]){match path {\n");
         for (slot, source) in lower.vectors.iter().enumerate() {

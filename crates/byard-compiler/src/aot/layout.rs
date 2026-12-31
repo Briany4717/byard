@@ -1283,7 +1283,7 @@ impl<'a> Lower<'a> {
                 {
                     return Err((attr.span, "invalid grid template"));
                 }
-                let value = self.expressions.compile_in(expr, &env.values, None)?;
+                let value = self.expressions.compile_plain(expr, &env.values)?;
                 if value.optional || value.kind != Kind::Str {
                     return Err((attr.span, "expected a grid template string"));
                 }

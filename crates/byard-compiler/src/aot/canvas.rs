@@ -403,40 +403,51 @@ impl<'a> Lower<'a> {
         let Some(content) = el.content.iter().find(|a| a.name.is_none()) else {
             return Err((el.span, "canvas text requires a label"));
         };
-        let mut args = String::new();
-        let mut count = 0usize;
-        if let Expr::StrLit(items, _) = &content.value {
-            for item in items {
-                if count > 0 {
-                    args.push_str(", ");
-                }
-                match item {
-                    crate::parser::ast::StrPart::Text(text) => {
-                        let _ = write!(args, "{text:?}");
-                    }
-                    crate::parser::ast::StrPart::Interp(inner, spec) => {
-                        self.expressions
-                            .compile_interp(inner, *spec, &env.values, &mut args)?;
-                    }
-                }
-                count += 1;
-            }
+        let text = if let Expr::StrLit(items, span) = &content.value
+            && self.expressions.source_text_literal(*span).is_some()
+        {
+            let value = self.expressions.text(items, *span, &env.values)?;
+            format!("format_args!(\"{{}}\", {})", self.expressions.code(value))
         } else {
-            let value = self
-                .expressions
-                .compile_in(&content.value, &env.values, None)?;
-            if value.kind != Kind::Str {
-                return Err((content.value.span(), "expected a string canvas label"));
-            }
-            if value.optional {
-                self.expressions.mark_traits();
-                let _ = write!(args, "ByldShown(&({}))", self.expressions.code(value));
+            let mut args = String::new();
+            let mut count = 0usize;
+            if let Expr::StrLit(items, _) = &content.value {
+                for item in items {
+                    if count > 0 {
+                        args.push_str(", ");
+                    }
+                    match item {
+                        crate::parser::ast::StrPart::Text(text) => {
+                            let _ = write!(args, "{text:?}");
+                        }
+                        crate::parser::ast::StrPart::Interp(inner, spec) => {
+                            self.expressions.compile_interp(
+                                inner,
+                                *spec,
+                                &env.values,
+                                &mut args,
+                            )?;
+                        }
+                    }
+                    count += 1;
+                }
             } else {
-                args.push_str(self.expressions.code(value));
+                let value = self
+                    .expressions
+                    .compile_in(&content.value, &env.values, None)?;
+                if value.kind != Kind::Str {
+                    return Err((content.value.span(), "expected a string canvas label"));
+                }
+                if value.optional {
+                    self.expressions.mark_traits();
+                    let _ = write!(args, "ByldShown(&({}))", self.expressions.code(value));
+                } else {
+                    args.push_str(self.expressions.code(value));
+                }
+                count = 1;
             }
-            count = 1;
-        }
-        let text = format!("format_args!({:?}, {args})", "{}".repeat(count));
+            format!("format_args!({:?}, {args})", "{}".repeat(count))
+        };
         let mut x = String::from("0.0");
         let mut y = String::from("0.0");
         let mut align = 0u8;

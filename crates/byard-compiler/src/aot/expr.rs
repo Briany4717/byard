@@ -443,6 +443,8 @@ pub(super) struct Expressions<'a> {
     active: HashSet<(bool, usize)>,
     records: Vec<RecordInfo<'a>>,
     pub(super) screens: Option<usize>,
+    source_map: Option<&'a crate::resolve::SourceMap>,
+    plain_strings: bool,
     record_names: HashMap<&'a str, usize>,
     active_records: HashSet<&'a str>,
     enums: Vec<EnumInfo<'a>>,
@@ -488,6 +490,8 @@ impl<'a> Expressions<'a> {
             active: HashSet::new(),
             records: Vec::new(),
             screens: None,
+            source_map: None,
+            plain_strings: false,
             record_names: HashMap::new(),
             active_records: HashSet::new(),
             enums: Vec::new(),
@@ -517,6 +521,49 @@ impl<'a> Expressions<'a> {
     pub(super) fn with_source_size(mut self, bytes: usize) -> Self {
         self.budget_units = bytes.div_ceil(64 * 1024).clamp(1, 8);
         self
+    }
+
+    pub(super) fn with_source_map(mut self, source_map: &'a crate::resolve::SourceMap) -> Self {
+        self.source_map = Some(source_map);
+        self
+    }
+
+    pub(super) fn has_words(&self) -> bool {
+        self.source_map.is_some()
+    }
+
+    /// Compile an expression whose string literals must stay untranslated
+    /// static borrows (for syntax attributes such as Grid templates).
+    pub(super) fn compile_plain(
+        &mut self,
+        expr: &Expr,
+        scope: &Scope<'_>,
+    ) -> Result<Value, Failure> {
+        let was = std::mem::replace(&mut self.plain_strings, true);
+        let result = self.compile_in(expr, scope, None);
+        self.plain_strings = was;
+        result
+    }
+
+    /// Raw text between quotes of a root-package string literal at `span`.
+    /// Package literals and synthetic spans return `None`, matching `byard-project`.
+    pub(super) fn source_text_literal(&self, span: Span) -> Option<&'a str> {
+        if self.plain_strings {
+            return None;
+        }
+        let map = self.source_map?;
+        let (entry, local) = map.locate(span)?;
+        if entry.package != crate::resolve::ROOT_PACKAGE {
+            return None;
+        }
+        let slice = entry.source.get(local.start as usize..local.end as usize)?;
+        if slice.len() >= 6 && slice.starts_with("\"\"\"") && slice.ends_with("\"\"\"") {
+            Some(&slice[3..slice.len() - 3])
+        } else if slice.len() >= 2 && slice.starts_with('"') && slice.ends_with('"') {
+            Some(&slice[1..slice.len() - 1])
+        } else {
+            None
+        }
     }
 
     pub fn in_action(&self) -> bool {
@@ -1562,7 +1609,7 @@ impl<'a> Expressions<'a> {
             Expr::FloatLit(f, _) | Expr::AngleLit(f, _) => Ok(self
                 .value(Kind::Float, float_literal(*f))
                 .with_decimal(true)),
-            Expr::StrLit(parts, _) => self.text(parts, scope),
+            Expr::StrLit(parts, span) => self.text(parts, *span, scope),
             Expr::Array(items, span) => self.compile_array(items, *span, scope, expected),
             Expr::MapLit(pairs, span) => self.compile_map_lit(pairs, *span, scope, expected),
             Expr::Index { base, index, span } => self.compile_index(base, index, *span, scope),
@@ -2728,7 +2775,7 @@ impl<'a> Expressions<'a> {
                     }
                     joined.push_str(&self.owned(val));
                 }
-                return if all_const {
+                return if all_const && !joined.contains("byld_tr") {
                     let list_name = self.add_static_list(elem, &joined, items.len());
                     Ok(self.value(
                         Kind::List(elem),
@@ -2772,7 +2819,7 @@ impl<'a> Expressions<'a> {
             }
             joined.push_str(&self.owned(val));
         }
-        if all_const {
+        if all_const && !joined.contains("byld_tr") {
             let list_name = self.add_static_list(elem, &joined, items.len());
             Ok(self.value(
                 Kind::List(elem),
@@ -4426,10 +4473,16 @@ impl<'a> Expressions<'a> {
 
     /// A string literal borrows its text; one with interpolations formats a
     /// new string, borrowing each unformatted part and formatting specified
-    /// parts with the generated std-only helper.
-    pub(super) fn text(&mut self, parts: &[StrPart], scope: &Scope<'_>) -> Result<Value, Failure> {
-        let (mut raw, mut pattern, mut args) = (String::new(), String::new(), String::new());
-        let mut count = 0usize;
+    /// parts with the generated std-only helper. Root-package literals check
+    /// the active runtime word catalog when compiled with a source map.
+    pub(super) fn text(
+        &mut self,
+        parts: &[StrPart],
+        span: Span,
+        scope: &Scope<'_>,
+    ) -> Result<Value, Failure> {
+        let (mut raw, mut pattern) = (String::new(), String::new());
+        let mut arg_codes = Vec::new();
         for part in parts {
             match part {
                 StrPart::Text(text) => {
@@ -4438,16 +4491,45 @@ impl<'a> Expressions<'a> {
                 }
                 StrPart::Interp(expr, spec) => {
                     pattern.push_str("{}");
-                    if count > 0 {
-                        args.push_str(", ");
-                    }
-                    self.compile_interp(expr, *spec, scope, &mut args)?;
-                    count += 1;
+                    let mut arg = String::new();
+                    self.compile_interp(expr, *spec, scope, &mut arg)?;
+                    arg_codes.push(arg);
                 }
             }
         }
-        if count == 0 {
-            return Ok(self.value(Kind::Str, format!("Str::Borrowed({raw:?})")));
+        let source_key = self.source_text_literal(span);
+        if arg_codes.is_empty() {
+            let code = match source_key {
+                Some(key) if key == raw => format!("byld_tr({raw:?})"),
+                Some(key) => format!("byld_tr_key({key:?}, {raw:?})"),
+                None => format!("Str::Borrowed({raw:?})"),
+            };
+            return Ok(self.value(Kind::Str, code));
+        }
+        let args = arg_codes.join(", ");
+        if let Some(key) = source_key {
+            let keys = Self::interp_keys(key);
+            if keys.len() == arg_codes.len() {
+                let mut pairs = String::new();
+                for (i, (slot, arg)) in keys.iter().zip(&arg_codes).enumerate() {
+                    if i > 0 {
+                        pairs.push_str(", ");
+                    }
+                    let _ = write!(pairs, "({slot:?}, format!(\"{{}}\", {arg}))");
+                }
+                let fill = format!("Str::Owned(byld_tr_fill(&_byld_t, &[{pairs}]))");
+                let some_arm = if key.contains('"') {
+                    format!("byld_tr_plain(|| {fill})")
+                } else {
+                    fill
+                };
+                return Ok(self.value(
+                    Kind::Str,
+                    format!(
+                        "match byld_tr_tpl({key:?}) {{ None => Str::Owned(format!({pattern:?}, {args})), Some(_byld_t) => {some_arm} }}"
+                    ),
+                ));
+            }
         }
         Ok(self.value(
             Kind::Str,
@@ -4508,6 +4590,53 @@ impl<'a> Expressions<'a> {
             out.push_str(self.code(value));
         }
         Ok(())
+    }
+
+    /// Extracts top-level `{...}` placeholder texts from a raw Byld string
+    /// literal (between quotes), honoring escapes, nested braces, and quotes.
+    fn interp_keys(raw: &str) -> Vec<&str> {
+        let bytes = raw.as_bytes();
+        let mut keys = Vec::new();
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        let mut at = 0usize;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'\\' => {
+                    at += 2;
+                    continue;
+                }
+                b'"' if depth > 0 => {
+                    at += 1;
+                    while at < bytes.len() {
+                        match bytes[at] {
+                            b'\\' => {
+                                at += 2;
+                                continue;
+                            }
+                            b'"' => break,
+                            _ => {}
+                        }
+                        at += 1;
+                    }
+                }
+                b'{' => {
+                    if depth == 0 {
+                        start = at + 1;
+                    }
+                    depth += 1;
+                }
+                b'}' if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        keys.push(&raw[start..at]);
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        keys
     }
 
     /// Format a typed scalar value with an interpolation spec via the shared

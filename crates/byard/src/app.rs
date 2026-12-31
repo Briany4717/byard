@@ -631,6 +631,29 @@ impl App {
         registry
     }
 
+    fn compiled_shared_with_words(
+        words: Option<&Arc<Words>>,
+        mut shared: byard_core::render::Shared,
+    ) -> byard_core::render::Shared {
+        fn table_from(words: &Words) -> Option<Arc<byard_platform::aot::words::Table>> {
+            let catalog = words.catalog()?;
+            Some(Arc::new(byard_platform::aot::words::Table::from_entries(
+                catalog.iter(),
+            )))
+        }
+        if let Some(words) = words {
+            let slot = Arc::new(byard_platform::aot::words::Slot::new(table_from(words)));
+            let weak = Arc::downgrade(words);
+            let target = Arc::clone(&slot);
+            words.on_change(move || {
+                let next = weak.upgrade().and_then(|w| table_from(&w));
+                target.replace(next);
+            });
+            shared.insert(slot);
+        }
+        shared
+    }
+
     /// Builds a headless runtime for a compiled window model with the
     /// controllers and shared native resources registered on this builder.
     /// Contract checks run before the runtime or any surface is created.
@@ -651,13 +674,14 @@ impl App {
             ControllerRegistry::new()
         });
         byard_platform::aot::check_contracts(program.contracts(), &registry)?;
+        let shared = Self::compiled_shared_with_words(self.words.as_ref(), self.shared);
         let dispatcher = byard_core::bridge::Dispatcher::new(
             registry,
             relay.io_handle(),
             relay.io_result_sender(),
         );
         Ok(
-            byard_platform::aot::WindowRuntime::new_with_shared(program, self.shared)
+            byard_platform::aot::WindowRuntime::new_with_shared(program, shared)
                 .with_dispatcher(dispatcher),
         )
     }
@@ -665,8 +689,9 @@ impl App {
     /// Runs a compiled window model with the controllers and shared native
     /// resources registered on this builder. Pass the generated module's
     /// `APP`, `program()` and `services()`. The module supplies the window
-    /// declarations, service permissions and assets. Interpreter hooks,
-    /// live translation reloads and source watching are not used.
+    /// declarations, service permissions and assets. Interpreter hooks and
+    /// source watching are not used; [`App::words`](Self::words) is applied
+    /// to translatable views at startup and on live changes.
     ///
     /// # Errors
     ///
@@ -686,7 +711,8 @@ impl App {
         if let Some(size) = self.size {
             app.size = size;
         }
-        app.run_windows_with_shared(program, registry, self.shared)
+        let shared = Self::compiled_shared_with_words(self.words.as_ref(), self.shared);
+        app.run_windows_with_shared(program, registry, shared)
     }
 
     /// Refuses a set of registrations [`run`](Self::run) could not honour: a

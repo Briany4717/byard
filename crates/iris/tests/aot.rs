@@ -77,6 +77,7 @@ mod aot {
         WindowRuntime<SharedProgram<iris::compiled::View>>,
         Relay,
         Arc<iris::buffers::Buffers>,
+        Arc<byard::Words>,
     ) {
         let relay = Relay::new().unwrap();
         relay.set_access_active(true);
@@ -84,6 +85,7 @@ mod aot {
             Iris::with_source_and_link(data, Arc::new(DiscoverySource::at(run)), start, None)
                 .with_system_language(lang);
         let buffers = iris.buffers();
+        let words = iris.words();
         let designer =
             Designer::with_clipboard(Box::new(byard_core::clipboard::MemoryClipboard::new()));
         let finder = Finder::in_memory();
@@ -94,7 +96,7 @@ mod aot {
                 &relay,
             )
             .unwrap();
-        (runtime, relay, buffers)
+        (runtime, relay, buffers, words)
     }
 
     fn drain_io(
@@ -297,7 +299,7 @@ mod aot {
     fn aot_startup_mounts_welcome_and_workspace_windows_after_initial_replies() {
         // Welcome window flow (no project).
         let base = scratch("welcome");
-        let (mut runtime, relay, _buffers) = make_runtime(
+        let (mut runtime, relay, _buffers, _words) = make_runtime(
             &base.join("data"),
             &run_dir(&base),
             Start::default(),
@@ -338,7 +340,7 @@ mod aot {
         let proj = temp_project(&ws_base);
         let file = proj.join("src/main.byd");
         save_code_layout(&data, &proj);
-        let (mut runtime, relay, buffers) = make_runtime(
+        let (mut runtime, relay, buffers, _words) = make_runtime(
             &data,
             &run_dir(&ws_base),
             Start {
@@ -589,7 +591,7 @@ mod aot {
         let proj = temp_project(&base);
         let file = proj.join("src/main.byd");
         save_code_layout(&data, &proj);
-        let (mut runtime, relay, buffers) = make_runtime(
+        let (mut runtime, relay, buffers, _words) = make_runtime(
             &data,
             &run_dir(&base),
             Start {
@@ -673,7 +675,7 @@ mod aot {
         let proj = temp_project(&base);
         let file = proj.join("src/main.byd");
         save_code_layout(&data, &proj);
-        let (mut runtime, relay, buffers) = make_runtime(
+        let (mut runtime, relay, buffers, _words) = make_runtime(
             &data,
             &run_dir(&base),
             Start {
@@ -740,7 +742,7 @@ mod aot {
         let proj = temp_project(&base);
         let file = proj.join("src/main.byd");
         save_code_layout(&data, &proj);
-        let (mut runtime, relay, buffers) = make_runtime(
+        let (mut runtime, relay, buffers, words) = make_runtime(
             &data,
             &run_dir(&base),
             Start {
@@ -812,7 +814,7 @@ mod aot {
             r.current_for(SurfaceId::MAIN).is_some_and(|f| {
                 f.access().is_some_and(|tree| {
                     tree.nodes.iter().any(|n| {
-                        n.name.as_deref() == Some("Search everywhere")
+                        n.name.as_deref() == Some("Buscar en todo")
                             && n.role == byard_core::access::AccessRole::Dialog
                     })
                 })
@@ -863,19 +865,47 @@ mod aot {
         // Menu changes API is safe to poll in AOT mode.
         let _menus = runtime.take_menu_changes();
 
-        // Confirm controller runs with Spanish language flag while documenting
-        // whether view literals remain untranslated without Words support in AOT.
-        let texts: Vec<String> = relay
+        // Verify Spanish translations rendered in the compiled view.
+        let es_texts: Vec<String> = relay
             .current_for(SurfaceId::MAIN)
             .unwrap()
             .texts()
             .iter()
             .map(|t| t.text.as_str().to_owned())
             .collect();
-        eprintln!(
-            "iris aot spanish sample texts ({}): {:?}",
-            texts.len(),
-            &texts[..texts.len().min(12)]
+        assert!(
+            es_texts
+                .iter()
+                .any(|t| t == "Buscar una vista, un archivo o una acción"),
+            "expected Spanish search placeholder in {es_texts:?}"
+        );
+        assert!(
+            es_texts.iter().any(|t| t == "Ejecutar"),
+            "expected Spanish Run label in {es_texts:?}"
+        );
+        assert!(
+            es_texts.iter().any(|t| t == "Proyecto"),
+            "expected Spanish Project label in {es_texts:?}"
+        );
+
+        // Live language switch back to English updates view text and keeps state.
+        words.speak(None);
+        pump_until(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            "english labels after live switch",
+            |_, r| {
+                r.current_for(SurfaceId::MAIN).is_some_and(|f| {
+                    let texts = f.texts();
+                    texts.iter().any(|t| t.text == "Project")
+                        && texts.iter().any(|t| t.text == "Run")
+                })
+            },
+        );
+        assert_eq!(
+            doc_text(&buffers, &file).as_deref(),
+            Some(after_ime.as_str())
         );
     }
 }

@@ -84,6 +84,8 @@ pub struct WindowRuntime<P: WindowProgram> {
     desktop: bool,
     controllers: Option<Controllers>,
     changes: Vec<SurfaceChange>,
+    words: Option<std::sync::Arc<super::words::Slot>>,
+    words_revision: Option<u64>,
 }
 
 impl<P: WindowProgram> WindowRuntime<P> {
@@ -94,6 +96,7 @@ impl<P: WindowProgram> WindowRuntime<P> {
 
     /// All surfaces, including those opened later, receive the same app handles.
     pub fn new_with_shared(program: P, shared: Shared) -> Self {
+        let words = shared.get::<super::words::Slot>();
         Self {
             program,
             epoch: Instant::now(),
@@ -108,13 +111,31 @@ impl<P: WindowProgram> WindowRuntime<P> {
             desktop: false,
             controllers: None,
             changes: Vec::new(),
+            words,
+            words_revision: None,
         }
+    }
+
+    fn enter_words(&mut self) -> super::words::Guard {
+        let table = self.words.as_ref().and_then(|slot| {
+            let rev = slot.revision();
+            if self.words_revision != Some(rev) {
+                self.words_revision = Some(rev);
+                self.revision = None;
+                for window in &mut self.live {
+                    window.runtime.dirty = true;
+                }
+            }
+            slot.table()
+        });
+        super::words::enter(table)
     }
 
     /// Attach a dispatcher after checking the program's contracts. Startup
     /// calls run even if the program has not yet requested a window.
     #[must_use]
     pub fn with_dispatcher(mut self, dispatcher: Dispatcher) -> Self {
+        let _words = self.enter_words();
         self.controllers = Some(Controllers::new(dispatcher));
         self.dispatch();
         self
@@ -134,6 +155,12 @@ impl<P: WindowProgram> WindowRuntime<P> {
         hub: std::sync::Arc<byard_core::relay::WakeHub>,
         shared: Shared,
     ) -> Self {
+        if let Some(slot) = shared.get::<super::words::Slot>() {
+            let wake = hub.frame_wake();
+            slot.set_wake(std::sync::Arc::new(move || {
+                wake.frame();
+            }));
+        }
         Self {
             defaults,
             hub: Some(hub),
@@ -397,6 +424,7 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
         if self.quit {
             return tick;
         }
+        let _words = self.enter_words();
         self.route(events);
         if self.quit {
             for window in self.live.drain(..) {
@@ -451,6 +479,7 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
     }
 
     fn apply_io_results(&mut self, results: Vec<byard_core::relay::IoResult>) -> bool {
+        let _words = self.enter_words();
         let Some(controllers) = &mut self.controllers else {
             return false;
         };
@@ -486,6 +515,7 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
     }
 
     fn advance_timers(&mut self, now: Instant) -> bool {
+        let _words = self.enter_words();
         let elapsed = now.saturating_duration_since(self.epoch).as_millis();
         let mut changed = self
             .program
@@ -500,6 +530,10 @@ impl<P: WindowProgram> LogicRuntime for WindowRuntime<P> {
     fn wants_another_frame(&self) -> bool {
         !self.quit
             && (self.revision != Some(self.program.revision())
+                || self
+                    .words
+                    .as_ref()
+                    .is_some_and(|slot| self.words_revision != Some(slot.revision()))
                 || self
                     .live
                     .iter()

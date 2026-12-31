@@ -52,6 +52,7 @@
 
 - [Packages](packages.md)
 - [Shipping](shipping.md)
+- [Stability and operations](stability-and-operations.md)
 - [The web](web.md)
 
 # Reference

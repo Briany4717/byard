@@ -70,7 +70,7 @@ impl VariableHeights {
 /// Row height tracker for windowed vertical lists.
 ///
 /// Uniform lists stay on an allocation-free `O(1)` path. As soon as any
-/// measured row differs from `estimate` past [`HEIGHT_EPS`], a lazy Fenwick
+/// measured row differs from `estimate` past `HEIGHT_EPS` (`0.5` px), a lazy Fenwick
 /// tree tracks exact per-row deltas in `O(log N)` per lookup and update.
 #[derive(Clone, Debug)]
 pub struct RowMetrics {
@@ -203,7 +203,7 @@ impl RowMetrics {
     }
 
     /// Records the measured height of row `index`, returning the signed delta
-    /// applied to its stored height (`0.0` if within [`HEIGHT_EPS`]).
+    /// applied to its stored height (`0.0` if within `0.5` px).
     #[allow(clippy::cast_possible_truncation)]
     pub fn record(&mut self, index: usize, height: f32) -> f32 {
         if index >= self.count

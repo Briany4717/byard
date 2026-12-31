@@ -2318,15 +2318,13 @@ impl<'a> Expressions<'a> {
                 return Err(error);
             }
             let decimal = left.decimal && right.decimal;
-            let mut text = String::from("(");
-            text.push_str(&self.owned(left));
-            if right.optional {
-                text.push_str(").or_else(|| ");
+            let left_owned = self.owned(left).into_owned();
+            let right_owned = self.owned(right);
+            let text = if right.optional {
+                format!("match ({left_owned}) {{ Some(_v) => Some(_v), None => ({right_owned}) }}")
             } else {
-                text.push_str(").unwrap_or_else(|| ");
-            }
-            text.push_str(&self.owned(right));
-            text.push(')');
+                format!("match ({left_owned}) {{ Some(_v) => _v, None => ({right_owned}) }}")
+            };
             let chosen = if right.optional {
                 self.value_opt(left.kind, text)
             } else {
@@ -2903,27 +2901,23 @@ impl<'a> Expressions<'a> {
         if idx.kind != Kind::Int || idx.optional {
             return Err((index.span(), "expected an integer list index"));
         }
-        let copy_item = self.copy_item_expr(elem, "_v");
-        let get_expr = if elem.optional {
-            format!("_l.get(_i).and_then(|_v| {copy_item})")
-        } else {
-            format!("_l.get(_i).map(|_v| {copy_item})")
-        };
+        let opt_copy = self.copy_opt_suffix(elem);
+        let get_expr = format!("_l.get(_i){opt_copy}");
         let code = if base_val.optional {
             format!(
-                "({base}).as_ref().and_then(|_l| usize::try_from({idx}).ok().and_then(|_i| {get_expr}))",
+                "match &({base}) {{ Some(_l) => match usize::try_from({idx}) {{ Ok(_i) => {get_expr}, Err(_) => None }}, None => None }}",
                 base = self.code(base_val),
                 idx = self.code(idx),
             )
         } else if base_val.place {
             format!(
-                "usize::try_from({idx}).ok().and_then(|_i| {{ let _l = &({base}); {get_expr} }})",
+                "match usize::try_from({idx}) {{ Ok(_i) => {{ let _l = &({base}); {get_expr} }}, Err(_) => None }}",
                 base = self.code(base_val),
                 idx = self.code(idx),
             )
         } else {
             format!(
-                "{{ let _l = {base}; usize::try_from({idx}).ok().and_then(|_i| {get_expr}) }}",
+                "{{ let _l = {base}; match usize::try_from({idx}) {{ Ok(_i) => {get_expr}, Err(_) => None }} }}",
                 base = self.code(base_val),
                 idx = self.code(idx),
             )
@@ -3063,12 +3057,12 @@ impl<'a> Expressions<'a> {
     ) -> String {
         let find = find(if needle.kind == Kind::Float {
             self.helpers |= HELPER_FLOAT_EQ;
-            "|&_x| byld_float_eq(_x, _needle)"
+            "byld_float_eq(*_x, _needle)"
         } else if matches!(needle.kind, Kind::List(_)) {
             self.helpers |= HELPER_TRAITS;
-            "|_x| ByldEq::byld_eq(_x, &_needle)"
+            "ByldEq::byld_eq(_x, &_needle)"
         } else {
-            "|_x| _x == &_needle"
+            "*_x == _needle"
         });
         let bind = self.bind_borrowed_list(list);
         let owned = self.owned(needle);
@@ -3366,13 +3360,13 @@ impl<'a> Expressions<'a> {
                 if n.kind != Kind::Int {
                     return Err(err);
                 }
-                let copy_item = self.copy_item_expr(elem, "_v");
+                let iter_copy = self.copy_iter_suffix(elem);
                 let bind = self.bind_borrowed_list(base_val);
                 let iter_method = if method == "take" { "take" } else { "skip" };
                 self.value(
                     Kind::List(elem),
                     format!(
-                        "{{ let _n = usize::try_from(({}).max(0)).unwrap_or(usize::MAX); {bind} std::borrow::Cow::<[{elem_ty}]>::Owned(_xs.iter().{iter_method}(_n).map(|_v| {copy_item}).collect()) }}",
+                        "{{ let _n = usize::try_from(({}).max(0)).unwrap_or(usize::MAX); {bind} std::borrow::Cow::<[{elem_ty}]>::Owned(_xs.iter().{iter_method}(_n){iter_copy}.collect()) }}",
                         self.code(n)
                     ),
                 )
@@ -3402,7 +3396,7 @@ impl<'a> Expressions<'a> {
                 } else {
                     None
                 };
-                let copy_item = self.copy_item_expr(elem, "_v");
+                let iter_copy = self.copy_iter_suffix(elem);
                 let bind = self.bind_borrowed_list(base_val);
                 let end_stmt = match end_val {
                     Some(end) => format!(
@@ -3414,7 +3408,7 @@ impl<'a> Expressions<'a> {
                 self.value(
                     Kind::List(elem),
                     format!(
-                        "{{ {bind} let _len = _xs.len(); let _a = usize::try_from(({}).max(0)).unwrap_or(_len).min(_len); {end_stmt} std::borrow::Cow::<[{elem_ty}]>::Owned(_xs[_a.._b].iter().map(|_v| {copy_item}).collect()) }}",
+                        "{{ {bind} let _len = _xs.len(); let _a = usize::try_from(({}).max(0)).unwrap_or(_len).min(_len); {end_stmt} std::borrow::Cow::<[{elem_ty}]>::Owned(_xs[_a.._b].iter(){iter_copy}.collect()) }}",
                         self.code(start)
                     ),
                 )
@@ -3437,7 +3431,7 @@ impl<'a> Expressions<'a> {
                 self.value(
                     Kind::List(elem),
                     format!(
-                        "{{ {bind} let mut _out = Vec::new(); for _v in _xs.iter() {{ if !_out.iter().any(|_y| {eq_check}) {{ _out.push({copy_item}); }} }} std::borrow::Cow::<[{elem_ty}]>::Owned(_out) }}"
+                        "{{ {bind} let mut _out = Vec::new(); for _v in _xs.iter() {{ let mut _seen = false; for _y in &_out {{ if {eq_check} {{ _seen = true; break; }} }} if !_seen {{ _out.push({copy_item}); }} }} std::borrow::Cow::<[{elem_ty}]>::Owned(_out) }}"
                     ),
                 )
             }
@@ -3448,8 +3442,10 @@ impl<'a> Expressions<'a> {
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
-                let text = self.look_for(needle, base_val, "false", |same| {
-                    format!("_xs.iter().any({same})")
+                let text = self.look_for(needle, base_val, "false", |eq| {
+                    format!(
+                        "{{ let mut _hit = false; for _x in _xs.iter() {{ if {eq} {{ _hit = true; break; }} }} _hit }}"
+                    )
                 });
                 self.value(Kind::Bool, text)
             }
@@ -3460,9 +3456,9 @@ impl<'a> Expressions<'a> {
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
-                let text = self.look_for(needle, base_val, "-1", |same| {
+                let text = self.look_for(needle, base_val, "-1", |eq| {
                     format!(
-                        "_xs.iter().position({same}).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1)"
+                        "{{ let mut _pos = -1_i64; for (_i, _x) in _xs.iter().enumerate() {{ if {eq} {{ _pos = i64::try_from(_i).unwrap_or(-1); break; }} }} _pos }}"
                     )
                 });
                 self.value(Kind::Int, text)
@@ -3533,13 +3529,12 @@ impl<'a> Expressions<'a> {
                 if idx.kind != Kind::Int {
                     return Err(err);
                 }
-                let map = if elem.optional { "and_then" } else { "map" };
-                let copy_item = self.copy_item_expr(elem, "_v");
+                let opt_copy = self.copy_opt_suffix(elem);
                 let bind = self.bind_borrowed_list(base_val);
                 self.value_opt(
                     elem_kind,
                     format!(
-                        "{{ let _i = {}; {bind} usize::try_from(_i).ok().and_then(|_i| _xs.get(_i).{map}(|_v| {copy_item})) }}",
+                        "{{ let _i = {}; {bind} match usize::try_from(_i) {{ Ok(_i) => _xs.get(_i){opt_copy}, Err(_) => None }} }}",
                         self.code(idx)
                     ),
                 )
@@ -3549,20 +3544,16 @@ impl<'a> Expressions<'a> {
                     return Err(err);
                 }
                 let bind = self.bind_borrowed_list(base_val);
-                let map = if elem.optional { "and_then" } else { "map" };
-                let copy_item = self.copy_item_expr(elem, "_v");
+                let opt_copy = self.copy_opt_suffix(elem);
                 let end = if method == "last" { "last" } else { "first" };
-                self.value_opt(
-                    elem_kind,
-                    format!("{{ {bind} _xs.{end}().{map}(|_v| {copy_item}) }}"),
-                )
+                self.value_opt(elem_kind, format!("{{ {bind} _xs.{end}(){opt_copy} }}"))
             }
             "min" | "max" => {
                 if !args.is_empty() {
                     return Err(err);
                 }
                 let bind = self.bind_borrowed_list(base_val);
-                let copy_item = self.copy_item_expr(elem, "_v");
+                let iter_copy = self.copy_iter_suffix(elem);
                 let pick = if method == "max" { "max_by" } else { "min_by" };
                 let cmp = match elem {
                     ElemKind {
@@ -3574,7 +3565,7 @@ impl<'a> Expressions<'a> {
                 };
                 self.value_opt(
                     elem_kind,
-                    format!("{{ {bind} _xs.iter().{pick}(|_a, _b| {cmp}).map(|_v| {copy_item}) }}"),
+                    format!("{{ {bind} _xs.iter().{pick}(|_a, _b| {cmp}){iter_copy} }}"),
                 )
             }
             _ => return Ok(None),
@@ -3930,6 +3921,28 @@ impl<'a> Expressions<'a> {
             format!("ByldCopy::byld_copy({var})")
         } else {
             format!("*{var}")
+        }
+    }
+
+    fn copy_iter_suffix(&mut self, elem: ElemKind) -> &'static str {
+        if self.needs_copy(self.elem_to_kind(elem)) {
+            self.helpers |= HELPER_TRAITS;
+            ".map(ByldCopy::byld_copy)"
+        } else {
+            ".copied()"
+        }
+    }
+
+    fn copy_opt_suffix(&mut self, elem: ElemKind) -> &'static str {
+        let needs = self.needs_copy(self.elem_to_kind(elem));
+        if needs {
+            self.helpers |= HELPER_TRAITS;
+        }
+        match (elem.optional, needs) {
+            (true, true) => ".and_then(Option::as_ref).map(ByldCopy::byld_copy)",
+            (true, false) => ".copied().flatten()",
+            (false, true) => ".map(ByldCopy::byld_copy)",
+            (false, false) => ".copied()",
         }
     }
 
@@ -5301,7 +5314,12 @@ mod tests {
         let cell = expressions.compile(second_init, &scope).expect("cell");
         assert_eq!(cell.kind, Kind::Str);
         assert!(cell.optional);
-        assert!(expressions.code(cell).contains(".as_ref().and_then("));
+        let cell_code = expressions.code(cell);
+        assert!(cell_code.contains("match &("), "{cell_code}");
+        assert!(
+            cell_code.contains("Some(_l) => match usize::try_from("),
+            "{cell_code}"
+        );
     }
 
     #[test]

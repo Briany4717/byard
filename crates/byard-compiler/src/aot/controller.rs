@@ -1046,6 +1046,11 @@ impl Calls<'_> {
         out.push_str(r"}).collect() }
         fn answer(&mut self, batch: Vec<byard_platform::aot::Delivery>) -> Option<byard_platform::aot::Update> {
             use byard_platform::aot::{Reply,HostValue};
+            #[allow(dead_code)]
+            fn byld_take_field(fields:&mut Vec<(String,HostValue)>,name:&str)->Option<HostValue>{
+                for i in 0..fields.len(){if fields[i].0==name{return Some(fields.swap_remove(i).1);}}
+                None
+            }
 ");
         if self.uses_data() {
             out.push_str(r"fn data(value:HostValue)->Data {
@@ -1114,11 +1119,11 @@ impl Calls<'_> {
                     ("Step::Item", t)
                 }
             };
-            let _ = write!(out, "({i},Reply::Value(v))=> (|| {{");
+            let _ = write!(out, "({i},Reply::Value(v))=> match (|| {{");
             super::controller_values::decode(api, t, i, out);
             let _ = write!(
                 out,
-                r#"Some(Answer::M{i}({variant}(v))) }})().unwrap_or_else(|| Answer::Failed(Failure{{kind:"shape".into(),message:"unexpected controller answer".into()}})),"#
+                r#"Some(Answer::M{i}({variant}(v))) }})() {{ Some(a) => a, None => Answer::Failed(Failure{{kind:"shape".into(),message:"unexpected controller answer".into()}}) }},"#
             );
         }
         out.push_str(r#"_=>Answer::Failed(Failure{kind:"shape".into(),message:"unexpected controller answer".into()})

@@ -502,13 +502,11 @@ pub(super) fn decode(api: &Interface, t: &Type, mid: usize, out: &mut String) {
             // so the controller can send the two members in either order.
             out.push_str(r#"let HostValue::List(items)=v else {return None}; let v=items.into_iter().map(|entry| {
                 let HostValue::Record(mut pair)=entry else {return None};
-                let at=pair.iter().position(|(k,_)| k=="key")?;
-                let v=pair.swap_remove(at).1;"#);
+                let v=byld_take_field(&mut pair,"key")?;"#);
             decode(api, key, mid, out);
             out.push_str(
                 r#"let key=v;
-                let at=pair.iter().position(|(k,_)| k=="value")?;
-                let v=pair.swap_remove(at).1;"#,
+                let v=byld_take_field(&mut pair,"value")?;"#,
             );
             decode(api, val, mid, out);
             out.push_str("Some((key,v))}).collect::<Option<Vec<_>>>()?;");
@@ -528,7 +526,7 @@ pub(super) fn decode(api: &Interface, t: &Type, mid: usize, out: &mut String) {
                 for (j, f) in fields.iter().enumerate() {
                     let _ = write!(
                         out,
-                        "f{j}:{{let field=fields.iter().position(|(k,_)| k=={:?}).map(|pos|fields.swap_remove(pos).1);",
+                        "f{j}:{{let field=byld_take_field(&mut fields,{:?});",
                         f.name
                     );
                     if let Type::Optional(inner) = &f.ty {

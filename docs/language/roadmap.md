@@ -15,8 +15,7 @@ So every step below ends the same way: **its cases lose their `gap:` line, the r
 loses its note, and this file loses the step.** When this file is empty and the suite has no
 gap, the language is where this document wanted it.
 
-As written, the suite has 1186 cases. 1185 hold, and one is a gap: step 1's
-`a-view-with-a-syntax-error-still-tells-its-attributes`.
+As written, the suite has 1187 cases. All 1187 hold, with 0 open gaps.
 
 ```sh
 cargo test -p byard-cli --test it conformance -- --nocapture
@@ -63,16 +62,14 @@ This part closes that. Nothing here adds syntax.
 
 ### 1. One mistake, one error
 
-*Left:* one bullet, with a case. Its nine cases (`int-literal-too-large-is-an-error`, `identifier-unicode-is-rejected`,
+*Done.* Its ten cases (`int-literal-too-large-is-an-error`, `identifier-unicode-is-rejected`,
 `string-interpolation-unclosed`, `attribute-with-equals`, `type-without-braces`,
 `lambda-without-a-body`, `one-mistake-is-one-error-in-a-call`,
-`deeply-nested-interpolation-is-refused`, `constant-self-cycle-is-one-error`; issues #358 and
-#359) hold, and so do the cases added with them. Attribute errors are told in the same run as
-the others: where a view has another error, those that the element's own text settles.
-
-- A view that does not parse has nothing told about its attributes until it does:
-  `#[bgg: 1]` beside `let = 2` is one `UnexpectedToken`, and `UnknownAttribute` waits for
-  the next run (`a-view-with-a-syntax-error-still-tells-its-attributes`).
+`deeply-nested-interpolation-is-refused`, `constant-self-cycle-is-one-error`,
+`a-view-with-a-syntax-error-still-tells-its-attributes`; issues #358 and #359) hold, and so do
+the cases added with them. Attribute errors are told in the same run as the others: where a view
+has another error (including a syntax error inside the view), those that the element's own text
+settles are reported away from the existing error.
 
 ### 2. Editions, and `byard fix`
 

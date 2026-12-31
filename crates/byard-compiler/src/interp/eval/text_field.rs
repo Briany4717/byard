@@ -309,7 +309,7 @@ impl Interpreter {
         let font = super::edit::FieldFont {
             size: font_size,
             face,
-            family: family.clone(),
+            family,
         };
 
         // The blink (RFC-0041 §6): one timer wake per phase, started by the

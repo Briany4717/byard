@@ -1732,14 +1732,12 @@ What the parser does after a mistake is chosen so that nothing it reads next is 
   not also unknown.
 
 Attribute errors are found by lowering a view to its elements, and are told in the same run
-as the other errors. In a view that has an error of its own, or in any view while there is one
-outside them all (in a `type`, a function or a constant), what is told is what the element's
-own text settles: an attribute it does not have, two that do not go together, one that needs
-focus or a role it lacks. What depends on a value there, an attribute given the wrong kind of
-one, waits until the view is clean, so that one mistake is not told twice.
-
-> **Not yet.** A view that could not be read, one with a syntax error in it, has nothing else
-> about its attributes told until it can be. (`13_elements_styles.byd`)
+as the other errors. In a view that has an error of its own (including a syntax error inside the
+view), or in any view while there is one outside them all (in a `type`, a function or a
+constant), what is told is what the element's own text settles: an attribute it does not have,
+two that do not go together, one that needs focus or a role it lacks. What depends on a value
+there, an attribute given the wrong kind of one, waits until the view is clean, so that one
+mistake is not told twice.
 
 No text, however malformed, makes the checker or a running program stop with a panic. The
 suite's last file is made of such texts.

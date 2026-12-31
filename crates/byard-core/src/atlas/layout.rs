@@ -174,6 +174,7 @@ impl LayoutFingerprint {
             .opt_f32(s.min_width)
             .opt_f32(s.min_height)
             .u8(s.direction as u8)
+            .u8(s.layout_direction as u8)
             .f32(s.gap)
             .bool(s.wrap)
             .opt_f32(s.row_gap)
@@ -669,6 +670,9 @@ pub struct ContainerStyle {
     pub min_height: Option<f32>,
     /// Main-axis direction.
     pub direction: FlexDir,
+    /// Writing and horizontal layout direction (LTR by default, RTL mirrors
+    /// horizontal flex order and left/right padding and margin).
+    pub layout_direction: crate::i18n::LayoutDirection,
     /// Space between children, in logical pixels.
     pub gap: f32,
     /// Whether the children flow onto new lines when they do not fit
@@ -737,6 +741,13 @@ impl ContainerStyle {
     #[must_use]
     pub fn with_direction(mut self, direction: FlexDir) -> Self {
         self.direction = direction;
+        self
+    }
+
+    /// Sets the horizontal writing and layout direction (`Ltr` or `Rtl`).
+    #[must_use]
+    pub fn with_layout_direction(mut self, direction: crate::i18n::LayoutDirection) -> Self {
+        self.layout_direction = direction;
         self
     }
 
@@ -817,6 +828,17 @@ impl ContainerStyle {
 
     /// Builds the Taffy `Style` this container maps to.
     fn to_taffy(self) -> Style {
+        let rtl = self.layout_direction.is_rtl();
+        let (pad_left, pad_right) = if rtl {
+            (self.padding.right, self.padding.left)
+        } else {
+            (self.padding.left, self.padding.right)
+        };
+        let (margin_left, margin_right) = if rtl {
+            (self.margin.right, self.margin.left)
+        } else {
+            (self.margin.left, self.margin.right)
+        };
         let from_nothing =
             |size: Option<f32>| self.grow > 0.0 && size.is_some_and(|size| size <= 0.0);
         Style {
@@ -829,6 +851,7 @@ impl ContainerStyle {
                 height: bound(self.min_height),
             },
             flex_direction: match self.direction {
+                FlexDir::Row if rtl => FlexDirection::RowReverse,
                 FlexDir::Row => FlexDirection::Row,
                 FlexDir::Column => FlexDirection::Column,
             },
@@ -849,14 +872,14 @@ impl ContainerStyle {
                 AlignContent::NORMAL
             },
             padding: TaffyRect {
-                left: LengthPercentage::from_length(self.padding.left),
-                right: LengthPercentage::from_length(self.padding.right),
+                left: LengthPercentage::from_length(pad_left),
+                right: LengthPercentage::from_length(pad_right),
                 top: LengthPercentage::from_length(self.padding.top),
                 bottom: LengthPercentage::from_length(self.padding.bottom),
             },
             margin: TaffyRect {
-                left: LengthPercentageAuto::length(self.margin.left),
-                right: LengthPercentageAuto::length(self.margin.right),
+                left: LengthPercentageAuto::length(margin_left),
+                right: LengthPercentageAuto::length(margin_right),
                 top: LengthPercentageAuto::length(self.margin.top),
                 bottom: LengthPercentageAuto::length(self.margin.bottom),
             },

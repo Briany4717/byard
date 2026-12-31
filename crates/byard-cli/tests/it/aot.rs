@@ -57,7 +57,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -219,7 +219,7 @@ View Main() {
 mod native;
 use native::{Node, PlatformProp, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     assert!(matches!(native::EDITION, "2026" | "2027"));
     let mut view = View::default();
     for mark in ["found","error"] {
@@ -593,7 +593,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -999,7 +999,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1434,7 +1434,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1625,7 +1625,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1840,7 +1840,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1946,7 +1946,7 @@ View Counter(id: Str) {
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
@@ -2085,7 +2085,7 @@ View ItemCounter(gid: Str, gi: Int, iid: Str, ii: Int, label: Str) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     let _ = view.state();
@@ -2744,7 +2744,7 @@ fn show(view: &View) -> Vec<usize> {
     fields
 }
 fn main() {
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     let mut view = View::default();
     let f = show(&view);
     assert_eq!(f.len(), 1);
@@ -3269,7 +3269,7 @@ fn buttons(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     let mut view = {init};
     let _ = collect(&view);
     {script}
@@ -4214,7 +4214,7 @@ fn toggles(view: &View) -> Vec<usize> {{
     out
 }}
 fn main() {{
-    assert_eq!(native::SCHEMA, 21);
+    assert_eq!(native::SCHEMA, 22);
     let mut view = View::default();
     collect(&view);
     {script}
@@ -5942,7 +5942,7 @@ fn vector_fields_survive_removal_of_the_source_asset() {
     let host = r#"
 mod native;
 fn main() {
-    assert_eq!((native::SCHEMA,native::EDITION),(21,"2027"));
+    assert_eq!((native::SCHEMA,native::EDITION),(22,"2027"));
     let mut view=native::View::default();
     assert!(view.tap(0).map(|u|(u.changed,u.overflow)).is_none());
     let mut seen=Vec::new();

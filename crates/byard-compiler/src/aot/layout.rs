@@ -372,6 +372,7 @@ const PLACE: Words = &[
     ("end", "Place::End"),
 ];
 const DIRECTION: Words = &[("row", "true"), ("column", "false")];
+const LAYOUT_DIR: Words = &[("ltr", "false"), ("rtl", "true")];
 const OVERFLOW: Words = &[("clip", "true"), ("ellipsis", "false")];
 const INDICATOR: Words = &[("line", "true"), ("none", "false")];
 const FIT: Words = &[
@@ -1330,6 +1331,7 @@ impl<'a> Lower<'a> {
             }
             "justify" => set("justify", self.word(attr, JUSTIFY, env)?),
             "direction" => set("row", self.word(attr, DIRECTION, env)?),
+            "layout_dir" => set("rtl", self.word(attr, LAYOUT_DIR, env)?),
             "alignment" => set("place", self.word(attr, PLACE, env)?),
             "wrap" => {
                 let on = self.switch(attr, env)?;

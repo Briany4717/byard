@@ -576,6 +576,7 @@ impl Words<'_> {
         let stack = shape == "ZStack";
         let labels = shape == "Row";
         let row = self.read();
+        let rtl = self.read();
         let place = self.place();
         let flow = match (stack, row) {
             (true, _) => Flow::Stack(place),
@@ -590,6 +591,7 @@ impl Words<'_> {
         Style {
             flow,
             labels,
+            rtl,
             wrap,
             scrolls,
             width,

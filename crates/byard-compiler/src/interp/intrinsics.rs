@@ -176,6 +176,7 @@ const JUSTIFY: &[&str] = &["start", "center", "end", "between", "around", "evenl
 const WEIGHT: &[&str] = &["thin", "regular", "medium", "bold"];
 const FIT: &[&str] = &["fill", "contain", "cover", "none"];
 const DIRECTION: &[&str] = &["row", "column"];
+const LAYOUT_DIR: &[&str] = &["ltr", "rtl"];
 const AXIS: &[&str] = &["vertical", "horizontal", "both"];
 /// RFC-0021 `ScrollView` `snap`: content snaps to discrete positions after a
 /// scroll gesture, `item` to each direct child's boundary, `page` to
@@ -296,6 +297,7 @@ const LAYOUT: &[(&str, PropDef)] = &[
     // cross axis. Costs nothing on an element that writes neither.
     ("shrink", lay(PropType::Float)),
     ("align_self", lay(PropType::Enum(ALIGN))),
+    ("layout_dir", lay(PropType::Enum(LAYOUT_DIR))),
 ];
 /// `basis`, the main-axis size an element has before it grows. Only the
 /// elements laid out as containers honour it (taffy's `flex_basis`); a leaf

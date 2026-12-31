@@ -8,12 +8,16 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use byard_core::i18n::{LayoutDirection, Locale, PluralForms};
+
 use crate::lexer::{Token, lex};
 
 /// Texts by what the source writes between their quotes, with what goes there instead.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalog {
     texts: HashMap<Box<str>, Box<str>>,
+    locale: Option<Locale>,
+    plurals: HashMap<Box<str>, PluralForms>,
 }
 
 impl<K: Into<Box<str>>, V: Into<Box<str>>> FromIterator<(K, V)> for Catalog {
@@ -21,11 +25,52 @@ impl<K: Into<Box<str>>, V: Into<Box<str>>> FromIterator<(K, V)> for Catalog {
         let texts = texts.into_iter().map(|(k, v)| (k.into(), v.into()));
         Self {
             texts: texts.collect(),
+            locale: None,
+            plurals: HashMap::new(),
         }
     }
 }
 
 impl Catalog {
+    /// Attaches a BCP-47 [`Locale`] to this catalog for plural selection and layout direction.
+    #[must_use]
+    pub fn with_locale(mut self, locale: Locale) -> Self {
+        self.locale = Some(locale);
+        self
+    }
+
+    /// Returns the attached [`Locale`], if any.
+    #[must_use]
+    pub fn locale(&self) -> Option<&Locale> {
+        self.locale.as_ref()
+    }
+
+    /// Returns the layout direction implied by the attached locale (LTR when unset).
+    #[must_use]
+    pub fn direction(&self) -> LayoutDirection {
+        self.locale
+            .as_ref()
+            .map_or(LayoutDirection::Ltr, Locale::direction)
+    }
+
+    /// Registers CLDR cardinal plural templates for `key`.
+    #[must_use]
+    pub fn with_plural(mut self, key: impl Into<Box<str>>, forms: PluralForms) -> Self {
+        self.plurals.insert(key.into(), forms);
+        self
+    }
+
+    /// Formats the plural entry for `key` and `count` using the catalog's locale
+    /// (falling back to English rules when no locale is attached).
+    #[must_use]
+    pub fn plural(&self, key: &str, count: i64) -> Option<String> {
+        let forms = self.plurals.get(key)?;
+        if let Some(locale) = &self.locale {
+            return Some(forms.format(locale, count));
+        }
+        Locale::parse("en").map(|en| forms.format(&en, count))
+    }
+
     /// What `text` is in the other language, when that is known.
     #[must_use]
     pub fn get(&self, text: &str) -> Option<&str> {
@@ -214,5 +259,33 @@ mod tests {
             texts(r#"Text("{x ? "é" : "à"}")"#),
             [r#"{x ? "é" : "à"}"#, "é", "à"]
         );
+    }
+
+    #[test]
+    fn catalog_carries_locale_direction_and_plurals() {
+        let forms = PluralForms::new("{count} ملفات")
+            .with_zero("لا ملفات")
+            .with_one("ملف واحد")
+            .with_two("ملفان");
+        let ar = Locale::parse("ar-SA").unwrap();
+        let catalog = Catalog::default()
+            .with_locale(ar)
+            .with_plural("files", forms);
+        assert_eq!(catalog.direction(), LayoutDirection::Rtl);
+        assert_eq!(
+            catalog.locale().map(Locale::to_tag).as_deref(),
+            Some("ar-SA")
+        );
+        assert_eq!(catalog.plural("files", 0).as_deref(), Some("لا ملفات"));
+        assert_eq!(catalog.plural("files", 1).as_deref(), Some("ملف واحد"));
+        assert_eq!(catalog.plural("files", 2).as_deref(), Some("ملفان"));
+        assert_eq!(catalog.plural("files", 5).as_deref(), Some("5 ملفات"));
+        assert_eq!(catalog.plural("missing", 1), None);
+
+        let fallback = Catalog::default()
+            .with_plural("items", PluralForms::new("{n} items").with_one("{n} item"));
+        assert_eq!(fallback.direction(), LayoutDirection::Ltr);
+        assert_eq!(fallback.plural("items", 1).as_deref(), Some("1 item"));
+        assert_eq!(fallback.plural("items", 3).as_deref(), Some("3 items"));
     }
 }

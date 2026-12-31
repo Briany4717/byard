@@ -93,6 +93,7 @@ const KEYWORD_ATTRS: &[&str] = &[
     "align",
     "justify",
     "direction",
+    "layout_dir",
     "align_self",
     "alignment",
     "anchor",
@@ -564,6 +565,14 @@ impl Interpreter {
                             style.direction = match s {
                                 "column" => FlexDir::Column,
                                 _ => FlexDir::Row,
+                            };
+                        }
+                    }
+                    "layout_dir" => {
+                        if let Some(s) = Self::enum_token(value) {
+                            style.layout_direction = match s {
+                                "rtl" => byard_core::i18n::LayoutDirection::Rtl,
+                                _ => byard_core::i18n::LayoutDirection::Ltr,
                             };
                         }
                     }

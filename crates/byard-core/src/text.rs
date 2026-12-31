@@ -1953,4 +1953,23 @@ mod tests {
         assert_eq!(face.weight.0, 500);
         assert_eq!(face.stretch, glyphon::fontdb::Stretch::SemiExpanded);
     }
+
+    #[test]
+    fn measures_arabic_hebrew_and_mixed_bidi_text_with_wrapping() {
+        let mut m = TextMeasurer::new();
+        for sample in [
+            "مرحبا بالعالم",
+            "שלום עולם",
+            "Order #42: مرحبا 2026",
+            "שלום Hello 123",
+        ] {
+            let (w, h) = m.measure(sample, 16.0, 400, None);
+            assert!(w.is_finite() && w > 0.0, "{sample}: width={w}");
+            assert!(h.is_finite() && h > 0.0, "{sample}: height={h}");
+
+            let (ww, wh) = m.measure_wrapped(sample, 16.0, Some(w * 0.45), 400, None);
+            assert!(ww.is_finite() && ww > 0.0, "{sample}: wrapped width={ww}");
+            assert!(wh.is_finite() && wh >= h, "{sample}: {wh} < {h}");
+        }
+    }
 }

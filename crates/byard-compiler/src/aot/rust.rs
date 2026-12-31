@@ -3,7 +3,7 @@ use super::Lower;
 use super::controls::ControlKind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 21;
+pub(super) const SCHEMA: u32 = 22;
 
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -928,6 +928,8 @@ pub struct Props<'a> {
     pub shape: Shape,
     /// Whether children flow horizontally.
     pub row: bool,
+    /// Whether horizontal flow and spacing mirror right-to-left.
+    pub rtl: bool,
     /// Where a stack puts its children.
     pub place: Place,
     /// Whether the children of a row go on to another line.
@@ -1039,6 +1041,7 @@ impl Props<'_> {
     const DEFAULT: Self = Self {
         shape: Shape::Column,
         row: false,
+        rtl: false,
         place: Place::Center,
         wrap: false,
         scrolls: [false; 2],
@@ -2938,6 +2941,7 @@ const WINDOW: &str = r"
                     _ => host::Flow::Column,
                 },
                 labels: matches!(props.shape, Shape::Row),
+                rtl: props.rtl,
                 wrap: props.wrap,
                 scrolls: props.scrolls,
                 width: props.width,

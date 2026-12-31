@@ -351,13 +351,13 @@ macro_rules! mounted {
                 // Taken apart with no `..`, so a property cannot be left out.
                 fn all(props: &Props) -> Said {
                     let &Props {
-                        shape, row, place, wrap, scrolls, width, height, min_width, min_height, max_width,
+                        shape, row, rtl, place, wrap, scrolls, width, height, min_width, min_height, max_width,
                         max_height, gap, row_gap, columns: _, rows: _, col_gap, grid_col, grid_row, col_span, row_span, padding, margin, align, justify, align_self,
                         grow, basis, shrink, bg, radius, smooth, border, border_width, opacity,
                         carries, cut, color, size, weight, line, tracking, family,variations,text_wrap, max_lines, clip,
                         text_align, hint, selection, indicator, fit, border_gap, group_mode, group_param,
                     } = props;
-                    let said = Said::default().case(shape).say(row).case(place).say(wrap).say(scrolls);
+                    let said = Said::default().case(shape).say(row).say(rtl).case(place).say(wrap).say(scrolls);
                     let said = said.say(width).say(height).say(min_width).say(min_height);
                     let said = said.say(max_width).say(max_height).say(gap).say(row_gap);
                     let said = said.say(col_gap).say(grid_col).say(grid_row).say(col_span).say(row_span);

@@ -582,3 +582,39 @@ fn borrowed_text_survives_its_source_and_tracks_retained_edits() {
         assert_eq!(atlas.text_specs[&id.node_id].content, *label);
     }
 }
+
+#[test]
+fn flipping_layout_direction_marks_retained_container_dirty_and_reflows() {
+    use crate::i18n::LayoutDirection;
+
+    let mut atlas = LayoutAtlas::new();
+    let build = |atlas: &mut LayoutAtlas, dir: LayoutDirection| {
+        let first = atlas.add_leaf(LeafSize::new(30.0, 20.0)).unwrap();
+        let second = atlas.add_leaf(LeafSize::new(50.0, 20.0)).unwrap();
+        let row = atlas
+            .add_container(
+                ContainerStyle::new(Some(200.0), Some(40.0))
+                    .with_direction(FlexDir::Row)
+                    .with_layout_direction(dir),
+                &[first, second],
+            )
+            .unwrap();
+        atlas.set_root(row).unwrap();
+        (first, second, row)
+    };
+
+    let (first, second, _) = build(&mut atlas, LayoutDirection::Ltr);
+    atlas.compute(Viewport::new(200.0, 40.0)).unwrap();
+    let first_ltr = atlas.resolved_rect(first).unwrap().unwrap().x;
+    let second_ltr = atlas.resolved_rect(second).unwrap().unwrap().x;
+    assert!(first_ltr < second_ltr);
+
+    atlas.begin_retained_build();
+    let (first, second, _) = build(&mut atlas, LayoutDirection::Rtl);
+    assert!(atlas.end_retained_build());
+    assert_eq!(atlas.layout_dirty_targets().len(), 1);
+    atlas.recompute_dirty(Viewport::new(200.0, 40.0)).unwrap();
+    let first_rtl = atlas.resolved_rect(first).unwrap().unwrap().x;
+    let second_rtl = atlas.resolved_rect(second).unwrap().unwrap().x;
+    assert!(first_rtl > second_rtl);
+}

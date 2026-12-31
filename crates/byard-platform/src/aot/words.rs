@@ -11,10 +11,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use byard_core::i18n::{LayoutDirection, Locale, PluralForms};
+
 /// Read-only translation entries keyed by exact Byld source text between quotes.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Table {
     entries: HashMap<Box<str>, Arc<str>>,
+    locale: Option<Locale>,
+    plurals: HashMap<Box<str>, PluralForms>,
 }
 
 impl Table {
@@ -26,7 +30,50 @@ impl Table {
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
             .collect();
-        Self { entries }
+        Self {
+            entries,
+            locale: None,
+            plurals: HashMap::new(),
+        }
+    }
+
+    /// Attaches a BCP-47 [`Locale`] to this table for plural selection and layout direction.
+    #[must_use]
+    pub fn with_locale(mut self, locale: Locale) -> Self {
+        self.locale = Some(locale);
+        self
+    }
+
+    /// Returns the attached [`Locale`], if any.
+    #[must_use]
+    pub fn locale(&self) -> Option<&Locale> {
+        self.locale.as_ref()
+    }
+
+    /// Returns the layout direction implied by the attached locale (LTR when unset).
+    #[must_use]
+    pub fn direction(&self) -> LayoutDirection {
+        self.locale
+            .as_ref()
+            .map_or(LayoutDirection::Ltr, Locale::direction)
+    }
+
+    /// Registers CLDR cardinal plural templates for `key`.
+    #[must_use]
+    pub fn with_plural(mut self, key: impl Into<Box<str>>, forms: PluralForms) -> Self {
+        self.plurals.insert(key.into(), forms);
+        self
+    }
+
+    /// Formats the plural entry for `key` and `count` using the table's locale
+    /// (falling back to English rules when no locale is attached).
+    #[must_use]
+    pub fn plural(&self, key: &str, count: i64) -> Option<String> {
+        let forms = self.plurals.get(key)?;
+        if let Some(locale) = &self.locale {
+            return Some(forms.format(locale, count));
+        }
+        Locale::parse("en").map(|en| forms.format(&en, count))
     }
 
     /// Returns the raw replacement text for `key`, if present.
@@ -356,5 +403,27 @@ mod tests {
         slot.replace(None);
         assert_eq!(slot.revision(), 2);
         assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn table_supports_locale_direction_and_plurals() {
+        let ru = Locale::parse("ru-RU").unwrap();
+        let he = Locale::parse("he-IL").unwrap();
+        let table = Table::from_entries([("Save", "Сохранить")])
+            .with_locale(ru)
+            .with_plural(
+                "files",
+                PluralForms::new("{n} файлов")
+                    .with_one("{n} файл")
+                    .with_few("{n} файла")
+                    .with_many("{n} файлов"),
+            );
+        assert_eq!(table.direction(), LayoutDirection::Ltr);
+        assert_eq!(table.plural("files", 1).as_deref(), Some("1 файл"));
+        assert_eq!(table.plural("files", 3).as_deref(), Some("3 файла"));
+        assert_eq!(table.plural("files", 11).as_deref(), Some("11 файлов"));
+
+        let rtl = Table::default().with_locale(he);
+        assert_eq!(rtl.direction(), LayoutDirection::Rtl);
     }
 }

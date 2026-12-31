@@ -2121,4 +2121,29 @@ mod tests {
         store.note(&Outcome::Moved);
         assert!(store.blink_reset);
     }
+
+    #[test]
+    fn edits_arabic_hebrew_diacritics_and_mixed_bidi_on_grapheme_boundaries() {
+        // Arabic word with combining fatha diacritic (مَرْ) + Hebrew + Latin.
+        let mut f = Field::new("");
+        f.type_at("مَ", 0);
+        let with_mark_len = f.value.len();
+        assert_eq!(f.state.caret, with_mark_len);
+        f.type_at("שלום Hi", 100);
+        assert_eq!(f.value, "مَשלום Hi");
+
+        // Move back across Latin, space, Hebrew, and whole Arabic grapheme cluster.
+        f.key("Home", none());
+        assert_eq!(f.state.caret, 0);
+        f.key("ArrowRight", shift());
+        assert_eq!(f.state.range(), (0, with_mark_len));
+        f.key("ArrowRight", none());
+        assert_eq!(f.state.caret, with_mark_len);
+
+        // Delete forward removes one Hebrew letter at a time on UTF-8 boundaries.
+        f.key("Delete", none());
+        assert_eq!(f.value, "مَלום Hi");
+        f.key("Backspace", none());
+        assert_eq!(f.value, "לום Hi");
+    }
 }

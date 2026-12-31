@@ -43,6 +43,7 @@ pub mod evaluator;
 pub mod fetch;
 pub mod frame;
 pub mod gpu;
+pub mod i18n;
 #[cfg_attr(target_family = "wasm", path = "imaging/page.rs")]
 pub mod imaging;
 pub mod inspect;

@@ -112,6 +112,8 @@ pub struct Style {
     pub flow: Flow,
     /// Whether a text in it names the switch beside it.
     pub labels: bool,
+    /// Whether horizontal flow and spacing mirror right-to-left.
+    pub rtl: bool,
     /// Whether the children of a row go on to another line.
     pub wrap: bool,
     /// Whether what is in it goes past its edge and is scrolled to, sideways
@@ -189,6 +191,7 @@ impl Default for Style {
         Self {
             flow: Flow::Column,
             labels: false,
+            rtl: false,
             wrap: false,
             scrolls: [false; 2],
             width: None,
@@ -245,6 +248,11 @@ impl Style {
         let window = (scroll_x || scroll_y) && self.grow > 0.0 && self.height.is_none();
         ContainerStyle::new(self.width, self.height)
             .with_direction(if row { FlexDir::Row } else { FlexDir::Column })
+            .with_layout_direction(if self.rtl {
+                byard_core::i18n::LayoutDirection::Rtl
+            } else {
+                byard_core::i18n::LayoutDirection::Ltr
+            })
             .with_gap(self.gap)
             .with_wrap(self.wrap, self.row_gap)
             .with_padding(spacing(self.padding))

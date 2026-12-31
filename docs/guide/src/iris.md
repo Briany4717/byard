@@ -429,3 +429,24 @@ check per frame for being inspectable.
 
 The pictures on this page are taken by the same renderer as `byard shot`, from the sample at
 the top, so they change when Iris does.
+
+## Checking Iris with a compiled interface
+
+From the workspace root, build the CLI once and point the Iris build at that
+binary. Use a CLI from the same revision as the platform host.
+
+```sh
+cargo build --locked -p byard-cli --bin byard-cli
+export IRIS_AOT_CLI="$(pwd)/target/debug/byard-cli"
+cargo check --locked -p iris --bin iris
+```
+
+If you set `CARGO_TARGET_DIR`, use its absolute path in place of
+`$(pwd)/target`. On Windows the binary is `byard-cli.exe`.
+
+With `IRIS_AOT_CLI` set, Cargo asks the CLI to emit the window module into
+the build directory. The compiled interface uses Iris's controllers and
+shared editor buffers. The designer still needs the compiler for projects
+you open. Live translation reloads are unavailable in this mode. Run
+`cargo run --locked -p iris --bin iris` to try the compiled interface.
+Unset `IRIS_AOT_CLI` to return to the default build.

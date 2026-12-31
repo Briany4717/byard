@@ -613,11 +613,15 @@ impl App {
     /// A provided controller of a name already there replaces it, so the last
     /// provider wins.
     pub(crate) fn registry(&self) -> ControllerRegistry {
-        let mut registry = if self.defaults {
+        let registry = if self.defaults {
             byard_core::cap::default_registry(&self.app_id)
         } else {
             ControllerRegistry::new()
         };
+        self.register_controllers(registry)
+    }
+
+    fn register_controllers(&self, mut registry: ControllerRegistry) -> ControllerRegistry {
         if let Some(dir) = self.data_dir.as_deref().filter(|_| self.defaults) {
             registry.insert(Arc::new(byard_core::cap::Store::in_dir(dir)));
         }
@@ -625,6 +629,33 @@ impl App {
             registry.insert(Arc::clone(controller));
         }
         registry
+    }
+
+    /// Runs a compiled window model with the controllers and shared native
+    /// resources registered on this builder. Pass the generated module's
+    /// `APP`, `program()` and `services()`. The module supplies the window
+    /// declarations, service permissions and assets. Interpreter hooks,
+    /// live translation reloads and source watching are not used.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registration, contract or platform error if startup fails.
+    pub fn run_compiled_windows<P: byard_platform::aot::WindowProgram + Send + 'static>(
+        self,
+        mut app: byard_platform::aot::App,
+        program: P,
+        services: ControllerRegistry,
+    ) -> Result<(), ByardError> {
+        self.check_registrations()?;
+        let registry = self.register_controllers(if self.defaults {
+            services
+        } else {
+            ControllerRegistry::new()
+        });
+        if let Some(size) = self.size {
+            app.size = size;
+        }
+        app.run_windows_with_shared(program, registry, self.shared)
     }
 
     /// Refuses a set of registrations [`run`](Self::run) could not honour: a

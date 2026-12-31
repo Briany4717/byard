@@ -19,6 +19,21 @@ fn version() -> String {
     )
 }
 
+#[cfg(iris_aot)]
+mod compiled {
+    include!(concat!(env!("OUT_DIR"), "/iris_window.rs"));
+}
+
+fn run(start: iris::Start) -> Result<(), byard::ByardError> {
+    let app = iris::app(start);
+    #[cfg(iris_aot)]
+    {
+        app.run_compiled_windows(compiled::APP, compiled::program(), compiled::services())
+    }
+    #[cfg(not(iris_aot))]
+    app.run()
+}
+
 fn main() -> std::process::ExitCode {
     if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
         println!("Iris, Byard's design and inspection tool.\n{USAGE}");
@@ -35,7 +50,7 @@ fn main() -> std::process::ExitCode {
         Ok(start) => {
             let data = byard::data_dir(iris::APP_ID);
             iris::usage::note_trouble(&data);
-            match iris::app(start).run() {
+            match run(start) {
                 Ok(()) => std::process::ExitCode::SUCCESS,
                 Err(e) => {
                     iris::usage::note_stopped(&data, &e);

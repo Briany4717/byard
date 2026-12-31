@@ -13,6 +13,7 @@ use super::{Interpreter, RenderNode};
 use crate::Symbol;
 use crate::diagnostics::Span;
 use crate::interp::env::{Captured, Scope, SignalId, Value};
+use crate::interp::reactive::ScopeId;
 use crate::parser::ast::{Attr, AttrKind, Expr, Member};
 use byard_core::controls::scroll::{
     DEFAULT_ROW_HEIGHT, OFFSET_SLACK, RowMetrics, can_scroll, offset_limit, scrolled,
@@ -214,6 +215,12 @@ impl WindowSpec {
 pub(super) struct RecycledRows {
     pub(super) window: Option<WindowSpec>,
     pub(super) indices: Vec<SignalId>,
+    /// Last `Scope::changed` sequence for which a stateless keyed list was
+    /// checked for duplicate keys. `None` while unchecked or unkeyed.
+    pub(super) keyed_seq: Option<u64>,
+    /// Deduplicated source indices when a stateless keyed `for` contains
+    /// duplicate keys; `None` when every key is unique (`O(visible)` fast path).
+    pub(super) unique_rows: Option<Vec<usize>>,
 }
 
 /// Shifts a hit rect by the accumulated scroll displacement and clips it to
@@ -1526,12 +1533,72 @@ impl Interpreter {
             return;
         };
         if name.as_str() == "Column"
-            && self.for_pools[*pool].keyed.is_none()
             && attrs.iter().any(|a| a.name.as_str() == "windowed")
             && self.reusable_body(&self.for_pools[*pool].body, true, &mut 128)
         {
             self.for_pools[*pool].recycling = Some(Box::default());
         }
+    }
+
+    /// Scans a stateless keyed list once per list mutation so duplicate keys
+    /// are reported and skipped while scrolling stays `O(visible)`.
+    fn check_stateless_keys(&mut self, pool: usize, list: ScopeId, seq: u64, len: usize) -> bool {
+        use super::layout::{KeyRepr, key_text};
+        use crate::diagnostics::CompileError;
+        use std::collections::HashSet;
+
+        let Some(mut keyed) = self.for_pools[pool].keyed.take() else {
+            return false;
+        };
+        let Some(mut key_fn) = keyed.key_fn.take() else {
+            self.for_pools[pool].keyed = Some(keyed);
+            return false;
+        };
+        let key_item = keyed.key_item;
+        let key_span = keyed.key_span;
+        let mut seen: HashSet<KeyRepr> = HashSet::with_capacity(len);
+        let mut live: Vec<usize> = Vec::new();
+        let mut has_dups = false;
+        for i in 0..len {
+            let Some(mut snap) = self.ctx.list_row_snapshot(list, i) else {
+                continue;
+            };
+            self.ctx.swap_row(key_item, &mut snap);
+            let repr = KeyRepr::of(&key_fn(&mut self.ctx));
+            self.ctx.swap_row(key_item, &mut snap);
+            if seen.contains(&repr) {
+                let key = key_text(&repr);
+                let already = self.errors.iter().any(|e| {
+                    matches!(e, CompileError::DuplicateForKey { span, key: k }
+                        if *span == key_span && *k == key)
+                });
+                if !already {
+                    self.errors.push(CompileError::DuplicateForKey {
+                        span: key_span,
+                        key,
+                    });
+                }
+                if !has_dups {
+                    has_dups = true;
+                    live.extend(0..i);
+                }
+            } else {
+                if has_dups {
+                    live.push(i);
+                }
+                seen.insert(repr);
+            }
+        }
+        keyed.key_fn = Some(key_fn);
+        self.for_pools[pool].keyed = Some(keyed);
+        let next = has_dups.then_some(live);
+        let Some(rows) = &mut self.for_pools[pool].recycling else {
+            return false;
+        };
+        let changed = rows.unique_rows != next;
+        rows.unique_rows = next;
+        rows.keyed_seq = Some(seq);
+        changed
     }
 
     /// Choose the slice before lowering rows. Layout and paint must use
@@ -1555,10 +1622,39 @@ impl Interpreter {
         // A screen lowered in the middle of a frame has its rows made in it. How
         // many there are has to be known here, or every one of them is made.
         self.ctx.compute_first(*list);
-        let window = if !self.has_surfaces()
-            && let Some(Value::List(items)) = self.ctx.binding_ref(*list)
-        {
-            let count = items.len();
+        let base = self.env.len();
+        self.env.restore(env);
+        let active = !self.has_surfaces()
+            && self.eval_bool_prop(attrs, "windowed") == Some(true)
+            && !matches!(Self::enum_prop(attrs, "axis"), Some("horizontal" | "both"));
+        self.env.truncate(base);
+        let raw_len = if active {
+            match self.ctx.binding_ref(*list) {
+                Some(Value::List(items)) => Some(items.len()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let mut keys_changed = false;
+        let window = if let Some(raw_len) = raw_len {
+            let count = if self.for_pools[*pool].keyed.is_some() {
+                let seq = self.ctx.scope_changed(*list);
+                let needs_check = self.for_pools[*pool]
+                    .recycling
+                    .as_ref()
+                    .is_some_and(|r| r.keyed_seq != Some(seq));
+                if needs_check {
+                    keys_changed = self.check_stateless_keys(*pool, *list, seq, raw_len);
+                }
+                self.for_pools[*pool]
+                    .recycling
+                    .as_ref()
+                    .and_then(|r| r.unique_rows.as_ref())
+                    .map_or(raw_len, Vec::len)
+            } else {
+                raw_len
+            };
             let base = self.env.len();
             self.env.restore(env);
             let window = self
@@ -1572,11 +1668,17 @@ impl Interpreter {
         } else {
             None
         };
+        let was_windowed = self.for_pools[*pool]
+            .recycling
+            .as_ref()
+            .is_some_and(|r| r.window.is_some());
+        let now_windowed = window.is_some();
+        self.reset_keyed_transition(*pool, was_windowed, now_windowed);
         let Some(rows) = &mut self.for_pools[*pool].recycling else {
             return false;
         };
         if rows.window == window {
-            return false;
+            return keys_changed;
         }
         rows.window = window;
         let start = window.map_or(0, |w| w.start);

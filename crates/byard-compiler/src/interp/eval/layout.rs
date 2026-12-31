@@ -1158,7 +1158,11 @@ impl Interpreter {
                 RenderNode::For { pool, list } => {
                     self.ctx.compute_first(*list);
                     let mut items = self.changed_rows(*pool, *list);
-                    if self.for_pools[*pool].keyed.is_some() {
+                    let recycled_window = self.for_pools[*pool]
+                        .recycling
+                        .as_ref()
+                        .is_some_and(|r| r.window.is_some());
+                    if self.for_pools[*pool].keyed.is_some() && !recycled_window {
                         dirtied |= self.reconcile_keyed_for(*pool, items.as_deref_mut());
                         let live = self.for_pools[*pool].len;
                         let bodies = std::mem::take(&mut self.for_pools[*pool].bodies);
@@ -1302,7 +1306,34 @@ impl Interpreter {
         let mut start = 0;
         let rows: Cow<'_, [Value]> = match snapshot.map(Snapshot::value) {
             Some(Value::List(items)) => {
-                if let Some(w) = f.recycling.as_ref().and_then(|r| r.window) {
+                if let Some(r) = f.recycling.as_ref()
+                    && let Some(w) = r.window
+                {
+                    if let Some(unique) = r.unique_rows.as_deref() {
+                        let end = w.end.min(unique.len());
+                        let start_idx = w.start.min(end);
+                        let slice = &unique[start_idx..end];
+                        let same = f.len == slice.len()
+                            && f.item_slots.len() >= f.len
+                            && f.item_slots.iter().zip(slice.iter()).all(|(&slot, &idx)| {
+                                items
+                                    .get(idx)
+                                    .is_some_and(|item| self.ctx.row_is_current(slot, item))
+                            });
+                        if same {
+                            return None;
+                        }
+                        return Some(match snapshot {
+                            Some(Snapshot::List(list)) => slice
+                                .iter()
+                                .filter_map(|&idx| {
+                                    items.get(idx)?;
+                                    Some(Snapshot::Row(Rc::clone(list), idx))
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        });
+                    }
                     start = w.start;
                     Cow::Borrowed(&items[w.start..w.end])
                 } else {
@@ -1567,7 +1598,7 @@ impl Interpreter {
     /// Retires the rows of a keyed `for` from `from` to the end of its arrays:
     /// their animations and element signals first (the signals go to the next
     /// rows), then their scopes and nodes.
-    fn retire_keyed_rows(&mut self, pool: usize, from: usize) {
+    pub(super) fn retire_keyed_rows(&mut self, pool: usize, from: usize) {
         let to = self.for_pools[pool].bodies.len();
         self.drop_slot_state(pool, from, to);
         let f = &mut self.for_pools[pool];
@@ -2789,7 +2820,7 @@ fn is_text_box_attr(name: &str) -> bool {
 }
 
 /// The text of a key for a diagnostic.
-fn key_text(repr: &KeyRepr) -> String {
+pub(super) fn key_text(repr: &KeyRepr) -> String {
     fn text(r: &KeyRepr) -> String {
         match r {
             KeyRepr::Int(n) => n.to_string(),

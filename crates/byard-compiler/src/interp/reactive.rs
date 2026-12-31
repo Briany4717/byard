@@ -1511,6 +1511,21 @@ impl ReactiveCtx {
         self.projected_snapshot(s)
     }
 
+    /// Monotonic change sequence of `s`'s last projected value update.
+    pub(super) fn scope_changed(&self, s: ScopeId) -> u64 {
+        self.scope(s).map_or(0, |sc| sc.changed)
+    }
+
+    /// Returns a zero-copy `Snapshot::Row` handle pointing into list binding `s`.
+    pub(super) fn list_row_snapshot(&self, s: ScopeId, index: usize) -> Option<Snapshot> {
+        match self.projected_snapshot(s)? {
+            Snapshot::List(list) if list.as_list().is_some_and(|v| index < v.len()) => {
+                Some(Snapshot::Row(Rc::clone(list), index))
+            }
+            _ => None,
+        }
+    }
+
     /// The frame-field writes performed since the last
     /// [`ReactiveCtx::begin_tick`].
     #[must_use]

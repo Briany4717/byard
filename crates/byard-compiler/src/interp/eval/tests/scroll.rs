@@ -2010,6 +2010,118 @@ fn windowed_stateful_views_keep_their_own_slots() {
     assert_eq!(interp.for_pools[0].bodies.len(), 14);
 }
 
+#[test]
+fn windowed_stateless_keyed_rows_stay_bounded_report_duplicates_and_toggle() {
+    let items = (0..10_000)
+        .map(|i| format!("{{ id: {i}, label: \"R{i}\" }}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let src = format!(
+        r#"type RowItem = {{ id: Int, label: Str }}
+        View V() {{
+            var y: Float = 0.0
+            var windowed = true
+            var rows: List<RowItem> = [{items}]
+            ScrollView #[width: 200, height: 100, row_height: 20, windowed: windowed, offset: (0, y)] {{
+                Column {{
+                    for i, item in rows key item.id {{
+                        Row #[height: 20] {{ Text("{{i}}:{{item.label}}") }}
+                    }}
+                }}
+            }}
+        }}"#
+    );
+    let parsed = parse(&src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    let Some(y) = interp.var_signal(&Symbol::intern("y")) else {
+        panic!("missing y signal");
+    };
+    let mut frame = byard_core::frame::RenderFrame::new();
+    let mut initial = None;
+    for first in [0, 5000, 9995, 0] {
+        interp.write_var(y, Value::Float(f64::from(first * 20)));
+        interp.tick();
+        frame.clear();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        assert!(
+            frame
+                .texts()
+                .iter()
+                .any(|t| t.text == format!("{first}:R{first}")),
+            "{:?}",
+            frame.texts().iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+        assert!(
+            interp.for_pools[0].bodies.len() <= 12,
+            "mounted {} bodies",
+            interp.for_pools[0].bodies.len()
+        );
+        let counts = (interp.signal_count(), interp.live_scope_count());
+        assert_eq!(*initial.get_or_insert(counts), counts);
+    }
+
+    // Duplicate key outside initial window is detected and skipped while staying O(visible).
+    let dup_src = r#"type RowItem = { id: Int, label: Str }
+    View V() {
+        var y: Float = 0.0
+        var windowed = true
+        var rows: List<RowItem> = [
+            { id: 1, label: "A" }, { id: 2, label: "B" }, { id: 3, label: "C" },
+            { id: 4, label: "D" }, { id: 5, label: "E" }, { id: 6, label: "F" },
+            { id: 2, label: "DUP" }, { id: 7, label: "G" }, { id: 8, label: "H" }
+        ]
+        ScrollView #[width: 200, height: 60, row_height: 20, windowed: windowed, offset: (0, y)] {
+            Column {
+                for i, item in rows key item.id {
+                    Row #[height: 20] { Text("{i}:{item.label}") }
+                }
+            }
+        }
+    }"#;
+    let parsed = parse(dup_src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    let Some(y) = interp.var_signal(&Symbol::intern("y")) else {
+        panic!("missing y signal");
+    };
+    let Some(windowed) = interp.var_signal(&Symbol::intern("windowed")) else {
+        panic!("missing windowed signal");
+    };
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.write_var(y, Value::Float(120.0));
+    interp.tick();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert!(
+        frame.texts().iter().all(|t| !t.text.contains("DUP")),
+        "duplicate key rendered: {:?}",
+        frame.texts().iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+    assert!(frame.texts().iter().any(|t| t.text == "6:G"));
+    assert_eq!(
+        interp
+            .errors()
+            .iter()
+            .filter(|e| matches!(e, crate::diagnostics::CompileError::DuplicateForKey { .. }))
+            .count(),
+        1
+    );
+    // Toggling windowed off and back on must retire cleanly without stale rows or panic.
+    interp.write_var(windowed, Value::Bool(false));
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert_eq!(interp.for_pools[0].bodies.len(), 8);
+    interp.write_var(windowed, Value::Bool(true));
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert!(interp.for_pools[0].bodies.len() <= 8);
+    assert!(frame.texts().iter().all(|t| !t.text.contains("DUP")));
+}
+
 /// Renders `src`, sends `events` and answers what the `var` called `name` is.
 fn after(
     src: &str,

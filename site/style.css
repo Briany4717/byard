@@ -180,6 +180,7 @@ h2 {
 .brand img { height: 32px; width: auto; }
 .top nav { position: relative; display: flex; margin-left: -14px; transition: transform var(--body); }
 .top .out { margin: 0 -14px 0 auto; }
+.top .out a[aria-current] { display: none; }
 .top nav a { padding: 22px 14px; color: var(--ink-2); font-size: 15px; line-height: 20px; font-weight: 550; text-decoration: none; transition: color var(--skin); }
 .top nav a:is(:hover, .here) { color: var(--ink); }
 .top nav a:focus-visible { outline-offset: -8px; border-radius: 16px; }
@@ -765,7 +766,7 @@ footer .cols a:hover { color: var(--t); }
   .brand img { height: 28px; }
   .top.past .brand + nav { transform: translateX(104px); }
   .top nav:not(.out) a:nth-child(n + 3) { display: none; }
-  .top .out a + a { display: none; }
+  .top .out a + a:not([lang]) { display: none; }
   .whys, .traits, .runs ol { grid-template-columns: 1fr; }
   .steps button { font-size: 15px; }
   .steps small { display: none; }

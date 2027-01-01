@@ -14,9 +14,16 @@
     ""
   );
 
+  // The home page comes in more than one language; the guide is in English.
+  var says = {
+    en: { dev: "Development", pre: " (pre-release)", latest: "Latest release", main: "Main branch" },
+    es: { dev: "Desarrollo", pre: " (versión preliminar)", latest: "Versión más reciente", main: "Rama main" }
+  };
+  var say = says[document.documentElement.lang] || says.en;
+
   function label(entry) {
-    if (entry.name === "dev") return "Development";
-    return entry.name + (entry.prerelease ? " (pre-release)" : "");
+    if (entry.name === "dev") return say.dev;
+    return entry.name + (entry.prerelease ? say.pre : "");
   }
 
   function home(data) {
@@ -31,8 +38,8 @@
       item.appendChild(link);
       var tag = document.createElement("span");
       tag.className = "tag";
-      if (entry.name === data.latest) tag.textContent = "Latest release";
-      else if (entry.name === "dev") tag.textContent = "Main branch";
+      if (entry.name === data.latest) tag.textContent = say.latest;
+      else if (entry.name === "dev") tag.textContent = say.main;
       if (tag.textContent) item.appendChild(tag);
       list.appendChild(item);
     });

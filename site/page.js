@@ -4,6 +4,10 @@
 
 (() => {
   "use strict";
+  const spanish = document.documentElement.lang === "es";
+  for (const link of document.querySelectorAll(".out a[lang]")) {
+    link.addEventListener("click", () => { link.hash = location.hash; });
+  }
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const all = (selector, from = document) => [...from.querySelectorAll(selector)];
 
@@ -12,10 +16,10 @@
     b.addEventListener("click", () => {
       const label = b.querySelector("span");
       navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent).then(() => {
-        label.textContent = "Copied";
+        label.textContent = spanish ? "Copiado" : "Copied";
         b.classList.add("done");
-        setTimeout(() => { label.textContent = "Copy"; b.classList.remove("done"); }, 1600);
-      }).catch(() => { label.textContent = "Select and copy"; });
+        setTimeout(() => { label.textContent = spanish ? "Copiar" : "Copy"; b.classList.remove("done"); }, 1600);
+      }).catch(() => { label.textContent = spanish ? "Selecciona y copia" : "Select and copy"; });
     });
   }
 
@@ -118,7 +122,9 @@
   });
   const fold = (open) => {
     toggle.setAttribute("aria-expanded", String(open));
-    toggle.querySelector(".say span").textContent = open ? "Hide code" : "Show code";
+    toggle.querySelector(".say span").textContent = spanish
+      ? (open ? "Ocultar código" : "Mostrar código")
+      : (open ? "Hide code" : "Show code");
     document.getElementById("ex-body").hidden = !open;
   };
   toggle.addEventListener("click", () => fold(toggle.getAttribute("aria-expanded") !== "true"));

@@ -25,7 +25,10 @@
     const [others, ours] = figure.querySelectorAll(".flip button");
     const panes = drop.panes, [views, ...rest] = panes, gone = rest.slice(0, 5), [rust, gpu] = rest.slice(5);
     const keep = [views, rust, gpu];
-    const SAYS = [
+    const SAYS = document.documentElement.lang === "es" ? [
+      "Cada capa intermedia retiene parte de la luz. No queda nada para la GPU.",
+      "Sin capas intermedias, toda la luz pasa por tus vistas, tu lógica y la GPU.",
+    ] : [
       "Every layer in between keeps some of the light. None of it is left for the GPU.",
       "Nothing in between, so all of it gets through: your views, your logic and the GPU.",
     ];

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import inspect
 import json
+import os
+import queue
 import sys
 import threading
 import traceback
@@ -64,6 +67,55 @@ def _decode_line(line: bytes) -> dict[str, Any] | None:
     except (ValueError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
+
+
+class _DaemonPool:
+    """Run blocking operations without making process exit wait for their threads."""
+
+    def __init__(self, max_workers: int) -> None:
+        self._max_workers = max_workers
+        self._jobs: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._workers = 0
+        self._idle = threading.Semaphore(0)
+        self._closed = False
+
+    async def run(self, fn: Callable[..., Any], *args: Any) -> Any:
+        if self._closed:
+            raise RuntimeError("worker pool is closed")
+        future: concurrent.futures.Future[Any] = concurrent.futures.Future()
+        # Submission and shutdown are both performed on the event loop.
+        if self._workers < self._max_workers and not self._idle.acquire(blocking=False):
+            threading.Thread(target=self._worker, daemon=True).start()
+            self._workers += 1
+        self._jobs.put((future, fn, args))
+        return await asyncio.wrap_future(future)
+
+    def _worker(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            self._execute(*job)
+            del job
+            if self._workers < self._max_workers:
+                self._idle.release()
+
+    @staticmethod
+    def _execute(future: concurrent.futures.Future[Any], fn: Callable[..., Any], args: tuple[Any, ...]) -> None:
+        # Release arguments and the result before waiting for another request.
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = fn(*args)
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    def close(self) -> None:
+        self._closed = True
+        for _ in range(self._workers):
+            self._jobs.put(None)
 
 
 class _MethodEntry:
@@ -149,6 +201,12 @@ class _WireServer:
         self.write_lock = threading.Lock()
         self.methods = _collect_methods(controller)
         self.complete_lock = asyncio.Lock()
+        # A blocking pipe read must never occupy a handler worker.
+        self.input_pool = _DaemonPool(1)
+        self.handler_pool = _DaemonPool(min(32, (os.cpu_count() or 1) + 4))
+        self.abandoned: set[int] = set()
+        self.writes: set[asyncio.Task[Any]] = set()
+        self._task_methods: dict[int, str] = {}
         self.tasks: dict[int, asyncio.Task[None]] = {}
         self.streams: dict[int, _StreamState] = {}
 
@@ -187,27 +245,44 @@ class _WireServer:
                 decoded.append(None)
         return decoded
 
+    async def _complete(self, entry: _MethodEntry, args: list[Any]) -> Any:
+        # Keep the lock until the operation finishes, even if the caller
+        # waiting for its answer is cancelled.
+        async with self.complete_lock:
+            if entry.is_async:
+                return await entry.fn(*args)
+            return await self.handler_pool.run(entry.fn, *args)
+
+    def _start_write(self, entry: _MethodEntry, args: list[Any]) -> asyncio.Task[Any]:
+        task = asyncio.create_task(self._complete(entry, args))
+        self.writes.add(task)
+
+        def finished(done: asyncio.Task[Any]) -> None:
+            self.writes.discard(done)
+            # A detached write may fail after its caller has gone away.
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+        return task
+
     async def _run_call(self, wire_id: int, entry: _MethodEntry, raw_args: list[Any]) -> None:
         try:
             args = self._decode_args(entry, raw_args)
             if entry.meta.mode == "complete":
-                async with self.complete_lock:
-                    if entry.is_async:
-                        result = await entry.fn(*args)
-                    else:
-                        result = await asyncio.to_thread(entry.fn, *args)
+                result = await asyncio.shield(self._start_write(entry, args))
             elif entry.is_async:
                 result = await entry.fn(*args)
             else:
-                result = await asyncio.to_thread(entry.fn, *args)
-            encoded = encode_value(result, entry.return_ann)
-            self.send({"t": "ok", "id": wire_id, "value": encoded})
+                result = await self.handler_pool.run(entry.fn, *args)
+            if wire_id not in self.abandoned:
+                encoded = encode_value(result, entry.return_ann)
+                self.send({"t": "ok", "id": wire_id, "value": encoded})
         except asyncio.CancelledError:
             return
         except Exception as exc:
-            self.send({"t": "err", "id": wire_id, "error": self._error_payload(exc)})
-        finally:
-            self.tasks.pop(wire_id, None)
+            if wire_id not in self.abandoned:
+                self.send({"t": "err", "id": wire_id, "error": self._error_payload(exc)})
 
     async def _run_stream(
         self,
@@ -267,10 +342,28 @@ class _WireServer:
                 self.send({"t": "err", "id": wire_id, "error": self._error_payload(exc)})
         finally:
             self.streams.pop(wire_id, None)
-            self.tasks.pop(wire_id, None)
+
+    def _track(self, wire_id: int, task: asyncio.Task[None]) -> None:
+        self.tasks[wire_id] = task
+
+        def finished(done: asyncio.Task[None]) -> None:
+            if self.tasks.get(wire_id) is done:
+                self.tasks.pop(wire_id, None)
+                self.abandoned.discard(wire_id)
+                self._task_methods.pop(wire_id, None)
+                self.streams.pop(wire_id, None)
+
+        task.add_done_callback(finished)
 
     async def run(self) -> None:
-        hello = await asyncio.to_thread(_read_message, self.inp)
+        try:
+            await self._run()
+        finally:
+            self.input_pool.close()
+            self.handler_pool.close()
+
+    async def _run(self) -> None:
+        hello = await self.input_pool.run(_read_message, self.inp)
         if not hello or not _compatible_hello(hello):
             return
 
@@ -287,7 +380,7 @@ class _WireServer:
         # One outstanding read, with no unbounded callback or message queue.
         try:
             while True:
-                msg = await asyncio.to_thread(_read_message, self.inp)
+                msg = await self.input_pool.run(_read_message, self.inp)
                 if msg is None:
                     break
                 tag = msg.get("t")
@@ -323,13 +416,15 @@ class _WireServer:
                         coalescing = entry.meta.mode in ("latest", "state")
                         st = _StreamState(credit, coalescing)
                         self.streams[wire_id] = st
-                        self.tasks[wire_id] = asyncio.create_task(
+                        self._task_methods[wire_id] = method_name
+                        self._track(wire_id, asyncio.create_task(
                             self._run_stream(wire_id, entry, raw_args, st)
-                        )
+                        ))
                     else:
-                        self.tasks[wire_id] = asyncio.create_task(
+                        self._task_methods[wire_id] = method_name
+                        self._track(wire_id, asyncio.create_task(
                             self._run_call(wire_id, entry, raw_args)
-                        )
+                        ))
                 elif tag == "credit":
                     n = msg.get("n")
                     if type(n) is not int or not 0 < n < 1 << 32:
@@ -338,22 +433,43 @@ class _WireServer:
                     if st is not None:
                         st.add_credit(n, self.send)
                 elif tag == "cancel":
-                    st = self.streams.get(wire_id)
-                    if st is not None:
-                        st.cancel()
                     task = self.tasks.get(wire_id)
                     if task is not None:
-                        task.cancel()
+                        self.abandoned.add(wire_id)
+                        st = self.streams.get(wire_id)
+                        if st is not None:
+                            st.cancel()
+                        entry = self.methods.get(self._task_methods.get(wire_id, ""))
+                        # Complete writes retain their place in the queue.
+                        if entry is None or entry.meta.mode != "complete":
+                            task.cancel()
                 elif tag == "unknown":
                     continue
                 else:
                     self.send({"t": "unknown", "of": str(tag)})
         finally:
-            pending = list(self.tasks.values())
-            for task in pending:
-                task.cancel()
+            # On quit, reads and streams stop immediately. Other calls share
+            # the two-second grace period, including queued complete writes.
+            pending = []
+            for wire_id, task in list(self.tasks.items()):
+                st = self.streams.get(wire_id)
+                entry = self.methods.get(self._task_methods.get(wire_id, ""))
+                if st is not None:
+                    st.cancel()
+                if st is not None or (entry is not None and entry.meta.mode == "read"):
+                    self.abandoned.add(wire_id)
+                    task.cancel()
+                pending.append(task)
+            pending.extend(self.writes)
             if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+                _, unfinished = await asyncio.wait(pending, timeout=2.0)
+                # A response task may have started its write after the
+                # initial snapshot. Include those writes in the timeout.
+                unfinished.update(self.writes)
+                for task in unfinished:
+                    task.cancel()
+                if unfinished:
+                    await asyncio.wait(unfinished, timeout=0.1)
 
 
 def serve(controller: Any) -> None:

@@ -90,7 +90,8 @@ fn spawn_stderr_drain(
     controller_name: &str,
     stderr: ChildStderr,
     tail: StderrTail,
-) -> Option<thread::JoinHandle<()>> {
+) -> Option<mpsc::Receiver<()>> {
+    let (done, drained) = mpsc::channel();
     let prefix = format!("[{controller_name}]");
     thread::Builder::new()
         .name(format!("byard-proc-err-{controller_name}"))
@@ -115,8 +116,10 @@ fn spawn_stderr_drain(
                     }
                 }
             }
+            let _ = done.send(());
         })
-        .ok()
+        .ok()?;
+    Some(drained)
 }
 
 /// Why starting or handshaking with a process controller failed.
@@ -274,9 +277,11 @@ pub struct SpawnConfig<'a> {
     pub parse_descriptor: &'a DescriptorParser,
 }
 
-fn finish_stderr(drain: &mut Option<thread::JoinHandle<()>>, tail: &StderrTail) -> String {
-    if let Some(handle) = drain.take() {
-        let _ = handle.join();
+fn finish_stderr(drain: &mut Option<mpsc::Receiver<()>>, tail: &StderrTail) -> String {
+    // Descendants can retain the inherited pipe after the controller exits.
+    // Allow final diagnostics to arrive without waiting indefinitely for EOF.
+    if let Some(drained) = drain.take() {
+        let _ = drained.recv_timeout(Duration::from_millis(100));
     }
     tail.snapshot()
 }
@@ -397,7 +402,7 @@ fn finish_handshake(
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     stderr_tail: StderrTail,
-    mut stderr_drain: Option<thread::JoinHandle<()>>,
+    mut stderr_drain: Option<mpsc::Receiver<()>>,
     read_outcome: std::io::Result<ReadLine>,
     buf: &[u8],
 ) -> Result<LiveChild, HandshakeError> {
@@ -541,4 +546,24 @@ pub fn describe_process(
     } = live;
     shutdown_process(&mut child, stdin, grace);
     Ok(interface)
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::*;
+
+    #[test]
+    fn inherited_stderr_cannot_hold_the_handshake_open() {
+        let (sender, receiver) = mpsc::channel();
+        let tail = StderrTail::new();
+        tail.push("startup failed".to_owned());
+        let (result, wait) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = result.send(finish_stderr(&mut Some(receiver), &tail));
+        });
+        let captured = wait.recv_timeout(Duration::from_secs(2));
+        drop(sender);
+        worker.join().unwrap();
+        assert!(captured.unwrap().contains("startup failed"));
+    }
 }

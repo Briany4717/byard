@@ -1,8 +1,11 @@
 """End-to-end tests of the public controller test session."""
 
 import asyncio
+import os
 import shutil
 import sys
+import threading
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +29,10 @@ class Probe:
         self.closed = asyncio.Event()
         self.order = []
         self.resume = asyncio.Event()
+        self.sync_resume = threading.Event()
+        self.sync_order = []
+        self.blockers = 0
+        self.blockers_lock = threading.Lock()
 
     @byard.method
     def numbers(self) -> Iterator[int]:
@@ -58,6 +65,35 @@ class Probe:
         before = str(self.order)
         self.resume.set()
         return before
+
+    @byard.complete
+    def sync_write(self, value: int) -> int:
+        self.sync_order.append(f"start {value}")
+        if value == 0:
+            self.sync_resume.wait(5)
+        self.sync_order.append(f"end {value}")
+        return value
+
+    @byard.read
+    async def sync_status(self) -> str:
+        return ",".join(self.sync_order)
+
+    @byard.read
+    async def resume_sync(self) -> bool:
+        self.sync_resume.set()
+        return True
+
+    @byard.method
+    def block_worker(self) -> bool:
+        with self.blockers_lock:
+            self.blockers += 1
+        self.sync_resume.wait(5)
+        return True
+
+    @byard.read
+    async def worker_count(self) -> int:
+        with self.blockers_lock:
+            return self.blockers
 
 
 class ProcessTests(unittest.IsolatedAsyncioTestCase):
@@ -98,6 +134,63 @@ class ProcessTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await session.receive(), {
                     "t": "ok", "id": wire_id, "value": str(list(range(i + 1))),
                 })
+
+    async def test_cancelled_sync_writes_run_in_order_without_replies(self):
+        async with open_controller("Probe", *WORKER) as session:
+            first = await session.start("syncWrite", 0)
+            while True:
+                status = await session.start("syncStatus")
+                reply = await session.receive()
+                self.assertEqual(reply["id"], status)
+                if reply["value"] == "start 0":
+                    break
+                await asyncio.sleep(0.01)
+            second = await session.start("syncWrite", 1)
+            await session.cancel(first)
+            await session.cancel(second)
+            third = await session.start("syncWrite", 2)
+            status = await session.start("syncStatus")
+            self.assertEqual(await session.receive(), {
+                "t": "ok", "id": status, "value": "start 0",
+            })
+            release = await session.start("resumeSync")
+            self.assertEqual(await session.receive(), {"t": "ok", "id": release, "value": True})
+            self.assertEqual(await session.receive(), {"t": "ok", "id": third, "value": 2})
+            status = await session.start("syncStatus")
+            self.assertEqual(await session.receive(), {
+                "t": "ok", "id": status,
+                "value": "start 0,end 0,start 1,end 1,start 2,end 2",
+            })
+
+    async def test_blocked_sync_workers_do_not_starve_input(self):
+        async with open_controller("Probe", *WORKER) as session:
+            workers = min(32, (os.cpu_count() or 1) + 4)
+            calls = [await session.start("blockWorker") for _ in range(workers)]
+            while True:
+                count = await session.start("workerCount")
+                reply = await session.receive()
+                self.assertEqual(reply["id"], count)
+                if reply["value"] == workers:
+                    break
+                await asyncio.sleep(0.01)
+            release = await session.start("resumeSync")
+            self.assertEqual(await session.receive(), {"t": "ok", "id": release, "value": True})
+            replies = [await session.receive() for _ in calls]
+            self.assertEqual({reply["id"] for reply in replies}, set(calls))
+            self.assertTrue(all(reply["t"] == "ok" for reply in replies))
+
+    async def test_quit_does_not_wait_indefinitely_for_a_sync_write(self):
+        async with open_controller("Probe", *WORKER) as session:
+            await session.start("syncWrite", 0)
+            while True:
+                status = await session.start("syncStatus")
+                reply = await session.receive()
+                self.assertEqual(reply["id"], status)
+                if reply["value"] == "start 0":
+                    break
+                await asyncio.sleep(0.01)
+            quitting = time.monotonic()
+        self.assertLess(time.monotonic() - quitting, 4.5)
 
     async def test_silent_process_has_a_deadline(self):
         with self.assertRaises(asyncio.TimeoutError):

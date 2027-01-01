@@ -8,6 +8,7 @@ import io
 import json
 import math
 import time
+import threading
 import unittest
 from typing import Any
 
@@ -224,6 +225,48 @@ class ServerProtocolTests(unittest.TestCase):
         self.assertEqual(by_id[3]["t"], "err")
         self.assertEqual(by_id[3]["error"]["kind"], "panicked")
         self.assertIn({"t": "unknown", "of": "futurePing"}, replies)
+
+    def test_cancelling_response_task_does_not_release_sync_write_lock(self) -> None:
+        async def check() -> None:
+            started = threading.Event()
+            release = threading.Event()
+            order: list[str] = []
+
+            @byard.controller
+            class Writer:
+                @byard.complete
+                def write(self, value: int) -> int:
+                    order.append(f"start {value}")
+                    if value == 0:
+                        started.set()
+                        release.wait(3)
+                    order.append(f"end {value}")
+                    return value
+
+            output = io.StringIO()
+            server = _WireServer(Writer(), io.StringIO(), output)
+            first = asyncio.create_task(server._run_call(1, server.methods["write"], [0]))
+            try:
+                for _ in range(200):
+                    if started.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(started.is_set())
+                second = asyncio.create_task(server._run_call(2, server.methods["write"], [1]))
+                first.cancel()
+                await first
+                await asyncio.sleep(0.05)
+                self.assertEqual(order, ["start 0"])
+                release.set()
+                await asyncio.wait_for(second, 2)
+                self.assertEqual(order, ["start 0", "end 0", "start 1", "end 1"])
+                self.assertEqual(json.loads(output.getvalue()), {"t": "ok", "id": 2, "value": 1})
+            finally:
+                release.set()
+                server.input_pool.close()
+                server.handler_pool.close()
+
+        asyncio.run(check())
 
     def test_sync_methods_do_not_block_event_loop(self) -> None:
         async def check() -> tuple[list[str], float]:

@@ -60,5 +60,9 @@ frame in delivery order, so concurrent tests can check ids explicitly.
 For a stream, pass `credit=1` to `start`, then grant more items with
 `await controller.credit(request, count)`. Cancel with
 `await controller.cancel(request)`. Cancellation has no acknowledgement.
+Cancelling a `complete` call suppresses its reply. The write still runs in
+submission order, and the next write waits until it finishes. On shutdown,
+pending writes share a two-second grace period. A running synchronous method
+cannot be interrupted by cancelling its Python task.
 The default timeout is five seconds per operation. Pass `timeout=2.0` to
 `open_controller` to shorten it. A failed test or handshake stops the child.

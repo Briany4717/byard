@@ -257,6 +257,12 @@ many of the window's logical pixels one of the frame's takes; the engine multipl
 window's own scale, so text stays sharp at any zoom. Pass `None` for the frame on the frames after, and the texture is
 drawn as it was left.
 
+`cx.capture(CaptureWhen::Now, |captured| ..)` gives a copy in memory of what the window shows,
+once the GPU has drawn that frame, to save a picture of it or send it somewhere. With
+`CaptureWhen::Changed` it waits for the next frame that draws something, so a recording of a
+still window costs nothing. It is called on another thread, and `captured.pixels` lives only
+for the call.
+
 A view is made from `Default`, so what it needs from the rest of the app (the thread that
 renders those frames) is shared with `App::share(Arc::new(thing))` and taken in `attach`
 with `cx.shared::<Thing>()`. Each app has its own set; a view of an app that shared

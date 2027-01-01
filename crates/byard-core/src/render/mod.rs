@@ -32,6 +32,7 @@
 //! frame is the encoder choosing which registered pipeline draws.
 
 pub mod batch;
+pub(crate) mod capture;
 pub mod ctx;
 #[cfg(feature = "external-textures")]
 pub mod external;
@@ -50,6 +51,7 @@ pub use batch::{ClipShape, NativeBatch, NativeBatches, PipelineKey};
 /// The crate a [`Shader`]'s instance record derives `Pod` from, re-exported
 /// so an app needs no dependency of its own to write one.
 pub use bytemuck;
+pub use capture::{CaptureRequest, CaptureWhen, Captured};
 pub use ctx::{
     FrameSize, NativeCall, NativeViewId, OwnedTextureSource, PersistentTexture,
     PersistentTextureId, PipelineHandle, RenderCtx, TextureDesc, TextureDraw, TextureFormat,
@@ -121,4 +123,5 @@ pub use crate::frame::{BoxInstance, CanvasShape, DecoratedBox, Transform};
 /// and the whole event [`PlatformView::input`] is given.
 pub use crate::platform::{
     CursorIcon, EventKind, InputEvent, InputPayload, KeyModifiers, PhysicalKey, PointerButton,
+    PointerId,
 };

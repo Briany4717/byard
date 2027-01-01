@@ -497,6 +497,8 @@ pub enum OwnedTextureSource {
         /// The view that unmounted.
         view: NativeViewId,
     },
+    /// Leave a copy of the window in memory once it is drawn.
+    Capture(super::capture::CaptureRequest),
     /// Import external shared GPU memory under `(view, key)` (RFC-0069 §10b).
     #[cfg(feature = "external-textures")]
     ImportExternal {
@@ -627,6 +629,9 @@ impl OwnedTextureSource {
                 key: *key,
             }),
             Self::ReleaseView { view } => Some(Self::ReleaseView { view: *view }),
+            Self::Capture(request) => Some(Self::Capture(super::capture::CaptureRequest::clone(
+                request,
+            ))),
             #[cfg(feature = "external-textures")]
             Self::ImportExternal {
                 view,
@@ -1092,6 +1097,24 @@ impl<'frame> RenderCtx<'frame> {
                 rect,
                 pixels: std::sync::Arc::new(pixels.into()),
             },
+        });
+    }
+
+    /// Has `take` called with what the window shows, once the frame that `when` says is
+    /// drawn and the GPU has given a copy of it.
+    ///
+    /// The copy is of all of the window, with what is over the view too, and without
+    /// the views of the platform that are over it. It is called on a thread that waits
+    /// for the GPU, and is dropped without a call if the GPU is lost. A view that asks
+    /// between frames [wakes](super::Wake) itself first.
+    pub fn capture(
+        &mut self,
+        when: super::CaptureWhen,
+        take: impl FnOnce(super::Captured<'_>) + Send + 'static,
+    ) {
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::Capture(super::capture::CaptureRequest::new(when, take)),
         });
     }
 

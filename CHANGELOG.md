@@ -252,6 +252,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A drag over a native view goes on.** A press that no native view took is of the element it was made on until it ends. The views it went over had its moves and its release, so a panel that is pulled over a map stopped there.
+
 - **A press in a `ScrollView` whose parent is moved.** With a `translate` or a `scale` on an ancestor, the list took no press on the side it came from: its edges were moved twice.
 - **The edges of what is drawn over joined backgrounds.** The partly covered pixels round a box over a `fuse` container's surface let what was behind the surface through, the desktop in a panel. They blend with the surface now.
 - **The text under joined backgrounds.** A `fuse` container drawn over another element's text let that text show through it.

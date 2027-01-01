@@ -249,6 +249,11 @@ impl Interpreter {
                 ev.kind,
                 byard_core::EventKind::PointerMove | byard_core::EventKind::Hover
             );
+            // A press no view took is of what is there until it ends: a window that
+            // is dragged by its bar, with the pointer ahead of it.
+            if self.held_elsewhere(ev) {
+                continue;
+            }
             let mut offered = Vec::new();
             let held = self.capturing_view(ev);
             for target in targets.iter().rev() {
@@ -301,6 +306,9 @@ impl Interpreter {
             if moves {
                 self.leave_native_views(&targets, ev, offered, &view_event);
             }
+            if !consumed[i] && ev.kind == byard_core::EventKind::PointerDown {
+                self.native_strangers.push(ev.pointer);
+            }
         }
         consumed
     }
@@ -340,6 +348,25 @@ impl Interpreter {
         if !offered.is_empty() {
             self.native_hovers.push((ev.pointer, offered));
         }
+    }
+
+    /// Whether the pointer of `ev` was pressed where no view took it, and `ev` is a
+    /// move or the release that ends it. A press ends whatever a release that
+    /// never came left behind.
+    fn held_elsewhere(&mut self, ev: &byard_core::InputEvent) -> bool {
+        use byard_core::EventKind::{Hover, PointerDown, PointerMove, PointerUp};
+
+        let Some(at) = self
+            .native_strangers
+            .iter()
+            .position(|pointer| *pointer == ev.pointer)
+        else {
+            return false;
+        };
+        if matches!(ev.kind, PointerDown | PointerUp) {
+            self.native_strangers.swap_remove(at);
+        }
+        matches!(ev.kind, PointerMove | Hover | PointerUp)
     }
 
     /// The slot of the view that keeps the pointer of `ev`, when one does and

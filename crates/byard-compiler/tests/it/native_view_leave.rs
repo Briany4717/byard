@@ -159,6 +159,47 @@ fn a_view_is_told_that_the_pointer_left_it() {
 }
 
 #[test]
+fn a_press_out_of_every_view_is_not_a_views_until_it_ends() {
+    use EventKind::{PointerDown, PointerMove, PointerUp};
+
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut interp = mounted(
+        "View Main() { var far = 0.0 \
+            Column #[width: 200, drag(e) => far = e.dy] { \
+            Box #[width: 200, height: 20] {} \
+            TestEar #[width: 200, height: 100, name: \"a\"] } }",
+    );
+    // All of them may come between two frames.
+    LOG.lock().expect("the log").clear();
+    interp.dispatch_events(&[
+        at(PointerDown, (50.0, 10.0)),
+        at(PointerMove, (50.0, 30.0)),
+        at(PointerMove, (50.0, 60.0)),
+        at(PointerUp, (50.0, 60.0)),
+    ]);
+    assert_eq!(std::mem::take(&mut *LOG.lock().expect("the log")), []);
+    let far = interp
+        .var_signal(&byard_compiler::symbol::Symbol::intern("far"))
+        .expect("the var");
+    assert_eq!(
+        interp.peek(far),
+        byard_compiler::interp::env::Value::Float(50.0),
+        "the drag went on over the view"
+    );
+    let kinds = |heard: Vec<Heard>| {
+        heard
+            .into_iter()
+            .map(|(_, kind, _)| kind)
+            .collect::<Vec<_>>()
+    };
+    for kind in [PointerMove, PointerDown, PointerUp] {
+        assert_eq!(kinds(heard(&mut interp, at(kind, (50.0, 60.0)))), [kind]);
+    }
+}
+
+#[test]
 fn keys_nobody_has_go_to_the_view_that_asks_for_them() {
     let _turn = TURN
         .lock()

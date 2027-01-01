@@ -233,14 +233,12 @@ impl<K: ByldHash + ByldEq, V> ByldMap<K, V> {
     fn find_in(pairs: &[(K, V)], index: &std::collections::HashMap<u64, Vec<usize>>, key: &K) -> Option<usize> {
         let mut buckets = [0u64; 3];
         let count = key.byld_probe_buckets(&mut buckets);
-        for &b in &buckets[..count] {
-            if let Some(slot) = index.get(&b)
-                && let Some(&i) = slot.iter().find(|&&i| pairs[i].0.byld_eq(key))
-            {
-                return Some(i);
-            }
-        }
-        None
+        // Epsilon equality can match entries in more than one bucket.
+        // Preserve insertion order across all candidate buckets.
+        buckets[..count].iter()
+            .filter_map(|b| index.get(b))
+            .filter_map(|slot| slot.iter().copied().find(|&i| pairs[i].0.byld_eq(key)))
+            .min()
     }
     fn from_pairs(pairs: Vec<(K, V)>) -> Self {
         let mut out: Vec<(K, V)> = Vec::with_capacity(pairs.len());
@@ -282,13 +280,14 @@ impl<K: ByldHash + ByldEq + ByldCopy, V: ByldCopy> ByldMap<K, V> {
     where
         V: ByldBits,
     {
-        if let Some(i) = self.position(&key)
+        let at = self.position(&key);
+        if let Some(i) = at
             && self.0.0[i].1.byld_bits(&val)
         {
             return false;
         }
         if let Some((pairs, index)) = std::sync::Arc::get_mut(&mut self.0) {
-            if let Some(i) = Self::find_in(pairs, index, &key) {
+            if let Some(i) = at {
                 pairs[i].1 = val;
             } else {
                 index.entry(key.byld_primary_bucket()).or_default().push(pairs.len());

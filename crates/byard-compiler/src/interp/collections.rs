@@ -124,22 +124,30 @@ fn find_in_index<T>(
 ) -> Option<usize> {
     let mut buckets = [0u64; 3];
     let count = probe_buckets(key, &mut buckets);
-    for &b in &buckets[..count] {
-        if let Some(slot) = index.get(&b)
-            && let Some(&i) = slot
-                .iter()
-                .find(|&&i| structural_eq(key_of(&items[i]), key))
-        {
-            return Some(i);
-        }
-    }
-    None
+    // Epsilon equality is not transitive. A query may match entries in
+    // multiple buckets, so choose the earliest inserted matching entry.
+    buckets[..count]
+        .iter()
+        .filter_map(|b| index.get(b))
+        .filter_map(|slot| {
+            slot.iter()
+                .copied()
+                .find(|&i| structural_eq(key_of(&items[i]), key))
+        })
+        .min()
 }
 
 fn feed(value: &Value, h: &mut impl Hasher) {
     match value {
         Value::Int(n) if (-3..=3).contains(n) => {
             1u8.hash(h);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        Value::Int(n) if n.unsigned_abs() >= 9_000_000_000_000_000 => {
+            // Int-to-Float promotion can round large integers. Hash the
+            // promoted value so every equal Float reaches the same bucket.
+            2u8.hash(h);
+            (*n as f64).to_bits().hash(h);
         }
         Value::Int(n) => {
             0u8.hash(h);
@@ -565,6 +573,63 @@ mod tests {
         // Every key in its own bucket: the index holds one position each.
         assert!(m.0.1.values().all(|slot| slot.len() == 1));
         assert_eq!(m.get(&Value::Int(n - 1)), Some(&Value::Int((n - 1) * 2)));
+    }
+
+    #[test]
+    fn overlapping_float_matches_keep_insertion_order() {
+        let low = Value::Float(0.25 - 0.75 * f64::EPSILON);
+        let high = Value::Float(0.25 + 0.75 * f64::EPSILON);
+        let middle = Value::Float(0.25);
+        assert!(!structural_eq(&low, &high));
+        for (first, second) in [(high.clone(), low.clone()), (low, high)] {
+            let map = MapData::from_pairs(vec![
+                (first.clone(), Value::Int(1)),
+                (second.clone(), Value::Int(2)),
+                (middle.clone(), Value::Int(3)),
+            ]);
+            assert_eq!(map.len(), 2);
+            assert_eq!(map.get(&middle), Some(&Value::Int(3)));
+            assert_eq!(map.get(&second), Some(&Value::Int(2)));
+            assert_eq!(
+                map.set(middle.clone(), Value::Int(4)).pairs()[0].1,
+                Value::Int(4)
+            );
+            let grouped = MapData::grouped(vec![
+                (first.clone(), Value::Int(1)),
+                (second.clone(), Value::Int(2)),
+                (middle.clone(), Value::Int(3)),
+            ]);
+            assert_eq!(
+                grouped.get(&middle),
+                Some(&Value::List(vec![Value::Int(1), Value::Int(3)]))
+            );
+            let set = SetData::from_items(vec![first, second, middle.clone()]);
+            assert_eq!(set.len(), 2);
+            let (items, index) = &*set.0;
+            assert_eq!(find_in_index(items, index, &middle, |x| x), Some(0));
+        }
+    }
+
+    #[test]
+    fn large_integer_promotion_uses_the_same_bucket() {
+        for n in [
+            9_000_000_000_000_000_i64,
+            9_007_199_254_740_993,
+            i64::MAX,
+            i64::MIN,
+        ] {
+            let integer = Value::Int(n);
+            #[allow(clippy::cast_precision_loss)]
+            let float = Value::Float(n as f64);
+            assert!(structural_eq(&integer, &float));
+            let map = MapData::from_pairs(vec![(integer.clone(), Value::Bool(true))]);
+            assert_eq!(map.get(&float), Some(&Value::Bool(true)));
+            let nested = MapData::from_pairs(vec![(Value::List(vec![integer]), Value::Bool(true))]);
+            assert_eq!(
+                nested.get(&Value::List(vec![float])),
+                Some(&Value::Bool(true))
+            );
+        }
     }
 
     #[test]

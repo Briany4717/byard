@@ -635,7 +635,7 @@ struct Slot {
     cursor_pos: (f32, f32),
     /// The caret last handed to this window's IME, `None` while it is off
     /// (RFC-0040 §4). Kept so the window is only told when something changed.
-    ime_caret: Option<byard_core::frame::Rect>,
+    ime: Option<byard_core::frame::TextInputState>,
     /// Positioner data if this window is a popup surface (RFC-0071 §4).
     popup: Option<byard_core::surface::PopupSpec>,
     /// Set when the window was created hidden because an X11 override-redirect
@@ -673,7 +673,7 @@ impl Slot {
             surface,
             name,
             cursor_pos: (0.0, 0.0),
-            ime_caret: None,
+            ime: None,
             popup,
             pending_reveal,
             cursor: cursor::CursorTracker::new(),
@@ -1267,23 +1267,30 @@ impl<H: PlatformHost> WinitApp<H> {
     /// the rectangle is always that of what is on screen, and the logic
     /// thread never touches the window.
     fn sync_ime(&mut self, surface: SurfaceId) {
-        let want = self.host.text_input(surface).map(|t| t.caret);
+        let want = self.host.text_input(surface);
         let Some(slot) = self.slots.get_mut(surface) else {
             return;
         };
-        if want == slot.ime_caret {
+        if want == slot.ime {
             return;
         }
-        match (slot.ime_caret, want) {
+        match (slot.ime, want) {
             (None, Some(_)) => slot.window.set_ime_allowed(true),
             (Some(_), None) => slot.window.set_ime_allowed(false),
             _ => {}
         }
-        if let Some(caret) = want {
-            let (position, size) = ime_cursor(caret);
+        if let Some(input) = want {
+            if slot.ime.is_none_or(|was| was.secret != input.secret) {
+                slot.window.set_ime_purpose(if input.secret {
+                    winit::window::ImePurpose::Password
+                } else {
+                    winit::window::ImePurpose::Normal
+                });
+            }
+            let (position, size) = ime_cursor(input.caret);
             slot.window.set_ime_cursor_area(position, size);
         }
-        slot.ime_caret = want;
+        slot.ime = want;
     }
 
     /// Brings the app forward after a notification click (RFC-0073 §5): the

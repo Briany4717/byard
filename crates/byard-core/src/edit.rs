@@ -336,6 +336,66 @@ pub struct EditState {
     /// The `frame_seq` this state was last rendered on; one that is not
     /// rendered any more is dropped.
     pub seen: u64,
+    /// Whether the value is a secret that is shown as dots: it has no words to
+    /// move by or select, and none of it reaches the clipboard.
+    secret: bool,
+    /// The last places the program and this state agreed on.
+    told: Option<Told>,
+}
+
+/// Where the program's variables say the anchor and the caret are, and the
+/// offsets those places are in the value (`TextField`'s `caret:`).
+#[derive(Clone, Copy, Debug)]
+struct Told {
+    places: (Option<i64>, i64),
+    ends: (usize, usize),
+}
+
+/// What a program counts the places of a text in, as `len` and `slice` count
+/// them: characters, or from edition 2027 what a reader sees as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextUnit {
+    /// A Unicode scalar value.
+    Char,
+    /// A grapheme cluster.
+    Grapheme,
+}
+
+impl TextUnit {
+    /// Whether every unit of `value` is one byte.
+    fn is_a_byte_in(self, value: &str) -> bool {
+        // A `\r\n` is one grapheme.
+        value.is_ascii() && (self == Self::Char || !value.contains('\r'))
+    }
+
+    /// The offset of the `place`th unit of `value`, its end past the last one.
+    fn offset(self, value: &str, place: i64) -> usize {
+        let Ok(place) = usize::try_from(place) else {
+            return if place < 0 { 0 } else { value.len() };
+        };
+        if self.is_a_byte_in(value) {
+            return place.min(value.len());
+        }
+        let at = match self {
+            Self::Char => value.char_indices().nth(place).map(|(i, _)| i),
+            Self::Grapheme => value.grapheme_indices(true).nth(place).map(|(i, _)| i),
+        };
+        at.map_or(value.len(), |i| snap(value, i))
+    }
+
+    /// How many units of `value` are before `offset`.
+    fn place(self, value: &str, offset: usize) -> i64 {
+        let before = &value[..offset];
+        let n = if self.is_a_byte_in(before) {
+            before.len()
+        } else {
+            match self {
+                Self::Char => before.chars().count(),
+                Self::Grapheme => before.graphemes(true).count(),
+            }
+        };
+        i64::try_from(n).unwrap_or(i64::MAX)
+    }
 }
 
 /// Presses this close in time are one gesture: a double or a triple press.
@@ -431,6 +491,20 @@ impl Keymap {
             _ => None,
         }
     }
+
+    /// Whether `key` is one that selects and copies in a text that is only
+    /// read. The ones that would move a caret are the program's there.
+    #[must_use]
+    pub fn reading_key(self, key: &str, mods: KeyModifiers) -> bool {
+        match key {
+            _ if self.is_for_the_program(key, mods) => false,
+            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" => mods.shift,
+            _ => {
+                self.is_shortcut(mods)
+                    && (key.eq_ignore_ascii_case("a") || key.eq_ignore_ascii_case("c"))
+            }
+        }
+    }
 }
 
 /// Whether `c` ends a run of typed characters: a space or punctuation, typed
@@ -486,7 +560,8 @@ pub(crate) fn multi_line(text: &str) -> String {
 }
 
 /// The grapheme boundary before `at`, or `0`.
-pub(crate) fn prev_grapheme(value: &str, at: usize) -> usize {
+#[must_use]
+pub fn prev_grapheme(value: &str, at: usize) -> usize {
     value[..at]
         .grapheme_indices(true)
         .next_back()
@@ -592,6 +667,15 @@ fn snap(value: &str, i: usize) -> usize {
 }
 
 impl EditState {
+    /// The state of a text of several lines.
+    #[must_use]
+    pub fn of_lines() -> Self {
+        Self {
+            multiline: true,
+            ..Self::default()
+        }
+    }
+
     /// The selection, as `(start, end)` with `start <= end`.
     #[must_use]
     pub fn range(&self) -> (usize, usize) {
@@ -620,6 +704,97 @@ impl EditState {
         self.undo.clear();
         self.redo.clear();
         self.typing = None;
+        self.told = None;
+    }
+
+    /// Like [`sync`](Self::sync), for a text that is only read: one that has
+    /// grown at its end, as what a program prints does, keeps what is selected.
+    pub fn follow_text(&mut self, text: &str) {
+        match text.strip_prefix(&*self.last_seen) {
+            Some(more) if !self.last_seen.is_empty() => self.last_seen.push_str(more),
+            _ => self.sync(text),
+        }
+    }
+
+    /// Says whether the value is a secret. What was measured of it is
+    /// forgotten when that changes, since the dots in its place are not as
+    /// wide as its letters.
+    pub fn set_secret(&mut self, secret: bool) {
+        if self.secret != secret {
+            self.secret = secret;
+            self.widths = Widths::default();
+        }
+    }
+
+    /// Puts the anchor and the caret at the `places` of `value` a program
+    /// wrote. Places past either end are that end, and with no place for the
+    /// anchor a caret that is written is a caret with nothing selected.
+    ///
+    /// The caller has run [`sync`](Self::sync) with `value`.
+    pub fn steer(&mut self, value: &str, places: (Option<i64>, i64), unit: TextUnit) {
+        let now = (self.anchor, self.caret);
+        if self
+            .told
+            .is_some_and(|t| t.places == places && t.ends == now)
+        {
+            return;
+        }
+        let caret = unit.offset(value, places.1);
+        let ends = (places.0.map_or(caret, |at| unit.offset(value, at)), caret);
+        if now != ends {
+            (self.anchor, self.caret) = ends;
+            self.typing = None;
+            self.goal_x = None;
+            self.check(value);
+        }
+        self.told = Some(Told { places, ends });
+    }
+
+    /// The places of `value` the anchor, for a program that keeps it, and the
+    /// caret are at, or `None` when they have not moved since it was last told.
+    pub fn moved_to(
+        &mut self,
+        value: &str,
+        unit: TextUnit,
+        anchor: bool,
+    ) -> Option<(Option<i64>, i64)> {
+        let ends = (self.anchor, self.caret);
+        if self.told.is_some_and(|t| t.ends == ends) {
+            return None;
+        }
+        let places = (
+            anchor.then(|| unit.place(value, ends.0)),
+            unit.place(value, ends.1),
+        );
+        self.told = Some(Told { places, ends });
+        Some(places)
+    }
+
+    /// The start of the word before the caret, or of the whole of a secret.
+    fn word_before(&self, value: &str) -> usize {
+        if self.secret {
+            0
+        } else {
+            prev_word(value, self.caret)
+        }
+    }
+
+    /// The end of the word after the caret, or of the whole of a secret.
+    fn word_after(&self, value: &str) -> usize {
+        if self.secret {
+            value.len()
+        } else {
+            next_word(value, self.caret)
+        }
+    }
+
+    /// The word around `at`, or the whole of a secret.
+    fn word_at(&self, value: &str, at: usize) -> (usize, usize) {
+        if self.secret {
+            (0, value.len())
+        } else {
+            word_around(value, at)
+        }
     }
 
     /// The anchor and the caret as they stand against `value`: both at its
@@ -635,9 +810,10 @@ impl EditState {
     }
 
     /// Brings the state in line with `value`, and then takes the selection an
-    /// assistive technology asked for, if one is waiting.
-    pub fn sync_and_select(&mut self, value: &str) {
+    /// assistive technology asked for, if one is waiting. Says whether one was.
+    pub fn sync_and_select(&mut self, value: &str) -> bool {
         self.sync(value);
+        let asked = self.requested.is_some();
         if let Some((anchor, caret)) = self.requested.take() {
             self.anchor = snap(value, anchor);
             self.caret = snap(value, caret);
@@ -645,6 +821,7 @@ impl EditState {
             self.goal_x = None;
             self.check(value);
         }
+        asked
     }
 
     /// Checks the invariant of §Q1 in debug builds: both offsets sit on a
@@ -726,6 +903,8 @@ impl EditState {
             caret: self.caret,
         });
         self.last_seen.clone_from(&new);
+        // The same offsets can be other places of another value.
+        self.told = None;
         self.check(&new);
         Outcome::Value(new)
     }
@@ -769,9 +948,9 @@ impl EditState {
         } else {
             let to = match (backwards, by) {
                 (true, Span::Grapheme) => prev_grapheme(value, self.caret),
-                (true, Span::Word) => prev_word(value, self.caret),
+                (true, Span::Word) => self.word_before(value),
                 (false, Span::Grapheme) => next_grapheme(value, self.caret),
-                (false, Span::Word) => next_word(value, self.caret),
+                (false, Span::Word) => self.word_after(value),
             };
             (to.min(self.caret), to.max(self.caret))
         };
@@ -781,10 +960,10 @@ impl EditState {
         self.replace(value, range, "", None)
     }
 
-    /// Copies the selection to the clipboard. Nothing selected: nothing
-    /// happens, the clipboard keeps what it had.
+    /// Copies the selection to the clipboard. Nothing selected, or a secret:
+    /// nothing happens, the clipboard keeps what it had.
     fn copy(&self, value: &str, clipboard: &mut dyn Clipboard) -> bool {
-        if !self.has_selection() {
+        if self.secret || !self.has_selection() {
             return false;
         }
         let (lo, hi) = self.range();
@@ -847,6 +1026,7 @@ impl EditState {
         self.anchor = snap(&value, anchor);
         self.typing = None;
         self.last_seen.clone_from(&value);
+        self.told = None;
         self.check(&value);
         Outcome::Value(value)
     }
@@ -905,9 +1085,9 @@ impl EditState {
                     return self.move_to(value, if back { lo } else { hi }, false);
                 }
                 let to = match (back, word) {
-                    (true, true) => prev_word(value, caret),
+                    (true, true) => self.word_before(value),
                     (true, false) => prev_grapheme(value, caret),
-                    (false, true) => next_word(value, caret),
+                    (false, true) => self.word_after(value),
                     (false, false) => next_grapheme(value, caret),
                 };
                 self.move_to(value, to, extend)
@@ -1072,6 +1252,32 @@ impl EditState {
         self.move_to(value, to, extend)
     }
 
+    /// A press at the place `at` of `value`, found by whoever drew it.
+    pub fn press_on(&mut self, value: &str, at: usize, extend: bool) -> Outcome {
+        self.dragging = true;
+        self.move_to(value, at, extend)
+    }
+
+    /// The pointer is over the place `at` of `value` with the press held.
+    pub fn drag_on(&mut self, value: &str, at: usize) -> Outcome {
+        if !self.dragging {
+            return Outcome::None;
+        }
+        self.move_to(value, at, true)
+    }
+
+    /// A double press over the character that starts at `under`: its word.
+    pub fn select_word_on(&mut self, value: &str, under: usize) -> Outcome {
+        let (lo, hi) = self.word_at(value, under);
+        self.move_to(value, lo, false);
+        self.move_to(value, hi, true)
+    }
+
+    /// The caret goes to `to` with Shift held: the selection's other end stays.
+    pub fn extend_to(&mut self, value: &str, to: usize) -> Outcome {
+        self.move_to(value, to, true)
+    }
+
     /// The pointer moved with the press held, in a multiline field.
     pub fn drag_at(&mut self, value: &str, x: f32, y: f32, m: &mut Multi<'_>) -> Outcome {
         if !self.dragging {
@@ -1084,7 +1290,7 @@ impl EditState {
     /// A double press in a multiline field: the word under the pointer.
     pub fn select_word_at(&mut self, value: &str, x: f32, y: f32, m: &mut Multi<'_>) -> Outcome {
         let under = self.offset_at(value, x, y, true, m);
-        let (lo, hi) = word_around(value, under);
+        let (lo, hi) = self.word_at(value, under);
         let before = (self.caret, self.anchor);
         self.anchor = lo;
         self.caret = hi;
@@ -1292,7 +1498,7 @@ impl EditState {
     ) -> Outcome {
         self.prepare(value, font);
         let under = self.widths.containing(x, value, measure);
-        let (lo, hi) = word_around(value, under);
+        let (lo, hi) = self.word_at(value, under);
         let before = (self.caret, self.anchor);
         self.anchor = lo;
         self.caret = hi;
@@ -1339,11 +1545,25 @@ pub enum Edge {
     End,
 }
 
+/// The text something is selected in: a `Text` with `selectable`. There is one
+/// at a time, as there is one focus.
+#[derive(Debug)]
+pub struct Picked {
+    /// The element it is drawn by.
+    pub elem: u32,
+    /// Where the selection is.
+    pub state: EditState,
+    /// The text as it was last drawn.
+    pub laid: crate::text::LaidText,
+}
+
 /// The editing state of every field that has needed one, by element index
 /// (RFC-0041 §1). Empty for an app with no focused `TextField`.
 #[derive(Debug, Default)]
 pub struct EditStore {
     fields: HashMap<u32, EditState>,
+    /// The `Text` something is selected in.
+    pub picked: Option<Picked>,
     /// Set by anything that moved the caret or changed the value, so the
     /// blink starts over with the caret showing; the interpreter clears it.
     pub blink_reset: bool,
@@ -1377,13 +1597,20 @@ impl EditStore {
     /// put focus in a `TextField`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty()
+        self.fields.is_empty() && self.picked.is_none()
     }
 
     /// Drops the state of every field that was not rendered on `frame_seq`:
     /// its element was torn down.
     pub fn sweep(&mut self, frame_seq: u64) {
         self.fields.retain(|_, s| s.seen == frame_seq);
+        if self
+            .picked
+            .as_ref()
+            .is_some_and(|p| p.state.seen != frame_seq)
+        {
+            self.picked = None;
+        }
     }
 
     /// Moves every state to the index `to` gives its element, and drops the
@@ -1395,6 +1622,12 @@ impl EditStore {
             .into_iter()
             .filter_map(|(elem, state)| Some((to(elem)?, state)))
             .collect();
+        self.picked = self.picked.take().and_then(|p| {
+            Some(Picked {
+                elem: to(p.elem)?,
+                ..p
+            })
+        });
     }
 
     /// How many fields hold a state. Test-facing.

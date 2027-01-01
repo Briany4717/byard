@@ -1204,6 +1204,7 @@ impl Interpreter {
                     (b[0] - a[0]).abs(),
                     (b[1] - a[1]).abs(),
                 ),
+                secret: false,
             });
             if let Some(idx) = elem_idx.filter(|_| look.blink) {
                 self.start_blink(idx);

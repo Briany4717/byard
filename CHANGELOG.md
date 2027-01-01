@@ -12,6 +12,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A password in a `TextField`.** `secret: true` draws a dot for each character and keeps the text from the clipboard, from screen readers, which say it is a password and how long it is, and from what the input method learns. `frame::TextInputState` has a `secret` for a host of its own.
+- **A caret the program moves.** `caret: at` on a `TextField` is where its caret is, and `caret: (from, to)` what is selected. The `var`s are read and written, an action that writes the text leaves the caret where they say, and the selection shows without focus, for the result of a search.
+- **`selectable: true` on a `Text`.** The pointer selects in it, two presses take a word and three a line, and `mod+c` copies. Only the text something is selected in keeps its glyphs.
+
 - **Back and Forward from inside a text.** An arrow with `mod+alt` held is not one of a field's keys any more, nor of a `CodeEditor`'s, so a program's shortcut on it works with the caret in one.
 
 - **A debugger in Iris (RFC-0090).** Press beside a line and a program of the project stops there, with the calls it is in, what each of them knows and the expressions you watch. It goes on a line, a call or a stop at a time, stops only when something is so if you say what, and stops at a panic. It debugs what Run runs or one test, with the `lldb-dap` or `gdb` your computer has.

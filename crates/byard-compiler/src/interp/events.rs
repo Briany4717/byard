@@ -327,6 +327,9 @@ enum KeyClaim {
     /// [`Keymap::editing_key`](crate::interp::edit::Keymap::editing_key).
     TextEditing,
     SingleLine,
+    /// Only the keys that select and copy in a `Text` with `selectable`, from
+    /// [`Keymap::reading_key`](crate::interp::edit::Keymap::reading_key).
+    Reading,
     /// Only the key names listed (every spelling of one, the modifiers do not
     /// matter): a control's built-in Space, Enter or arrow handling, which
     /// leaves every other chord to a shortcut (RFC-0071 §2).
@@ -359,6 +362,8 @@ struct Focusable {
     /// How many handlers were registered before this one: where it sits in the
     /// paint order relative to them, for deciding who owns a press.
     after: usize,
+    /// Whether only a press gives it focus: Tab goes past it.
+    by_press: bool,
 }
 
 /// An element that takes drops (RFC-0073 §2): what it accepts, and where.
@@ -1593,6 +1598,11 @@ impl EventRouter {
         self.on_key_claim(elem, rect, KeyClaim::SingleLine, action);
     }
 
+    /// Registers the `KeyDown` handler of a text that can be selected.
+    pub(super) fn on_reading_key(&mut self, elem: u32, rect: Rect, action: Action) {
+        self.on_key_claim(elem, rect, KeyClaim::Reading, action);
+    }
+
     pub(super) fn single_line_focused(&self) -> bool {
         self.focused.is_some_and(|elem| {
             !self.disabled.contains(&elem)
@@ -1711,6 +1721,22 @@ impl EventRouter {
 
     /// Registers a focusable element bound to `focused_sig` (`#[focused: …]`).
     pub fn focusable(&mut self, elem: u32, rect: Rect, focused_sig: SignalId) {
+        self.add_focusable(elem, rect, focused_sig, false);
+    }
+
+    /// Registers an element that a press gives focus and Tab goes past.
+    pub(super) fn focusable_by_press(&mut self, elem: u32, rect: Rect, focused_sig: SignalId) {
+        self.add_focusable(elem, rect, focused_sig, true);
+    }
+
+    /// Whether focus is in a text that is only read.
+    fn reads_focused(&self) -> bool {
+        self.focusables
+            .iter()
+            .any(|f| f.by_press && self.focused == Some(f.elem))
+    }
+
+    fn add_focusable(&mut self, elem: u32, rect: Rect, focused_sig: SignalId, by_press: bool) {
         if self.inert {
             return;
         }
@@ -1727,6 +1753,7 @@ impl EventRouter {
             frame: self.current_frame,
             focused_sig,
             after: self.handlers.len(),
+            by_press,
         });
     }
 
@@ -1981,6 +2008,10 @@ impl EventRouter {
                 if let Some(f) = self.focusable_at(atlas, ev.pos) {
                     let visible = self.text_entries.contains(&f);
                     self.steal_focus(ctx, Some(f), visible);
+                } else if !secondary && self.reads_focused() {
+                    // What was selected in a text is let go of by a press
+                    // anywhere else, as a field's focus is not.
+                    self.steal_focus(ctx, None, false);
                 }
             }
             EventKind::PointerUp => {
@@ -2765,6 +2796,10 @@ impl EventRouter {
             ) => crate::interp::edit::Keymap::here()
                 .editing_key(key, CURRENT_EVENT_MODS.with(std::cell::Cell::get))
                 .is_some(),
+            (EventKind::KeyDown, KeyClaim::Reading, Some(Value::Str(key))) => {
+                crate::interp::edit::Keymap::here()
+                    .reading_key(key, CURRENT_EVENT_MODS.with(std::cell::Cell::get))
+            }
             (EventKind::KeyDown, KeyClaim::Named(keys), Some(Value::Str(key))) => {
                 keys.contains(&key.as_str())
             }
@@ -2904,6 +2939,8 @@ impl EventRouter {
         let mut scope: smallvec::SmallVec<[u32; 16]> = self.focusables[floor..]
             .iter()
             .filter(|f| !self.disabled.contains(&f.elem))
+            // From one that has focus, Tab goes on to the next stop.
+            .filter(|f| !f.by_press || self.focused == Some(f.elem))
             .map(|f| f.elem)
             .collect();
         // RFC-0063 §4: a tab list or radio group is one stop, at the member

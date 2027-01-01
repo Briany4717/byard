@@ -103,6 +103,7 @@ mod runner_loop;
 mod runtime_faults;
 mod scope_reuse;
 mod scroll_offset;
+mod selectable_text;
 mod shared_functions;
 mod shared_input;
 mod shortcuts;

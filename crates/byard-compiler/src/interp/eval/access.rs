@@ -18,6 +18,7 @@
 
 use super::animation::AnimSlot;
 use super::layout::Pools;
+use super::text_field::dots_for;
 use crate::Symbol;
 use byard_core::access::{
     AccessActions, AccessFlags, AccessForeign, AccessId, AccessLive, AccessNode, AccessRole,
@@ -844,7 +845,14 @@ impl Interpreter {
                     Some(Value::Str(t)) => t,
                     _ => String::new(),
                 };
-                node.value = Some(AccessValue::Text(text));
+                // A reader says how many characters a secret has, not which.
+                let secret = b.name == "TextField" && self.is_secret(b.paint_attrs);
+                node.value = Some(AccessValue::Text(if secret {
+                    node.flags.insert(AccessFlags::SECRET);
+                    dots_for(&text).into_owned()
+                } else {
+                    text
+                }));
                 if self.field_lines(b.paint_attrs) != super::text_field::FieldLines::Single {
                     node.flags.insert(AccessFlags::MULTILINE);
                 }
@@ -913,7 +921,9 @@ impl Interpreter {
         // The text a reader walks is the field's own; one the program put
         // another value on has none to walk.
         if let (true, Some(AccessValue::Text(value))) = (b.name == "TextField", &node.value) {
-            if self.eval_str_prop(b.attrs, "a11y_value").is_none() {
+            if !node.flags.contains(AccessFlags::SECRET)
+                && self.eval_str_prop(b.attrs, "a11y_value").is_none()
+            {
                 let value = value.clone();
                 node.text = Some(self.field_text(b, elem, &value));
                 if node.actions.contains(AccessActions::SET_VALUE) {

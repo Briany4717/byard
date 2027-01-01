@@ -214,6 +214,11 @@ impl Interpreter {
                 let written = attrs.iter().any(|a| a.name.as_str() == "size");
                 let size = written.then(|| self.field_font_size(attrs));
                 let placeholder = self.eval_str_prop(attrs, "placeholder").unwrap_or_default();
+                let typed = if self.is_secret(attrs) {
+                    super::text_field::dots_for(typed)
+                } else {
+                    typed.into()
+                };
                 let line = format!(
                     "TextField {typed:?} placeholder={placeholder:?} enabled={enabled} w={w:?} h={h:?} size={size:?} color={color:?}"
                 );

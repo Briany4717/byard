@@ -13,8 +13,10 @@ mod system;
 #[path = "text/page.rs"]
 mod system;
 
+mod laid;
 mod run;
 
+pub use laid::{LaidText, TextHit, TextSpan};
 pub use run::Axes;
 pub(crate) use run::Run;
 

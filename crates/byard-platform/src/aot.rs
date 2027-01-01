@@ -774,6 +774,7 @@ impl Painter<'_> {
             }
             frame.set_text_input(TextInputState {
                 caret: Rect::new(caret_x, text_y, 1.5, font_size),
+                secret: false,
             });
         }
         frame.end_clip();

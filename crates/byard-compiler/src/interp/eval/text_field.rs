@@ -6,13 +6,17 @@
 //! composition (the preedit drawn at the owning field's caret, never part of
 //! its value) and the routing of the platform's composition events.
 
+use std::borrow::Cow;
+
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::paint::{dim_alpha, push_fill};
 use super::{Interpreter, editing, floor_char_boundary};
 use byard_core::text::TypeSpacing;
 
-use crate::interp::edit::{FieldFont, Multi, line_of};
+use crate::interp::edit::{FieldFont, Multi, TextUnit, line_of};
 use crate::interp::env::Value;
-use crate::parser::ast::{Attr, AttrKind};
+use crate::parser::ast::{Attr, AttrKind, Expr};
 
 /// An IME composition (RFC-0040 §1): the preedit, drawn at the caret of the
 /// field that owns it, and never part of that field's value.
@@ -59,7 +63,28 @@ const CARET_DX: f32 = -0.5;
 
 /// A selection is painted in the theme's `primary` at this share of its alpha
 /// when the field writes no `selection:` colour (RFC-0041 §6).
-const SELECTION_ALPHA: f32 = 0.3;
+pub(super) const SELECTION_ALPHA: f32 = 0.3;
+
+/// What a secret is drawn as, as many as a field shows without allocating.
+const DOTS: &str = "••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••";
+
+/// A dot for each character of `text`, which is a secret.
+pub(super) fn dots_for(text: &str) -> Cow<'static, str> {
+    let bytes = text.graphemes(true).count() * '•'.len_utf8();
+    match DOTS.get(..bytes) {
+        Some(dots) => Cow::Borrowed(dots),
+        None => Cow::Owned("•".repeat(bytes / '•'.len_utf8())),
+    }
+}
+
+/// What is drawn for `text`: itself, or dots for a secret.
+fn drawn(text: &str, secret: bool) -> Cow<'_, str> {
+    if secret {
+        dots_for(text)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 /// How many lines a `TextField` is (RFC-0064).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +104,7 @@ pub(super) enum FieldLines {
 
 /// A selected line break is drawn as this much selection past the end of its
 /// line, so an empty line in a selection is not a gap in it.
-const NEWLINE_STUB: f32 = 5.0;
+pub(super) const NEWLINE_STUB: f32 = 5.0;
 
 /// The part of each line in `lo..hi`, as `(line, x0, x1)` from the line's start.
 fn spans_in(
@@ -108,6 +133,7 @@ pub(super) struct MultiPaint<'a> {
     /// What the caret indexes into: the value, empty under a placeholder.
     pub value: &'a str,
     pub editing: Option<u32>,
+    pub places: Option<editing::PlacesNow>,
     pub elem_idx: Option<u32>,
     pub is_focused: bool,
     pub preedit: Option<(String, Option<(usize, usize)>)>,
@@ -135,6 +161,9 @@ impl Interpreter {
         }) {
             return FieldLines::Single;
         }
+        if self.is_secret(attrs) {
+            return FieldLines::Single;
+        }
         let count = |this: &mut Self, name: &str| {
             this.eval_int_prop(attrs, name)
                 .map(|n| u32::try_from(n.max(1)).unwrap_or(u32::MAX))
@@ -156,6 +185,47 @@ impl Interpreter {
             }
         } else {
             FieldLines::Single
+        }
+    }
+
+    /// Whether a field's value is a secret, drawn as dots (`secret: true`).
+    pub(super) fn is_secret(&mut self, attrs: &[Attr]) -> bool {
+        self.eval_bool_prop(attrs, "secret") == Some(true)
+    }
+
+    /// Where the program keeps a field's caret: the `caret:` it writes, one
+    /// place for a caret, or two for what is selected and the caret at its end.
+    fn caret_places(&mut self, attrs: &[Attr]) -> Option<editing::CaretPlaces> {
+        let value = attrs.iter().find_map(|a| match &a.kind {
+            AttrKind::Prop { value } if a.name.as_str() == "caret" => Some(value),
+            _ => None,
+        })?;
+        let (from, to) = match value {
+            Expr::Tuple(ends, _) => match ends.as_slice() {
+                [from, to] => (
+                    Some(self.caret_end(&from.value)?),
+                    self.caret_end(&to.value)?,
+                ),
+                _ => return None,
+            },
+            at => (None, self.caret_end(at)?),
+        };
+        let unit = if self.counts_graphemes(value.span()) {
+            TextUnit::Grapheme
+        } else {
+            TextUnit::Char
+        };
+        Some(editing::CaretPlaces { from, to, unit })
+    }
+
+    /// The `var` an end of `caret:` is, or the value it has.
+    fn caret_end(&mut self, value: &Expr) -> Option<editing::CaretEnd> {
+        if let Some(sig) = self.bound_signal(value) {
+            return Some(editing::CaretEnd::Var(sig));
+        }
+        match self.eval_pure(value) {
+            Value::Int(place) => Some(editing::CaretEnd::At(place)),
+            _ => None,
         }
     }
 
@@ -187,6 +257,8 @@ impl Interpreter {
 
         // Where the caret and the selection are, in lines and pixels.
         let mut caret: Option<(usize, f32)> = None;
+        // Where a screen reader moved it, for the program to know.
+        let mut led = None;
         // `(line, x0, x1)` per selected line.
         let mut selection: Vec<(usize, f32, f32)> = Vec::new();
         let mut scroll_y = 0.0_f32;
@@ -217,7 +289,10 @@ impl Interpreter {
             let mut store = store.borrow_mut();
             let state = store.state(idx);
             state.multiline = true;
-            state.sync_and_select(paint.value);
+            let asked = state.sync_and_select(paint.value);
+            if let Some(places) = paint.places {
+                led = places.meet(state, paint.value, asked);
+            }
             state.seen = seq;
             let (lines, line, along, value_len) = if let Some((ptext, cursor)) = &paint.preedit {
                 let at = state.caret.min(paint.value.len());
@@ -278,6 +353,10 @@ impl Interpreter {
             }
             state.follow_caret_y(line, lines.len(), line_h, view_h, value_len);
             scroll_y = state.scroll_y;
+            drop(store);
+            if let (Some(places), Some(at)) = (paint.places, led) {
+                places.tell(&mut self.ctx, at);
+            }
         } else if let Some(idx) = paint.elem_idx {
             let seq = self.frame_seq;
             let mut store = self.edit.borrow_mut();
@@ -300,13 +379,7 @@ impl Interpreter {
             ));
         frame.begin_clip(cut);
         if !selection.is_empty() {
-            let color = self.eval_color_prop(paint.attrs, "selection").map_or_else(
-                || {
-                    let c = super::intrinsics::color_to_rgba(self.theme.primary(), false);
-                    [c[0], c[1], c[2], c[3] * SELECTION_ALPHA]
-                },
-                super::intrinsics::color_rgba_auto,
-            );
+            let color = self.selection_color(paint.attrs);
             for (line, x0, x1) in selection {
                 push_fill(
                     frame,
@@ -392,6 +465,7 @@ impl Interpreter {
                     (to[0] - from[0]).abs(),
                     (to[1] - from[1]).abs(),
                 ),
+                secret: false,
             });
         }
         frame.end_clip();
@@ -475,10 +549,15 @@ impl Interpreter {
             })
             .unwrap_or_default();
 
+        let secret = self.is_secret(attrs);
+        let places = self
+            .caret_places(attrs)
+            .map(|places| places.now(&mut self.ctx));
         let is_focused = elem_idx.is_some_and(|i| self.router.is_focused(i));
         // RFC-0041: the field being edited, if it is the focused one and is
         // bound to a `var` there is something to edit in.
-        let editing = elem_idx.filter(|_| is_focused && bound_sig.is_some());
+        // One whose caret the program moves shows where it is without focus too.
+        let editing = elem_idx.filter(|_| (is_focused || places.is_some()) && bound_sig.is_some());
         // RFC-0040: the preedit this field owns, drawn at the caret and never
         // part of the value.
         let preedit = self
@@ -492,6 +571,8 @@ impl Interpreter {
         } else {
             (cur_text, false)
         };
+        // A secret is drawn as dots, and so is what is being composed in it.
+        let masks = secret && !is_placeholder;
         // What the caret and the selection index into: the value, which is
         // empty while a placeholder is showing in its place.
         let value: &str = if is_placeholder { "" } else { &display_text };
@@ -592,6 +673,7 @@ impl Interpreter {
                     display_text: &display_text,
                     value,
                     editing,
+                    places,
                     elem_idx,
                     is_focused,
                     preedit: preedit.clone(),
@@ -617,13 +699,15 @@ impl Interpreter {
             let mut value_w = 0.0_f32;
             let mut selection: Option<(f32, f32)> = None;
             let mut scroll = 0.0_f32;
+            // Where a screen reader moved the caret, for the program to know.
+            let mut led = None;
             // The preedit's width, and the IME's cursor inside it, as x ranges.
             let mut preedit_w = 0.0_f32;
             let mut preedit_cursor: Option<(f32, f32)> = None;
             if let Some(idx) = editing {
                 let store = std::rc::Rc::clone(&self.edit);
                 let seq = self.frame_seq;
-                let mut measure = |t: &str| self.measure_in(t, &font);
+                let mut measure = |t: &str| self.measure_in(&drawn(t, secret), &font);
                 if let Some((text, cursor)) = &preedit {
                     preedit_w = measure(text);
                     preedit_cursor = cursor.map(|(b, e)| {
@@ -633,7 +717,11 @@ impl Interpreter {
                 }
                 let mut store = store.borrow_mut();
                 let state = store.state(idx);
-                state.sync_and_select(value);
+                state.set_secret(secret);
+                let asked = state.sync_and_select(value);
+                if let Some(places) = places {
+                    led = places.meet(state, value, asked);
+                }
                 state.seen = seq;
                 caret_rel = state.x_of(value, &font, state.caret, &mut measure);
                 value_w = state.x_of(value, &font, value.len(), &mut measure);
@@ -647,6 +735,10 @@ impl Interpreter {
                 let cursor_x = caret_rel + preedit_cursor.map_or(preedit_w, |(_, e)| e);
                 state.follow_caret(cursor_x, value_w + preedit_w, view_w);
                 scroll = state.scroll;
+                drop(store);
+                if let (Some(places), Some(at)) = (places, led) {
+                    places.tell(&mut self.ctx, at);
+                }
             } else if let Some(idx) = elem_idx {
                 // A field that is not focused keeps its state while it is on
                 // screen and loses it with its element (§1).
@@ -664,7 +756,7 @@ impl Interpreter {
                     let drawn = if editing.is_some() && !is_placeholder {
                         value_w + preedit_w
                     } else {
-                        self.measure_in(&display_text, &font) + preedit_w
+                        self.measure_in(&drawn(&display_text, masks), &font) + preedit_w
                     };
                     let free = (view_w - drawn).max(0.0);
                     align_dx = if word == Some("center") {
@@ -683,7 +775,8 @@ impl Interpreter {
             let clipped = if editing.is_some() {
                 value_w + preedit_w > view_w
             } else {
-                !display_text.is_empty() && self.measure_in(&display_text, &font) > view_w
+                !display_text.is_empty()
+                    && self.measure_in(&drawn(&display_text, masks), &font) > view_w
             };
             if clipped {
                 let cut = frame
@@ -695,13 +788,7 @@ impl Interpreter {
             // The selection, behind the text: the theme's `primary` at 30 %, or the
             // field's own `selection:` colour.
             if let Some((x0, x1)) = selection.filter(|(a, b)| b > a) {
-                let color = self.eval_color_prop(attrs, "selection").map_or_else(
-                    || {
-                        let c = super::intrinsics::color_to_rgba(self.theme.primary(), false);
-                        [c[0], c[1], c[2], c[3] * SELECTION_ALPHA]
-                    },
-                    super::intrinsics::color_rgba_auto,
-                );
+                let color = self.selection_color(attrs);
                 push_fill(
                     frame,
                     byard_core::BoxInstance {
@@ -742,10 +829,10 @@ impl Interpreter {
             };
             if split {
                 let (head, tail) = value.split_at(caret_at);
-                push_value(frame, origin_x, head);
-                push_value(frame, origin_x + caret_rel + preedit_w, tail);
+                push_value(frame, origin_x, &drawn(head, masks));
+                push_value(frame, origin_x + caret_rel + preedit_w, &drawn(tail, masks));
             } else {
-                push_value(frame, origin_x, &display_text);
+                push_value(frame, origin_x, &drawn(&display_text, masks));
             }
 
             // The caret, in the field's own text colour: at the caret's place in
@@ -767,7 +854,7 @@ impl Interpreter {
                         spacing: face.spacing,
                         x: at[0],
                         y: at[1],
-                        text: text.clone(),
+                        text: drawn(text, secret).into_owned(),
                         font_size: glyphs,
                         color,
                         dirty: true,
@@ -819,6 +906,7 @@ impl Interpreter {
                         (b[0] - a[0]).abs(),
                         (b[1] - a[1]).abs(),
                     ),
+                    secret,
                 });
             }
             if clipped {
@@ -852,6 +940,8 @@ impl Interpreter {
                     view_w,
                     frame: self.router.current_frame(),
                     multi: multi_geom,
+                    secret,
+                    places: places.map(|p| p.places),
                 },
             );
             // `input` and `change` see the value already written.

@@ -211,7 +211,7 @@ fn load_missing(
 /// device (the font-agreement rule). If this and `TextMeasurer::shape` ever
 /// stop agreeing about which face a line is in, the test that compares them is
 /// reading the real code on both sides rather than two transcriptions of it.
-fn shape_line(
+pub(crate) fn shape_line(
     font_system: &mut FontSystem,
     buffer: &mut Buffer,
     line: &TextLine,
@@ -333,7 +333,7 @@ fn cap_lines(
     }
 }
 
-fn shape_key(line: &TextLine, wrap: Option<f32>) -> u64 {
+pub(crate) fn shape_key(line: &TextLine, wrap: Option<f32>) -> u64 {
     let mut h = FxHasher::default();
     h.write(line.text.as_bytes());
     h.write_u32(line.font_size.to_bits());

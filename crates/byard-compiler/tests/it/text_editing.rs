@@ -972,3 +972,194 @@ fn editing_keys_do_nothing_in_a_field_that_does_not_have_focus() {
     assert_eq!(app.q(), "");
     assert_eq!(app.count("edits"), 0);
 }
+
+// ── a secret ─────────────────────────────────────────────────────────────
+
+const SECRET: &str = r#"
+View Main() {
+    var q: Str = ""
+    var other: Str = ""
+    var show: Bool = false
+    Column #[p: 20, gap: 10, width: 400, height: 300] {
+        TextField #[bind: q, placeholder: "password", width: 200, height: 40, secret: !show]
+        TextField #[bind: other, width: 200, height: 40]
+    }
+}
+"#;
+
+impl App {
+    fn drawn(&self) -> Vec<&str> {
+        self.frame.texts().iter().map(|t| t.text.as_str()).collect()
+    }
+
+    fn set(&mut self, name: &str, value: Value) {
+        let sig = self.interp.var_signal(&Symbol::intern(name)).unwrap();
+        self.interp.write_var(sig, value);
+        self.send(&[]);
+    }
+
+    fn places(&self) -> (i64, i64) {
+        (self.count("from"), self.count("to"))
+    }
+}
+
+#[test]
+fn a_secret_is_drawn_as_dots_and_kept_as_it_is() {
+    let mut app = App::from_src(SECRET);
+    assert!(app.drawn().contains(&"password"), "the placeholder is read");
+    app.tap(FIRST);
+    app.type_text("niña 7");
+    assert_eq!(app.q(), "niña 7");
+    assert!(app.drawn().contains(&"••••••"), "{:?}", app.drawn());
+    assert!(app.frame.text_input().unwrap().secret);
+    app.set("show", Value::Bool(true));
+    assert!(app.drawn().contains(&"niña 7"));
+    assert!(!app.frame.text_input().unwrap().secret);
+}
+
+#[test]
+fn nothing_of_a_secret_reaches_the_clipboard() {
+    let mut app = App::from_src(SECRET);
+    let clipboard = MemoryClipboard::new();
+    app.interp.set_clipboard(Box::new(clipboard));
+    app.tap(FIRST);
+    app.type_text("hunter two");
+    app.key("a", modk());
+    app.key("c", modk());
+    app.key("x", modk());
+    assert_eq!(app.q(), "hunter two", "cut takes nothing either");
+    app.tap(SECOND);
+    app.key("v", modk());
+    assert_eq!(app.var("other"), Value::Str(String::new()));
+}
+
+#[test]
+fn a_secret_does_not_say_where_its_words_are() {
+    let mut app = App::from_src(SECRET);
+    app.tap(FIRST);
+    app.type_text("one two three");
+    app.key("ArrowLeft", word());
+    assert_eq!(app.sel(), (0, 0));
+    app.double_tap((FIRST_TEXT_X + 30.0, FIRST.1));
+    assert_eq!(app.sel(), (0, 13));
+}
+
+#[test]
+fn a_press_lands_between_the_dots_that_are_drawn() {
+    let mut app = App::from_src(SECRET);
+    app.tap(FIRST);
+    // Narrow letters: where they would be is not where the dots are.
+    app.type_text("iiiiiiii");
+    let caret = |app: &App| app.frame.text_input().unwrap().caret.x;
+    let end = caret(&app);
+    app.tap((f32::midpoint(FIRST_TEXT_X, end) + 1.0, FIRST.1));
+    assert_eq!(app.sel(), (4, 4));
+    assert!((caret(&app) - f32::midpoint(FIRST_TEXT_X, end)).abs() < 1.5);
+}
+
+#[test]
+fn a_long_secret_has_a_dot_for_each_character() {
+    let mut app = App::from_src(SECRET);
+    app.tap(FIRST);
+    app.insert(&"ab".repeat(50));
+    let dots = app.drawn().iter().map(|t| t.chars().count()).max();
+    assert_eq!(dots, Some(100));
+}
+
+// ── a caret the program keeps ────────────────────────────────────────────
+
+const PLACES: &str = r#"
+View Main() {
+    var q: Str = "one two three"
+    var other: Str = ""
+    var from: Int = 4
+    var to: Int = 7
+    Column #[p: 20, gap: 10, width: 400, height: 300] {
+        TextField #[bind: q, caret: (from, to), width: 200, height: 40, selection: 0x80123456,
+                    key_down(k) => if k == "b" { q = "{q.slice(0, from)}*{q.slice(from, to)}*{q.slice(to, q.len)}" }]
+        TextField #[bind: other, width: 200, height: 40]
+    }
+}
+"#;
+
+#[test]
+fn the_program_selects_and_reads_what_is_selected() {
+    let mut app = App::from_src(PLACES);
+    app.tap(FIRST);
+    app.key("Home", none());
+    assert_eq!(app.places(), (0, 0));
+    app.keys("ArrowRight", shift(), 3);
+    assert_eq!(app.places(), (0, 3));
+    app.set("from", Value::Int(8));
+    app.set("to", Value::Int(13));
+    assert_eq!(app.shown(), "one two [three]");
+    app.type_text("2");
+    assert_eq!((app.q().as_str(), app.places()), ("one two 2", (9, 9)));
+    app.key("z", modk());
+    assert_eq!(app.places(), (8, 13), "undo gives the selection back");
+}
+
+#[test]
+fn what_an_action_writes_leaves_the_caret_where_the_program_says() {
+    let mut app = App::from_src(PLACES);
+    app.tap(FIRST);
+    app.set("from", Value::Int(4));
+    app.set("to", Value::Int(7));
+    app.key("b", none());
+    assert_eq!(app.q(), "one *two* three");
+    assert_eq!(app.sel(), (4, 7), "and not at the end");
+}
+
+#[test]
+fn what_is_selected_shows_without_focus() {
+    let mut app = App::from_src(PLACES);
+    app.tap(SECOND);
+    let painted = |app: &App| {
+        app.frame
+            .decorated()
+            .iter()
+            .any(|d| d.base.color[3] > 0.49 && d.base.color[3] < 0.51 && d.base.rect[2] > 5.0)
+    };
+    assert!(painted(&app), "the selection it began with");
+    app.set("to", Value::Int(4));
+    assert!(!painted(&app));
+}
+
+#[test]
+fn places_are_counted_as_the_program_counts_and_held_to_the_text() {
+    let mut app = App::from_src(PLACES);
+    app.set("q", Value::Str("añ\u{1F44D}b".into()));
+    app.tap(FIRST);
+    app.key("Home", none());
+    app.key("End", none());
+    assert_eq!(app.places(), (4, 4));
+    app.key("ArrowLeft", none());
+    assert_eq!(app.places(), (3, 3));
+    app.set("from", Value::Int(-5));
+    app.set("to", Value::Int(900));
+    assert_eq!(app.sel(), (0, app.q().len()));
+    app.type_text("z");
+    assert_eq!((app.q().as_str(), app.places()), ("z", (1, 1)));
+}
+
+#[test]
+fn one_place_is_the_caret_alone() {
+    let mut app = App::from_src(
+        r#"
+View Main() {
+    var q: Str = "one two"
+    var at: Int = 3
+    Column #[p: 20, width: 400, height: 300] {
+        TextField #[bind: q, caret: at, lines: 3, width: 200]
+    }
+}
+"#,
+    );
+    app.tap((FIRST.0, 90.0));
+    app.set("at", Value::Int(3));
+    app.type_text("!");
+    assert_eq!((app.q().as_str(), app.count("at")), ("one! two", 4));
+    app.keys("ArrowRight", shift(), 2);
+    assert_eq!(app.sel().1, 6);
+    assert_eq!(app.count("at"), 6);
+}

@@ -2043,6 +2043,9 @@ pub struct TextInputState {
     /// The caret, in logical pixels in viewport space: after the element's
     /// transform and its scroll containers' offsets.
     pub caret: Rect,
+    /// Whether what is typed is a password, for the input method to suggest
+    /// nothing and remember nothing.
+    pub secret: bool,
 }
 
 /// A snapshot of all render primitives for a single frame.

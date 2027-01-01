@@ -296,9 +296,15 @@ unsupported native TextField attribute: `bg`
     docs/guide/src/controls.md#disabled-focused-invalid
     docs/guide/src/controls.md#editing
 
+unsupported native TextField attribute: `caret`
+    docs/guide/src/controls.md#a-caret-your-program-moves
+
 unsupported native TextField attribute: `grow`
     docs/guide/src/controls.md#textfield
     docs/guide/src/controls.md#textfield-3
+
+unsupported native TextField attribute: `secret`
+    docs/guide/src/controls.md#a-password
 
 unsupported native TextField attribute: `typo`
     docs/guide/src/controls.md#textfield-2
@@ -431,7 +437,7 @@ unsupported native property: `light`
     docs/guide/src/styling.md#an-edge-of-light
 
 unsupported native property: `max_lines`
-    docs/guide/src/layout.md#grow-1-takes-the-room-left-in-its-row-after-its-own-size-as-a-box-does-so
+    docs/guide/src/layout.md#grow-1-takes-the-room-left-in-its-row-after-its-own-size-as-a-box-does-so-2
 
 unsupported native property: `max_width`
     docs/guide/src/layout.md#minimum-and-maximum
@@ -443,6 +449,9 @@ unsupported native property: `origin`
 
 unsupported native property: `overlay`
     docs/guide/src/styling.md#outline-and-overlay
+
+unsupported native property: `selectable`
+    docs/guide/src/layout.md#grow-1-takes-the-room-left-in-its-row-after-its-own-size-as-a-box-does-so
 
 unsupported native property: `shadow`
     docs/guide/src/styling.md#shadows

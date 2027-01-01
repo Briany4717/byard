@@ -541,6 +541,18 @@ and `overflow: ellipsis` is what `max_lines` does without it. It is how a list i
 a card keeps its supporting text to a line or two. `overflow` without `max_lines`, and
 `max_lines` on a `wrap: false` text, are errors; `max_lines` must be 1 or more.
 
+`selectable: true` lets a person select in a text with the pointer and copy it, for an address,
+an error or what a command printed. A double press takes a word and a third one its line, `Shift`
+with the arrows, Home and End changes how far it goes, and `Mod`+A and `Mod`+C select it all and
+copy it. The selection is in one `Text` at a time and goes when you press anywhere else. One that
+grows at its end, such as a log, keeps what was selected. Tab does not stop at it, and `selection`
+is the colour behind what is selected:
+
+```byld,fragment
+var output = "error: could not find `main`"
+Text(output) #[selectable: true, size: 13]
+```
+
 ```byld,fragment
 Text("A long supporting line") #[max_lines: 2, size: 14]
 ```

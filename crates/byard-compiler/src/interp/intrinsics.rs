@@ -1134,6 +1134,10 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
                     // over a border needs one.
                     ("bg", pnt(PropType::Color)),
                     ("radius", pnt(PropType::Len)),
+                    // Whether it can be selected and copied, and the colour
+                    // behind what is.
+                    ("selectable", pnt(PropType::Bool)),
+                    ("selection", pnt(PropType::Color)),
                 ],
             ]),
             events: events_from(false, &[]),
@@ -1176,6 +1180,12 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             // `line` (the default) or `none`, for a field whose design draws
             // its own indicator.
             props.insert("indicator", pnt(PropType::Enum(&["line", "none"])));
+            // Draws the value as dots and keeps it from the clipboard, screen
+            // readers and the input method.
+            props.insert("secret", lay(PropType::Bool));
+            // Where the caret is, or where what is selected begins and where
+            // the caret is at its end: read from a `var`, and written to it.
+            props.insert("caret", pnt(PropType::Vec2));
             // RFC-0067: where the text sits in the content box.
             props.insert(
                 "text_align",
@@ -2354,6 +2364,20 @@ fn check_combinations(name: &str, attrs: &[Attr], errs: &mut Vec<CompileError>) 
                         );
                         break;
                     }
+                }
+            }
+            if let Some((at, value)) = prop("secret") {
+                let lines = ["lines", "min_lines", "max_lines"];
+                if !is_false(value)
+                    && lines
+                        .iter()
+                        .any(|n| prop(n).is_some_and(|(_, v)| int_literal(v) != Some(1)))
+                {
+                    bad(
+                        at,
+                        "a `secret` is one line: drop `lines`, `min_lines` and `max_lines`"
+                            .to_string(),
+                    );
                 }
             }
             // RFC-0067: the lines of a multiline field are laid out by their

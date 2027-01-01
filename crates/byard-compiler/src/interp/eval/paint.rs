@@ -544,24 +544,34 @@ impl Interpreter {
                             }
                         }
                     }
-                    frame.push_text_wrapped(
-                        byard_core::TextLine {
-                            align,
-                            max_lines,
-                            ellipsis,
-                            x: anchor[0],
-                            y: anchor[1],
-                            text,
-                            font_size: scaled_size,
-                            weight: face.weight,
-                            spacing: face.spacing,
-                            family,
-                            variations,
-                            color: rgba,
-                            dirty: true,
-                        },
-                        wrap_w,
-                    );
+                    let line = byard_core::TextLine {
+                        align,
+                        max_lines,
+                        ellipsis,
+                        x: anchor[0],
+                        y: anchor[1],
+                        text,
+                        font_size: scaled_size,
+                        weight: face.weight,
+                        spacing: face.spacing,
+                        family,
+                        variations,
+                        color: rgba,
+                        dirty: true,
+                    };
+                    let selects = elem_idx.filter(|_| self.is_selectable(attrs)).map(|elem| {
+                        super::reading::Drawn {
+                            elem,
+                            at: [rect.x + pad.left, rect.y + pad.top],
+                            transform,
+                            wrap: wrap_w,
+                        }
+                    });
+                    let look = selects.map(|drawn| {
+                        self.paint_picked(attrs, &line, drawn, text_opacity, frame);
+                        (drawn, super::reading::look_of(&line))
+                    });
+                    frame.push_text_wrapped(line, wrap_w);
                     let scale = transform.uniform_scale();
                     let tall = (rect.height - pad.top - pad.bottom).max(0.0);
                     frame.size_last_text(room * scale, tall * scale);
@@ -592,6 +602,10 @@ impl Interpreter {
                         cull_clip,
                         None,
                     );
+                    if let Some((drawn, look)) = look {
+                        let hit_rect = scrolled_hit_rect(self_rect, scroll_shift, cull_clip);
+                        self.register_reading(*content, look, drawn, hit_rect);
+                    }
                     let has_events = attrs
                         .iter()
                         .any(|a| matches!(a.kind, AttrKind::Event { .. }));
@@ -2189,6 +2203,7 @@ impl Interpreter {
                                         area[2],
                                         area[3],
                                     ),
+                                    secret: false,
                                 });
                             }
                         }

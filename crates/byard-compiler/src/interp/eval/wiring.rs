@@ -861,7 +861,9 @@ impl Interpreter {
             && self.eval_bool_prop(attrs, "disabled") == Some(true)
         {
             Some(byard_core::CursorIcon::Default)
-        } else if element_name == "TextField" || element_name == "CodeEditor" {
+        } else if matches!(element_name, "TextField" | "CodeEditor")
+            || (element_name == "Text" && self.is_selectable(attrs))
+        {
             Some(byard_core::CursorIcon::Text)
         } else {
             None

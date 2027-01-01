@@ -1015,6 +1015,52 @@ impl<'a> Lower<'a> {
         ))
     }
 
+    // A callback in older source can change a local's type. Only keep its
+    // displayed form if no expression can observe the original value. Run
+    // this proof on a type mismatch only, never on the normal lowering path.
+    pub(super) fn display_only(
+        &self,
+        slot: Value,
+        target: &Expr,
+        allow_text: bool,
+        single_write: bool,
+    ) -> bool {
+        use crate::parser::ast::{Member, StrPart};
+        let Expr::Ident(name, _) = target else {
+            return false;
+        };
+        let Some(init) = self.slots.get(&slot.code) else {
+            return false;
+        };
+        let Some(view) = self.program.views.iter().find(|v| v.body.iter().any(|m| {
+            matches!(m, Member::Var { name: n, init: e, ty: None, .. } if n == name && e.span() == *init)
+        })) else { return false };
+        let write_at = target.span();
+        let names_slot = |e: &Expr| matches!(e, Expr::Ident(n, _) if n == name);
+        view.body.iter().all(|member| {
+            let mut uses = 0;
+            let mut safe = 0;
+            crate::resolve::walk::member_exprs(&mut member.clone(), &mut |e| match e {
+                Expr::Assign {
+                    target,
+                    op: AssignOp::Assign,
+                    ..
+                } if names_slot(target) && (!single_write || target.span() == write_at) => {
+                    safe += 1;
+                }
+                Expr::StrLit(parts, _) if allow_text => {
+                    safe += parts
+                        .iter()
+                        .filter(|p| matches!(p, StrPart::Interp(x, None) if names_slot(x)))
+                        .count();
+                }
+                _ if names_slot(e) => uses += 1,
+                _ => {}
+            });
+            uses == safe
+        })
+    }
+
     pub(super) fn assign_place(
         &mut self,
         place: &Place,
@@ -1056,6 +1102,29 @@ impl<'a> Lower<'a> {
             self.emptied = self.slots.get(&slot.code).copied();
         }
         let mut rhs = rhs;
+        if slot_kind == ValType::plain(Kind::Str)
+            && !rhs.optional
+            && matches!(
+                rhs.kind,
+                Kind::Int | Kind::Bool | Kind::Float | Kind::Record(_)
+            )
+            && let Place::Slot(slot) = place
+            && let Expr::Assign {
+                target,
+                op: AssignOp::Assign,
+                ..
+            } = expr
+            && self.display_only(*slot, target, !matches!(rhs.kind, Kind::Record(_)), false)
+        {
+            let code = self.expressions.code(rhs);
+            if matches!(rhs.kind, Kind::Record(_)) {
+                // Unread error payload. Still evaluate the right hand side.
+                return Ok(format!("let _ = &({code});\n"));
+            }
+            rhs = self
+                .expressions
+                .value(Kind::Str, format!("Str::Owned(({code}).to_string())"));
+        }
         if slot_kind.kind != rhs.kind || slot_kind.optional != rhs.optional {
             let src_ty = ValType {
                 kind: rhs.kind,

@@ -439,6 +439,7 @@ pub(super) struct Expressions<'a> {
     /// What is known of the integers with a name, by their code.
     bounds: HashMap<usize, pick::Bounds>,
     desugared: &'a Desugared,
+    pub(super) display_fields: HashMap<usize, usize>,
     pub(super) checked_reply: Option<(Span, Value)>,
     codes: Vec<String>,
     // A helper is specialized once for each set of argument types.
@@ -490,6 +491,7 @@ impl<'a> Expressions<'a> {
             collections: super::collections::Registry::default(),
             bounds: HashMap::new(),
             desugared,
+            display_fields: HashMap::new(),
             checked_reply: None,
             codes: Vec::new(),
             emitted: Vec::new(),
@@ -4990,6 +4992,14 @@ impl<'a> Expressions<'a> {
             }
         }
         let value = self.compile_token(expr, scope, None)?;
+        if let Some(id) = self.display_fields.get(&value.code) {
+            let _ = write!(
+                out,
+                "match &_rvars.f{id} {{ Some(s) => std::borrow::Cow::Borrowed(s.as_str()), None => std::borrow::Cow::Owned(({}).to_string()) }}",
+                self.code(value)
+            );
+            return Ok(());
+        }
         if value.kind == Kind::None {
             let _ = write!(out, r#"{{ let _ = {}; "" }}"#, self.code(value));
             return Ok(());

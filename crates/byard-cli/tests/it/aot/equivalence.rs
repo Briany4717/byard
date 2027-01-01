@@ -366,6 +366,37 @@ fn preview_programs_match_on_every_tick() {
 }
 
 #[test]
+fn untyped_reply_displays_match_the_interpreter() {
+    let mut entries = conformance_entries();
+    entries.retain(|entry| {
+        entry
+            .name
+            .ends_with(":a-field-read-out-of-the-json-of-an-http-answer-is-a-warning")
+            || entry
+                .name
+                .ends_with(":a-reply-passed-on-whole-is-not-a-read")
+            || entry
+                .name
+                .ends_with(":reading-a-field-of-a-reply-nothing-checks-is-a-warning")
+    });
+    assert_eq!(entries.len(), 3);
+    assert_all_equivalent("untyped-display", &entries);
+}
+
+#[test]
+fn legacy_display_assignments_match_the_interpreter() {
+    let mut entries = conformance_entries();
+    entries.retain(|entry| {
+        entry
+            .name
+            .ends_with(":before-2027-a-callback-lambda-is-held-to-nothing-more")
+            || entry.name.ends_with(":stream-arms-on-a-controller")
+    });
+    assert_eq!(entries.len(), 2);
+    assert_all_equivalent("legacy-display", &entries);
+}
+
+#[test]
 fn native_view_commands_match_the_interpreter() {
     let mut entries = conformance_entries();
     entries.retain(|entry| entry.name.starts_with("conformance/17_commands.byd:"));

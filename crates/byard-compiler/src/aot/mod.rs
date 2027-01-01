@@ -421,14 +421,14 @@ struct Lower<'a> {
     /// Whether the statement being compiled is one of a callback, which may
     /// end in a value nobody takes.
     in_callback: bool,
-    /// The `var`s that hold nothing at times though their type does not say so,
-    /// by what they begin with: one written `picked = xs[i]`, past an end.
-    empty: HashSet<Span>,
+    /// Slot representations discovered while compiling writes.
+    hints: SlotHints,
+    display_needed: Option<Span>,
     /// What each `var` begins with, by the code that reads it.
     slots: HashMap<usize, Span>,
     /// What a branch of the action being written begins with.
     begins: Option<(Span, String)>,
-    /// One that was found to be such a `var` and is not in `empty` yet.
+    /// A slot newly found to hold nothing, e.g. after an out-of-bounds read.
     emptied: Option<Span>,
     /// Scopes that need a generated `byld_find_{id}` helper.
     scope_finders: std::collections::BTreeSet<usize>,
@@ -449,7 +449,15 @@ pub fn compile<'a>(
     theme: &'a Theme,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate_path};
-    let mut lower = lower_with_scopes(program, theme, &[], None, false, false, HashSet::new())?;
+    let mut lower = lower_with_scopes(
+        program,
+        theme,
+        &[],
+        None,
+        false,
+        false,
+        SlotHints::default(),
+    )?;
     for source in &lower.vectors {
         match source {
             VectorSource::Asset(_, span) => {
@@ -527,8 +535,15 @@ fn compile_assets<'a>(
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate, generate_path};
-    let mut lower =
-        lower_with_scopes(program, theme, includes, entry, false, true, HashSet::new())?;
+    let mut lower = lower_with_scopes(
+        program,
+        theme,
+        includes,
+        entry,
+        false,
+        true,
+        SlotHints::default(),
+    )?;
     for source in &lower.vectors {
         let field = match source {
             VectorSource::Asset(name, span) => {
@@ -644,6 +659,12 @@ impl CompiledView<'_> {
     }
 }
 
+#[derive(Default)]
+struct SlotHints {
+    empty: HashSet<Span>,
+    display: HashSet<Span>,
+}
+
 fn lower_with_scopes<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
@@ -651,7 +672,7 @@ fn lower_with_scopes<'a>(
     entry: Option<&'a crate::preview::Preview>,
     controller_scopes: bool,
     translatable: bool,
-    empty: HashSet<Span>,
+    hints: SlotHints,
 ) -> Result<Lower<'a>, String> {
     if let Some(error) = program.errors.iter().find(|e| !e.is_warning()) {
         return Err(program.source_map.render_line(error));
@@ -757,7 +778,8 @@ fn lower_with_scopes<'a>(
         next_nav_shared: 0,
         flow: flow::Flow::default(),
         in_callback: false,
-        empty,
+        hints,
+        display_needed: None,
         slots: HashMap::new(),
         begins: None,
         emptied: None,
@@ -802,10 +824,15 @@ fn lower_with_scopes<'a>(
         .component(root, None, &Bindings::default())
         .and_then(|()| lower.expressions.finish_checks());
     if let Err((span, reason)) = lowered {
-        // A `var` was found to be given nothing after what reads it was
-        // compiled, so all of it is compiled again with that known.
-        if let Some(var) = lower.emptied.take()
-            && lower.empty.insert(var)
+        // Earlier readers must use the same representation as a later write.
+        if lower
+            .emptied
+            .take()
+            .is_some_and(|var| lower.hints.empty.insert(var))
+            || lower
+                .display_needed
+                .take()
+                .is_some_and(|var| lower.hints.display.insert(var))
         {
             return lower_with_scopes(
                 program,
@@ -814,7 +841,7 @@ fn lower_with_scopes<'a>(
                 entry,
                 controller_scopes,
                 translatable,
-                lower.empty,
+                lower.hints,
             );
         }
         let known = lower.calls.reason.as_deref();
@@ -832,7 +859,7 @@ fn lower_with_scopes<'a>(
             entry,
             true,
             translatable,
-            lower.empty,
+            lower.hints,
         );
     }
     if let Some(preview) = entry {
@@ -2560,7 +2587,7 @@ impl<'a> Lower<'a> {
             env.init_values.insert(name, value);
             return Ok(());
         }
-        let value = if self.empty.contains(&init.span()) {
+        let value = if self.hints.empty.contains(&init.span()) {
             let maybe = expr::ValType {
                 kind: value.kind,
                 optional: true,
@@ -2623,6 +2650,15 @@ impl<'a> Lower<'a> {
             self.var_owners.insert(slot_val.code, (cur, slot_idx));
         }
         self.slots.insert(slot_val.code, init.span());
+        if self.hints.display.contains(&init.span()) {
+            // Keep the integer snapshot, with a display override only while a
+            // legacy untyped reply holds something other than an integer.
+            let id = self.model.fields.len();
+            self.model
+                .fields
+                .push((format!("f{id}"), "Option<String>".into(), "None".into()));
+            self.expressions.display_fields.insert(slot_val.code, id);
+        }
         let init_val = if value.optional {
             self.expressions.place_opt(value.kind, init_local)
         } else {

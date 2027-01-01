@@ -507,9 +507,19 @@ impl<'a> Lower<'a> {
             .unwrap_or(self.calls.methods.len());
         let checked = ok
             .or(each)
-            .and_then(|arm| self.checked_reply(arm, fields_of(api, item)))
+            .and_then(|arm| {
+                let fields = fields_of(api, item);
+                self.checked_reply(arm, fields).or_else(|| {
+                    if *item != Type::Any && fields.is_none() {
+                        return None;
+                    }
+                    self.display_reply(arm, fields, env)
+                })
+            })
             .filter(|read| read.field.is_some() || *item == Type::Any);
-        self.calls.reads_data |= checked.is_some();
+        self.calls.reads_data |= checked
+            .as_ref()
+            .is_some_and(|read| read.display_write.is_none());
         let preview_store = self.calls.script.is_some() && api.name == "Store";
         let infer_get = preview_store && method.name == "get" && checked.is_none();
         let payload = if *item == Type::Any {
@@ -849,7 +859,11 @@ impl<'a> Lower<'a> {
                     local.values.push_local(&arm.binding, place);
                 }
                 let before = std::mem::take(&mut self.flow);
-                let body = self.handler(&arm.action, &local)?;
+                let body = if let Some(write) = read.and_then(|r| r.display_write.as_deref()) {
+                    Cow::Borrowed(write)
+                } else {
+                    Cow::Owned(self.handler(&arm.action, &local)?)
+                };
                 self.expressions.checked_reply = old;
                 self.begins = None;
                 self.flow = before;

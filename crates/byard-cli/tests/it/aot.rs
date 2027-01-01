@@ -3987,6 +3987,143 @@ const LAMBDA_REJECTIONS: &[(&str, &str)] = &[
 ];
 
 #[test]
+fn untyped_reply_displays_missing_and_changing_values() {
+    let project = Project::new("untyped-reply");
+    let output = project.emit(
+        "2026",
+        r#"
+View Main() {
+    inject Json as json
+    var n = 5
+    Text("value={n}")
+    Button("read") => {
+        json.parse("\{\}") ok v => { n = v.count }
+    }
+}
+"#,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let host = r#"
+#[allow(dead_code)]
+mod native;
+use native::*;
+fn main() {
+    let mut view=View::default();
+    for value in [None, Some(Data::Str("three".into())), Some(Data::Bool(true)), Some(Data::Int(7))] {
+        view.tap(0).unwrap();
+        let Order::Start{id,..}=view.take_orders().pop().unwrap() else {panic!()};
+        let record=Data::Record(value.into_iter().map(|v| ("count".into(),v)).collect());
+        assert!(view.answer(vec![(id,Answer::M0(Ok(record)))]).unwrap().changed);
+        view.visit(|node| if let Node::Text { label, .. } = node {println!("{label}")});
+    }
+    assert_eq!(view.state(), &[7]);
+}
+"#;
+    assert_eq!(
+        project.printed(&output.stdout, host, "2026"),
+        "value=\nvalue=three\nvalue=true\nvalue=7\n"
+    );
+}
+
+#[test]
+fn untyped_reply_forwards_scalars_and_reads_http_json() {
+    let project = Project::new("untyped-http");
+    let output = project.emit(
+        "2026",
+        r#"
+View Main() {
+    inject Json as json
+    inject Http as http
+    var first = 1
+    var second = 2
+    fn identity(x: Int) -> Int => x
+    on mount => {
+        json.parse("3") ok v => { first = identity(v) }
+        http.get("https://example.com/items") ok result => { second = result.json.count }
+    }
+    Text("{first} / {second}")
+}
+"#,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let host = r#"
+#[allow(dead_code)]
+mod native;
+use native::*;
+fn main() {
+    let mut view=View::default();
+    assert_eq!(view.take_orders().len(),2);
+    let reply=Payload1 { f0: 200, f1: true, f2: String::new(),
+        f3: Data::Record(vec![("count".into(),Data::Float(1.5))]) };
+    assert!(view.answer(vec![(1,Answer::M0(Ok(Data::Int(3)))), (2,Answer::M1(Ok(reply)))]).unwrap().changed);
+    view.visit(|node| if let Node::Text { label, .. } = node {println!("{label}")});
+}
+"#;
+    assert_eq!(project.printed(&output.stdout, host, "2026"), "3 / 1.5\n");
+}
+
+#[test]
+fn untyped_reply_does_not_replace_typed_operations() {
+    let project = Project::new("untyped-ops");
+    let source = r#"
+View Main() {
+    inject Json as json
+    var n = 5
+    fn increment(x: Int) -> Int => x + 1
+    on mount => { json.parse("3") ok v => { n = EXPR } }
+    Text("{n}")
+    EXTRA
+}
+"#;
+    for (expr, extra) in [
+        ("increment(v)", ""),
+        ("v.count", "Text(\"{n + 1}\")"),
+        ("v.count", "Button(\"reset\") => n = 0"),
+    ] {
+        let output = project.emit(
+            "2026",
+            &source.replace("EXPR", expr).replace("EXTRA", extra),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains("unsupported native controller type"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn legacy_display_does_not_change_a_comparison() {
+    let project = Project::new("legacy-display");
+    let output = project.emit(
+        "2026",
+        r#"
+View Pick(on_pick: Fn(Int)) {
+    on mount => on_pick(1)
+}
+View Main() {
+    var label = "none"
+    Pick(on_pick: n => label = n)
+    Text("{label}")
+    Text("{label == "1"}")
+}
+"#,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("writable state slot"), "{stderr}");
+}
+
+#[test]
 fn rejects_lambdas_the_native_backend_cannot_match() {
     let project = Project::new("lambda-rejections");
     for edition in ["2026", "2027"] {

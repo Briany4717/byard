@@ -213,6 +213,17 @@ impl<'a> Expressions<'a> {
         }))
     }
 
+    pub(super) fn forwards_argument(&self, runs: Runs) -> bool {
+        let Runs::Callback(handle) = runs else {
+            return false;
+        };
+        let cb = &self.callbacks[handle.id];
+        handle.named
+            && handle.home.is_none()
+            && matches!((cb.params, cb.body), (ParamNames::Fields([p]), Expr::Ident(x, _)) if &p.name == x)
+            && matches!(cb.types.as_slice(), [ty] if *ty == cb.result)
+    }
+
     fn add_callback(&mut self, callback: Callback<'a>) -> usize {
         self.callbacks.push(callback);
         self.callbacks.len() - 1

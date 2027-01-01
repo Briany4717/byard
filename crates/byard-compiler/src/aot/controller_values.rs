@@ -30,6 +30,8 @@ impl Payload {
 
 /// Data in a reply that an arm reads as a type before anything else it does.
 pub(super) struct Checked {
+    /// An untyped reply whose only consumer is a plain interpolation.
+    pub display_write: Option<String>,
     pub kind: Kind,
     pub optional: bool,
     /// What makes a value of that type of the data in `_value`, or a `Failure`.
@@ -588,6 +590,123 @@ pub(super) fn error_fields<'a>(
 }
 
 impl Lower<'_> {
+    /// Preserve untyped scalar display without pretending there was a cast.
+    pub(super) fn display_reply(
+        &mut self,
+        arm: &crate::parser::ast::ResultArm,
+        fields: Option<&[byard_core::bridge::contract::Field]>,
+        env: &super::Bindings<'_>,
+    ) -> Option<Checked> {
+        use crate::parser::ast::AssignOp;
+        let body = match arm.action.as_ref() {
+            Expr::Lambda { body, .. } => body.as_ref(),
+            body => body,
+        };
+        let statement = match body {
+            Expr::Block(stmts, _) if stmts.len() == 1 => &stmts[0],
+            other => other,
+        };
+        let Expr::Assign {
+            target,
+            value,
+            op: AssignOp::Assign,
+            ..
+        } = statement
+        else {
+            return None;
+        };
+        let Expr::Ident(name, _) = target.as_ref() else {
+            return None;
+        };
+        let slot = *env.values.get(name)?;
+        if self.cur_scope != 0
+            || slot.kind != Kind::Int
+            || slot.optional
+            || !env.writable.contains(name)
+            || name == &arm.binding
+            || self.program.views[0]
+                .editions
+                .at(statement.span())
+                .saturates()
+        {
+            return None;
+        }
+        let bound = |e: &Expr| matches!(e, Expr::Ident(n, _) if *n == arm.binding);
+        let (field, member) = match value.as_ref() {
+            Expr::Member { base, field, .. } if fields.is_none() && bound(base) => {
+                (None, Some(field))
+            }
+            Expr::Member { base, field, .. } => {
+                let Expr::Member {
+                    base, field: key, ..
+                } = base.as_ref()
+                else {
+                    return None;
+                };
+                if !bound(base) {
+                    return None;
+                }
+                let at = fields?
+                    .iter()
+                    .position(|f| f.name == key.as_str() && f.ty == Type::Any)?;
+                (Some(at), Some(field))
+            }
+            // An identity function forwards its argument without a runtime cast.
+            Expr::Call { callee, args, .. } if fields.is_none() => {
+                let Expr::Ident(func, _) = callee.as_ref() else {
+                    return None;
+                };
+                let [arg] = args.as_slice() else { return None };
+                if !bound(&arg.value)
+                    || !self
+                        .expressions
+                        .forwards_argument(env.values.callback(func)?)
+                {
+                    return None;
+                }
+                (None, None)
+            }
+            other if fields.is_none() && bound(other) => (None, None),
+            _ => return None,
+        };
+        if !self.display_only(slot, target, true, true) {
+            return None;
+        }
+        let Some(id) = self.expressions.display_fields.get(&slot.code) else {
+            self.display_needed = self.slots.get(&slot.code).copied();
+            return None;
+        };
+        let projection = match member {
+            Some(key) => format!(
+                "Ok::<_,Failure>(match _value {{ Data::Record(fields) => fields.into_iter().find(|(key,_)| key == {:?}).map_or(Data::Unit,|(_,v)|v), _ => Data::Unit }})",
+                key.as_str()
+            ),
+            None => "Ok::<_,Failure>(_value)".into(),
+        };
+        let place = self.expressions.code(slot);
+        // A missing field is nothing, not a failed cast. Collections were
+        // blank in plain interpolations before edition 2027.
+        let code = format!(
+            r"let text = match _read {{
+            Data::Int(n) => {{ if {place} != n {{ update.changed=true; {place}=n; }} None }},
+            Data::Bool(b) => Some(b.to_string()),
+            Data::Float(n) => Some(n.to_string()),
+            Data::Str(s) => Some(s),
+            _ => Some(String::new()),
+        }};
+        if _rvars.f{id} != text {{ _rvars.f{id}=text; update.changed=true; }}"
+        );
+        Some(Checked {
+            display_write: Some(code),
+            kind: Kind::None,
+            optional: false,
+            projection,
+            cast: value.span(),
+            field,
+            branch: None,
+        })
+    }
+
     /// Decode a leading cast immediately and defer a guarded or later cast.
     ///
     /// `fields` are those of a reply that is a record, one of which may be the data.
@@ -643,6 +762,7 @@ impl Lower<'_> {
         }
         projection.push_str(")})()");
         Some(Checked {
+            display_write: None,
             kind: vt.kind,
             optional: vt.optional,
             projection,

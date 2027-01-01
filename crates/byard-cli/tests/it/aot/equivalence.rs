@@ -320,6 +320,62 @@ fn native_byld_matches_the_interpreter_or_refuses() {
     );
 }
 
+/// Compare every valid conformance program in the edition it declares.
+/// Warnings and runtime faults are valid language behavior and are included.
+#[test]
+#[ignore = "strict native audit, including programs that need preview and controller hosts"]
+fn conformance_programs_match_natively() {
+    byard_desktop::link();
+    let mut entries: Vec<Entry> = crate::conformance::all_cases()
+        .into_iter()
+        .filter(|case| case.is_valid_program())
+        .map(|case| Entry {
+            name: case.corpus_name(),
+            line: None,
+            editions: vec![case.edition()],
+            source: Source::Conformance(case),
+            steps: Vec::new(),
+        })
+        .collect();
+    assert!(entries.len() >= 600, "the conformance corpus is incomplete");
+    let names: BTreeSet<_> = entries.iter().map(|entry| &entry.name).collect();
+    assert_eq!(
+        names.len(),
+        entries.len(),
+        "duplicate conformance case names"
+    );
+    let only = std::env::var_os("BYARD_EQUIVALENCE_ONLY");
+    if let Some(only) = &only {
+        let only = only.to_string_lossy();
+        entries.retain(|entry| entry.name.contains(&*only));
+        assert!(
+            !entries.is_empty(),
+            "no conformance program has `{only}` in its name"
+        );
+    }
+    let started = std::time::Instant::now();
+    let tally = run("conformance-equivalence", &entries);
+    let refused: usize = tally.refused.values().map(BTreeMap::len).sum();
+    let compiled: usize = tally.compiled.values().sum();
+    println!(
+        "{} conformance programs, {compiled} compiled, {refused} refused or unsupported, {} comparison problems in {:.1} s",
+        entries.len(),
+        tally.problems.len(),
+        started.elapsed().as_secs_f32(),
+    );
+    let list = listed(&tally, &entries);
+    assert_eq!(
+        compiled + refused,
+        entries.len(),
+        "missing conformance outcome"
+    );
+    assert!(
+        tally.problems.is_empty() && refused == 0,
+        "conformance differences:\n{}\nrefusals and unsupported cases:\n{list}",
+        tally.problems.join("\n\n")
+    );
+}
+
 fn compare_replies(name: &str, script: &str) {
     use byard_compiler::interp::eval::Interpreter;
     use byard_core::frame::RenderFrame;

@@ -171,6 +171,30 @@ impl Case {
         format!("{}:{} `{}`", self.file, self.line, self.name)
     }
 
+    /// A stable name for this case in the AOT corpus.
+    pub(crate) fn corpus_name(&self) -> String {
+        format!("conformance/{}:{}", self.file, self.name)
+    }
+
+    pub(crate) fn edition(&self) -> byard_compiler::edition::Edition {
+        self.edition
+    }
+
+    /// Warnings and runtime faults do not make a program invalid.
+    pub(crate) fn is_valid_program(&self) -> bool {
+        self.errors.is_empty()
+    }
+
+    pub(crate) fn preview(&self) -> Option<&str> {
+        self.preview.as_deref()
+    }
+
+    /// Resolve with the same packages and native declarations as conformance.
+    pub(crate) fn resolved(&self) -> ResolvedProgram {
+        register_probe();
+        resolve(&self.program(), &self.packages, self.edition)
+    }
+
     pub(crate) fn program(&self) -> String {
         if self.fragment {
             format!("View Main() {{\n{}\n}}\n", self.source)

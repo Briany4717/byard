@@ -91,6 +91,8 @@ pub(super) enum Source {
     /// One file's text.
     Text(String),
     Sample(String, Vec<ViewDeclaration>),
+    /// A conformance case, including its packages and declarations.
+    Conformance(crate::conformance::Case),
 }
 
 /// One program of the corpus.
@@ -119,6 +121,7 @@ impl Entry {
     /// The program in `edition`, and the theme it is drawn in.
     fn resolve(&self, edition: Edition) -> (ResolvedProgram, Theme) {
         match &self.source {
+            Source::Conformance(case) => (case.resolved(), Theme::byard_base()),
             Source::Path(path) => {
                 let mut manifest = byard_project::manifest::Manifest::discover(Some(path))
                     .unwrap_or_else(|e| panic!("{}: {e}", self.name));
@@ -1136,6 +1139,13 @@ fn reason(program: &ResolvedProgram, refusal: &str) -> Option<String> {
 }
 
 fn outcome(entry: &Entry, edition: Edition) -> Outcome {
+    // The current comparison host mounts Main. A selected preview has its
+    // own root, answers and clock, so comparing Main would give a false pass.
+    if let Source::Conformance(case) = &entry.source
+        && let Some(preview) = case.preview()
+    {
+        return Outcome::Refused(format!("comparison host cannot mount preview `{preview}`"));
+    }
     let (program, theme) = entry.resolve(edition);
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         compile_with_vectors(&program, &theme, |name| match &entry.source {

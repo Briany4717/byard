@@ -769,6 +769,11 @@ impl<T> Rows<T> {
 pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
     let model = &lower.model;
     let controllers = lower.calls.first.is_some();
+    let (wake, advance) = if controllers && lower.calls.script.is_some() {
+        ("fn next_timer_ms", "fn advance_timers")
+    } else {
+        ("pub fn next_wake", "pub fn advance")
+    };
     let theme = lower.expressions.theme;
     let faded = model.theme.filter(|_| super::theme::fades(theme));
     let changes = lower.changes();
@@ -2586,10 +2591,17 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str(
             r"    /// Earliest monotonic timer deadline in milliseconds, or `None` when no timer is armed.
     #[must_use]
-    pub fn next_wake(&self) -> Option<u64> { self.timers.iter().map(|t| t.due_ms).min() }
+    ");
+        out.push_str(wake);
+        out.push_str(
+            r"(&self) -> Option<u64> { self.timers.iter().map(|t| t.due_ms).min() }
     /// Advance the monotonic clock to `now_ms`, firing due timers and settling lifecycle effects.
     #[allow(unused_mut, unused_variables)]
-    pub fn advance(&mut self, now_ms: u64) -> Option<Update> {
+    ",
+        );
+        out.push_str(advance);
+        out.push_str(
+            r"(&mut self, now_ms: u64) -> Option<Update> {
         if now_ms < self.now_ms { return None; }
         self.now_ms = now_ms;
         let mut due = Vec::new();
@@ -2609,7 +2621,8 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             }
         }
         if due.is_empty() { return None; }
-        let mut update = Update { changed: false, overflow: None");
+        let mut update = Update { changed: false, overflow: None",
+        );
         out.push_str(unhandled);
         out.push_str(
             " };
@@ -2625,9 +2638,16 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str(
             r"    /// Earliest monotonic timer deadline in milliseconds, or `None` when no timer is armed.
     #[must_use]
-    pub fn next_wake(&self) -> Option<u64> { None }
+    ");
+        out.push_str(wake);
+        out.push_str(
+            r"(&self) -> Option<u64> { None }
     /// Advance the monotonic clock to `now_ms`, returning `None` when no timer fires.
-    pub fn advance(&mut self, now_ms: u64) -> Option<Update> {
+    ",
+        );
+        out.push_str(advance);
+        out.push_str(
+            r"(&mut self, now_ms: u64) -> Option<Update> {
 ",
         );
         if timed {

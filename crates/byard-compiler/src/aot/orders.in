@@ -38,8 +38,6 @@ pub enum Order {
 }
 
 struct Waiting { id: u64, site: Resume, owner: Option<usize>, complete: bool }
-#[derive(Default)]
-struct Bridge { next: u64, waiting: Vec<Waiting>, orders: Vec<Order> }
 
 impl Bridge {
     fn cancel(&mut self, remove: impl Fn(&Waiting) -> bool) {
@@ -59,6 +57,6 @@ impl Bridge {
         self.next += 1;
         let id = self.next;
         self.waiting.push(Waiting { id, site, owner, complete });
-        self.orders.push(Order::Start { id, call });
+        self.dispatch(id, call);
     }
 }

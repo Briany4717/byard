@@ -320,25 +320,29 @@ fn native_byld_matches_the_interpreter_or_refuses() {
     );
 }
 
-/// Compare every valid conformance program in the edition it declares.
-/// Warnings and runtime faults are valid language behavior and are included.
-#[test]
-#[ignore = "strict native audit, including programs that need preview and controller hosts"]
-fn conformance_programs_match_natively() {
+fn conformance_entries() -> Vec<Entry> {
     byard_desktop::link();
-    let mut entries: Vec<Entry> = crate::conformance::all_cases()
+    let entries: Vec<Entry> = crate::conformance::all_cases()
         .into_iter()
-        .filter(|case| case.is_valid_program())
+        .filter(crate::conformance::Case::is_valid_program)
         .map(|case| Entry {
             name: case.corpus_name(),
             line: None,
             editions: vec![case.edition()],
-            steps: if case.wait_ms() == 0 {
+            steps: if case.preview().is_some() {
+                // Match the conformance clock. Check every frame, including
+                // intermediate stream items and the last partial interval.
+                let wait = case.wait_ms();
+                (0..wait)
+                    .step_by(16)
+                    .map(|at| super::compare::Step::Wait((wait - at).min(16)))
+                    .collect()
+            } else if case.wait_ms() == 0 {
                 Vec::new()
             } else {
                 vec![super::compare::Step::Wait(case.wait_ms())]
             },
-            source: Source::Conformance(case),
+            source: Source::Conformance(Box::new(case)),
         })
         .collect();
     assert!(entries.len() >= 600, "the conformance corpus is incomplete");
@@ -348,6 +352,32 @@ fn conformance_programs_match_natively() {
         entries.len(),
         "duplicate conformance case names"
     );
+    entries
+}
+
+#[test]
+fn preview_programs_match_on_every_tick() {
+    let mut entries = conformance_entries();
+    entries.retain(
+        |entry| matches!(&entry.source, Source::Conformance(case) if case.preview().is_some()),
+    );
+    assert!(!entries.is_empty());
+    let tally = run("preview-equivalence", &entries);
+    assert_eq!(
+        tally.compiled.values().sum::<usize>(),
+        entries.len(),
+        "{}",
+        listed(&tally, &entries)
+    );
+    assert!(tally.problems.is_empty(), "{}", tally.problems.join("\n\n"));
+}
+
+/// Compare every valid conformance program in the edition it declares.
+/// Warnings and runtime faults are valid language behavior and are included.
+#[test]
+#[ignore = "strict native audit, including programs that need preview and controller hosts"]
+fn conformance_programs_match_natively() {
+    let mut entries = conformance_entries();
     let only = std::env::var_os("BYARD_EQUIVALENCE_ONLY");
     if let Some(only) = &only {
         let only = only.to_string_lossy();

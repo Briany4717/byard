@@ -1,0 +1,49 @@
+impl Bridge {
+    #[allow(dead_code)]
+    fn queue(&mut self, delay: u64, id: u64, answer: Answer) {
+        let at = self.now.saturating_add(delay);
+        let index = self.due.partition_point(|entry| entry.0 <= at);
+        self.due.insert(index, (at, id, answer));
+    }
+
+    fn next_reply(&self) -> Option<u64> {
+        self.due.iter().find(|(_, id, _)| {
+            self.waiting.binary_search_by_key(id, |w| w.id).is_ok()
+        }).map(|entry| entry.0)
+    }
+}
+
+impl View {
+    /// Earliest timer or scripted reply on the preview clock.
+    #[must_use]
+    pub fn next_wake(&self) -> Option<u64> {
+        self.next_timer_ms().into_iter().chain(self.bridge.next_reply()).min()
+    }
+
+    /// Fire timers first, then deliver this tick's replies in creation order.
+    pub fn advance(&mut self, now_ms: u64) -> Option<Update> {
+        // The host sets time zero while attaching and can redraw a tick.
+        // A reply, even with no delay, is delivered on the next clock tick.
+        if now_ms <= self.bridge.now { return None; }
+        self.bridge.now = now_ms;
+        let timers = self.advance_timers(now_ms);
+        if !self.bridge.orders.is_empty() {
+            // Starts are handled locally. Only cancellations enter this queue.
+            self.bridge.orders.clear();
+            let waiting = &self.bridge.waiting;
+            self.bridge.due.retain(|(_,id,_)| waiting.binary_search_by_key(id,|w|w.id).is_ok());
+        }
+        let count = self.bridge.due.partition_point(|entry| entry.0 <= now_ms);
+        if count == 0 { return timers; }
+        let due = self.bridge.due.drain(..count).map(|(_,id,answer)| (id,answer)).collect();
+        match (timers, self.answer(due)) {
+            (Some(mut timer), Some(reply)) => {
+                timer.changed |= reply.changed;
+                timer.overflow = timer.overflow.or(reply.overflow);
+                timer.unhandled = timer.unhandled.or(reply.unhandled);
+                Some(timer)
+            }
+            (timer, reply) => timer.or(reply),
+        }
+    }
+}

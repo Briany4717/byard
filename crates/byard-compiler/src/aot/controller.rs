@@ -11,7 +11,10 @@ use std::fmt::Write as _;
 
 pub(super) struct Calls<'a> {
     sites: Vec<ControllerCallSite>,
-    methods: Vec<(&'a Interface, &'a Method)>,
+    pub(super) methods: Vec<(&'a Interface, &'a Method)>,
+    pub(super) script: Option<String>,
+    /// All possible writes and inferred fallbacks in an isolated preview.
+    pub(super) preview_store: super::preview::StoreTypes,
     declarations: String,
     contracts: String,
     variants: String,
@@ -29,9 +32,11 @@ pub(super) struct Calls<'a> {
 }
 
 impl<'a> Calls<'a> {
-    pub fn new(program: &ResolvedProgram) -> Self {
+    pub fn new(program: &ResolvedProgram, preview: bool) -> Self {
         Self {
             sites: controller_calls(program),
+            script: preview.then(String::new),
+            preview_store: super::preview::StoreTypes::default(),
             methods: Vec::new(),
             declarations: String::new(),
             contracts: String::new(),
@@ -75,7 +80,7 @@ impl<'a> Calls<'a> {
     }
 
     pub fn emit(&self, out: &mut String) {
-        if self.uses_data() || self.has_data_arguments() {
+        if self.uses_data() || self.has_data_arguments() || self.has_preview_store() {
             out.push_str(include_str!("data.in"));
         }
         if self.reads_data {
@@ -92,6 +97,20 @@ impl<'a> Calls<'a> {
         );
         out.push_str(&self.declarations);
         out.push_str(include_str!("orders.in"));
+        if let Some(script) = &self.script {
+            out.push_str(include_str!("preview.in"));
+            out.push_str(script);
+        } else {
+            out.push_str(
+                r"
+#[derive(Default)]
+struct Bridge { next: u64, waiting: Vec<Waiting>, orders: Vec<Order> }
+impl Bridge {
+    fn dispatch(&mut self, id:u64, call:Call) { self.orders.push(Order::Start{id,call}); }
+}
+",
+            );
+        }
     }
 
     pub fn methods(&self, out: &mut String, clock: bool, effects: bool, dynamic: bool) {
@@ -491,8 +510,10 @@ impl<'a> Lower<'a> {
             .and_then(|arm| self.checked_reply(arm, fields_of(api, item)))
             .filter(|read| read.field.is_some() || *item == Type::Any);
         self.calls.reads_data |= checked.is_some();
+        let preview_store = self.calls.script.is_some() && api.name == "Store";
+        let infer_get = preview_store && method.name == "get" && checked.is_none();
         let payload = if *item == Type::Any {
-            if checked.is_none() {
+            if checked.is_none() && !infer_get {
                 self.calls.reason = Some(unsupported(item));
                 return Err((*span, "Any requires a checked cast"));
             }
@@ -513,6 +534,7 @@ impl<'a> Lower<'a> {
         };
         let mut fields = String::new();
         let mut values = String::new();
+        let mut inferred = None;
         for (i, param) in method.params.iter().enumerate() {
             let Some(arg) = args.get(i) else {
                 let _ = writeln!(fields, "/// {:?}\np{i}: Data,", param.name);
@@ -521,6 +543,13 @@ impl<'a> Lower<'a> {
             };
             if data_parameter(&param.ty) && arg.name.is_none() && !arg.bind {
                 let value = self.data_argument(&arg.value, (api, &param.ty), env)?;
+                if preview_store && i == 1 {
+                    if method.name == "set" {
+                        self.calls.preview_store.write(&arg.value);
+                    } else if infer_get {
+                        inferred = Some(self.calls.preview_store.read(&arg.value)?);
+                    }
+                }
                 let _ = writeln!(fields, "/// {:?}\np{i}: Data,", param.name);
                 let _ = write!(values, "p{i}: {value},");
                 continue;
@@ -556,6 +585,12 @@ impl<'a> Lower<'a> {
             };
             let _ = writeln!(fields, "/// {:?}\np{i}: {ty},", param.name);
             let _ = write!(values, "p{i}: ({}){suffix},", self.expressions.owned(value));
+        }
+        if infer_get && inferred.is_none() {
+            return Err((
+                *span,
+                "preview Store.get needs a typed fallback or a checked cast",
+            ));
         }
         if !self.calls.methods.iter().any(|(a, _)| *a == api) {
             if self.calls.methods.iter().any(|(a, _)| a.name == api.name) {
@@ -722,6 +757,12 @@ impl<'a> Lower<'a> {
             if let Some(arm) = arm {
                 let mut local = held.child();
                 let payload_kind = match which {
+                    // A preview's err("...") delivers the literal to the arm.
+                    // Live dispatcher failures retain their structured shape.
+                    2 if self.calls.script.is_some() && method.err == Some(Type::Str) => {
+                        resumes.push_str("let _payload = Str::Owned(_value.message);");
+                        Kind::Str
+                    }
                     2 => {
                         let mut fields: Vec<_> = ["kind", "message"]
                             .into_iter()
@@ -753,6 +794,16 @@ impl<'a> Lower<'a> {
                             "let _payload = ByldRec{rec} {{ f0: Str::Owned(_value.kind), f1: Str::Owned(_value.message),{init} }};"
                         );
                         Kind::Record(rec)
+                    }
+                    0 if inferred.is_some() => {
+                        let Some((kind, variant, convert)) = inferred else {
+                            return Err((*span, "missing preview store type"));
+                        };
+                        let _ = write!(
+                            resumes,
+                            "let Data::{variant}(_held) = _value else {{ return false; }}; let _payload = {convert};"
+                        );
+                        kind
                     }
                     0 if payload.projection.is_empty() => Kind::None,
                     0 => {

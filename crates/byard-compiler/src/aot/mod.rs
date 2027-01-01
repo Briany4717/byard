@@ -24,6 +24,7 @@ mod menus;
 mod nav;
 mod overlay;
 mod platform;
+mod preview;
 mod rust;
 mod scroll;
 mod shortcut;
@@ -503,8 +504,8 @@ pub fn compile_with_vectors<'a>(
 }
 
 /// Compile the selected preview's call instead of the application entry point.
-/// A preview host must supply the virtual clock and isolate controller orders
-/// from live services. The returned module does not dispatch orders itself.
+/// Advance the returned view on the preview clock. Its scripted controller
+/// replies are isolated from live services and unmatched calls stay pending.
 #[cfg(not(target_family = "wasm"))]
 pub fn compile_preview_with_vectors<'a>(
     program: &'a ResolvedProgram,
@@ -512,7 +513,7 @@ pub fn compile_preview_with_vectors<'a>(
     preview: &'a crate::preview::Preview,
     read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<CompiledView<'a>, String> {
-    compile_assets(program, theme, &[], Some(&preview.root), read)
+    compile_assets(program, theme, &[], Some(preview), read)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -520,7 +521,7 @@ fn compile_assets<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
     includes: &'a [String],
-    entry: Option<&'a ViewDecl>,
+    entry: Option<&'a crate::preview::Preview>,
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate, generate_path};
@@ -639,7 +640,7 @@ fn lower_with_scopes<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
     includes: &'a [String],
-    entry: Option<&'a ViewDecl>,
+    entry: Option<&'a crate::preview::Preview>,
     controller_scopes: bool,
     translatable: bool,
     empty: HashSet<Span>,
@@ -660,9 +661,10 @@ fn lower_with_scopes<'a>(
         return Err(program.source_map.render_line(&error));
     }
     let root = entry
+        .map(|preview| &preview.root)
         .or_else(|| root_view(&program.views))
         .ok_or("project: error[aot]: missing entry view")?;
-    let calls = controller::Calls::new(program);
+    let calls = controller::Calls::new(program, entry.is_some());
     let anywhere = |counts: &dyn Fn(&Member) -> bool| {
         let mut seen = HashSet::new();
         any_member(
@@ -823,6 +825,12 @@ fn lower_with_scopes<'a>(
             translatable,
             lower.empty,
         );
+    }
+    if let Some(preview) = entry {
+        lower
+            .calls
+            .prepare_preview(preview)
+            .map_err(|(span, reason)| refusal(program, span, reason))?;
     }
     if theme.follows_system {
         // Its window takes the system's scheme, whatever the program reads.
@@ -1950,7 +1958,6 @@ impl<'a> Lower<'a> {
                 // Eagerly binding either end would read an uninitialized slot.
                 // The checker still rejects any cycle with an outside reader.
                 Member::Let { span, .. } if self.program.desugared.unused_cycles.contains(span) => {
-                    continue;
                 }
                 Member::Inject {
                     ty: Type::Named { name, .. },

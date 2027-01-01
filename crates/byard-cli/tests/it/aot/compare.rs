@@ -92,7 +92,7 @@ pub(super) enum Source {
     Text(String),
     Sample(String, Vec<ViewDeclaration>),
     /// A conformance case, including its packages and declarations.
-    Conformance(crate::conformance::Case),
+    Conformance(Box<crate::conformance::Case>),
 }
 
 /// One program of the corpus.
@@ -1153,11 +1153,6 @@ fn outcome(entry: &Entry, edition: Edition) -> Outcome {
         None => None,
         Some(address) => match byard_compiler::preview::find(&program.previews, address) {
             Err(error) => return Outcome::Failed(error.to_string()),
-            Ok(selected) if !selected.answers.is_empty() => {
-                return Outcome::Refused(format!(
-                    "preview host needs scripted answers for `{address}`"
-                ));
-            }
             Ok(selected) => Some(selected),
         },
     };

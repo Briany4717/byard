@@ -200,7 +200,8 @@ impl Case {
             return resolve(&self.program(), &self.packages, self.edition);
         }
         // The diagnostics suite runs without descriptors. For the execution
-        // comparison give both engines the same typed host, with no replies.
+        // comparison give both engines the same typed host. Only a preview
+        // script supplies replies.
         resolve_program_in(
             vec![SourceFile {
                 name: "main.byd".to_owned(),
@@ -390,7 +391,30 @@ impl PackageProvider for CasePackages<'_> {
                 err: None,
                 mode: Some(Mode::Read),
             };
+            let today = Method {
+                name: "today".into(),
+                doc: "".into(),
+                params: vec![Field {
+                    name: "city".into(),
+                    ty: Type::Str,
+                }],
+                secret: Vec::new(),
+                answer: Answer::Once(int()),
+                err: Some(Type::Str),
+                mode: Some(Mode::Read),
+            };
+            let ticks = Method {
+                name: "ticks".into(),
+                doc: "".into(),
+                params: Vec::new(),
+                secret: Vec::new(),
+                answer: Answer::Each(int()),
+                err: None,
+                mode: None,
+            };
             for (name, methods) in [
+                ("Weather", vec![today]),
+                ("Feed", vec![ticks]),
                 ("Downloads", vec![progress]),
                 ("Search", vec![find]),
                 ("Greeter", Vec::new()),

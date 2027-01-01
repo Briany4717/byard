@@ -72,6 +72,7 @@ use byard_core::{
 };
 use smithay_client_toolkit::compositor::{CompositorState, Region};
 use smithay_client_toolkit::output::OutputState;
+use smithay_client_toolkit::reexports::calloop::Dispatcher;
 use smithay_client_toolkit::reexports::calloop::EventLoop;
 use smithay_client_toolkit::reexports::calloop::LoopHandle;
 use smithay_client_toolkit::reexports::calloop::ping::make_ping;
@@ -79,7 +80,7 @@ use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::{GlobalList, registry_queue_init};
 use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
-use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
+use smithay_client_toolkit::reexports::client::{Connection, EventQueue, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
@@ -436,6 +437,17 @@ fn resolve_connection<E>(
     }
 }
 
+/// Answers what came for the shell while something else was being told: an
+/// extension's queue, or an embedded view's, takes everything out of the
+/// connection and leaves in this one what is the shell's. The loop waits for the
+/// socket, where there is nothing any more, so it would sleep over it.
+fn settle(queue: &mut EventQueue<Shell>, shell: &mut Shell) -> Result<(), ByardError> {
+    while queue.dispatch_pending(shell).map_err(platform_error)? > 0 {
+        shell.after_dispatch();
+    }
+    Ok(())
+}
+
 /// Runs the shell and always removes the main-thread dispatcher afterwards,
 /// including when the loop fails to start or the connection drops.
 fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
@@ -542,9 +554,13 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
 
     #[cfg(feature = "wayland")]
     shell.connect_extensions(cfg.extensions, globals, &event_loop, queue.handle());
-    WaylandSource::new(conn, queue)
-        .insert(loop_handle.clone())
-        .map_err(|e| platform_error(e.error))?;
+    let told = Dispatcher::new(
+        WaylandSource::new(conn, queue),
+        |(), queue, shell: &mut Shell| queue.dispatch_pending(shell),
+    );
+    loop_handle
+        .register_dispatcher(told.clone())
+        .map_err(platform_error)?;
     loop_handle
         .insert_source(ping_source, |(), _unit, shell: &mut Shell| shell.wake())
         .map_err(|e| platform_error(e.error))?;
@@ -640,6 +656,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
 
     #[cfg(feature = "wayland")]
     shell.dispatch_extensions();
+    settle(told.as_source_mut().queue(), &mut shell)?;
     while !shell.done && shell.fatal.is_none() {
         let now = Instant::now();
         for (id, vis) in shell.visibility.check_wayland_stalls(now) {
@@ -666,6 +683,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
             .dispatch(timeout, &mut shell)
             .map_err(platform_error)?;
         shell.after_dispatch();
+        settle(told.as_source_mut().queue(), &mut shell)?;
     }
     shell.host.on_exit();
     // No host is running after this, so `on_main` is closed before the
@@ -1795,7 +1813,7 @@ fn popup_parent(parent: RoleKind) -> PopupParent {
 #[cfg(test)]
 pub(crate) struct TestShell {
     pub(crate) shell: Shell,
-    pub(crate) queue: smithay_client_toolkit::reexports::client::EventQueue<Shell>,
+    pub(crate) queue: EventQueue<Shell>,
     _event_loop: EventLoop<'static, Shell>,
 }
 

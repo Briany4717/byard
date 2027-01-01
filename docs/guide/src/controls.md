@@ -1,5 +1,7 @@
 # Controls
 
+From a Byard checkout, run `cargo run -p byard-compiler --example element_reference` to print the built-in elements, their attributes and their events as Markdown.
+
 ```byld
 View Main() {
     var name = ""

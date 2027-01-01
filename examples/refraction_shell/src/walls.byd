@@ -1,0 +1,1002 @@
+// The shell's own wallpapers. Each is drawn, not stored, so it is sharp on any screen:
+// "coast/3" is a place and the number its shape comes from, and any number has one. What
+// has a sky can also be seen at any hour.
+
+// `way` is how it is drawn: "glass", "hills", "sea", "mesa", "silk", "mist" or "aurora".
+type Land = {
+    id: Str,
+    way: Str,
+    name: Str,
+    sky: List<Color>,
+    sun: Color,
+    land: List<Color>,
+    stars: Bool,
+}
+
+let lands: List<Land> = [
+    {
+        id: "light",
+        way: "glass",
+        name: "Refraction",
+        sky: [0xE9EEF5, 0xC9D6E6],
+        sun: 0xFFFFFF,
+        land: [0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF],
+        stars: false,
+    },
+    {
+        id: "dusk",
+        way: "glass",
+        name: "Refraction at night",
+        sky: [0x111724, 0x27324A],
+        sun: 0x0B0E13,
+        land: [0x0B0E13, 0x0B0E13, 0x0B0E13, 0x0B0E13],
+        stars: false,
+    },
+    {
+        id: "coast",
+        way: "sea",
+        name: "Coast",
+        sky: [0x7FB0C4, 0xF2D6B3],
+        sun: 0xFFF3DC,
+        land: [0x86A9B5, 0x5B8797, 0x2F5D69, 0x17353B],
+        stars: false,
+    },
+    {
+        id: "snow",
+        way: "hills",
+        name: "Snow",
+        sky: [0x9FBDD9, 0xF5E7E3],
+        sun: 0xFFFFFF,
+        land: [0xDBE5EE, 0xB7C9DA, 0x8CA6BF, 0x58738F],
+        stars: false,
+    },
+    {
+        id: "dune",
+        way: "hills",
+        name: "Dune",
+        sky: [0xDD9F77, 0xF7E0C6],
+        sun: 0xFFF4E0,
+        land: [0xDBA578, 0xC07F56, 0x8F5239, 0x55302A],
+        stars: false,
+    },
+    {
+        id: "forest",
+        way: "hills",
+        name: "Forest",
+        sky: [0xC5D6CB, 0xF1F1E4],
+        sun: 0xFFFFFF,
+        land: [0xA8BFAE, 0x70937C, 0x3F6753, 0x1E3B32],
+        stars: false,
+    },
+    {
+        id: "night",
+        way: "hills",
+        name: "Night",
+        sky: [0x0B1725, 0x2B5366],
+        sun: 0xF4ECD6,
+        land: [0x234656, 0x193542, 0x112733, 0x0A1820],
+        stars: true,
+    },
+    {
+        id: "lake",
+        way: "sea",
+        name: "Lake",
+        sky: [0x8FA3D9, 0xF6D9DC],
+        sun: 0xFFF7EC,
+        land: [0x9FA9CF, 0x6E7DB0, 0x3E4F86, 0x1E2A55],
+        stars: false,
+    },
+    {
+        id: "bloom",
+        way: "hills",
+        name: "Bloom",
+        sky: [0xF2A9B8, 0xFFE9DC],
+        sun: 0xFFFFFF,
+        land: [0xF0B3BF, 0xD98199, 0xA9557A, 0x5E2F55],
+        stars: false,
+    },
+    {
+        id: "mesa",
+        way: "mesa",
+        name: "Mesa",
+        sky: [0x6FB3CF, 0xFBE3C2],
+        sun: 0xFFF4DC,
+        land: [0xE3A27C, 0xCB7650, 0x9C4A36, 0x5A2A28],
+        stars: false,
+    },
+    {
+        id: "silk",
+        way: "silk",
+        name: "Silk",
+        sky: [0xEAF1FA, 0xD5E2F3],
+        sun: 0xFFFFFF,
+        land: [0x5AB4FF, 0x5FE3A1, 0xFFD36B, 0xFF8492, 0xB98BFF],
+        stars: false,
+    },
+    {
+        id: "ink",
+        way: "silk",
+        name: "Silk at night",
+        sky: [0x0B0E13, 0x161F2E],
+        sun: 0x0B0E13,
+        land: [0x0A5FCC, 0x008F4C, 0xC98500, 0xC81F44, 0x6A1FD6],
+        stars: false,
+    },
+    {
+        id: "mist",
+        way: "mist",
+        name: "Mist",
+        sky: [0xF3F5F9, 0xE6ECF5],
+        sun: 0xFFFFFF,
+        land: [0x8CCBFF, 0x9BF0C6, 0xFFE29A, 0xFFB0BA, 0xD3B6FF],
+        stars: false,
+    },
+    {
+        id: "glow",
+        way: "mist",
+        name: "Mist at night",
+        sky: [0x0B0E13, 0x121925],
+        sun: 0x0B0E13,
+        land: [0x0A6CF0, 0x00A85A, 0xE89A00, 0xE82A50, 0x8126F2],
+        stars: false,
+    },
+    {
+        id: "aurora",
+        way: "aurora",
+        name: "Aurora",
+        sky: [0x060B16, 0x14303E],
+        sun: 0xF4ECD6,
+        land: [0x1B3A46, 0x12272F, 0x0C1A21, 0x070F14],
+        stars: true,
+    },
+]
+let seeds = [3, 8, 14]
+let drawn = lands.map(l => "{l.id}/3")
+
+// The sets one chooses from.
+let sets = [
+    { id: "all", name: "All" },
+    { id: "glass", name: "Refraction" },
+    { id: "places", name: "Places" },
+    { id: "shapes", name: "Shapes" },
+    { id: "yours", name: "Yours" },
+]
+
+fn setOf(way: Str) -> Str =>
+    way == "glass" ? "glass" : ["silk", "mist"].contains(way) ? "shapes" : "places"
+
+// The ones of a set, one for each place.
+fn ofSet(set: Str) -> List<Str> =>
+    lands.filter(l => set == "all" || setOf(l.way) == set).map(l => "{l.id}/3")
+
+fn landOf(wall: Str) -> Land? => lands.find(l => wall.startsWith("{l.id}/"))
+
+fn seedOf(wall: Str) -> Int => (wall.split("/").last() ?? "3").toInt() ?? 3
+
+// Whether it is another with each hour of the day.
+fn hasHours(wall: Str) -> Bool => !["silk", "mist", "aurora", ""].contains(landOf(wall)?.way ?? "")
+
+// How high a hill is at `at`, from 0 to 1 across, as a share of the picture.
+fn hill(base: Float, tall: Float, from: Float, at: Float) -> Float =>
+    base + tall * ((at * 5.1 + from).sin() * 0.55 + (at * 11.3 + from * 2.1).sin() * 0.28
+            + (at * 23.0 + from * 3.7).sin() * 0.1)
+
+fn wallName(wall: Str) -> Str =>
+    landOf(wall)?.name ?? (wall == "" ? "Not from here" : (wall.split("/").last() ?? ""))
+
+// How much of a night an hour is, from 0 to 1, and how much of a dawn or a dusk.
+fn nightAt(at: Float) -> Float =>
+    at < 12.0 ? ((7.4 - at) / 2.4).max(0.0).min(1.0) : ((at - 19.0) / 2.2).max(0.0).min(1.0)
+
+fn warmAt(at: Float) -> Float =>
+    (1.0 - ((at < 12.0 ? at - 6.8 : at - 18.8).abs() / 1.9)).max(0.0)
+
+// A colour of the land at an hour, and one of the sky. Under 0 is the hour it was made for.
+fn earthAt(c: Color, at: Float) -> Color =>
+    at < 0.0 ? c : c.mix(0x8A3A5C, warmAt(at) * 0.36).mix(0x081222, nightAt(at) * 0.78)
+
+fn skyAt(c: Color, low: Bool, at: Float) -> Color =>
+    at < 0.0
+    ? c
+    : c
+.mix(low ? 0xFF8A4F : 0x5B4FA6, warmAt(at) * (low ? 0.86 : 0.55))
+.mix(low ? 0x1D3A55 : 0x060C1A, nightAt(at) * 0.9)
+
+// The hour a wallpaper is seen at, as it was asked for: the one it is, one that stays, or
+// the one it was made for.
+fn hourFor(follows: Bool, still: Float, time: Str) -> Float =>
+    follows && time != ""
+    ? (time.slice(11, 13).toInt() ?? 12) + ((time.slice(14, 16).toInt() ?? 0) / 10) / 6.0
+    : still
+
+// A wallpaper by its name: one of these, or a picture of somebody's.
+View Scene(
+    name: Str,
+    w: Float,
+    h: Float,
+    r: Float = 0.0,
+    at: Float = -1.0,
+    whole: Bool = false,
+) {
+    let way = landOf(name)?.way ?? ""
+
+    match way {
+        "" => { Image(name) #[width: w, height: h, radius: r, fit: whole ? contain : cover] }
+        "glass" => { Beam(name: name, w: w, h: h, at: at) }
+        "silk" => { Silk(name: name, w: w, h: h) }
+        "mist" => { Mist(name: name, w: w, h: h) }
+        else => { Landscape(name: name, w: w, h: h, at: at) }
+    }
+}
+
+// The wallpaper in use, as it is set: at its hour, and as quiet as one wants it.
+View Backdrop(name: Str, w: Float, h: Float) {
+    inject Look as look
+    inject Desk as desk
+
+    ZStack #[width: w, height: h, alignment: top_start, interactive: false, bg: 0xFF0E1217] {
+        Scene(
+            name: name,
+            w: w,
+            h: h,
+            at: hourFor(look.follows, look.hour, desk.time),
+            whole: look.whole,
+        )
+        when look.dim > 0.0 {
+            Box #[width: w, height: h, bg: 0xFF0B0E13, opacity: look.dim * 0.75]
+        }
+    }
+}
+
+// Where the glass of a picture is, and how the beam goes through it. The first one has it in
+// the middle.
+type Glass = { x: Float, y: Float, d: Float, turn: Float }
+
+fn glassOf(name: Str, w: Float, h: Float) -> Glass => {
+    let n = seedOf(name)
+    {
+        x: w * (0.37 + (n * 13) % 31 / 100.0),
+        y: h * (0.43 + (n * 7) % 13 / 100.0),
+        d: h * (0.46 + (n * 11) % 19 / 100.0),
+        turn: 10.0 + (n * 29 + 25) % 52,
+    }
+}
+
+// With an hour of its own it is the light one by day and the dark one by night.
+fn isNight(name: Str, at: Float) -> Bool =>
+    at < 0.0 ? name.startsWith("dusk") : nightAt(at) > 0.5
+
+fn skyOf(dark: Bool) -> List<Color> => landOf(dark ? "dusk/1" : "light/1")?.sky ?? lands[0].sky
+
+// The shell's own picture: a beam of the five lights, and the glass that bends it. The
+// number says from where the beam comes and where the glass is.
+private View Beam(name: Str, w: Float, h: Float, at: Float) {
+    let dark = isNight(name, at)
+    let sky = skyOf(dark)
+    let glass = glassOf(name, w, h)
+
+    ZStack #[width: w, height: h, alignment: top_start, interactive: false] {
+        Box #[width: w, height: h, gradient: (angle: 70deg, from: sky[0], to: sky[1])]
+        Ray(
+            cx: glass.x,
+            cy: glass.y,
+            long: (w + h) * 1.1,
+            wide: glass.d * 0.3,
+            turn: glass.turn,
+            dark: dark,
+        )
+        Box #[
+            width: glass.d,
+            height: glass.d,
+            translate: (glass.x - glass.d / 2.0, glass.y - glass.d / 2.0),
+        ] { Sunny(d: glass.d, dark: dark, lean: glass.turn + 4.0) }
+    }
+}
+
+// The beam alone, for what is to go over it.
+View Rays(w: Float, h: Float, dark: Bool) {
+    let sky = skyOf(dark)
+
+    ZStack #[width: w, height: h, alignment: top_start, interactive: false] {
+        Box #[width: w, height: h, gradient: (angle: 70deg, from: sky[0], to: sky[1])]
+        Ray(
+            cx: w / 2.0,
+            cy: h / 2.0,
+            long: (w + h) * 1.1,
+            wide: h * 0.2,
+            turn: 13.0,
+            dark: dark,
+        )
+    }
+}
+
+View Ray(
+    cx: Float,
+    cy: Float,
+    long: Float,
+    wide: Float,
+    turn: Float,
+    dark: Bool,
+    faint: Float = 1.0,
+) {
+    Box #[
+        width: long,
+        height: wide,
+        translate: (cx - long / 2.0, cy - wide / 2.0),
+        rotate: -turn * 1deg,
+        opacity: (dark ? 1.0 : 0.92) * faint,
+        gradient: (
+            angle: 90deg,
+            stops: dark
+                ? [
+                    0x002E9BFF, 0xFF0A84FF, 0xFF00E36F, 0xFFFFB800, 0xFFFF2F4E, 0xFF8B2EFF,
+                    0x008B2EFF,
+                ]
+                : [
+                    0x007CC4FF, 0xFF5AB4FF, 0xFF5FE3A1, 0xFFFFD36B, 0xFFFF8492, 0xFFB98BFF,
+                    0x00B98BFF,
+                ],
+            at: [0, 0.14, 0.32, 0.5, 0.68, 0.86, 1],
+        ),
+    ]
+}
+
+private View Landscape(name: Str, w: Float, h: Float, at: Float) {
+    let now = landOf(name) ?? lands[2]
+    let seed = seedOf(name) * 1.0
+    let sea = now.way == "sea"
+    let bases = sea ? [0.5, 0.8, 0.88, 0.97] : [0.5, 0.62, 0.75, 0.9]
+    let talls = [0.1, 0.09, 0.08, 0.07]
+    // Finer on a wide screen.
+    let steps = w > 1200.0 ? 96 : 40
+    let dark = at < 0.0 ? (now.stars ? 1.0 : 0.0) : now.stars ? 1.0 : nightAt(at)
+    // Without an hour the sun is where the picture was made to have it. With one it goes
+    // from one side to the other, and the moon has the night.
+    let day = ((at - 6.4) / 12.4).max(0.0).min(1.0)
+    let moon = at >= 0.0 && nightAt(at) > 0.5
+    let sx = at < 0.0 ? 0.68 : moon ? 0.72 : 0.12 + day * 0.76
+    let sy = at < 0.0 ? 0.36 : moon ? 0.24 : 0.5 - (day * 3.14159).sin() * 0.3
+    // A flat top and a fall: what wind leaves of a hill.
+    let shape = (n: Int, x: Float) => now.way == "mesa" && n < 3
+        ? bases[n] - talls[n] * 1.5
+        * (((x * (5.0 - n) + seed * 0.37 + n * 0.41).sin() * 5.0).max(-1.0).min(1.0) * 0.5
+                + ((x * (11.0 - n) + seed * 0.71 + n).sin() * 6.0).max(-1.0).min(1.0) * 0.18)
+        : hill(bases[n], talls[n], seed * 1.7 + n * 2.3, x)
+
+    ZStack #[width: w, height: h, alignment: top_start, interactive: false] {
+        Box #[
+            width: w,
+            height: h,
+            gradient: (
+                angle: 90deg,
+                from: skyAt(now.sky[0], false, at),
+                mid: skyAt(now.sky[1], true, at),
+                to: skyAt(now.sky[1], true, at),
+                mid_pos: 0.72,
+            ),
+        ]
+        when now.way == "aurora" { Curtains(w: w, h: h, seed: seed) }
+        Canvas #[width: w, height: h] {
+            when dark > 0.15 {
+                for i in 0..46 {
+                    circle(
+                        cx: (i * i * 73 + i * 377 + 91) % 1000 / 1000.0 * w,
+                        cy: (i * i * 29 + i * 131 + 37) % 500 / 1000.0 * h,
+                        r: (i % 5 == 0 ? 1.7 : 0.9) * (h / 900.0).max(0.4),
+                        fill: 0xFFFFFF,
+                        opacity: (0.35 + (i % 4) * 0.15) * dark,
+                    )
+                }
+            }
+            circle(
+                cx: w * sx,
+                cy: h * sy,
+                r: h * (moon ? 0.05 : now.way == "aurora" ? 0.04 : 0.085),
+                fill: moon ? 0xF4ECD6 : now.sun.mix(0xFFB072, at < 0.0 ? 0.0 : warmAt(at) * 0.7),
+            )
+            path(fill: earthAt(now.land[0], at)) {
+                move(0, h)
+                for i in 0..steps + 1 { line(i * w / steps, h * shape(0, i * 1.0 / steps)) }
+                line(w, h)
+                close()
+            }
+            when sea {
+                rect(
+                    x: 0,
+                    y: h * 0.6,
+                    w: w,
+                    h: h * 0.4,
+                    fill: earthAt(
+                        now.id == "coast" ? 0x4F8EA0 : now.land[1].mix(now.sky[0], 0.5),
+                        at,
+                    ),
+                )
+                path(
+                    fill: skyAt(now.sky[1], true, at).alpha(moon ? 0.16 : 0.45),
+                ) {
+                    move(w * (sx - 0.1), h * 0.6)
+                    line(w * (sx + 0.1), h * 0.6)
+                    line(w * (sx + 0.04), h * 0.82)
+                    line(w * (sx - 0.05), h * 0.82)
+                    close()
+                }
+            }
+            for n in 1..4 {
+                path(fill: earthAt(now.land[n], at)) {
+                    move(0, h)
+                    for i in 0..steps + 1 { line(i * w / steps, h * shape(n, i * 1.0 / steps)) }
+                    line(w, h)
+                    close()
+                }
+            }
+        }
+    }
+}
+
+// The light that hangs in a cold sky: three curtains, each fading upwards.
+private View Curtains(w: Float, h: Float, seed: Float) {
+    let steps = w > 1200.0 ? 72 : 32
+
+    Canvas #[width: w, height: h] {
+        for n in 0..3 {
+            path(
+                gradient: (
+                    kind: linear,
+                    angle: 90deg,
+                    stops: [
+                        0x0000E38A, [0x4D8B2EFF, 0x5900C9A0, 0x3D0A84FF][n],
+                        [0x8C3FF0B0, 0xA63FE88F, 0x6600E3C0][n], 0x0000E38A,
+                    ],
+                    at: [0, 0.35, 0.82, 1],
+                ),
+            ) {
+                move(0, h * (0.04 + n * 0.05))
+                line(w, h * (0.02 + n * 0.06))
+                for i in 0..steps + 1 {
+                    line(
+                        w - i * w / steps,
+                        h
+                            * hill(
+                                0.33 + n * 0.08,
+                                0.16,
+                                seed * 1.3 + n * 1.9,
+                                1.0 - i * 1.0 / steps,
+                            ),
+                    )
+                }
+                close()
+            }
+        }
+    }
+}
+
+// The five lights as cloth, one over the other.
+private View Silk(name: Str, w: Float, h: Float) {
+    let now = landOf(name) ?? lands[0]
+    let seed = seedOf(name) * 1.0
+    let steps = w > 1200.0 ? 72 : 32
+
+    ZStack #[width: w, height: h, alignment: top_start, interactive: false] {
+        Box #[width: w, height: h, gradient: (angle: 70deg, from: now.sky[0], to: now.sky[1])]
+        Canvas #[width: w, height: h] {
+            for n in 0..5 {
+                path(
+                    gradient: (
+                        kind: linear,
+                        angle: 62deg,
+                        from: now.land[n].mix(now.sky[0], now.id == "ink" ? 0.62 : 0.28),
+                        to: now.id == "ink"
+                            ? now.land[n]
+                            : now.land[(n + 1) % 5].mix(now.sky[1], 0.08),
+                    ),
+                ) {
+                    move(0, h)
+                    for i in 0..steps + 1 {
+                        line(
+                            i * w / steps,
+                            h * hill(
+                                0.34 + n * 0.14 + (i * 1.0 / steps - 0.5) * (0.16 - n * 0.05),
+                                0.17,
+                                seed * 0.9 + n * 0.55,
+                                i * 0.62 / steps,
+                            ),
+                        )
+                    }
+                    line(w, h)
+                    close()
+                }
+            }
+        }
+    }
+}
+
+// The five lights without an edge.
+private View Mist(name: Str, w: Float, h: Float) {
+    let now = landOf(name) ?? lands[0]
+    let n = seedOf(name)
+
+    ZStack #[width: w, height: h, alignment: top_start, interactive: false] {
+        Box #[width: w, height: h, gradient: (angle: 70deg, from: now.sky[0], to: now.sky[1])]
+        for i, c in now.land {
+            Box #[
+                width: w,
+                height: h,
+                gradient: (
+                    kind: radial,
+                    center: (
+                        (i * 37 + n * 23 + 8) % 100 / 100.0,
+                        (i * 53 + n * 31 + 12) % 100 / 100.0,
+                    ),
+                    radius: 0.5 + (i * 17 + n * 7) % 20 / 100.0,
+                    from: c.alpha(0.85),
+                    to: c.alpha(0.0),
+                ),
+            ]
+        }
+    }
+}
+
+// ── The app that chooses one ──
+
+store WallLine {
+    set: Str = "all",
+    // What was there when it was opened, to go back to.
+    was: Str = "",
+    wasHour: Float = -1.0,
+    mine: List<Str> = [],
+}
+
+// What can be chosen now. The one in use is among them with the number it has.
+fn choices(set: Str, mine: List<Str>, wall: Str) -> List<Str> => {
+    let all = set == "yours" ? mine : set == "all" ? ofSet("all") + mine : ofSet(set)
+    let own = landOf(wall)
+    own == none ? all : all.map(x => x.startsWith("{own?.id ?? ""}/") ? wall : x)
+}
+
+// Moves along the ones there are, round the end.
+fn nextTo(list: List<Str>, wall: Str, by: Int) -> Str =>
+    list.len == 0 ? wall : list[(list.indexOf(wall).max(0) + by + list.len * 8) % list.len]
+
+// A number nobody has seen, from the moment it is asked for.
+fn anySeed(time: Str, was: Int) -> Int => (secondsOf(time) * 37 + was * 11 + 5) % 97 + 1
+
+// Chooses the wallpaper. What is in the middle is at once what is behind everything, so one
+// chooses by looking at the desktop.
+View Walls() {
+    inject Here as here
+    inject Look as look
+    inject Files as files
+    inject Place as place
+    inject WallLine as line
+
+    let list = choices(line.set, line.mine, look.wall)
+
+    on mount => {
+        line.was = look.wall
+        line.wasHour = look.hour
+        files.dir("~/Pictures") each now => line.mine = (now ?? []).filter(
+            e => isPicture(e.name),
+        ).map(e => "{place.root}/Pictures/{e.name}")
+    }
+    Title(name: "Wallpapers", sub: wallName(look.wall))
+    Still {
+        // With all the screen the hand goes down, and the rest is for the wallpaper itself.
+        ZStack #[
+            width: here.wide,
+            height: here.full ? here.tall : 228.0 + tuningH(look.wall),
+            alignment: top_start,
+        ] {
+            Placed(y: here.full ? here.tall - 268.0 : 0.0, w: here.wide) {
+                Fan(list: list, w: here.wide, h: here.full ? 260.0 : 212.0)
+            }
+            Placed(y: here.full ? 0.0 : 228.0, w: here.full ? 440.0.min(here.wide) : here.wide) {
+                Tuning()
+            }
+        }
+    }
+}
+
+// As tall as what can be changed in it.
+fn tuningH(wall: Str) -> Float => landOf(wall) != none && hasHours(wall) ? 303.0 : 183.0
+
+// Something put at a height, which goes there when it changes.
+private View Placed(y: Float, w: Float, content) {
+    inject Theme as t
+    inject Ground as g
+
+    provide Ground(x: g.x, y: g.y + y, top: g.top, end: g.end, over: g.over)
+    Box #[translate.y: y with t.springBecome] { Half(w: w) { content } }
+}
+
+// The ones there are, as a hand of cards: the middle one open, and the others thinner the
+// further they are. Pressing one, the arrows or the wheel bring it to the middle.
+View Fan(list: List<Str>, w: Float, h: Float) {
+    inject Theme as t
+    inject Look as look
+    inject Here as here
+    inject Ground as g
+    inject Desk as desk
+    var me: Spot = nowhere
+    var rolled = 0.0
+
+    let i = list.indexOf(look.wall)
+    let mid = i.max(0)
+    let open = h * 1.62
+    let sides = here.full
+        ? [1.0, 0.34, 0.21, 0.13, 0.1, 0.08, 0.06, 0.05]
+        : [1.0, 0.26, 0.14, 0.08, 0.05, 0.05, 0.05, 0.05]
+    // As many at each side as there is room for.
+    let reach = (1..8).filter(
+        n => open * (0.5 + sides.slice(1, n + 1).reduce(0.0, (a, v) => a + v))
+            + n * 10.0 <= w / 2.0 + 4.0,
+    ).len.min((list.len - 1) / 2).max(list.len > 1 ? 1 : 0)
+    let at: Spot = { x: g.x + me.x, y: g.y + me.y, w: me.w, h: me.h }
+    let gone = g.over.any(s => meets(at, s, 3.0))
+    let wide = (d: Int) => open * sides[d.abs().min(7)]
+    // Where the one that is `d` from the middle starts.
+    let from = (d: Int) => {
+        let between = (1..d.abs()).reduce(0.0, (a, n) => a + wide(n) + 10.0)
+        d == 0
+            ? (w - open) / 2.0
+            : d > 0
+            ? (w + open) / 2.0 + 10.0 + between
+            : (w - open) / 2.0 - 10.0 - between - wide(d)
+    }
+
+    ZStack #[
+        width: w,
+        height: h,
+        shrink: 0,
+        alignment: start,
+        a11y_role: group,
+        a11y_label: "The wallpapers",
+        opacity: gone ? 0.0 : 1.0 with t.springPress,
+        interactive: !gone,
+        pointer_down => desk.bodies = raised(desk.bodies, here.id),
+        wheel(e) => {
+            // A notch of a wheel is one, and a hand on a trackpad goes as far as it goes.
+            let by = (e.dy.abs() > e.dx.abs() ? e.dy : e.dx) * (e.precise ? 0.02 : 1.0)
+            rolled = rolled + by
+            if rolled.abs() >= 1.0 {
+                look.wall = nextTo(list, look.wall, rolled > 0.0 ? 1 : -1)
+                rolled = 0.0
+            }
+        },
+    ] {
+        on measure => me = { x: it.x, y: it.y, w: it.w, h: it.h }
+        when list.len == 0 {
+            Hint(icon: "image", said: "What you keep in Pictures shows here")
+        }
+        for k, one in list key "{landOf(one)?.id ?? one}" {
+            // The way round that is the shortest, when they go all round.
+            let d = (k - mid + list.len + list.len / 2) % list.len - list.len / 2
+            when d.abs() <= reach {
+                Card(
+                    name: one,
+                    x: from(d),
+                    w: wide(d),
+                    h: h * (1.0 - d.abs() * 0.07).max(0.6),
+                    open: open,
+                    tall: h,
+                    on: k == i,
+                    on_tap: { look.wall = one },
+                )
+            }
+        }
+    }
+    shortcut "Left" #[repeat: true] => look.wall = nextTo(list, look.wall, -1)
+    shortcut "Right" #[repeat: true] => look.wall = nextTo(list, look.wall, 1)
+}
+
+private View Card(
+    name: Str,
+    x: Float,
+    w: Float,
+    h: Float,
+    open: Float,
+    tall: Float,
+    on: Bool,
+    on_tap: Fn(),
+) {
+    inject Theme as t
+    inject Look as look
+    inject Desk as desk
+
+    let round = (on ? 44.0 : 26.0) * look.round
+
+    Box #[
+        width: w with t.springSettle,
+        height: h with t.springSettle,
+        translate.x: x with t.springSettle,
+        radius: round.min(w / 2.0),
+        shrink: 0,
+        shadow: (y: 10, blur: 28, color: 0x40000000),
+        bg: t.paper000,
+        a11y_role: button,
+        a11y_label: wallName(name),
+        a11y_selected: on,
+        tap => on_tap(),
+    ] {
+        on enter { opacity: 0.0, scale: 0.6 }
+        on leave { opacity: 0.0 with anim.easeIn(140ms), scale: 0.6 with anim.easeIn(160ms) }
+        on hover { scale: on ? 1.0 : 1.04 with t.springForm }
+        on pressed { scale: 0.97 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 3, outline_offset: 3 }
+        when landOf(name) == none {
+            Image(name) #[
+                width: w with t.springSettle,
+                height: h with t.springSettle,
+                radius: round.min(w / 2.0),
+                fit: cover,
+            ]
+        } else {
+            Clip #[
+                rrect: round.min(w / 2.0),
+                width: w with t.springSettle,
+                height: h with t.springSettle,
+            ] {
+                ZStack #[
+                    width: w with t.springSettle,
+                    height: h with t.springSettle,
+                    alignment: center,
+                ] {
+                    Box #[width: open, height: tall, shrink: 0] {
+                        Scene(
+                            name: name,
+                            w: open,
+                            h: tall,
+                            at: hourFor(look.follows, look.hour, desk.time),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What can be changed in the one that is in use.
+private View Tuning() {
+    inject Theme as t
+    inject Here as here
+    inject Look as look
+    inject Desk as desk
+    inject WallLine as line
+
+    let own = landOf(look.wall)
+
+    Group(joined: true) {
+        when own != none && hasHours(look.wall) {
+            Line(
+                icon: "sun",
+                name: "The light of each hour",
+                sub: look.follows ? "It is the hour it is" : "",
+                knob: look.follows,
+                on_tap: { look.follows = !look.follows },
+            )
+            when !look.follows {
+                Slide(
+                    name: "Its hour",
+                    icon: "clock",
+                    value: (look.hour < 0.0 ? 12.0 : look.hour) / 24.0,
+                    said: look.hour < 0.0
+                        ? "As it is"
+                        : "{twoOf(look.hour.floor())}:{twoOf((look.hour * 2.0).floor() % 2 * 30)}",
+                    on_move: {|to| look.hour = (to * 47.9).floor() / 2.0 },
+                )
+            }
+        }
+        when own != none {
+            Slide(
+                name: "Its shape",
+                icon: "sliders",
+                value: (seedOf(look.wall) - 1) / 98.0,
+                said: "{seedOf(look.wall)}",
+                on_move: {|to| look.wall = "{own?.id ?? ""}/{1 + (to * 98.0).round()}" },
+            )
+        } else when look.wall != "" {
+            Line(
+                icon: "image",
+                name: "Show all of it",
+                sub: "It may leave an edge",
+                knob: look.whole,
+                on_tap: { look.whole = !look.whole },
+            )
+        }
+        Slide(
+            name: "Quieter",
+            icon: "moon",
+            value: look.dim,
+            on_move: {|to| look.dim = to },
+        )
+        Line(
+            icon: "refresh",
+            name: "Another one",
+            lead: none,
+            todo: look.turns == "never"
+                ? "Never"
+                : look.turns == "hour" ? "Each hour" : "Each day",
+            on_do: {
+                look.turns = look.turns == "never" ? "hour" : look.turns == "hour" ? "day" : "never"
+                look.pool = line.set
+            },
+        )
+    }
+}
+
+View WallsTop() {
+    inject WallLine as line
+
+    for one in sets {
+        Word(name: one.name, on: line.set == one.id, on_tap: { line.set = one.id })
+    }
+}
+
+View WallsFoot() {
+    inject Look as look
+    inject WallLine as line
+
+    let list = choices(line.set, line.mine, look.wall)
+
+    Tool(
+        icon: "undo",
+        label: "The one there was", key: "u",
+        off: look.wall == line.was && look.hour == line.wasHour,
+        on_tap: {
+            look.wall = line.was
+            look.hour = line.wasHour
+        },
+    )
+    Tool(icon: "previous", label: "The one before", key: "[", on_tap: {
+        look.wall = nextTo(list, look.wall, -1)
+    })
+    Do(name: "Surprise me", key: "r", on_tap: {
+        let n = anySeed(now(), seedOf(look.wall))
+        let one = ofSet(line.set == "yours" ? "all" : line.set)
+        look.wall = "{landOf(one[n % one.len])?.id ?? "coast"}/{n}"
+    })
+    Tool(icon: "next", label: "The next one", key: "]", on_tap: {
+        look.wall = nextTo(list, look.wall, 1)
+    })
+    Tool(
+        icon: "eye-off",
+        label: look.wall == "" ? "One of these" : "None of them, what was there before shows",
+        on: look.wall == "",
+        on_tap: { look.wall = look.wall == "" ? "coast/3" : "" },
+    )
+}
+
+// A picture is itself, with nothing round it.
+View Picture(
+    src: Str,
+    w: Float,
+    h: Float,
+    r: Float = 26.0,
+    on: Bool = false,
+    label: Str,
+    tag: Str = "",
+    // It is a film, or the last one of the camera.
+    play: Bool = false,
+    marks: Bool = false,
+    turn: Int = 0,
+    on_tap: Fn(),
+    on_menu: Fn(Float, Float) = {|x, y| },
+) {
+    inject Theme as t
+    inject Ground as g
+    inject Look as look
+    inject Keys as keys
+    inject Layer as layer
+    var me: Spot = nowhere
+
+    let at: Spot = { x: g.x + me.x, y: g.y + me.y, w: me.w, h: me.h }
+    let gone = me.w > 0.0
+        && (at.y < g.top - 12.0 || at.y + at.h > g.end + 10.0 || g.over.any(s => meets(at, s, 3.0)))
+    let round = ((on ? 50.0 : r) * look.round).min(h / 2.0)
+
+    ZStack #[
+        width: w,
+        height: h,
+        shrink: 0,
+        alignment: bottom_start,
+        origin: center,
+        radius: round,
+        scale: gone ? 0.1 : 1.0 with anim.stagger(t.springSettle, 14ms, turn),
+        opacity: gone ? 0.0 : 1.0 with anim.stagger(t.springPress, 14ms, turn),
+        interactive: !gone,
+        a11y_hidden: gone,
+        shadow: (y: 10, blur: 26, color: 0x38000000),
+        outline: t.glowText1.alpha(on ? 1.0 : 0.0) with t.springPress,
+        outline_width: 3,
+        outline_offset: 3,
+        a11y_role: button,
+        a11y_label: label,
+        a11y_selected: on,
+        tap => on_tap(),
+        secondary => on_menu(at.x, at.y + at.h),
+    ] as me {
+        on enter { scale: 0.3, opacity: 0.0 }
+        on leave { scale: 0.3 with anim.easeIn(160ms), opacity: 0.0 with anim.easeIn(140ms) }
+        on hover { scale: gone ? 0.1 : 1.03 }
+        on pressed { scale: 0.965 }
+        on focus_visible { outline: t.glowText1 }
+        on measure => me = { x: it.x, y: it.y, w: it.w, h: it.h }
+        when keys.on && keys.shown.contains(layer.name) && !gone {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: -17,
+                    interactive: false,
+                ] { Mark(word: label, key: "", quick: false, on_press: { on_tap() }) }
+            }
+        }
+        Clip #[rrect: round, width: w, height: h] {
+            Scene(name: src, w: w, h: h, r: round)
+        }
+        when play {
+            Box #[width: w, height: h, align: center, justify: center, interactive: false] {
+                Box #[
+                    width: 58,
+                    height: 58,
+                    radius: 29,
+                    align: center,
+                    justify: center,
+                    bg: 0xE6FFFFFF,
+                ] {
+                    Glyph(name: "play", size: 28.0, color: 0xFF0E1217)
+                }
+            }
+        }
+        when marks {
+            Canvas #[width: w, height: h, interactive: false] {
+                for c in [[0, 0], [1, 0], [0, 1], [1, 1]] {
+                    path(stroke: 0xCCFFFFFF, stroke_width: 4, cap: round, join: round) {
+                        move(c[0] == 0 ? 34.0 : w - 34.0, c[1] == 0 ? 62.0 : h - 62.0)
+                        line(c[0] == 0 ? 34.0 : w - 34.0, c[1] == 0 ? 46.0 : h - 46.0)
+                        quad(
+                            c[0] == 0 ? 34.0 : w - 34.0,
+                            c[1] == 0 ? 34.0 : h - 34.0,
+                            c[0] == 0 ? 46.0 : w - 46.0,
+                            c[1] == 0 ? 34.0 : h - 34.0,
+                        )
+                        line(c[0] == 0 ? 62.0 : w - 62.0, c[1] == 0 ? 34.0 : h - 34.0)
+                    }
+                }
+            }
+        }
+        when tag != "" {
+            Box #[
+                height: 30,
+                radius: 15,
+                p: (0, 13),
+                m: (0, 0, 8, 10),
+                align: center,
+                justify: center,
+                bg: t.paper000,
+                interactive: false,
+            ] {
+                Text(tag) #[typo: t.chip, color: t.ink100, max_lines: 1, max_width: w - 40.0]
+            }
+        }
+    }
+}
+
+// Every wallpaper at four hours, for `byard shot --preview "Hues/all of them"`.
+View Hues() {
+    Column #[gap: 8, p: 8] {
+        for land in lands key land.id {
+            Row #[gap: 8] {
+                for at in [-1.0, 7.0, 13.0, 19.2, 23.0] {
+                    Clip #[rrect: 18, width: 300, height: 170] {
+                        Scene(name: "{land.id}/3", w: 300.0, h: 170.0, at: at)
+                    }
+                }
+            }
+        }
+    }
+}
+
+preview "all of them" {
+    Hues()
+}

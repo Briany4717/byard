@@ -1,0 +1,204 @@
+// Everything that is pressed has a letter. Super shows them, each over its own, and pressing
+// one is pressing what is under it. The ones in the light of the app answer to Ctrl and the
+// same letter too, without asking to see them.
+
+// What wants a letter: what it says, and the letter it always has, if it has one.
+// `soon` is of the ones that choose before the rest.
+type Want = { id: Str, word: Str, key: Str, soon: Bool }
+
+store Keys {
+    on: Bool = false,
+    next: Int = 0,
+    wants: List<Want> = [],
+    given: Map<Str, Str> = [:],
+    // The first letter of the ones that have two.
+    begun: Str = "",
+    // What the letters are for now: the app in front and what is always there, or only what
+    // came out over them.
+    shown: List<Str> = [],
+    // What was pressed, until it hears of it.
+    press: Str = "",
+    // The same for a swipe, by its letter.
+    stroke: Str = "",
+    // Super is held, and the letters go when it is let go.
+    held: Bool = false,
+    // One was pressed with Super held, so letting it go says nothing.
+    spent: Bool = false,
+}
+
+// What is being drawn, as far as its letters go: nothing for what is always there, and the
+// name of an app or of what came out over the rest.
+context Layer { name: Str = "" }
+
+let keyboard: List<Str> = "asdfghjklqwertyuiopzxcvbnm1234567890".split("").filter(k => k != "")
+// What the ones with two letters start with, once there are too many for one.
+let firstOfTwo: List<Str> = ["z", "x", "j", "q", "w"]
+
+// The letters something may have, the best first: how its words start, then the rest of them.
+fn wishes(word: Str) -> List<Str> => {
+    let words = word.toLower().split(" ").filter(w => w != "")
+    words.map(w => w.slice(0, 1)) + word.toLower().split("") + keyboard
+}
+
+// The letter each has. The ones with one of their own have it, and the others take in turn
+// what is left.
+fn lettersOf(wants: List<Want>) -> Map<Str, Str> => {
+    let many = wants.len > 28
+    let pairs = firstOfTwo.reduce([] as List<Str>, (all, a) => all + keyboard.map(b => "{a}{b}"))
+    let own = wants.reduce(
+        [:] as Map<Str, Str>,
+        (all, w) => w.key == "" || (all[w.key] ?? "") != "" ? all : all.set(w.key, w.id),
+    )
+    let all = (wants.filter(w => w.soon) + wants.filter(w => !w.soon)).reduce(
+        own,
+        (taken, w) => taken[w.key] == w.id
+            ? taken
+            : taken.set(
+                wishes(w.word).find(
+                    k => keyboard.contains(k)
+                        && (taken[k] ?? "") == ""
+                        && !(many && firstOfTwo.contains(k)),
+                ) ?? pairs.find(k => (taken[k] ?? "") == "") ?? "",
+                w.id,
+            ),
+    )
+    all.keys().reduce([:] as Map<Str, Str>, (given, k) => given.set(all[k] ?? "", k))
+}
+
+// The letter of what it is written in, and what hears that it was pressed.
+View Mark(word: Str, key: Str = "", quick: Bool = true, soon: Bool = false, on_press: Fn()) {
+    inject Theme as t
+    inject Tint as tint
+    inject Keys as keys
+    var me = ""
+
+    on mount => {
+        keys.next = keys.next + 1
+        me = "{keys.next}"
+        let mine: Want = { id: me, word: word, key: key, soon: soon }
+        keys.wants = keys.wants + [mine]
+    }
+    on unmount => keys.wants = keys.wants.filter(w => w.id != me)
+    on change(keys.press) => {
+        if keys.press == me && me != "" {
+            keys.press = ""
+            on_press()
+            keys.spent = keys.held
+            keys.held = false
+            keys.on = false
+        }
+    }
+    let has = keys.given[me] ?? ""
+
+    when has != "" {
+        Row #[
+            height: 21,
+            min_width: 21,
+            p: (0, 6),
+            radius: 7,
+            align: center,
+            justify: center,
+            interactive: false,
+            a11y_hidden: true,
+            bg: key != "" && quick ? (tint.main ?? t.light1) : t.ink100,
+            shadow: (y: 3, blur: 8, color: 0x50000000),
+            opacity: has.startsWith(keys.begun) ? 1.0 : 0.25 with t.springPress,
+            scale: 1.0 with t.springForm,
+        ] {
+            on enter { scale: 0.4, opacity: 0.0 }
+            Text(has == " " ? "Space" : has.toUpper()) #[
+                typo: t.labelMd,
+                color: t.paper000,
+                wrap: false,
+            ]
+        }
+    }
+}
+
+// The same letter with Ctrl, which needs no asking, and the swipe that goes to what is before
+// or after.
+View Quick(key: Str, on_press: Fn()) {
+    inject Keys as keys
+
+    shortcut "F24" #[keys: "mod+{key}"] => on_press()
+    on change(keys.stroke) => {
+        if keys.stroke == key {
+            keys.stroke = ""
+            on_press()
+        }
+    }
+}
+
+// Has the keyboard while the letters show.
+View KeyReader() {
+    inject Theme as t
+    inject Keys as keys
+    inject Desk as desk
+    inject Hello as hello
+    inject Habit as habit
+    var reading = false
+
+    let now = !hello.done
+        ? ["hello"]
+        : desk.menu.of != ""
+        ? ["menu"]
+        : desk.asking != ""
+        ? ["ask"]
+        : desk.panel != "" && desk.panel != "notes"
+        ? ["panel"]
+        : [""] + screens.map(s => "app:{front(desk.bodies, s.name)?.id ?? ""}")
+
+    on mount => keys.shown = now
+    on change(now) => keys.shown = now
+    on change(keys.wants) => keys.given = lettersOf(keys.wants)
+    on change(keys.on) => {
+        keys.begun = ""
+        reading = keys.on
+        if keys.on {
+            habit.seen = habit.seen + 1
+        } else {
+            keys.wants = []
+        }
+    }
+    // For a compositor that has no key for it.
+    shortcut "F1" => keys.on = !keys.on
+    when keys.on {
+        Overlay #[scrim: 0x00000000, dismiss => keys.on = false] {
+            // It says how they work until one has had them out a few times, over the line of
+            // the app in front.
+            Row #[
+                anchor: bottom,
+                height: 44,
+                p: (0, 20),
+                mb: 96,
+                radius: 22,
+                align: center,
+                bg: t.paper000,
+                outline: t.line100,
+                outline_width: 1,
+                shadow: (y: 9, blur: 26, color: 0x40000000),
+                opacity: habit.seen < 9 && keys.shown.contains("") ? 1.0 : 0.0,
+                a11y_role: group,
+                a11y_label: "Press the letter of something",
+                focused: reading,
+                key_down(key) => {
+                    let all = "{keys.begun}{key.toLower()}"
+                    let hit = keys.given.keys().find(id => (keys.given[id] ?? "") == all) ?? ""
+                    if hit != "" {
+                        keys.press = hit
+                    } else if key == "Backspace" {
+                        keys.begun = ""
+                    } else if keys.given.values().any(k => k.startsWith(all)) {
+                        keys.begun = all
+                    }
+                },
+            ] {
+                Text("Press a letter. The coloured ones also go with Ctrl, at any time.") #[
+                    typo: t.labelLg,
+                    color: t.ink200,
+                    wrap: false,
+                ]
+            }
+        }
+    }
+}

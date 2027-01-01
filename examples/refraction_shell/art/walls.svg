@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="walls">
+<defs>
+<linearGradient id="b" x1="0.15" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#ff7a8a"/><stop offset="1" stop-color="#e0153f"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="0.55" stop-color="#ffd0d8" stop-opacity="0.34"/><stop offset="1" stop-color="#ff7a8a" stop-opacity="0.34"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0.8"/></linearGradient>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<filter id="d" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<clipPath id="g"><path d="M134 89.7C152 109 188 148 188 178A60 60 0 0 1 68 178C68 148 104 109 122 89.7A8.2 8.2 0 0 1 134 89.7Z"/></clipPath>
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><g fill="#fff"><path d="M66 18H190C215.41 18 236 38.59 236 64V144C236 169.41 215.41 190 190 190H66C40.59 190 20 169.41 20 144V64C20 38.59 40.59 18 66 18Z"/></g></mask>
+<linearGradient id="w" gradientUnits="userSpaceOnUse" x1="128" y1="18" x2="128" y2="190"><stop offset="0" stop-color="#5b2be8"/><stop offset="0.5" stop-color="#ff3b6b"/><stop offset="1" stop-color="#ffb13d"/></linearGradient></defs>
+<g><path d="M66 18H190C215.41 18 236 38.59 236 64V144C236 169.41 215.41 190 190 190H66C40.59 190 20 169.41 20 144V64C20 38.59 40.59 18 66 18Z" fill="url(#w)"/></g>
+<g mask="url(#m)"><path d="M134 89.7C152 109 188 148 188 178A60 60 0 0 1 68 178C68 148 104 109 122 89.7A8.2 8.2 0 0 1 134 89.7Z" transform="translate(0 8)" fill="#e0153f" opacity="0.5" filter="url(#d)"/></g>
+<g clip-path="url(#g)"><path d="M134 89.7C152 109 188 148 188 178A60 60 0 0 1 68 178C68 148 104 109 122 89.7A8.2 8.2 0 0 1 134 89.7Z" fill="#ffd0d8" opacity="0.92"/><g filter="url(#s)" opacity="1.0"><g transform="translate(128 174) scale(1) translate(-128 -128)"><path d="M66 18H190C215.41 18 236 38.59 236 64V144C236 169.41 215.41 190 190 190H66C40.59 190 20 169.41 20 144V64C20 38.59 40.59 18 66 18Z" fill="url(#w)"/></g></g><path d="M134 89.7C152 109 188 148 188 178A60 60 0 0 1 68 178C68 148 104 109 122 89.7A8.2 8.2 0 0 1 134 89.7Z" fill="url(#t)"/><path d="M134 89.7C152 109 188 148 188 178A60 60 0 0 1 68 178C68 148 104 109 122 89.7A8.2 8.2 0 0 1 134 89.7Z" fill="none" stroke="url(#r)" stroke-width="9"/></g>
+
+</svg>

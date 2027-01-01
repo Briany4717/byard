@@ -1,0 +1,424 @@
+// What the whole shell knows, and where things are.
+//
+// An app has no window and no ground of its own. What one looks at is loose pieces that
+// float over the other programs, and what one works with comes out of the frame.
+
+// How thick the frame is: the bar, and the line on the other sides.
+let barW = 56.0
+let rim = 10.0
+// The reach of the fusion, and the radius of every corner it makes.
+let melt = 36.0
+// What the frame comes out at the top and at the bottom for the app in front.
+let topH = 46.0
+let footH = 62.0
+// The side list of an app that has one.
+let sideW = 176.0
+
+type Spot = { x: Float, y: Float, w: Float, h: Float }
+
+// An app that is open, by where its name was left. `from` is what it came out of, its button if nothing. `low` is on
+// the desktop, under the windows, and `full` takes all the room inside the frame.
+type Body = {
+    id: Str,
+    screen: Str,
+    x: Float,
+    y: Float,
+    low: Bool,
+    full: Bool,
+    from: Spot,
+}
+
+// What the launcher, the bar and the frame know of each app. `w` is how wide its pieces
+// go, `foot` that it has a line at the bottom, and `side` a list at the left. `hue` is which
+// of the five lights is its own, from 1 to 5: azure, verdant, amber, coral and violet.
+// `full` is how wide its pieces go when it fills the screen, or 0 for as wide as there is.
+type Kind = {
+    id: Str,
+    name: Str,
+    icon: Str,
+    hue: Int,
+    w: Float,
+    full: Float,
+    foot: Bool,
+    side: Bool,
+}
+
+store Desk {
+    // From the back to the front.
+    bodies: List<Body> = [],
+    // What the front ones cover, by app: its name, and the rest of it.
+    names: Map<Str, Spot> = [:],
+    rests: Map<Str, Spot> = [:],
+    // Where everything goes, as Places has it.
+    lay: Lay = firstLay,
+    // How far along the bar its parts are, by screen: the start of the apps, and the middle of
+    // the others.
+    seats: Map<Str, Float> = [:],
+    // The side the bar would go to if it was let go now.
+    aim: Str = "",
+    // The apps that were put away all at once, to come out again.
+    away: List<Body> = [],
+    // The buttons of the bar, in order: the pinned ones and the open ones.
+    dock: List<Str> = firstOnes,
+    // The screen the launcher is open on, or nothing.
+    asking: Str = "",
+    // The panel of the bar that is open, and on which screen.
+    panel: Str = "",
+    panelOn: Str = "",
+    // What can be done to a thing, next to it.
+    menu: Menu = noMenu,
+    // A line that goes by itself.
+    said: Str = "",
+    time: Str = "",
+}
+
+type Menu = { of: Str, id: Str, screen: Str, x: Float, y: Float }
+
+let noMenu: Menu = { of: "", id: "", screen: "", x: 0.0, y: 0.0 }
+let nowhere: Spot = { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+// What the bar has before one says what goes in it.
+let firstOnes = ["files", "web", "music", "settings"]
+
+let kinds: List<Kind> = [
+    {
+        id: "files",
+        name: "Files",
+        icon: "folder",
+        hue: 1,
+        w: 690.0,
+        full: 0.0,
+        foot: true,
+        side: true,
+    },
+    {
+        id: "web",
+        name: "Web",
+        icon: "globe",
+        hue: 1,
+        w: 1000.0,
+        full: 0.0,
+        foot: false,
+        side: false,
+    },
+    {
+        id: "mail",
+        name: "Mail",
+        icon: "mail",
+        hue: 5,
+        w: 520.0,
+        full: 860.0,
+        foot: false,
+        side: false,
+    },
+    {
+        id: "calendar",
+        name: "Calendar",
+        icon: "calendar",
+        hue: 4,
+        w: 760.0, full: 1760.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "notes",
+        name: "Notes",
+        icon: "edit",
+        hue: 3,
+        w: 560.0,
+        full: 0.0,
+        foot: false,
+        side: false,
+    },
+    {
+        id: "iris",
+        name: "Little Iris",
+        icon: "iris",
+        hue: 1,
+        w: 680.0,
+        full: 1040.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "calc",
+        name: "Calculator",
+        icon: "calc",
+        hue: 2,
+        w: 300.0,
+        full: 960.0,
+        foot: false,
+        side: false,
+    },
+    {
+        id: "clock",
+        name: "Clock",
+        icon: "clock",
+        hue: 3,
+        w: 440.0,
+        full: 1120.0,
+        foot: false,
+        side: false,
+    },
+    {
+        id: "weather",
+        name: "Weather",
+        icon: "cloud",
+        hue: 1,
+        w: 620.0,
+        full: 1560.0,
+        foot: false,
+        side: false,
+    },
+    {
+        id: "music",
+        name: "Music",
+        icon: "music",
+        hue: 4,
+        w: 420.0,
+        full: 1180.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "photos",
+        name: "Photos",
+        icon: "image",
+        hue: 2,
+        w: 720.0,
+        full: 0.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "video",
+        name: "Videos",
+        icon: "video",
+        hue: 5,
+        w: 800.0,
+        full: 0.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "camera",
+        name: "Camera",
+        icon: "camera",
+        hue: 1,
+        w: 560.0,
+        full: 1500.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "recorder",
+        name: "Recorder",
+        icon: "mic",
+        hue: 4,
+        w: 520.0,
+        full: 1360.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "settings",
+        name: "Settings",
+        icon: "gear",
+        hue: 1,
+        w: 520.0,
+        full: 1180.0,
+        foot: false,
+        side: true,
+    },
+    {
+        id: "walls",
+        name: "Wallpapers",
+        icon: "palette",
+        hue: 4,
+        w: 760.0, full: 0.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "programs",
+        name: "Programs",
+        icon: "package",
+        hue: 2,
+        w: 620.0, full: 1640.0,
+        foot: false,
+        side: false,
+    },
+    {
+        id: "terminal",
+        name: "Terminal",
+        icon: "terminal",
+        hue: 2,
+        w: 720.0, full: 1600.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "monitor",
+        name: "Monitor",
+        icon: "pulse",
+        hue: 1,
+        w: 560.0,
+        full: 2000.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "shot",
+        name: "Capture",
+        icon: "crop",
+        hue: 5,
+        w: 560.0,
+        full: 1700.0,
+        foot: true,
+        side: false,
+    },
+    {
+        id: "keys",
+        name: "Passwords",
+        icon: "key",
+        hue: 3,
+        w: 520.0,
+        full: 1300.0,
+        foot: false,
+        side: false,
+    },
+]
+
+fn kindOf(id: Str) -> Kind => kinds.find(k => k.id == id) ?? kinds[0]
+
+// The light of an app: its own, or the one for all of them.
+fn hueOf(id: Str, one: Int) -> Int => one == 0 ? kindOf(id).hue : one
+
+// The browser has its tabs on the side one chooses, so it has a list or a line only then.
+fn hasSide(id: Str, tabs: Str) -> Bool =>
+    id == "web" ? tabs == "left" || tabs == "right" : kindOf(id).side
+
+fn hasFoot(id: Str, tabs: Str) -> Bool => id == "web" ? tabs == "bottom" : kindOf(id).foot
+
+// The side of the screen an app has its list at, or nothing. The browser has its tabs there,
+// on the side one chose for them.
+fn sideAt(id: Str, tabs: Str, width: Float, lay: Lay) -> Str =>
+    (!hasSide(id, tabs) || width < 900.0) ? "" : id == "web" ? tabs : listSide(lay)
+
+// Where an app is, and how wide its pieces may go: where it was left, or in the middle of
+// all the room there is. `y` is its name's, and the browser has none when it fills.
+fn stand(b: Body, width: Float, tabs: Str, lay: Lay) -> Spot => {
+    let fills = b.full && !b.low
+    let side = fills ? sideAt(b.id, tabs, width, lay) : ""
+    let edge = edgesOf(lay.bar)
+    let left = edge.left + 26.0 + (side == "left" ? sideW : 0.0)
+    let right = width - edge.right - 26.0 - (side == "right" ? sideW : 0.0)
+    let most = kindOf(b.id).full
+    let w = most == 0.0 ? right - left : most.min(right - left)
+    let y = takenOver(b.id, tabs, lay)
+    fills
+        ? { x: left + (right - left - w) / 2.0, y: b.id == "web" ? y - 70.0 : y, w: w, h: 0.0 }
+        : { x: b.x, y: b.y, w: room(b, width, lay), h: 0.0 }
+}
+
+// An app that fills the screen and goes back to its size.
+fn spread(bodies: List<Body>, id: Str, full: Bool) -> List<Body> =>
+    bodies.map(b => b.id == id ? { ..b, full: full, low: false } : b)
+
+// From the whole screen to its size, and from its size into the bar.
+fn smaller(bodies: List<Body>, id: Str) -> List<Body> =>
+    (bodies.find(b => b.id == id)?.full ?? false) ? spread(bodies, id, false) : without(bodies, id)
+
+fn iconOf(name: Str) -> Str => "icons/{name}.svg"
+
+// The pictures come in two sizes, so a small one is not drawn from a large one.
+fn artOf(name: Str, size: Float) -> Str => size < 48.0 ? "art/{name}-s.png" : "art/{name}.png"
+
+// Where an app opens: where one wants them, or beside the others while there is room, or over
+// them, each a little further than the one before. It keeps clear of its list at the side.
+fn berth(id: Str, width: Float, others: List<Body>, lay: Lay) -> Spot => {
+    let kind = kindOf(id)
+    let edge = edgesOf(lay.bar)
+    let side = kind.side ? listSide(lay) : ""
+    let least = edge.left + (side == "left" ? sideW + 32.0 : 24.0)
+    let most = width - edge.right - (side == "right" ? sideW + 32.0 : 14.0)
+    let w = kind.w.min(most - least)
+    let own = match lay.opens {
+        "left" => least
+        "right" => most - w
+        else => ((width - w) / 2.0).min(most - w).max(least)
+    }
+    let taken = others.filter(b => !b.full).map(
+        b => { x: b.x, y: b.y, w: room(b, width, lay), h: 1.0 },
+    )
+    let beside = [own]
+        + taken.map(s => s.x + s.w + 28.0)
+        + taken.map(s => s.x - w - 28.0)
+    let free: Float? = beside.find(
+        x => x >= least && x + w <= most + 0.5
+            && !taken.any(s => x < s.x + s.w + 20.0 && s.x < x + w + 20.0),
+    )
+    let k = others.len % 4
+    let y = takenOver(id, "", lay) + 6.0
+    {
+        x: free ?? (own + k * 34.0).min(most - w).max(least),
+        y: free == none ? y + k * 12.0 : y,
+        w: w,
+        h: 0.0,
+    }
+}
+
+// How wide the pieces of an app may go from where it is.
+fn room(b: Body, width: Float, lay: Lay) -> Float =>
+    kindOf(b.id).w.min(width - edgesOf(lay.bar).right - 14.0 - b.x).max(240.0)
+
+fn meets(a: Spot, b: Spot, by: Float) -> Bool =>
+    a.w > 0.0 && b.w > 0.0 && a.x < b.x + b.w + by && b.x < a.x + a.w + by && a.y < b.y + b.h + by
+    && b.y < a.y + a.h + by
+
+// One app in front of the others.
+fn raised(bodies: List<Body>, id: Str) -> List<Body> =>
+    bodies.filter(b => b.id != id) + bodies.filter(b => b.id == id)
+
+fn without(bodies: List<Body>, id: Str) -> List<Body> => bodies.filter(b => b.id != id)
+
+// The app that has the frame: the last one over the windows on a screen.
+fn front(bodies: List<Body>, screen: Str) -> Body? =>
+    bodies.filter(b => b.screen == screen && !b.low).last()
+
+fn opened(
+    bodies: List<Body>,
+    lay: Lay,
+    id: Str,
+    screen: Str,
+    width: Float,
+    from: Spot?,
+) -> List<Body> => {
+    let to = berth(
+        id,
+        width,
+        bodies.filter(b => b.screen == screen && !b.low && b.id != id),
+        lay,
+    )
+    let was = bodies.find(b => b.id == id && b.screen == screen)
+    without(bodies, id).push(
+        {
+            id: id,
+            screen: screen,
+            x: was?.x ?? to.x,
+            y: was?.y ?? to.y,
+            low: false,
+            full: was?.full ?? false,
+            from: from ?? nowhere,
+        },
+    )
+}
+
+fn docked(dock: List<Str>, id: Str) -> List<Str> => dock.contains(id) ? dock : dock.push(id)
+
+// `kept` are the ones that stay in the bar with their app closed.
+fn undocked(dock: List<Str>, id: Str, kept: List<Str>) -> List<Str> =>
+    kept.contains(id) ? dock : dock.filter(d => d != id)
+
+// The bar with what one wants in it first, and then what is open.
+fn redocked(dock: List<Str>, kept: List<Str>, bodies: List<Body>) -> List<Str> =>
+    kept + dock.filter(d => !kept.contains(d) && bodies.any(b => b.id == d))

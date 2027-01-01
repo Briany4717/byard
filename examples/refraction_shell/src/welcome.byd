@@ -1,0 +1,675 @@
+// The first time, the shell says hello and asks four things, each answered by pressing what
+// one likes. What is chosen is at once behind it. Every other time it only says good
+// morning, and goes.
+
+store Hello persist "hello" {
+    done: Bool = false,
+    // Says good morning when it starts.
+    greets: Bool = true,
+}
+
+store HelloLine { step: Int = 0 }
+
+let helloSteps = 5
+
+fn greeting(time: Str) -> Str => {
+    let hour = time.slice(11, 13).toInt() ?? 12
+    hour < 5
+        ? "Good night"
+        : hour < 12
+        ? "Good morning"
+        : hour < 20
+        ? "Good afternoon"
+        : "Good evening"
+}
+
+// A name as it is written, from the one of the account.
+fn proper(name: Str) -> Str => "{name.slice(0, 1).toUpper()}{name.slice(1, name.len)}"
+
+View Welcome(s: Screen) {
+    inject Theme as t
+    inject Look as look
+    inject Desk as desk
+    inject Hello as hello
+    inject HelloLine as line
+
+    provide Layer(name: "hello")
+    let w = s.width * 1.0
+    let h = s.height * 1.0
+    let first = s.name == (screens.first()?.name ?? "")
+    let end = () => {
+        desk.dock = redocked(desk.dock, look.pinned, desk.bodies)
+        hello.done = true
+    }
+    let next = () => { if line.step == helloSteps - 1 { end() } else { line.step = line.step + 1 } }
+
+    ZStack #[
+        width: w,
+        height: h,
+        alignment: top_start,
+        opacity: 1.0,
+        pointer_down => {},
+        a11y_role: dialog,
+        a11y_label: "Welcome",
+    ] {
+        on leave { opacity: 0.0 with anim.easeIn(420ms) }
+        // The shell's own picture to say hello, and then the one that is chosen.
+        for now in [(line.step == 0 || look.wall == "") ? "hello" : look.wall] key landOf(now)?.id
+            ?? now {
+                ZStack #[
+                    width: w,
+                    height: h,
+                    opacity: 1.0 with anim.ease(420ms),
+                    scale: 1.0 with anim.easeOut(700ms),
+                ] {
+                    on enter { opacity: 0.0, scale: 1.08 }
+                    on leave { opacity: 1.0 }
+                    when now == "hello" {
+                        Rays(w: w, h: h, dark: t.dark)
+                    } else {
+                        Backdrop(name: now, w: w, h: h)
+                    }
+                }
+            }
+        when first {
+            when line.step == 0 {
+                for i, k in kinds key k.id { Around(id: k.id, i: i, screen: s.name, w: w, h: h) }
+            }
+            for step in [line.step] key step {
+                Stage(s: s) {
+                    match step {
+                        0 => { SayHello() }
+                        1 => { AskLook() }
+                        2 => { AskWall() }
+                        3 => { AskBar() }
+                        else => { Tell() }
+                    }
+                }
+            }
+            Steps(s: s, on_next: { next() }, on_end: { end() })
+            shortcut "Escape" => end()
+        }
+    }
+}
+
+// Where each question is: the middle of the screen, over the line with the steps.
+private View Stage(s: Screen, content) {
+    inject Look as look
+    var x = 0.0
+    var y = 0.0
+
+    let w = s.width * 1.0
+    let wide = 940.0.min(w - 64.0)
+
+    provide Here(wide: wide, tall: s.height - 190.0, full: false)
+    provide Ground(x: x, y: y)
+    Box #[
+        width: w,
+        height: s.height - 96.0,
+        align: center,
+        justify: center,
+        opacity: 1.0 with anim.ease(240ms),
+    ] {
+        on leave { opacity: 0.0 with anim.easeIn(120ms) }
+        Column #[align: center, gap: 14.0 * look.gap] {
+            on measure => {
+                x = it.x
+                y = it.y
+            }
+            content
+        }
+    }
+}
+
+// Where each app is round the first words, as a share of the screen, and how large.
+let spots: List<List<Float>> = [
+    [0.080, 0.160, 84.0], [0.190, 0.100, 62.0], [0.310, 0.090, 76.0], [0.440, 0.070, 60.0],
+    [0.570, 0.095, 72.0], [0.690, 0.070, 60.0], [0.800, 0.120, 86.0], [0.920, 0.180, 66.0],
+    [0.200, 0.290, 76.0], [0.060, 0.390, 64.0], [0.170, 0.500, 88.0], [0.065, 0.620, 76.0],
+    [0.200, 0.730, 62.0], [0.100, 0.850, 84.0], [0.270, 0.870, 66.0], [0.810, 0.310, 64.0],
+    [0.930, 0.400, 84.0], [0.820, 0.520, 74.0], [0.940, 0.650, 62.0], [0.830, 0.740, 86.0],
+    [0.930, 0.870, 70.0],
+]
+
+// An app of the ones there are, loose round the first words. Each goes its own way a little,
+// and with the last step the ones of the bar go to it.
+private View Around(id: Str, i: Int, screen: Str, w: Float, h: Float) {
+    inject Theme as t
+    inject Desk as desk
+    inject Look as look
+    inject Hello as hello
+
+    let own = spots[i % spots.len]
+    let size = own[2]
+    let x = w * own[0] - size / 2.0
+    let y = h * own[1] - size / 2.0
+    let at = look.pinned.indexOf(id)
+    let goes = hello.done && at >= 0
+    let button = seatOf(desk.lay, desk.seats, look.pinned, id, screen, w, h)
+
+    // On a small screen the words take the room of some.
+    when x + size < w / 2.0 - 326.0 || x > w / 2.0 + 326.0 || y + size < h / 2.0 - 262.0 {
+        Box #[
+            translate.x: x,
+            translate.y: y,
+            scale: 1.0 with anim.stagger(t.springSettle, 34ms, i),
+            opacity: 1.0 with anim.stagger(t.springPress, 34ms, i),
+            interactive: false,
+            a11y_hidden: true,
+        ] {
+            on enter { scale: 0.2, opacity: 0.0 }
+            on leave {
+                translate.x: goes ? button.x : x with t.springBecome,
+                translate.y: goes ? button.y : y with t.springBecome,
+                scale: 0.3 with t.springBecome,
+                opacity: 0.0 with anim.easeIn(260ms)
+            }
+            Box #[
+                width: size,
+                height: size,
+                radius: size * 0.34 * look.round,
+                align: center,
+                justify: center,
+                bg: t.paper000,
+                outline: t.line100,
+                outline_width: 1,
+                shadow: (y: 12, blur: 30, color: 0x33000000),
+                translate.y: (i % 2 == 0 ? 7.0 : -7.0) with anim.easeInOut(
+                    3200ms,
+                    from: i % 2 == 0 ? -7.0 : 7.0,
+                    repeat: infinite,
+                    reverse: true,
+                ),
+            ] { Art(name: id, size: size * 0.58) }
+        }
+    }
+}
+
+private View SayHello() {
+    inject Theme as t
+    inject Here as here
+    inject Desk as desk
+    inject Heard as heard
+
+    let name = proper(heard.user)
+
+    Piece(
+        h: 396.0,
+        r: 88.0,
+        w: 620.0.min(here.wide),
+        stack: true,
+        still: true,
+        label: "Hello",
+    ) {
+        Column #[grow: 1, align: center, justify: center] {
+            Art(name: "refraction", size: 136.0)
+            Text(name == "" ? greeting(desk.time) : "{greeting(desk.time)}, {name}") #[
+                typo: t.digitsSm,
+                size: name.len > 12 ? 40 : 52,
+                color: t.ink100,
+                mt: 22,
+                wrap: false,
+            ]
+            Text("This is Refraction Shell. Its apps have no windows: they are loose pieces over your desktop")
+                #[typo: t.lead, color: t.ink200, mt: 8, max_width: 430, align: center]
+        }
+    }
+}
+
+// The name of a question, and what it is for.
+private View Question(name: Str, sub: Str) {
+    inject Theme as t
+
+    Piece(h: 92.0, r: 46.0, pad: 42.0, still: true, label: name) {
+        Column #[align: center] {
+            Text(name) #[typo: t.headlineMd, color: t.ink100, wrap: false]
+            Text(sub) #[typo: t.action, color: t.ink200, wrap: false]
+        }
+    }
+}
+
+private View AskLook() {
+    inject Here as here
+    inject Look as look
+    inject Theme as t
+
+    let w = ((here.wide - 28.0) / 3.0).min(290.0)
+
+    Question(name: "Light or dark?", sub: "It can go with the rest of your system")
+    Group(flow: true, gap: 14.0) {
+        for way in [
+            { id: "light", name: "Light" },
+            { id: "dark", name: "Dark" },
+            { id: "system", name: "As the system" },
+        ] {
+            Piece(
+                h: w * 0.66 + 56.0,
+                r: 44.0,
+                w: w,
+                stack: true,
+                on: look.mode == way.id,
+                label: way.name,
+                on_tap: { look.mode = way.id },
+            ) {
+                Column #[grow: 1, align: center, p: (7, 7, 0, 7)] {
+                    Kept(
+                        dark: way.id == "dark" || (way.id == "system" && window.system_dark),
+                        w: w - 24.0,
+                        h: w * 0.66 - 12.0,
+                    )
+                    Column #[grow: 1, justify: center] {
+                        Text(way.name) #[typo: t.actionLg, color: t.ink100]
+                    }
+                }
+            }
+        }
+    }
+    Half(w: (w * 3.0 + 28.0 * look.gap).min(here.wide)) {
+        Group(joined: true) {
+            Line(
+                icon: "fullscreen",
+                name: "Apps fill the screen",
+                sub: "Or press F11 in one when you want it",
+                knob: look.fills,
+                on_tap: { look.fills = !look.fills },
+            )
+            Slide(
+                name: "Roundness",
+                icon: "sliders",
+                value: (look.round - 0.3) / 0.7,
+                on_move: {|to| look.round = 0.3 + to * 0.7 },
+            )
+        }
+    }
+}
+
+// The shell in small, in the light or in the dark.
+private View Kept(dark: Bool, w: Float, h: Float) {
+    inject Look as look
+
+    let paper: Color = dark ? 0xFF161B22 : 0xFFF6F7F9
+
+    Clip #[rrect: 34.0 * look.round, width: w, height: h] {
+        ZStack #[width: w, height: h, alignment: top_start, a11y_hidden: true] {
+            Scene(name: "coast/3", w: w, h: h, at: dark ? 22.5 : -1.0)
+            SmallFrame(w: w, h: h, bar: 22.0, line: 5.0, color: paper, melted: 14.0)
+            Row #[gap: 6, translate: (w / 2.0 - 60.0, h * 0.34)] {
+                for one in ["folder-azure", "folder-amber", "sheet-sound"] {
+                    Box #[
+                        width: 44,
+                        height: 44,
+                        radius: 14.0 * look.round,
+                        bg: paper,
+                        align: center,
+                        justify: center,
+                        shadow: (y: 4, blur: 10, color: 0x33000000),
+                    ] { Art(name: one, size: 26.0) }
+                }
+            }
+        }
+    }
+}
+
+private View AskWall() {
+    inject Here as here
+    inject Look as look
+    inject WallLine as line
+
+    Question(name: "What do you want behind?", sub: "The arrows and the wheel move them")
+    Fan(list: choices("all", line.mine, look.wall), w: here.wide, h: 250.0)
+    Half(w: 620.0.min(here.wide)) {
+        Group(joined: true) {
+            Line(
+                icon: "sun",
+                name: "The light of each hour",
+                sub: "The sun goes across it, and the night comes",
+                knob: look.follows,
+                on_tap: { look.follows = !look.follows },
+            )
+        }
+    }
+}
+
+private View AskBar() {
+    inject Theme as t
+    inject Here as here
+    inject Look as look
+    inject Places as places
+
+    let side = 104.0.min((here.wide - 72.0) / 7.0)
+
+    Question(name: "What do you want at hand?", sub: "These stay in the bar, in this order")
+    Column #[gap: 10, align: center] {
+        for row in kinds.chunk(7) {
+            Row #[gap: 10] {
+                for k in row key k.id {
+                    Tile(
+                        id: k.id,
+                        name: k.name,
+                        side: side,
+                        at: look.pinned.indexOf(k.id),
+                        on_tap: {
+                            look.pinned = look.pinned.contains(k.id)
+                                ? look.pinned.filter(x => x != k.id)
+                                : look.pinned.push(k.id)
+                        },
+                    )
+                }
+            }
+        }
+    }
+    Half(w: 620.0.min(here.wide)) {
+        Choose(
+            name: "The bar goes",
+            icon: "panel-left",
+            ways: sidesOf,
+            at: places.bar,
+            on_choose: {|to| places.bar = to },
+        )
+    }
+}
+
+// An app that stays in the bar or not, with its place in it.
+View Tile(id: Str, name: Str, side: Float, at: Int, on_tap: Fn()) {
+    inject Theme as t
+    inject Look as look
+
+    Lit(hue: hueOf(id, look.light)) {
+        ZStack #[alignment: top_end] {
+            Piece(
+                h: side,
+                r: side * 0.3,
+                w: side,
+                stack: true,
+                on: at >= 0,
+                label: name,
+                on_tap: { on_tap() },
+            ) {
+                Column #[grow: 1, align: center, justify: center, gap: 7] {
+                    Art(name: id, size: side * 0.5)
+                    Text(name) #[
+                        typo: t.labelMd,
+                        color: t.ink100,
+                        max_lines: 1,
+                        max_width: side - 10.0,
+                    ]
+                }
+            }
+            when at >= 0 {
+                Box #[
+                    m: (5, 5, 0, 0),
+                    scale: 1.0 with t.springSettle,
+                    interactive: false,
+                    a11y_hidden: true,
+                ] {
+                    on enter { scale: 0.0 }
+                    Count(n: at + 1)
+                }
+            }
+        }
+    }
+}
+
+private View Tell() {
+    inject Theme as t
+    inject Here as here
+
+    let w = ((here.wide - 42.0) / 4.0).min(300.0)
+
+    Question(name: "It is yours", sub: "Four things that are good to know")
+    Group(flow: true, gap: 14.0) {
+        for one in [
+            {
+                id: "pull",
+                name: "Pull the name",
+                sub: "The pieces of the app follow. To the top edge it fills the screen, and into the bar it goes away",
+            },
+            {
+                id: "over",
+                name: "One over another",
+                sub: "What both would cover, the one behind leaves, and it comes back when there is room",
+            },
+            {
+                id: "ask",
+                name: "Press the mark",
+                sub: "It has everything: write a part of a name, an address, or ~/ and a folder",
+            },
+            {
+                id: "keys",
+                name: "Press Super",
+                sub: "Each thing shows its own. With a touchpad, swipe and pinch the apps",
+            },
+        ] {
+            Piece(h: 316.0, r: 50.0, w: w, stack: true, still: true, label: one.name) {
+                Column #[grow: 1, p: (8, 8, 0, 8)] {
+                    Demo(id: one.id, w: w - 26.0)
+                    Text(one.name) #[typo: t.actionLg, color: t.ink100, p: (16, 16, 0, 16)]
+                    Text(one.sub) #[typo: t.chip, color: t.ink200, p: (4, 16, 0, 16)]
+                }
+            }
+        }
+    }
+}
+
+// What each of them does, in small and without end.
+private View Demo(id: Str, w: Float) {
+    inject Theme as t
+    inject Look as look
+
+    let h = 160.0
+    let round = 38.0 * look.round
+    // Where it starts and where it ends, one after the other.
+    let moved = window.reduced_motion ? 0.5 : 1.0
+
+    Clip #[rrect: round, width: w, height: h] {
+        ZStack #[
+            width: w,
+            height: h,
+            alignment: top_start,
+            bg: t.tone1,
+            interactive: false,
+            a11y_hidden: true,
+        ] {
+            when id == "pull" {
+                Column #[
+                    gap: 6,
+                    align: start,
+                    translate: (30, 34),
+                    translate.x: w * 0.42 * moved
+                        with anim.easeInOut(1700ms, from: 22.0, repeat: infinite, reverse: true),
+                ] {
+                    Mini(w: 74.0, h: 26.0)
+                    Row #[gap: 6] {
+                        for one in ["folder-azure", "sheet-text"] {
+                            Mini(w: 44.0, h: 44.0, art: one)
+                        }
+                    }
+                }
+            } else when id == "over" {
+                Row #[gap: 7, translate: (26, 58)] {
+                    for i, one in ["folder-azure", "folder-coral", "folder-amber", "sheet-sound"] {
+                        Box #[
+                            scale: i < 2 ? 1.0 : 0.12 * moved with anim.easeInOut(
+                                1500ms,
+                                from: 1.0,
+                                repeat: infinite,
+                                reverse: true,
+                            ),
+                        ] { Mini(w: 44.0, h: 44.0, art: one) }
+                    }
+                }
+                Box #[
+                    translate.y: 32,
+                    translate.x: w * 0.56
+                        with anim.easeInOut(1500ms, from: w, repeat: infinite, reverse: true),
+                ] { Mini(w: 96.0, h: 96.0, art: "clock") }
+            } else when id == "keys" {
+                Row #[width: w, height: h, gap: 10, align: center, justify: center] {
+                    for i, one in ["files", "web", "music"] {
+                        ZStack #[alignment: bottom_end, shrink: 0] {
+                            Mini(w: 50.0, h: 50.0, art: one)
+                            Box #[
+                                width: 21,
+                                height: 21,
+                                m: (0, -6, -8, 0),
+                                radius: 7,
+                                align: center,
+                                justify: center,
+                                bg: t.light1,
+                                scale: 1.0 * moved with anim.easeInOut(
+                                    1100ms,
+                                    from: 0.0,
+                                    repeat: infinite,
+                                    reverse: true,
+                                ),
+                            ] { Text(["F", "W", "M"][i]) #[typo: t.labelMd, color: t.paper000] }
+                        }
+                    }
+                }
+            } else {
+                Box #[
+                    width: w,
+                    align: center,
+                    translate.y: 22.0 * moved
+                        with anim.easeInOut(1600ms, from: 70.0, repeat: infinite, reverse: true),
+                ] {
+                    Row #[gap: 6] {
+                        for one in ["files", "web", "music", "calendar"] {
+                            Mini(w: 44.0, h: 44.0, art: one)
+                        }
+                    }
+                }
+                Box #[width: w, align: center, translate.y: 92] {
+                    Row #[
+                        width: w - 50.0,
+                        height: 42,
+                        radius: 21,
+                        p: (0, 16),
+                        gap: 9,
+                        align: center,
+                        bg: t.paper000,
+                        shadow: (y: 5, blur: 14, color: 0x29000000),
+                    ] {
+                        Glyph(name: "search", size: 17.0)
+                        Text("files") #[typo: t.action, color: t.ink100]
+                    }
+                }
+            }
+        }
+    }
+}
+
+private View Mini(w: Float, h: Float, art: Str = "") {
+    inject Theme as t
+    inject Look as look
+
+    Box #[
+        width: w,
+        height: h,
+        radius: (h * 0.34 * look.round).max(3.0),
+        align: center,
+        justify: center,
+        bg: t.paper000,
+        shadow: (y: 5, blur: 14, color: 0x29000000),
+    ] {
+        when art != "" { Art(name: art, size: h * 0.6) }
+    }
+}
+
+// Where one is among the steps, and on to the next.
+private View Steps(s: Screen, on_next: Fn(), on_end: Fn()) {
+    inject Theme as t
+    inject HelloLine as line
+
+    Box #[width: s.width, translate.y: s.height - 104.0, align: center] {
+        Row #[
+            height: 64,
+            radius: 32,
+            p: (0, 13),
+            gap: 14,
+            align: center,
+            bg: t.paper000,
+            outline: t.line100,
+            outline_width: 1,
+            shadow: (y: 9, blur: 26, color: 0x33000000),
+            hand_light: true,
+        ] {
+            on leave { translate.y: 160 with t.springBecome }
+            when line.step == 0 {
+                Word(name: "Not now", on_tap: { on_end() })
+            } else {
+                Tool(icon: "back", label: "The one before", on_tap: { line.step = line.step - 1 })
+            }
+            Row #[
+                gap: 6,
+                align: center,
+                a11y_role: group,
+                a11y_label: "Step {line.step + 1} of {helloSteps}",
+            ] {
+                for i in 0..helloSteps {
+                    Box #[
+                        width: i == line.step ? 26 : 8 with t.springForm,
+                        height: 8,
+                        radius: 4,
+                        bg: i == line.step ? t.light1 : i < line.step ? t.lit1 : t.surface3
+                            with t.springPress,
+                    ]
+                }
+            }
+            Do(
+                name: line.step == 0 ? "Begin" : line.step == helloSteps - 1 ? "Start" : "Next",
+                first: true,
+                on_tap: { on_next() },
+            )
+        }
+    }
+}
+
+// Good morning, when the shell starts any other day.
+View Greeting(s: Screen) {
+    inject Theme as t
+    inject Hello as hello
+    inject Desk as desk
+    inject Heard as heard
+    var on = false
+
+    on mount => on = hello.done && hello.greets && s.name == (screens.first()?.name ?? "")
+    when on && heard.user != "" && desk.time != "" {
+        Box #[
+            width: s.width,
+            height: s.height,
+            align: center,
+            justify: center,
+            interactive: false,
+            opacity: 1.0 with anim.ease(420ms),
+            scale: 1.0 with t.springSettle,
+        ] {
+            on enter { opacity: 0.0, scale: 0.86 }
+            on leave { opacity: 0.0 with anim.easeIn(360ms), scale: 0.94 with anim.easeIn(360ms) }
+            Row #[
+                height: 148,
+                radius: 74,
+                p: (0, 54, 0, 32),
+                gap: 24,
+                align: center,
+                bg: t.paper000,
+                outline: t.line100,
+                outline_width: 1,
+                shadow: (y: 16, blur: 44, color: 0x40000000),
+                hand_light: true,
+                a11y_role: alert,
+            ] {
+                Art(name: "refraction", size: 92.0)
+                Column {
+                    Text("{greeting(desk.time)}, {proper(heard.user)}") #[
+                        typo: t.result,
+                        color: t.ink100,
+                        wrap: false,
+                    ]
+                    Text(desk.time.formatDate("dddd D MMMM") ?? "") #[typo: t.lead, color: t.ink200]
+                }
+            }
+        }
+        Ending(ms: 2600, on_end: { on = false })
+    }
+}

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="web">
+<defs>
+<linearGradient id="b" x1="0.15" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#3fb0ff"/><stop offset="1" stop-color="#0560e8"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="0.55" stop-color="#bfe0ff" stop-opacity="0.34"/><stop offset="1" stop-color="#3fb0ff" stop-opacity="0.34"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0.8"/></linearGradient>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<filter id="d" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<clipPath id="g"><path d="M78 128a50 104 0 1 1 100 0a50 104 0 1 1 -100 0Z"/></clipPath>
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><g fill="#fff"><path d="M24 128a104 104 0 1 1 208 0a104 104 0 1 1 -208 0Z"/></g></mask>
+<linearGradient id="w" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="220" y2="220"><stop offset="0" stop-color="#4cc4ff"/><stop offset="0.5" stop-color="#0a6cf0"/><stop offset="1" stop-color="#6a2cf0"/></linearGradient></defs>
+<g><path d="M24 128a104 104 0 1 1 208 0a104 104 0 1 1 -208 0Z" fill="url(#w)"/></g>
+<g mask="url(#m)"><path d="M78 128a50 104 0 1 1 100 0a50 104 0 1 1 -100 0Z" transform="translate(0 8)" fill="#0560e8" opacity="0.5" filter="url(#d)"/></g>
+<g clip-path="url(#g)"><path d="M78 128a50 104 0 1 1 100 0a50 104 0 1 1 -100 0Z" fill="#bfe0ff" opacity="0.92"/><g filter="url(#s)" opacity="1.0"><g transform="translate(128 128) scale(1.5) translate(-128 -128)"><path d="M24 128a104 104 0 1 1 208 0a104 104 0 1 1 -208 0Z" fill="url(#w)"/></g></g><path d="M78 128a50 104 0 1 1 100 0a50 104 0 1 1 -100 0Z" fill="url(#t)"/><path d="M78 128a50 104 0 1 1 100 0a50 104 0 1 1 -100 0Z" fill="none" stroke="url(#r)" stroke-width="9"/></g>
+<path d="M30 128H226M46 78H210M46 178H210" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"/>
+</svg>

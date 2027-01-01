@@ -1,0 +1,510 @@
+// The apps that show, play and record: photos, videos, the camera and the recorder.
+
+// ── Photos ──
+
+store Shown persist "photos" { faves: List<Str> = [] }
+store PhotoLine { kind: Str = "all", on: Str = "", list: List<Str> = [] }
+
+View Photos() {
+    inject Here as here
+    inject Look as look
+    inject Place as place
+    inject Shown as shown
+    inject PhotoLine as line
+    var pictures: List<Entry> = []
+    var captures: List<Entry> = []
+    var ready = false
+
+    let newest = (list: List<Entry>, dir: Str) => {
+        list.filter(e => isPicture(e.name) && e.size < 24000000)
+        .sortBy(e => e.modified)
+        .reverse()
+        .map(e => "{place.root}/{dir}/{e.name}")
+    }
+    let list = line.kind == "captures"
+        ? newest(captures, "Pictures/Screenshots")
+        : line.kind == "faves"
+        ? shown.faves
+        : newest(pictures, "Pictures")
+    let across = ((here.wide + 12.0) / (here.full ? 250.0 : 180.0)).floor().max(2)
+    let w = (here.wide - 12.0 * look.gap * (across - 1)) / across
+    // How many columns the newest takes, and the ones after it at its side.
+    let span = (across - 1).min(here.full ? 3 : across - 1).max(1)
+    let aside = (across - span).max(1)
+    let name = line.on.split("/").last() ?? ""
+    let big = across > 2 && list.len > 1
+
+    on change(list) => line.list = list
+    Listing(path: "~/Pictures", on_list: {|now|
+        pictures = now
+        ready = true
+    })
+    Listing(path: "~/Pictures/Screenshots", on_list: {|now| captures = now })
+    Title(name: line.on == "" ? "Photos" : name, sub: line.on == "" && ready ? "{list.len}" : "")
+    when line.on != "" {
+        Still {
+            for src in [line.on] key src {
+                Opened(src: src, label: name, on_tap: { line.on = "" })
+            }
+        }
+    } else {
+        Rolling(gap: 12.0, back: line.kind) {
+            when ready && list.len == 0 {
+                Blank(
+                    art: line.kind == "captures" ? "shot" : "photos",
+                    said: line.kind == "faves"
+                        ? "No favourites yet"
+                        : line.kind == "captures" ? "No captures yet" : "No photos yet",
+                    sub: line.kind == "faves"
+                        ? "Open one and press the heart"
+                        : "They show here when they are in {line.kind == "captures" ? "Pictures/Screenshots" : "Pictures"}",
+                )
+            }
+            // The newest is twice as large, with the ones after it at its side.
+            when big {
+                Columns {
+                    Group(gap: 12.0) {
+                        for src in list.take(1) key src {
+                            Picture(
+                                src: src,
+                                w: span * (w + 12.0 * look.gap) - 12.0 * look.gap,
+                                h: 2.0 * w / 1.4 + 12.0 * look.gap,
+                                r: 38.0,
+                                label: src.split("/").last() ?? "",
+                                on_tap: { line.on = src },
+                            )
+                        }
+                    }
+                    for c in 0..aside {
+                        Group(gap: 12.0) {
+                            for i, src in list.slice(1 + c * 2, 3 + c * 2) key src {
+                                Picture(
+                                    src: src,
+                                    w: w,
+                                    h: w / 1.4,
+                                    label: src.split("/").last() ?? "",
+                                    turn: c * 2 + i + 1,
+                                    on_tap: { line.on = src },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Group(flow: true, gap: 12.0) {
+                for i, src in list.slice(big ? 1 + aside * 2 : 0, 120) key src {
+                    Picture(
+                        src: src,
+                        w: w,
+                        h: w / 1.4,
+                        label: src.split("/").last() ?? "",
+                        turn: i.min(20),
+                        on_tap: { line.on = src },
+                    )
+                }
+            }
+        }
+    }
+}
+
+View PhotosTop() {
+    inject PhotoLine as line
+
+    when line.on != "" {
+        Tool(icon: "back", label: "All of them", key: "b", on_tap: { line.on = "" })
+    } else {
+        for one in [
+            { id: "all", name: "Photos" },
+            { id: "faves", name: "Favourites" },
+            { id: "captures", name: "Captures" },
+        ] {
+            Word(name: one.name, on: line.kind == one.id, on_tap: { line.kind = one.id })
+        }
+    }
+}
+
+View PhotosFoot() {
+    inject Desk as desk
+    inject Look as look
+    inject Shown as shown
+    inject PhotoLine as line
+
+    let on = shown.faves.contains(line.on)
+    let step = (by: Int) => {
+        let i = line.list.indexOf(line.on)
+        if line.list.len > 0 {
+            line.on = line.list[(i + by + line.list.len) % line.list.len]
+        }
+    }
+
+    Tool(icon: "previous", label: "The one before", key: "[", on_tap: { step(-1) })
+    Tool(icon: "next", label: "The next one", key: "]", on_tap: { step(1) })
+    Tool(
+        icon: "heart",
+        label: on ? "Not a favourite" : "A favourite", key: "h",
+        on: on,
+        on_tap: {
+            shown.faves = on
+                ? shown.faves.filter(x => x != line.on)
+                : shown.faves.push(line.on)
+        },
+    )
+    Do(name: "Use as wallpaper", key: "u", on_tap: {
+        look.wall = line.on
+        desk.said = "It is your wallpaper now"
+    })
+    shortcut "Left" => step(-1)
+    shortcut "Right" => step(1)
+    shortcut "Escape" => line.on = ""
+}
+
+// ── Videos ──
+//
+// Byard does not decode video, so a film opens in the player of the system, and the line
+// at the bottom works it from here.
+
+View Videos() {
+    inject Here as here
+    inject Look as look
+    inject Desk as desk
+    inject Processes as processes
+    var films: List<Entry> = []
+    var ready = false
+
+    let across = ((here.wide + 12.0) / (here.full ? 400.0 : 262.0)).floor().max(1)
+    let w = (here.wide - 12.0 * look.gap * (across - 1)) / across
+
+    on mount => processes.run(["mkdir", "-p", ".cache/refraction-shell/videos"], { cwd: "~" })
+    Listing(path: "~/Videos", on_list: {|now|
+        films = now.filter(e => isFilm(e.name)).sortBy(e => e.modified).reverse()
+        ready = true
+    })
+    Title(name: "Videos", sub: ready ? "{films.len}" : "")
+    Rolling(gap: 12.0) {
+        when ready && films.len == 0 {
+            Blank(
+                art: "video",
+                said: "No videos yet",
+                sub: "They show here when they are in Videos, and open in your player",
+            )
+        }
+        Group(flow: true, gap: 12.0) {
+            for i, film in films.take(24) key film.id { Film(film: film, w: w, turn: i) }
+        }
+    }
+}
+
+private View Film(film: Entry, w: Float, turn: Int) {
+    inject Theme as t
+    inject Tint as tint
+    inject Place as place
+    inject Desk as desk
+    inject Processes as processes
+    var taken = false
+
+    let open = () => processes.launch(["xdg-open", "./{film.name}"], { cwd: "~/Videos" })
+        err said => desk.said = said.message
+    let cover = ".cache/refraction-shell/videos/{film.name}.jpg"
+
+    // Its picture is taken once, and kept.
+    after(turn * 120 + 20) * 1ms => processes.run(
+        [
+            "sh",
+            "-c",
+            "for at in 3 0; do [ -s \"$2\" ] || ffmpeg -v error -ss $at -i \"$1\" -frames:v 1 -vf scale=640:-2 \"$2\"; done; [ -s \"$2\" ]",
+            "sh",
+            "Videos/{film.name}",
+            cover,
+        ],
+        { cwd: "~" },
+    )
+        ok r => taken = r.code == 0
+    when taken {
+        Picture(
+            src: "{place.root}/{cover}",
+            w: w,
+            h: w / 1.78,
+            label: film.name,
+            tag: film.name,
+            play: true,
+            turn: turn,
+            on_tap: { open() },
+        )
+    } else {
+        Piece(
+            h: w / 1.78,
+            r: 30.0,
+            w: w,
+            stack: true,
+            fill: tint.tone ?? t.tone5,
+            label: film.name,
+            on_tap: { open() },
+        ) {
+            Column #[grow: 1, align: center, justify: center, gap: 10] {
+                Art(name: "video", size: 72.0)
+                Text(film.name) #[
+                    typo: t.action,
+                    color: t.ink100,
+                    max_lines: 1,
+                    max_width: w - 40.0,
+                ]
+            }
+        }
+    }
+}
+
+// ── Camera ──
+//
+// Byard has no camera of its own yet, so there is no live picture: a photo is taken with
+// ffmpeg, and it is what shows.
+
+store Lens { busy: Bool = false, last: Str = "", camera: Str = "" }
+
+View Camera() {
+    inject Here as here
+    inject Lens as lens
+    inject Place as place
+    inject Processes as processes
+    var list: List<Entry> = []
+
+    let shots = list.filter(e => isPicture(e.name)).sortBy(e => e.name).reverse()
+    let last = shots.first()?.name ?? ""
+    // With all the screen the ones before go at the side, and the last one is as tall as it.
+    let w = here.full
+        ? (here.wide - 190.0).min(here.tall * 1.34)
+        : here.wide.min((here.tall - 90.0) * 1.34)
+    let small = here.full ? 170.0 : 76.0
+
+    on mount => processes.run(["find", "/dev", "-maxdepth", "1", "-name", "video*"])
+        ok r => lens.camera = r.stdout.trim().split("\n").filter(x => x != "").sortBy(x => x).first()
+        ?? ""
+    on mount => processes.run(["mkdir", "-p", "Pictures/Camera"], { cwd: "~" })
+    Listing(path: "~/Pictures/Camera", on_list: {|now| list = now })
+    Title(name: "Camera", sub: lens.busy ? "Hold still" : "")
+    Still(gap: 12.0) {
+        when lens.camera == "" {
+            Blank(
+                art: "camera",
+                said: "No camera here",
+                sub: "Plug one in and open this again",
+            )
+        } else when last == "" {
+            Blank(
+                art: "camera",
+                said: "Smile",
+                sub: "The photo you take with the button below shows here",
+            )
+        }
+        when last != "" {
+            Group(flow: true, gap: 12.0) {
+                for name in [last] key name {
+                    Picture(
+                        src: "{place.root}/Pictures/Camera/{name}",
+                        w: w,
+                        h: w / 1.34,
+                        r: 48.0,
+                        marks: true,
+                        label: "The last one",
+                        on_tap: {},
+                    )
+                }
+                // At its side with all the screen, and under it without it.
+                Lot(w: here.full ? small : here.wide) {
+                    for i, e in shots.slice(
+                        1,
+                        here.full ? 1 + ((here.tall + 8.0) / 135.0).floor() : 6,
+                    ) key e.id {
+                        Picture(
+                            src: "{place.root}/Pictures/Camera/{e.name}",
+                            w: small,
+                            h: here.full ? small / 1.34 : small,
+                            r: here.full ? 32.0 : 26.0,
+                            label: e.name,
+                            turn: i,
+                            on_tap: {},
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// As many as fit in `w`.
+private View Lot(w: Float, content) {
+    Box #[width: w] { Group(flow: true) { content } }
+}
+
+View CameraFoot() {
+    inject Lens as lens
+    inject Desk as desk
+    inject Processes as processes
+
+    let take = () => {
+        if !lens.busy && lens.camera != "" {
+            lens.busy = true
+            let name = now().replace(":", "-").replace("T", " ")
+            // The first pictures of a camera are dark while it looks for the light.
+            processes.run(
+                ["ffmpeg", "-v", "error", "-f", "v4l2", "-i", lens.camera, "-vf",
+                    "select=gte(n\\,12)", "-frames:v", "1", "./{name}.jpg"],
+                { cwd: "~/Pictures/Camera" },
+            )
+                ok r => {
+                    lens.busy = false
+                    if r.code
+                        != 0 { desk.said = r.stderr.trim().split("\n").last() ?? "It did not work" }
+                }
+                err said => {
+                    lens.busy = false
+                    desk.said = said.message
+                }
+        }
+    }
+    Round(icon: "camera", label: "Take a photo", key: "p", on: lens.busy, on_tap: { take() })
+    Say(said: lens.busy ? "Taking it" : "Kept in Pictures/Camera")
+}
+
+// ── Recorder ──
+
+store Voices { on: Bool = false, since: Int = 0, now: Int = 0, play: Str = "", file: Str = "" }
+
+View Recorder() {
+    inject Here as here
+    inject Desk as desk
+    inject Voices as voices
+    inject Processes as processes
+    var list: List<Entry> = []
+
+    let kept = list.filter(e => isSong(e.name)).sortBy(e => e.name).reverse()
+    // The one that is being made is not there to be heard.
+    let heard = kept.filter(e => !voices.on || e.name != voices.file)
+    let passed = voices.on ? (voices.now - voices.since).max(0) : 0
+
+    on mount => processes.run(["mkdir", "-p", "Music/Recordings"], { cwd: "~" })
+    Listing(path: "~/Music/Recordings", on_list: {|now| list = now })
+    Title(name: "Recorder", sub: voices.on ? "Recording" : kept.len == 0 ? "" : "{kept.len}")
+    Rolling(gap: 12.0) {
+        Halves(
+            one: { Taken(passed: passed, on: voices.on) },
+            two: {
+                Group(joined: true) {
+                    for i, e in heard key e.id {
+                        Line(
+                            icon: voices.play == e.name ? "volume" : "mic",
+                            name: e.name.replace(".wav", ""),
+                            sub: weight(e.size),
+                            picked: voices.play == e.name,
+                            turn: i.min(12),
+                            todo: voices.play == e.name ? "Stop" : "Hear",
+                            on_do: { voices.play = voices.play == e.name ? "" : e.name },
+                        )
+                    }
+                }
+            },
+        )
+    }
+}
+
+// How long it has been recording. Each mark of the line is a second of this minute.
+private View Taken(passed: Int, on: Bool) {
+    inject Theme as t
+    inject Here as here
+    inject Tint as tint
+
+    let wide = here.wide - 54.0
+
+    Piece(
+        h: here.full ? 300.0 : 190.0,
+        r: here.full ? 64.0 : 46.0,
+        w: here.wide,
+        pad: 22.0,
+        stack: true,
+        still: true,
+        fill: on ? (tint.tone ?? t.tone4) : t.paper000,
+        label: spanOf(passed),
+    ) {
+        Row #[grow: 1, align: center, gap: 14] {
+            Box #[
+                width: 16,
+                height: 16,
+                radius: 8,
+                bg: on ? tint.glow ?? t.glowText4 : t.surface3,
+                opacity: on ? 0.35
+                    with anim.easeInOut(900ms, from: 1.0, repeat: infinite, reverse: true) : 1.0,
+            ]
+            Text("{twoOf(passed / 60)}:{twoOf(passed % 60)}") #[typo: t.digits, color: t.ink100]
+            Spacer
+            Art(name: "recorder", size: here.full ? 150.0 : 92.0)
+        }
+        Canvas #[width: wide, height: 30] {
+            for i in 0..60 {
+                line(
+                    x1: 2.0 + i * (wide - 4.0) / 59.0,
+                    y1: i % 5 == 0 ? 4 : 10,
+                    x2: 2.0 + i * (wide - 4.0) / 59.0,
+                    y2: 26,
+                    stroke: (i < passed % 60 || (on && passed > 0 && passed % 60 == 0))
+                        ? tint.glow ?? t.glowText4
+                        : t.surface3,
+                    stroke_width: 3,
+                    cap: round,
+                )
+            }
+        }
+    }
+}
+
+// What records and what plays go on with the app put away, and end when they are asked.
+View Voicing() {
+    inject Voices as voices
+
+    when voices.on { Taking(file: voices.file) }
+    for name in voices.play == "" ? [] : [voices.play] key name { Hearer(file: name) }
+}
+
+private View Taking(file: Str) {
+    inject Voices as voices
+    inject Desk as desk
+    inject Processes as processes
+
+    on mount => processes.run(["pw-record", "./{file}"], { cwd: "~/Music/Recordings" })
+        ok r => voices.on = false
+        err said => {
+            voices.on = false
+            desk.said = said.message
+        }
+    every 1s => { voices.now = secondsOf(now()) }
+}
+
+private View Hearer(file: Str) {
+    inject Voices as voices
+    inject Processes as processes
+
+    on mount => processes.run(["pw-play", "./{file}"], { cwd: "~/Music/Recordings" })
+        ok r => voices.play = ""
+        err said => voices.play = ""
+    Box #[width: 0, height: 0]
+}
+
+View RecorderFoot() {
+    inject Voices as voices
+
+    Round(
+        icon: voices.on ? "stop" : "mic",
+        label: voices.on ? "Stop" : "Record", key: "p",
+        on: voices.on,
+        on_tap: {
+            if voices.on {
+                voices.on = false
+            } else {
+                voices.play = ""
+                voices.file = "{now().replace(":", "-").replace("T", " ")}.wav"
+                voices.since = secondsOf(now())
+                voices.now = voices.since
+                voices.on = true
+            }
+        },
+    )
+    Say(said: voices.on ? "Recording" : "Kept in Music/Recordings")
+}

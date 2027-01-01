@@ -4067,6 +4067,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "refraction-shell"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-desktop",
+ "byard-webview",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

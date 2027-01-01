@@ -1,0 +1,472 @@
+// What is inside a piece or in the frame: the small things a hand works.
+
+View Glyph(name: Str, size: Float = 20.0, color: Color? = none) {
+    inject Theme as t
+
+    VectorIcon(iconOf(name)) #[size: size, color: color ?? t.ink200, shrink: 0]
+}
+
+// One of the pictures of the shell, which keep their own colours: an app, a folder, a sky.
+View Art(name: Str, size: Float) {
+    Image(artOf(name, size)) #[
+        width: size,
+        height: size,
+        shrink: 0,
+        interactive: false,
+        a11y_hidden: true,
+    ]
+}
+
+// An icon on a round of the app's own light.
+View Disc(icon: Str, size: Float = 34.0, on: Bool = false, bad: Bool = false) {
+    inject Theme as t
+    inject Tint as tint
+
+    Box #[
+        width: size,
+        height: size,
+        radius: size / 2.0,
+        shrink: 0,
+        align: center,
+        justify: center,
+        bg: bad ? t.tone4 : on ? t.paper000 : tint.tone ?? t.tone1,
+    ] {
+        Glyph(name: icon, size: size * 0.56, color: bad ? t.glowText4 : tint.glow ?? t.glowText1)
+    }
+}
+
+// The first letter of a thing that has no picture, on one of the five lights. Which one
+// goes by the name, so a thing always has the same.
+View Initial(name: Str, size: Float = 34.0) {
+    Lit(hue: lightOf(name)) { Letter(letter: name.slice(0, 1).toUpper(), size: size) }
+}
+
+fn lightOf(name: Str) -> Int => {
+    let letters = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let all = name.toLower().split("").filter(k => k != "")
+    all.reduce(name.len, (sum, k) => sum + letters.split("").indexOf(k)) % 5 + 1
+}
+
+private View Letter(letter: Str, size: Float) {
+    inject Theme as t
+    inject Tint as tint
+
+    Box #[
+        width: size,
+        height: size,
+        radius: size * 0.34,
+        shrink: 0,
+        align: center,
+        justify: center,
+        bg: tint.lit ?? t.lit1,
+    ] {
+        Text(letter) #[typo: size > 48.0 ? t.headlineLg : t.actionLg, color: t.ink100]
+    }
+}
+
+// A round button with an icon.
+View Tool(icon: Str, label: Str, on: Bool = false, off: Bool = false, key: Str = "",
+    on_tap: Fn()) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+    inject Tint as tint
+
+    Box #[
+        width: 38,
+        height: 38,
+        radius: 19,
+        shrink: 0,
+        align: center,
+        justify: center,
+        bg: on ? (tint.lit ?? t.lit1) : t.paper000.alpha(0.0) with t.springPress,
+        opacity: off ? 0.35 : 1.0,
+        disabled: off,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] as me {
+        on hover { bg: on ? (tint.lit ?? t.lit1) : t.paper200 }
+        on pressed { scale: 0.92 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2 }
+        when keys.on && keys.shown.contains(layer.name) && !off {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -13,
+                    interactive: false,
+                ] { Mark(word: label, key: key, quick: true, on_press: { on_tap() }) }
+            }
+        }
+        when key != "" && !off { Quick(key: key, on_press: { on_tap() }) }
+        Glyph(name: icon, color: on ? t.ink100 : t.ink200)
+    }
+}
+
+// A word that is pressed: a step of a path, or one of a few ways.
+View Word(name: Str, on: Bool = false, most: Float = 150.0, key: Str = "",
+    on_tap: Fn()) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+    inject Tint as tint
+
+    Row #[
+        height: 34,
+        radius: 17,
+        p: (0, 12),
+        align: center,
+        shrink: 0,
+        max_width: most,
+        min_width: 0,
+        bg: on ? (tint.lit ?? t.lit1) : t.paper000.alpha(0.0) with t.springPress,
+        a11y_role: button,
+        a11y_label: name,
+        a11y_selected: on,
+        tap => on_tap(),
+    ] as me {
+        on hover { bg: on ? (tint.lit ?? t.lit1) : t.paper200 }
+        on pressed { scale: 0.965 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2 }
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -13,
+                    interactive: false,
+                ] { Mark(word: name, key: key, quick: true, on_press: { on_tap() }) }
+            }
+        }
+        when key != "" { Quick(key: key, on_press: { on_tap() }) }
+        Text(name) #[typo: t.action, color: on ? t.ink100 : t.ink200, max_lines: 1]
+    }
+}
+
+// The one thing to do here.
+View Do(
+    name: Str,
+    label: Str = "",
+    plain: Bool = false,
+    first: Bool = false,
+    key: Str = "",
+    on_tap: Fn(),
+) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+    inject Tint as tint
+
+    Row #[
+        height: 38,
+        radius: 19,
+        p: (0, 18),
+        align: center,
+        shrink: 0,
+        bg: plain ? t.paper000 : tint.lit ?? t.lit1,
+        hand_light: true,
+        a11y_role: button,
+        a11y_label: label == "" ? name : label,
+        autofocus: first,
+        tap => on_tap(),
+    ] as me {
+        on pressed { scale: 0.965 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2, outline_offset: 2 }
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -13,
+                    interactive: false,
+                ] { Mark(word: name, key: key, quick: true, on_press: { on_tap() }) }
+            }
+        }
+        when key != "" { Quick(key: key, on_press: { on_tap() }) }
+        Text(name) #[typo: t.action, color: t.ink100, wrap: false]
+    }
+}
+
+// The one that plays, records or takes, in the line at the bottom.
+View Round(icon: Str, label: Str, on: Bool = false, key: Str = "",
+    on_tap: Fn()) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+    inject Tint as tint
+
+    Box #[
+        width: 62,
+        height: 44,
+        radius: on ? 15 : 22 with t.springForm,
+        mx: 6,
+        shrink: 0,
+        align: center,
+        justify: center,
+        bg: (tint.lit ?? t.lit1),
+        hand_light: true,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] as me {
+        on pressed { scale: 0.94 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2, outline_offset: 2 }
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -13,
+                    interactive: false,
+                ] { Mark(word: label, key: key, quick: true, on_press: { on_tap() }) }
+            }
+        }
+        when key != "" { Quick(key: key, on_press: { on_tap() }) }
+        Glyph(name: icon, size: 24.0, color: t.ink100)
+    }
+}
+
+// What a line of the frame says without being asked.
+View Say(said: Str, strong: Bool = false, most: Float = 260.0) {
+    inject Theme as t
+
+    Text(said) #[
+        typo: strong ? t.action : t.labelLg,
+        color: strong ? t.ink100 : t.ink200,
+        p: (0, 12),
+        shrink: 0,
+        max_width: most,
+        max_lines: 1,
+    ]
+}
+
+// A field in the frame.
+View Ask(
+    text: Str,
+    hint: Str,
+    w: Float = 220.0,
+    focus: Bool = false,
+    key: Str = "",
+    on_type: Fn(Str),
+    on_enter: Fn() = {},
+) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+    var now = text
+    // `autofocus` gives way to what had the focus, which here is the button that asked.
+    var held = false
+
+    on mount => held = focus
+    on change(text) => { if text != now { now = text } }
+
+    TextField #[
+        bind: now,
+        placeholder: hint,
+        placeholder_color: t.ink300,
+        a11y_label: hint,
+        focused: held,
+        width: w,
+        height: 38,
+        mx: 6,
+        radius: 19,
+        p: (0, 16),
+        bg: t.paper200,
+        indicator: none,
+        typo: t.row,
+        color: t.ink100,
+        input(typed) => on_type(typed),
+        submit => on_enter(),
+    ] as me
+    when keys.on && keys.shown.contains(layer.name) {
+        Overlay #[modal: false] {
+            Box #[
+                anchor_to: me,
+                anchor_edge: below,
+                anchor_align: center,
+                anchor_gap: -13,
+                interactive: false,
+            ] { Mark(word: hint, key: key, quick: true, on_press: { held = true }) }
+        }
+    }
+    when key != "" { Quick(key: key, on_press: { held = true }) }
+}
+
+// A field that shows a dot for each letter.
+View Secret(text: Str, hint: Str, on_type: Fn(Str), on_enter: Fn()) {
+    inject Theme as t
+    var now = text
+    var held = false
+
+    on mount => held = true
+
+    ZStack #[grow: 1, basis: 0, min_width: 0, height: 38, alignment: start] {
+        TextField #[
+            bind: now,
+            focused: held,
+            placeholder: hint,
+            placeholder_color: t.ink300,
+            a11y_label: hint,
+            align_self: stretch,
+            height: 38,
+            p: (0, 16),
+            indicator: none,
+            typo: t.row,
+            color: t.ink100.alpha(0.0),
+            input(typed) => on_type(typed),
+            submit => on_enter(),
+        ]
+        Row #[gap: 5, p: (0, 16), interactive: false, a11y_hidden: true] {
+            for i in 0..now.len.min(40) { Box #[width: 8, height: 8, radius: 4, bg: t.ink100] }
+        }
+    }
+}
+
+// A line of the list at the side.
+View Nook(icon: Str, name: Str, here: Bool, count: Int = 0, hid: Bool = false, key: Str = "",
+    on_tap: Fn()) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+    inject Tint as tint
+
+    Row #[
+        height: 40,
+        radius: 20,
+        p: (0, 12),
+        gap: 11,
+        align: center,
+        shrink: 0,
+        bg: here ? t.paper200 : t.paper000.alpha(0.0) with t.springPress,
+        a11y_role: button,
+        a11y_label: name,
+        a11y_selected: here,
+        tap => on_tap(),
+    ] as me {
+        on hover { bg: t.paper200 }
+        on pressed { scale: 0.965 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2 }
+        when keys.on && keys.shown.contains(layer.name) && !hid {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: start,
+                    anchor_gap: -15,
+                    interactive: false,
+                ] { Mark(word: name, key: key, quick: true, soon: true, on_press: { on_tap() }) }
+            }
+        }
+        when key != "" { Quick(key: key, on_press: { on_tap() }) }
+        Glyph(name: icon, color: here ? (tint.glow ?? t.glowText1) : t.ink200)
+        Text(name) #[
+            typo: t.labelLg,
+            color: here ? t.ink100 : t.ink200,
+            max_lines: 1,
+            grow: 1,
+            basis: 0,
+            min_width: 0,
+        ]
+        when count > 0 { Count(n: count) }
+    }
+}
+
+View Count(n: Int) {
+    inject Theme as t
+
+    Box #[
+        height: 20,
+        min_width: 20,
+        radius: 10,
+        p: (0, 6),
+        shrink: 0,
+        align: center,
+        justify: center,
+        bg: t.glowText1,
+    ] {
+        Text("{n}") #[typo: t.labelMd, color: t.paper000]
+    }
+}
+
+// On or off. Whoever draws it says what it is for and takes the press.
+View Knob(on: Bool) {
+    inject Theme as t
+    inject Tint as tint
+
+    Box #[
+        width: 46,
+        height: 28,
+        radius: 14,
+        shrink: 0,
+        justify: center,
+        bg: on ? (tint.main ?? t.light1) : t.surface3 with t.springPress,
+    ] {
+        Box #[
+            width: on ? 22 : 20 with t.springForm,
+            height: 20,
+            radius: on ? 8 : 10 with t.springForm,
+            translate.x: on ? 20 : 4 with t.springForm,
+            bg: on ? t.paper000 : t.ink200 with t.springPress,
+        ]
+    }
+}
+
+// A value from 0 to 1 that belongs to somebody else: it says where it is asked to go.
+View Track(value: Float, label: Str, on_move: Fn(Float)) {
+    inject Theme as t
+    inject Tint as tint
+    inject Keys as keys
+    inject Layer as layer
+    var w = 200.0
+    var held = false
+
+    let at = value.max(0.0).min(1.0)
+    let ask = (x: Float) => on_move(((x - 15.0) / (w - 30.0)).max(0.0).min(1.0))
+
+    ZStack #[
+        grow: 1,
+        basis: 0,
+        min_width: 40,
+        height: 44,
+        alignment: start,
+        a11y_role: slider,
+        a11y_label: label,
+        a11y_value: "{(at * 100).round()} percent",
+        focused: held,
+        pointer_down(e) => ask(e.x),
+        drag(e) => ask(e.x),
+        key_down(key) => {
+            if key == "ArrowRight" || key == "ArrowUp" { on_move((at + 0.05).min(1.0)) }
+            if key == "ArrowLeft" || key == "ArrowDown" { on_move((at - 0.05).max(0.0)) }
+        },
+    ] as me {
+        on measure => w = it.w
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -13,
+                    interactive: false,
+                ] { Mark(word: label, key: "", quick: false, on_press: { held = true }) }
+            }
+        }
+        Box #[height: 10, align_self: stretch, radius: 5, bg: t.surface3, interactive: false]
+        Box #[
+            width: 30,
+            height: 22,
+            radius: 11,
+            bg: (tint.main ?? t.light1),
+            interactive: false,
+            translate.x: at * (w - 30.0),
+        ] {
+            on focus_visible { outline: t.glowText1, outline_width: 2, outline_offset: 2 }
+        }
+    }
+}

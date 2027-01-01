@@ -1,0 +1,575 @@
+// Where the app that is being drawn is, and the room it has.
+context Here {
+    id: Str = ""
+    x: Float = 0.0
+    y: Float = 0.0
+    wide: Float = 600.0
+    tall: Float = 400.0
+    // It has all the room inside the frame.
+    full: Bool = false
+    over: List<Spot> = []
+}
+
+// The name of an app is this high, and what it shows starts under it.
+let nameH = 56.0
+let under = 70.0
+
+// An app: its name and its pieces, which come out of its button and go back in it. Two fingers
+// apart fill the screen with it, and together take it back. Three do the same up and down, and
+// to the sides they go to what is before or after.
+View App(b: Body, width: Float, height: Float) {
+    inject Theme as t
+    inject Desk as desk
+    inject Page as page
+    inject Look as look
+    inject Keys as keys
+    // How far two fingers are from where they started, and how much of it shows.
+    var far = 1.0
+    var grip = 1.0
+
+    let at = stand(b, width, page.place, desk.lay)
+    let button = seatOf(desk.lay, desk.seats, desk.dock, b.id, b.screen, width, height)
+    let from = b.from.w > 0.0 ? b.from : button
+    let end = b.low ? edgesOf(desk.lay.bar).bottom + 14.0 : takenUnder(b.id, page.place, desk.lay)
+    // What is in front of it on this screen: names and the rest, as they were measured.
+    let over = desk.bodies
+    .slice(desk.bodies.map(x => x.id).indexOf(b.id) + 1, desk.bodies.len)
+    .filter(x => x.screen == b.screen && x.low == b.low)
+    .reduce(
+        [] as List<Spot>,
+        (all, x) => all + [desk.names[x.id] ?? nowhere, desk.rests[x.id] ?? nowhere],
+    )
+
+    provide Here(
+        id: b.id,
+        x: at.x,
+        y: at.y,
+        wide: at.w,
+        tall: (height - end - at.y - under).max(120.0),
+        full: b.full && !b.low,
+        over: over,
+    )
+    // The ones that come out by themselves fill the screen when that was asked for.
+    on mount => {
+        if look.fills && !b.low && !b.full { desk.bodies = spread(desk.bodies, b.id, true) }
+    }
+    Column #[
+        origin: top_left,
+        align: start,
+        translate.x: at.x with anim.spring(stiffness: 620, damping_ratio: 0.82),
+        translate.y: at.y with anim.spring(stiffness: 620, damping_ratio: 0.82),
+        scale: grip with t.springBecome,
+        opacity: 1.0 with t.springPress,
+        pointer_down => desk.bodies = raised(desk.bodies, b.id),
+        pinch(e) => {
+            if e.phase == "began" { desk.bodies = raised(desk.bodies, b.id) }
+            far = (e.phase == "began" ? 1.0 : far) * e.scale
+            grip = (1.0 + (far - 1.0) * 0.2).max(0.92).min(1.06)
+            if e.phase == "ended" || e.phase == "cancelled" {
+                if e.phase == "ended" && far > 1.25 {
+                    desk.bodies = spread(desk.bodies, b.id, true)
+                } else if e.phase == "ended" && far < 0.8 {
+                    desk.bodies = smaller(desk.bodies, b.id)
+                }
+                grip = 1.0
+                far = 1.0
+            }
+        },
+        swipe(e) => {
+            if e.phase == "began" { desk.bodies = raised(desk.bodies, b.id) }
+            if e.phase == "ended" && e.progress > 0.03 {
+                if e.direction == "up" { desk.bodies = spread(desk.bodies, b.id, true) }
+                if e.direction == "down" { desk.bodies = smaller(desk.bodies, b.id) }
+                if e.direction == "left" { keys.stroke = "]" }
+                if e.direction == "right" { keys.stroke = "[" }
+            }
+        },
+    ] {
+        on enter { translate.x: from.x, translate.y: from.y, scale: 0.12, opacity: 0.0 }
+        on leave {
+            translate.x: button.x with t.springBecome,
+            translate.y: button.y with t.springBecome,
+            scale: 0.06 with t.springBecome,
+            opacity: 0.0 with anim.easeIn(200ms)
+        }
+        Lit(hue: hueOf(b.id, look.light)) { AppPieces(id: b.id) }
+    }
+}
+
+private View AppPieces(id: Str) {
+    provide Layer(name: "app:{id}")
+    match id {
+        "files" => { Files() }
+        "iris" => { Iris() }
+        "settings" => { Settings() }
+        "walls" => { Walls() }
+        "web" => { Web() }
+        "music" => { Music() }
+        "mail" => { Mail() }
+        "calendar" => { Calendar() }
+        "notes" => { NotesApp() }
+        "calc" => { Calc() }
+        "clock" => { ClockApp() }
+        "weather" => { Weather() }
+        "photos" => { Photos() }
+        "video" => { Videos() }
+        "camera" => { Camera() }
+        "recorder" => { Recorder() }
+        "programs" => { Programs() }
+        "terminal" => { Terminal() }
+        "monitor" => { Monitor() }
+        "shot" => { Capture() }
+        else => { Passwords() }
+    }
+}
+
+// What is narrower than the room, in the middle of it. Only an app that fills the screen has
+// room to spare.
+View Amid(most: Float, content) {
+    inject Here as here
+    inject Ground as g
+    inject Look as look
+    var x = 0.0
+    var y = 0.0
+
+    let w = here.full ? most.min(here.wide) : here.wide
+
+    provide Here(
+        id: here.id,
+        x: here.x,
+        y: here.y,
+        wide: w,
+        tall: here.tall,
+        full: here.full,
+        over: here.over,
+    )
+    provide Ground(x: g.x + x, y: g.y + y, top: g.top, end: g.end, over: g.over)
+    Column #[ml: (here.wide - w) / 2.0, align: start, gap: 12.0 * look.gap, shrink: 0] {
+        on measure => {
+            x = it.x
+            y = it.y
+        }
+        content
+    }
+}
+
+// Two parts beside each other in an app that fills the screen, and under each other in one
+// that does not. `first` is the share of the first.
+View Halves(first: Float = 0.5, one: Slot, two: Slot) {
+    inject Here as here
+    inject Look as look
+
+    let apart = here.full && here.wide > 820.0
+    let wide = here.wide - 12.0 * look.gap - 1.0
+
+    Group(flow: true, gap: 12.0) {
+        Half(w: apart ? wide * first : here.wide) { one }
+        Half(w: apart ? wide * (1.0 - first) : here.wide) { two }
+    }
+}
+
+// What is drawn as if there was no more room than `w`.
+View Half(w: Float, content) {
+    inject Here as here
+
+    provide Here(
+        id: here.id,
+        x: here.x,
+        y: here.y,
+        wide: w,
+        tall: here.tall,
+        full: here.full,
+        over: here.over,
+    )
+    Group(gap: 12.0) { content }
+}
+
+// How many columns a list goes in when its app fills the screen.
+fn lanes(full: Bool, wide: Float, least: Float) -> Int =>
+    full ? ((wide + 12.0) / (least + 12.0)).floor().max(1).min(4) : 1
+
+// One of the `n` columns of a list.
+View Lane(n: Int, content) {
+    inject Here as here
+    inject Look as look
+
+    Half(w: (here.wide - 12.0 * look.gap * (n - 1)) / n) { Group(joined: true) { content } }
+}
+
+// The name of an app and what goes with it, in one line. It is pulled by this.
+View Title(name: Str, sub: Str = "") {
+    inject Theme as t
+    inject Here as here
+    inject Desk as desk
+    inject Look as look
+    inject Tint as tint
+    inject Keys as keys
+    var held: Spot = nowhere
+
+    let gone = here.over.any(s => meets(desk.names[here.id] ?? nowhere, s, 3.0))
+    // Pulling it also takes it out of the whole screen.
+    let put = (x: Float, y: Float) => {
+        desk.bodies = desk.bodies.map(
+            b => b.id == here.id ? { ..b, x: x, y: y, full: false } : b,
+        )
+        desk.names = desk.names.set(
+            here.id,
+            { ..(desk.names[here.id] ?? nowhere), x: x, y: y },
+        )
+        desk.rests = desk.rests.set(
+            here.id,
+            { ..(desk.rests[here.id] ?? nowhere), x: x, y: y + under },
+        )
+    }
+
+    Row #[
+        height: nameH,
+        mb: under - nameH,
+        max_width: here.wide,
+        shrink: 0,
+        p: (0, 22, 0, 13),
+        gap: 12,
+        align: center,
+        radius: (28.0 * look.round).min(28.0),
+        origin: center,
+        scale: gone ? 0.1 : 1.0 with t.springSettle,
+        opacity: gone ? 0.0 : 1.0 with t.springPress,
+        interactive: !gone,
+        a11y_hidden: gone,
+        bg: t.paper000,
+        outline: t.line100,
+        outline_width: look.outline ? 1 : 0,
+        shadow: (y: 9, blur: 26, color: shade.alpha(0.2 * look.shadow)),
+        hand_light: true,
+        cursor: grab,
+        a11y_role: group,
+        a11y_label: name,
+        pointer_down => desk.bodies = raised(desk.bodies, here.id),
+        drag_start => held = { ..nowhere, x: here.x, y: here.y },
+        drag(e) => {
+            if !here.full || e.dx.abs() + e.dy.abs() > 14.0 {
+                put(held.x + e.dx, held.y + e.dy)
+            }
+        },
+        double_tap => desk.bodies = spread(desk.bodies, here.id, !here.full),
+        drag_end => {
+            if here.full {
+                held = nowhere
+            } else {
+                let on = screens.find(
+                    s => s.name == (desk.bodies.find(b => b.id == here.id)?.screen ?? "")
+                )
+                let width = (on?.width ?? 1600) * 1.0
+                let height = (on?.height ?? 900) * 1.0
+                let w = desk.names[here.id]?.w ?? 200.0
+                let edge = edgesOf(desk.lay.bar)
+                let x = here.x.min(width - edge.right - w - 14.0).max(edge.left + 14.0)
+                let y = here.y.min(height - edge.bottom - nameH - 14.0).max(edge.top + 12.0)
+                // Left over the bar it goes away, and at the top edge it fills the screen.
+                let away = match desk.lay.bar {
+                    "left" => here.x < edge.left - 20.0
+                    "right" => here.x + w > width - edge.right + 20.0
+                    "top" => here.y < edge.top - 20.0
+                    else => here.y + nameH > height - edge.bottom + 20.0
+                }
+                if away {
+                    desk.bodies = without(desk.bodies, here.id)
+                    desk.dock = undocked(desk.dock, here.id, look.pinned)
+                } else if here.y < edge.top + 2.0 {
+                    put(x, takenOver(here.id, "", desk.lay) + 6.0)
+                    desk.bodies = spread(desk.bodies, here.id, true)
+                } else {
+                    put(x, y)
+                }
+            }
+        },
+    ] as me {
+        on dragging { cursor: grabbing }
+        on measure => desk.names = desk.names.set(
+            here.id,
+            { x: here.x, y: here.y, w: it.w, h: it.h },
+        )
+        when keys.on && keys.shown.contains("") && !gone
+            && !keys.shown.contains("app:{here.id}") {
+                Overlay #[modal: false] {
+                    Box #[
+                        anchor_to: me,
+                        anchor_edge: below,
+                        anchor_align: end,
+                        anchor_gap: -17,
+                        interactive: false,
+                    ] {
+                        Mark(
+                            word: name,
+                            key: "",
+                            quick: true,
+                            on_press: { desk.bodies = raised(desk.bodies, here.id) },
+                        )
+                    }
+                }
+            }
+        Art(name: here.id, size: 34.0)
+        Text(name) #[typo: t.name, color: t.ink100, max_lines: 1, min_width: 0]
+        when sub != "" {
+            Box #[
+                height: 28,
+                radius: 14,
+                p: (0, 12),
+                ml: 2,
+                mr: -8,
+                shrink: 0,
+                align: center,
+                justify: center,
+                bg: tint.tone ?? t.tone1,
+            ] {
+                Text(sub) #[typo: t.labelMd, color: t.ink100, wrap: false]
+            }
+        }
+    }
+}
+
+// What an app shows, under its name. What does not fit is rolled to, and a piece that
+// reaches the end of the room shrinks away instead of being cut.
+// `see` is where what has to be in sight is, from the top of all there is, and how high.
+View Rolling(back: Str = "", gap: Float = 8.0, see: Spot = nowhere, content) {
+    inject Here as here
+    inject Desk as desk
+    inject Look as look
+    var y = 0.0
+    var high = 0.0
+
+    // Another place starts from its top.
+    on change(back) => y = 0.0
+    on change(see) => {
+        if see.h > 0.0 && see.y < y { y = see.y }
+        if see.h > 0.0 && see.y + see.h > y + here.tall { y = see.y + see.h - here.tall + 12.0 }
+    }
+    provide Ground(
+        x: here.x - 24.0,
+        y: here.y + under - 24.0 - y,
+        top: here.y + under,
+        end: here.y + under + here.tall,
+        over: here.over,
+    )
+    // No higher than what is in it: the rest of the screen is the program's that is below.
+    ScrollView #[
+        width: here.wide + 48.0,
+        height: high > 0.0 ? high.min(here.tall + 48.0) : here.tall + 48.0,
+        m: (-24, 0, -24, -24),
+        offset: (0, y),
+    ] {
+        Column #[p: (24, 24, 40, 24), gap: gap * look.gap, align: start] {
+            on measure => {
+                high = it.h
+                desk.rests = desk.rests.set(
+                    here.id,
+                    {
+                        x: here.x,
+                        y: here.y + under,
+                        w: here.full ? here.wide : it.w - 48.0,
+                        h: here.full ? here.tall : (it.h - 64.0).min(here.tall),
+                    },
+                )
+            }
+            content
+        }
+    }
+}
+
+// What an app shows when it is made to the room there is.
+View Still(gap: Float = 8.0, content) {
+    inject Here as here
+    inject Desk as desk
+    inject Look as look
+
+    provide Ground(x: here.x, y: here.y + under, over: here.over)
+    Column #[gap: gap * look.gap, align: start] {
+        on measure => desk.rests = desk.rests.set(
+            here.id,
+            {
+                x: here.x,
+                y: here.y + under,
+                w: here.full ? here.wide : it.w,
+                h: here.full ? here.tall : it.h,
+            },
+        )
+        content
+    }
+}
+
+// A thing with something said of it, and what can be done with it.
+View Line(
+    name: Str,
+    icon: Str = "",
+    sub: Str = "",
+    said: Str = "",
+    picked: Bool = false,
+    bad: Bool = false,
+    knob: Bool? = none,
+    todo: Str = "",
+    on_do: Fn() = {},
+    on_tap: Fn() = none,
+    turn: Int = 0,
+    lead: Slot = none,
+) {
+    inject Theme as t
+    inject Here as here
+
+    Piece(
+        h: 58.0,
+        r: 28.0,
+        w: here.wide,
+        on: picked,
+        turn: turn,
+        label: name,
+        pad: 10.0,
+        on_tap: on_tap,
+    ) {
+        when icon != "" { Disc(icon: icon, on: picked, bad: bad) }
+        lead
+        Row #[grow: 1, basis: 0, min_width: 0, gap: 12, align: center, ml: icon == "" ? 10 : 2] {
+            Text(name) #[typo: t.action, color: t.ink100, max_lines: 1, min_width: 0]
+            when sub != "" {
+                Text(sub) #[
+                    typo: t.chip,
+                    color: picked ? t.ink100 : t.ink200,
+                    max_lines: 1,
+                    grow: 1,
+                    basis: 0,
+                    min_width: 0,
+                ]
+            }
+        }
+        when said != "" {
+            Text(said) #[typo: t.chip, color: picked ? t.ink100 : t.ink200, wrap: false, mr: 10]
+        }
+        when let on = knob {
+            Box #[mr: 6] { Knob(on: on) }
+        }
+        when todo
+            != "" { Do(name: todo, label: "{todo}: {name}", plain: picked, on_tap: { on_do() }) }
+    }
+}
+
+// A short thing: an icon and a word.
+View Pill(
+    name: Str,
+    icon: Str = "",
+    on: Bool = false,
+    turn: Int = 0,
+    on_tap: Fn() = none,
+    on_menu: Fn(Float, Float) = {|x, y| },
+) {
+    inject Theme as t
+    inject Tint as tint
+
+    Piece(
+        h: 50.0,
+        r: 25.0,
+        pad: 20.0,
+        on: on,
+        turn: turn,
+        label: name,
+        on_tap: on_tap,
+        on_menu: {|x, y| on_menu(x, y) },
+    ) {
+        when icon != "" { Glyph(name: icon, size: 22.0, color: tint.glow ?? t.glowText1) }
+        Text(name) #[typo: t.action, color: t.ink100, max_lines: 1, max_width: 320]
+    }
+}
+
+// What is said when there is nothing, or when something failed.
+View Hint(said: Str, icon: Str = "", bad: Bool = false) {
+    inject Theme as t
+
+    Piece(h: 50.0, r: 25.0, pad: 20.0, still: true, label: said) {
+        when icon != "" {
+            Glyph(name: icon, size: 22.0, color: bad ? t.glowText4 : t.ink200)
+        }
+        Text(said) #[
+            typo: t.action,
+            color: bad ? t.glowText4 : t.ink200,
+            max_lines: 1,
+            max_width: 560,
+        ]
+    }
+}
+
+// An app that has nothing to show yet: what it is for, and the way to begin.
+View Blank(art: Str, said: Str, sub: Str = "", todo: Str = "", on_do: Fn() = {}) {
+    inject Theme as t
+    inject Here as here
+    inject Tint as tint
+
+    Amid(most: 480.0) {
+        Box #[height: here.full ? here.tall * 0.13 : 0.0, interactive: false]
+        Piece(
+            h: (todo == "" ? 236.0 : 290.0) + (here.full ? 70.0 : 0.0),
+            r: 44.0,
+            w: here.wide.min(here.full ? 480.0 : 400.0),
+            stack: true,
+            still: true,
+            label: said,
+        ) {
+            Column #[
+                grow: 1,
+                align: center,
+                justify: center,
+                radius: 39,
+                gradient: (
+                    kind: radial, center: (0.5, 0.28), radius: 0.9,
+                    from: tint.tone ?? t.tone1, to: t.paper000,
+                ),
+            ] {
+                Art(name: art, size: here.full ? 140.0 : 96.0)
+                Text(said) #[
+                    typo: t.headlineSm,
+                    color: t.ink100,
+                    mt: 14,
+                    max_width: 340,
+                    align: center,
+                ]
+                when sub != "" {
+                    Text(sub) #[typo: t.chip, color: t.ink200, mt: 6, max_width: 320, align: center]
+                }
+                when todo != "" {
+                    Box #[mt: 18] { Do(name: todo, on_tap: { on_do() }) }
+                }
+            }
+        }
+    }
+}
+
+// A value that is moved.
+View Slide(
+    name: Str,
+    value: Float,
+    said: Str = "",
+    icon: Str = "",
+    on_move: Fn(Float),
+) {
+    inject Theme as t
+    inject Here as here
+
+    Piece(
+        h: 58.0,
+        r: 28.0,
+        w: here.wide,
+        pad: 10.0,
+        still: true,
+        label: name,
+    ) {
+        when icon != "" { Disc(icon: icon) }
+        Text(name) #[typo: t.action, color: t.ink100, width: 120, shrink: 0, max_lines: 1, ml: 2]
+        Track(value: value, label: name, on_move: {|to| on_move(to) })
+        Text(said == "" ? "{(value * 100).round()}%" : said) #[
+            typo: t.chip,
+            color: t.ink200,
+            width: 54,
+            shrink: 0,
+            align: end,
+            wrap: false,
+            mr: 10,
+        ]
+    }
+}

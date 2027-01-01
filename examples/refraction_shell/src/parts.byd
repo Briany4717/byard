@@ -1,0 +1,189 @@
+// The pieces everything is made of. One is a shape of the shell's own material with one
+// thing in it, and nothing behind.
+
+// Where a group of pieces is on the screen, and what is over it. A piece that meets
+// what is in front of its app, or the end of its list, withdraws.
+context Ground {
+    x: Float = 0.0
+    y: Float = 0.0
+    top: Float = -100000.0
+    end: Float = 100000.0
+    over: List<Spot> = []
+    // How high the group is when its pieces are stacked as one, or 0.
+    joined: Float = 0.0
+}
+
+// The light of the app that is being drawn. Nothing means the shell's own, which is azure.
+context Tint {
+    hue: Int = 1
+    lit: Color? = none
+    tone: Color? = none
+    glow: Color? = none
+    main: Color? = none
+}
+
+// What is drawn in `hue`, one of the five lights, from 1 to 5.
+View Lit(hue: Int, content) {
+    inject Theme as t
+
+    provide Tint(
+        hue: hue,
+        lit: match hue { 2 => t.lit2, 3 => t.lit3, 4 => t.lit4, 5 => t.lit5, else => t.lit1 },
+        tone: match hue { 2 => t.tone2, 3 => t.tone3, 4 => t.tone4, 5 => t.tone5, else => t.tone1 },
+        glow: match hue {
+            2 => t.glowText2
+            3 => t.glowText3
+            4 => t.glowText4
+            5 => t.glowText5
+            else => t.glowText1
+        },
+        main: match hue {
+            2 => t.light2
+            3 => t.light3
+            4 => t.light4
+            5 => t.light5
+            else => t.light1
+        },
+    )
+    content
+}
+
+let shade: Color = 0xFF000000
+
+// The body of every loose piece. `on` is chosen, and lights it inside without moving its
+// edge. In a group that is stacked as one only the ends are round, and a chosen piece is
+// round again.
+View Piece(
+    h: Float,
+    r: Float,
+    w: Float? = none,
+    pad: Float = 0.0,
+    on: Bool = false,
+    turn: Int = 0,
+    label: Str = "",
+    still: Bool = false,
+    stack: Bool = false,
+    fill: Color? = none,
+    key: Str = "",
+    on_tap: Fn() = none,
+    on_menu: Fn(Float, Float) = {|x, y| },
+    content,
+) {
+    inject Theme as t
+    inject Ground as g
+    inject Look as look
+    inject Here as here
+    inject Desk as desk
+    inject Tint as tint
+    inject Keys as keys
+    inject Layer as layer
+    var at: Spot = nowhere
+
+    let body = fill ?? t.paper000
+    let lit = tint.lit ?? t.lit1
+    let round = (r * look.round).min(h / 2.0)
+    let small = (9.0 * look.round).min(round)
+    let apart = g.joined == 0.0 || at.w == 0.0 || on
+    let head = (apart || at.y < 2.0) ? round : small
+    let tail = (apart || at.y + at.h > g.joined - 2.0) ? round : small
+    let spot: Spot = { x: g.x + at.x, y: g.y + at.y, w: at.w, h: at.h }
+    let gone = at.w > 0.0
+        && (spot.y < g.top - 12.0
+                || spot.y + spot.h > g.end + 10.0
+                || g.over.any(s => meets(spot, s, 3.0)))
+    let free = !still && !gone
+
+    // What it holds has no letter either once it is gone.
+    provide Layer(name: gone ? "none" : layer.name)
+
+    Box #[
+        min_width: w ?? 0.0,
+        max_width: w ?? 100000.0,
+        height: h,
+        shrink: 0,
+        direction: stack ? column : row,
+        align: stack ? stretch : center,
+        gap: stack ? 0 : 10,
+        p: (stack ? pad : 0.0, pad),
+        radius: (head, head, tail, tail) with t.springForm,
+        origin: center,
+        scale: gone ? 0.1 : 1.0 with anim.stagger(t.springSettle, 14ms, turn),
+        opacity: gone ? 0.0 : 1.0 with anim.stagger(t.springPress, 14ms, turn),
+        interactive: !gone,
+        a11y_hidden: gone,
+        bg: on ? lit : body with t.springPress,
+        border: body,
+        border_width: 5,
+        outline: t.line100,
+        outline_width: look.outline ? 1 : 0,
+        shadow: g.joined > 0.0
+            ? (y: 4, blur: 12, color: shade.alpha(0.12 * look.shadow))
+            : (y: 9, blur: 26, color: shade.alpha(0.2 * look.shadow)),
+        hand_light: free,
+        a11y_role: on_tap != none ? button : group,
+        a11y_label: label,
+        a11y_selected: on,
+        pointer_down => {
+            // Pressing a piece brings its app to the front.
+            if here.id != "" { desk.bodies = raised(desk.bodies, here.id) }
+        },
+        tap => on_tap(),
+        secondary => on_menu(spot.x, spot.y + spot.h),
+    ] as me {
+        on enter { scale: 0.3, opacity: 0.0 }
+        on leave { scale: 0.3 with anim.easeIn(160ms), opacity: 0.0 with anim.easeIn(140ms) }
+        on hover { bg: on ? lit : free && on_tap != none ? (fill ?? t.paper200) : body }
+        on pressed { scale: on_tap != none ? 0.965 : 1.0 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2, outline_offset: 3 }
+        on measure => at = { x: it.x, y: it.y, w: it.w, h: it.h }
+        when keys.on && keys.shown.contains(layer.name) && on_tap != none && !gone {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: -17,
+                    interactive: false,
+                ] { Mark(word: label, key: key, quick: true, on_press: { on_tap() }) }
+            }
+        }
+        when key != "" && on_tap != none { Quick(key: key, on_press: { on_tap() }) }
+        content
+    }
+}
+
+// Pieces one under another, stacked as one, or side by side as many as fit. It tells them where they are.
+View Group(gap: Float = 8.0, flow: Bool = false, joined: Bool = false, content) {
+    inject Ground as g
+    inject Look as look
+    var x = 0.0
+    var y = 0.0
+    var high = 0.0
+
+    provide Ground(
+        x: g.x + x,
+        y: g.y + y,
+        top: g.top,
+        end: g.end,
+        over: g.over,
+        joined: joined ? high.max(1.0) : 0.0,
+    )
+    when flow {
+        Row #[wrap: true, gap: gap * look.gap, align: start, shrink: 0] {
+            on measure => {
+                x = it.x
+                y = it.y
+            }
+            content
+        }
+    } else {
+        Column #[gap: joined ? 3.0 : gap * look.gap, align: start, shrink: 0] {
+            on measure => {
+                x = it.x
+                y = it.y
+                high = it.h
+            }
+            content
+        }
+    }
+}

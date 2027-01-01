@@ -12,6 +12,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Refraction Shell, a shell whose apps have no windows.** `examples/refraction_shell` draws the frame, the bar, the launcher and its apps in one surface a screen. What an app shows is loose pieces over the other programs, with nothing behind them, and what it is worked with comes out of the frame. It has the 21 apps of a desktop, from files, a browser and settings to a terminal, a calendar and Little Iris, a light text editor. Any of them can fill the screen and stay in loose pieces. The launcher is the sun of glass of its wallpaper with every app round it, larger the nearer they are to the pointer. Super shows the letter of everything that is pressed, each app is worked with from the keyboard or by gestures of the touchpad, and every part goes on the side one wants. It says hello the first time, its wallpapers follow the hour, and its settings reach the network, the sound and the windows of Hyprland.
+
 - **`fuse` on a `ZStack`.** Children that share a place, a drawer over the bar it comes out of, can be one surface. It was an unknown attribute there.
 
 - **Back and Forward from inside a text.** An arrow with `mod+alt` held is not one of a field's keys any more, nor of a `CodeEditor`'s, so a program's shortcut on it works with the caret in one.

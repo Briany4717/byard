@@ -1,0 +1,145 @@
+// Where everything of the shell is. The bar takes a side of the screen, and the rest comes out
+// of the frame where one wants it.
+
+store Places persist "places" {
+    // "left", "right", "top" or "bottom".
+    bar: Str = "right",
+    // What is in the bar, in order. "space" is where it opens up.
+    parts: List<Str> = barParts,
+    hidden: List<Str> = [],
+    // The apps in the middle of the bar, whatever the order says.
+    middle: Bool = false,
+    // The line an app is worked with, "top" or "bottom". Its other line goes across from it.
+    tools: Str = "top",
+    // The list at the side of an app: "left", "right", or "bar" for the side of the bar.
+    list: Str = "bar",
+    // Where an app opens: "left", "middle" or "right".
+    opens: Str = "middle",
+    // "left", "middle" or "right".
+    launcher: Str = "middle",
+    // "bell", or a corner or the middle of an edge, as "top right".
+    notes: Str = "bell",
+    // A side, or "across" from the bar.
+    level: Str = "across",
+    said: Str = "bottom",
+}
+
+let barParts = ["mark", "apps", "space", "bell", "controls", "clock", "power"]
+
+// What the apps have to know of it to find their place. Desk keeps a copy of it.
+type Lay = { bar: Str, tools: Str, list: Str, opens: Str }
+
+// How much of each side of the screen the frame takes.
+type Edges = { left: Float, top: Float, right: Float, bottom: Float }
+
+let firstLay: Lay = { bar: "right", tools: "top", list: "bar", opens: "middle" }
+
+fn edgesOf(bar: Str) -> Edges => {
+    left: bar == "left" ? barW : rim,
+    top: bar == "top" ? barW : rim,
+    right: bar == "right" ? barW : rim,
+    bottom: bar == "bottom" ? barW : rim,
+}
+
+// The bar lies down at the top and at the bottom.
+fn isFlat(side: Str) -> Bool => side == "top" || side == "bottom"
+
+fn facing(side: Str) -> Str => match side {
+    "left" => "right"
+    "right" => "left"
+    "top" => "bottom"
+    else => "top"
+}
+
+fn listSide(lay: Lay) -> Str =>
+    lay.list != "bar" ? lay.list : lay.bar == "right" ? "right" : "left"
+
+// What is taken at the top and at the bottom of the screen with an app in front: the frame,
+// and the line of the app that is there.
+fn takenOver(id: Str, tabs: Str, lay: Lay) -> Float =>
+    edgesOf(lay.bar).top + 16.0
+    + (lay.tools == "top" ? topH : hasFoot(id, tabs) ? footH : 0.0)
+
+fn takenUnder(id: Str, tabs: Str, lay: Lay) -> Float =>
+    edgesOf(lay.bar).bottom
+    + (lay.tools == "bottom" ? topH + 20.0 : hasFoot(id, tabs) ? footH + 20.0 : 14.0)
+
+// A button of the bar, from how far along it its middle is.
+fn seatAt(bar: Str, along: Float, width: Float, height: Float) -> Spot => {
+    x: isFlat(bar) ? along - 22.0 : bar == "left" ? 6.0 : width - 50.0,
+    y: isFlat(bar) ? (bar == "top" ? 6.0 : height - 50.0) : along - 22.0,
+    w: 44.0,
+    h: 44.0,
+}
+
+// The button of an app: what its pieces come out of and go back to.
+fn seatOf(
+    lay: Lay,
+    seats: Map<Str, Float>,
+    dock: List<Str>,
+    id: Str,
+    screen: Str,
+    width: Float,
+    height: Float,
+) -> Spot => {
+    let first = seats["{screen}:apps"] ?? 74.0
+    let i = dock.indexOf(id)
+    seatAt(
+        lay.bar,
+        i < 0 ? (seats["{screen}:mark"] ?? 32.0) : first + i * 48.0 + 22.0,
+        width,
+        height,
+    )
+}
+
+// The side of the screen a point is nearest to.
+fn nearestSide(x: Float, y: Float, width: Float, height: Float) -> Str => {
+    let far = [
+        { side: "left", by: x / width },
+        { side: "right", by: 1.0 - x / width },
+        { side: "top", by: y / height },
+        { side: "bottom", by: 1.0 - y / height },
+    ]
+    far.sortBy(f => f.by).first()?.side ?? "left"
+}
+
+// The frame in small, over whatever is given: the bar on its side, and the line of an app.
+View SmallFrame(w: Float, h: Float, bar: Float, line: Float, color: Color, melted: Float) {
+    inject Desk as desk
+
+    let lay = desk.lay
+    let flat = isFlat(lay.bar)
+    let up = lay.tools == "top"
+    let thick = (side: Str) => lay.bar == side ? bar : line
+    let tab = (h * 0.13).round() + (up ? thick("top") : thick("bottom"))
+
+    ZStack #[width: w, height: h, alignment: top_start, fuse: melted] {
+        Box #[width: thick("left"), height: h, bg: color]
+        Box #[width: w, height: thick("top"), bg: color]
+        Box #[width: w, height: thick("bottom"), translate.y: h - thick("bottom"), bg: color]
+        Box #[width: thick("right"), height: h, translate.x: w - thick("right"), bg: color]
+        Box #[
+            width: w * 0.3,
+            height: tab,
+            translate.x: w * 0.35,
+            translate.y: up ? 0.0 : h - tab,
+            radius: up ? (0, 0, 14, 14) : (14, 14, 0, 0),
+            bg: color,
+        ]
+    }
+    // The apps that stay in it.
+    for i, one in ["files", "web", "music"] {
+        Box #[
+            translate.x: flat
+                ? bar * 0.6 + i * bar * 0.95
+                : lay.bar == "left"
+                ? bar * 0.17
+                : w - bar * 0.83,
+            translate.y: !flat
+                ? bar * 0.6 + i * bar * 0.95
+                : lay.bar == "top"
+                ? bar * 0.17
+                : h - bar * 0.83,
+        ] { Art(name: one, size: bar * 0.66) }
+    }
+}

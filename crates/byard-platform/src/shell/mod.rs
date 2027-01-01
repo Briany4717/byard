@@ -1353,6 +1353,8 @@ impl Shell {
             self.settings.tell(&mut *self.host);
             self.host
                 .on_resume(&self.instance, wgpu_surface, size, self.waker.clone())?;
+            // It was told of the screens before it had a program to tell.
+            self.host.on_screens(self.screens_told.clone());
         } else {
             self.host
                 .on_surface_created(&self.instance, id, wgpu_surface, size, transparent)?;

@@ -1242,6 +1242,13 @@ impl Interpreter {
                         self.set_system_dark(dark);
                     }
                 }
+                // The same list a program of panels is told, for one window.
+                CoreKind::Screens => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Screens(list)) = &ev.payload {
+                        self.set_screens(list.clone());
+                    }
+                }
                 CoreKind::ReducedMotion => {
                     consumed[i] = true;
                     if let Some(InputPayload::Bool(reduced)) = ev.payload {
@@ -1341,10 +1348,7 @@ impl Interpreter {
                 }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
-                CoreKind::CloseRequest
-                | CoreKind::SurfaceResized
-                | CoreKind::Screens
-                | CoreKind::PopupDone => {
+                CoreKind::CloseRequest | CoreKind::SurfaceResized | CoreKind::PopupDone => {
                     consumed[i] = true;
                 }
                 // A platform view's event belongs to the element that owns

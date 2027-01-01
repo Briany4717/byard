@@ -792,6 +792,36 @@ fn the_hosts_list_of_screens_arrives_as_an_event_and_makes_the_panels() {
 }
 
 #[test]
+fn a_program_of_one_window_is_told_of_the_screens_too() {
+    let parsed = byard_compiler::parser::parse(
+        "View Main() { Text(\"{screens.len} {screens.first()?.name ?? \"none\"}\") }",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = byard_compiler::interp::eval::Interpreter::new();
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    let says = |interp: &mut byard_compiler::interp::eval::Interpreter| {
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        frame
+            .texts()
+            .iter()
+            .map(|t| t.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(says(&mut interp), ["0 none"]);
+    interp.dispatch_events(&[InputEvent {
+        kind: EventKind::Screens,
+        payload: Some(byard_core::InputPayload::Screens(vec![ScreenInfo::new(
+            "DP-1", 2560.0, 1440.0,
+        )])),
+        ..InputEvent::default()
+    }]);
+    assert_eq!(says(&mut interp), ["1 DP-1"]);
+}
+
+#[test]
 fn a_screen_added_before_keeps_the_panel_of_the_one_after() {
     let mut s = Shell::with_screens(
         PER_SCREEN,

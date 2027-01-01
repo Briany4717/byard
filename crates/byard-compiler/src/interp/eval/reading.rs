@@ -17,7 +17,7 @@ use byard_core::frame::{RenderFrame, Transform};
 use byard_core::text::TextMeasurer;
 
 use super::Interpreter;
-use super::editing::{SharedClipboard, SharedMeasurer};
+use super::editing::SharedMeasurer;
 use super::paint::{dim_alpha, push_fill};
 use super::text_field::NEWLINE_STUB;
 use crate::interp::edit::{EditState, EditStore, Keymap, Outcome, Picked};
@@ -28,6 +28,7 @@ use crate::interp::events::{
 use crate::interp::intrinsics::Rect;
 use crate::interp::reactive::{ReactiveCtx, ScopeId};
 use crate::parser::ast::Attr;
+use byard_core::SharedClipboard;
 
 /// Where a `Text` is drawn.
 #[derive(Clone, Copy)]

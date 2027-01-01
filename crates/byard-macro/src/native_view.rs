@@ -299,16 +299,19 @@ pub(crate) fn prop_type(ty: &Type) -> Option<&'static str> {
         "bool" => Some("Bool"),
         "String" => Some("Str"),
         "Vec" => {
-            // Only a list of numbers, which is what a chart series is. A list
-            // of anything else has no `byld` spelling yet, and inventing one
-            // here would be inventing it in the wrong place.
+            // A list of numbers, which is what a chart series is, or of texts.
+            // One of anything else has no name in the catalog.
             let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
                 return None;
             };
             let syn::GenericArgument::Type(inner) = args.args.first()? else {
                 return None;
             };
-            matches!(prop_type(inner), Some("Float" | "Int")).then_some("Floats")
+            match prop_type(inner)? {
+                "Float" | "Int" => Some("Floats"),
+                "Str" => Some("Strs"),
+                _ => None,
+            }
         }
         _ => None,
     }

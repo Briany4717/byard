@@ -825,7 +825,7 @@ pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropT
         N::Str => PropType::Str,
         N::Color => PropType::Color,
         N::Vec2 => PropType::Vec2,
-        N::Floats => PropType::List,
+        N::Floats | N::Strs => PropType::List,
     }
 }
 
@@ -949,6 +949,9 @@ fn declared_view<'a>(
                 },
             },
         );
+    }
+    if props.contains_key("focusable") {
+        props.insert("focused", pnt(PropType::Bool));
     }
     Intrinsic {
         arity: 0,
@@ -2078,7 +2081,9 @@ pub fn validate_element_in(
         .iter()
         .find(|a| a.name.as_str() == "autofocus" && matches!(a.kind, AttrKind::Prop { .. }))
     {
-        if !info.focusable && !focus_reachable(attrs) {
+        // A native view that takes the keyboard has a `focusable` of its own.
+        let takes_it = info.focusable || info.props.contains_key("focusable");
+        if !takes_it && !focus_reachable(attrs) {
             errs.push(CompileError::AutofocusNeedsFocus {
                 span: at.span,
                 element: name.to_string(),

@@ -2185,6 +2185,7 @@ impl Interpreter {
                         self.router.leave_pass_through();
                     }
                     self.env.truncate(env_base);
+                    let mut raised = Vec::new();
                     if let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) {
                         if entry.wake_slot.take_dirty() {
                             self.wake_state.last_tick_woken = true;
@@ -2192,7 +2193,7 @@ impl Interpreter {
                         if self.surfaces.is_some() {
                             self.rendered_native_slots.push(*slot);
                         }
-                        let outcome = frame.render_native(
+                        let outcome = frame.render_native_in(
                             entry.id,
                             entry.view.as_mut(),
                             byard_core::render::Layout::new([
@@ -2201,7 +2202,14 @@ impl Interpreter {
                                 rect.width,
                                 rect.height,
                             ]),
+                            byard_core::render::NativeHost {
+                                measurer: Some(&*self.text_measurer),
+                                focused: elem_idx.is_some_and(|idx| self.router.is_focused(idx)),
+                                scale: super::surfaces::sharpest(&self.screens),
+                            },
                         );
+                        raised = std::mem::take(&mut entry.raised);
+                        raised.extend(outcome.raised);
                         if outcome.repaint {
                             // The view is animating from state the engine
                             // cannot see, so it says so once per frame rather
@@ -2232,6 +2240,11 @@ impl Interpreter {
                         if !outcome.calls.is_empty() {
                             self.native_call_owners.push((*slot, outcome.calls));
                         }
+                    }
+                    if !raised.is_empty() {
+                        self.env.restore(env_snapshot.as_ref());
+                        self.queue_raised(attrs, raised);
+                        self.env.truncate(env_base);
                     }
 
                     // Events: the view's rect, under the same hit-rect rules an

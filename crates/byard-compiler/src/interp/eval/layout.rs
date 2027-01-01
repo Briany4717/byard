@@ -1985,6 +1985,7 @@ impl Interpreter {
                 attrs,
                 env_snapshot,
                 slot,
+                uid,
                 ..
             } => {
                 let env_base = self.env.len();
@@ -2001,6 +2002,9 @@ impl Interpreter {
                 let id = self.build_view_leaf(attrs, answer.width, answer.height)?;
                 self.env.truncate(env_base);
                 flat_ids.push(id);
+                if let Some(idx) = self.atlas.node_index(id) {
+                    self.elem_uids.push((idx, *uid));
+                }
                 Ok(id)
             }
             // RFC-0069 §2: a platform view is laid out like a native one, from

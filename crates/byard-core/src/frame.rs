@@ -2314,6 +2314,9 @@ pub struct RenderFrame {
     /// Controller requests this frame's native views issued (RFC-0039), in
     /// emission order. Drained by the engine after the walk.
     native_calls: Vec<crate::render::NativeCall>,
+    /// The lines the view being drawn has written so far. Empty between two
+    /// views, and kept for its room.
+    native_lines: Vec<TextLine>,
 
     /// Where this frame puts each platform view that changed (RFC-0069 §3),
     /// applied by the main thread in the transaction that presents it. Empty,
@@ -2368,6 +2371,9 @@ pub struct NativeOutcome {
     /// Where the view asked the input method's candidate window to go, in its
     /// own logical pixels, if it asked (RFC-0069 §10c).
     pub ime_area: Option<[f32; 4]>,
+    /// The events it raised, in order, for the element to handle
+    /// ([`RenderCtx::raise`](crate::render::RenderCtx::raise)).
+    pub raised: Vec<crate::render::Raised>,
 }
 
 /// A content-clip rectangle (RFC-0005 `ScrollView`). `rect` is in logical
@@ -3754,6 +3760,18 @@ impl RenderFrame {
         view: &mut dyn crate::render::NativeView,
         layout: crate::render::Layout,
     ) -> NativeOutcome {
+        self.render_native_in(id, view, layout, crate::render::NativeHost::default())
+    }
+
+    /// [`render_native`](Self::render_native), for a view in a surface that is
+    /// `host` to it.
+    pub fn render_native_in(
+        &mut self,
+        id: crate::render::NativeViewId,
+        view: &mut dyn crate::render::NativeView,
+        layout: crate::render::Layout,
+        host: crate::render::NativeHost<'_>,
+    ) -> NativeOutcome {
         let depth = self.next_depth();
         let clip = self.active_clip_shape();
         let mut cx = crate::render::RenderCtx::new(
@@ -3763,17 +3781,41 @@ impl RenderFrame {
             depth,
             id,
         );
+        let writing = crate::render::ctx::Writing {
+            lines: &mut self.native_lines,
+            spare: &mut self.spare_text,
+            measurer: host.measurer,
+        };
+        cx.set_host(writing, host);
         #[cfg(feature = "external-textures")]
         cx.set_shared_external_support(self.external_support.as_ref());
         match clip {
             Some(shape) => cx.clip(shape, |cx| view.render(layout, cx)),
             None => view.render(layout, &mut cx),
         }
-        NativeOutcome {
+        let outcome = NativeOutcome {
             repaint: cx.wants_repaint(),
             calls: cx.calls_issued(),
             ime_area: cx.ime_area(),
+            raised: cx.take_raised(),
+        };
+        self.write_native(layout);
+        outcome
+    }
+
+    /// Draws the lines a view wrote, over what it drew and inside its box.
+    fn write_native(&mut self, layout: crate::render::Layout) {
+        if self.native_lines.is_empty() {
+            return;
         }
+        let mut lines = std::mem::take(&mut self.native_lines);
+        let [x, y, width, height] = layout.rect;
+        self.begin_clip(Rect::new(x, y, width, height));
+        for line in lines.drain(..) {
+            self.push_text(line);
+        }
+        self.end_clip();
+        self.native_lines = lines;
     }
 
     /// Queues the release of every persistent texture `view` owned, because it

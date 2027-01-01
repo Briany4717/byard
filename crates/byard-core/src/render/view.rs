@@ -192,13 +192,38 @@ impl Handled {
 #[derive(Debug, Default)]
 pub struct EventCtx {
     cursor: Option<crate::platform::CursorIcon>,
+    raised: Vec<Raised>,
+}
+
+/// An event a view raised for its element to handle, `title(t) => …`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raised {
+    /// Its name, one the view declared with `#[event]`.
+    pub event: &'static str,
+    /// What its handler is given.
+    pub value: HostValue,
 }
 
 impl EventCtx {
     /// Creates an empty event context.
     #[must_use]
     pub const fn new() -> Self {
-        Self { cursor: None }
+        Self {
+            cursor: None,
+            raised: Vec::new(),
+        }
+    }
+
+    /// Tells the element that `event`, one of its `#[event]`s, happened, with
+    /// `value`. Its handler runs once the next frame is drawn.
+    pub fn raise(&mut self, event: &'static str, value: HostValue) {
+        self.raised.push(Raised { event, value });
+    }
+
+    /// Takes what the view raised, in order.
+    #[must_use]
+    pub fn take_raised(&mut self) -> Vec<Raised> {
+        std::mem::take(&mut self.raised)
     }
 
     /// Requests the pointer cursor shape while the pointer is over this view
@@ -270,13 +295,20 @@ pub trait NativeProps {
 pub struct AttachCtx<'a> {
     wake: &'a Wake,
     shared: Option<&'a super::Shared>,
+    clipboard: Option<&'a crate::clipboard::SharedClipboard>,
+    pool: Option<&'a crate::task::Handle>,
 }
 
 impl<'a> AttachCtx<'a> {
     /// Creates an attach context carrying `wake`, with nothing shared.
     #[must_use]
     pub const fn new(wake: &'a Wake) -> Self {
-        Self { wake, shared: None }
+        Self {
+            wake,
+            shared: None,
+            clipboard: None,
+            pool: None,
+        }
     }
 
     /// Creates an attach context carrying `wake` and the values the app
@@ -284,9 +316,42 @@ impl<'a> AttachCtx<'a> {
     #[must_use]
     pub const fn with_shared(wake: &'a Wake, shared: &'a super::Shared) -> Self {
         Self {
-            wake,
             shared: Some(shared),
+            ..Self::new(wake)
         }
+    }
+
+    /// This context with the host's `clipboard` and, in a program that runs,
+    /// the `pool` its controllers run on.
+    #[must_use]
+    pub const fn on(
+        mut self,
+        clipboard: &'a crate::clipboard::SharedClipboard,
+        pool: Option<&'a crate::task::Handle>,
+    ) -> Self {
+        self.clipboard = Some(clipboard);
+        self.pool = pool;
+        self
+    }
+
+    /// The clipboard, for a view with keys of its own to copy and paste with.
+    /// With no host there is one of the view's own.
+    #[must_use]
+    pub fn clipboard(&self) -> crate::clipboard::SharedClipboard {
+        use crate::clipboard::SharedClipboard;
+
+        match self.clipboard {
+            Some(clipboard) => SharedClipboard::clone(clipboard),
+            None => SharedClipboard::default(),
+        }
+    }
+
+    /// The pool controllers run on, for a view that waits for something a
+    /// controller does not give: a task there, and a [`Wake`] when it has news,
+    /// and not a thread of its own. `None` where nothing runs, as in a check.
+    #[must_use]
+    pub const fn pool(&self) -> Option<&crate::task::Handle> {
+        self.pool
     }
 
     /// Returns a [`Wake`] handle that asks for a frame, or for this native

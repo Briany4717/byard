@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use byard_core::{Clipboard, KeyModifiers, MemoryClipboard};
+use byard_core::{Clipboard, KeyModifiers, SharedClipboard};
 
 use super::text_field::dots_for;
 use super::{Interpreter, controller::EngineTimer};
@@ -28,23 +28,6 @@ pub(super) const BLINK_PHASE_MS: u64 = 530;
 /// Created on first use, as it always was, so nothing that never measures text
 /// ever loads a font.
 pub(super) type SharedMeasurer = Rc<RefCell<Option<byard_core::text::TextMeasurer>>>;
-
-/// The host's clipboard, shared with the handlers that copy and paste.
-#[derive(Clone)]
-pub(super) struct SharedClipboard(Rc<RefCell<Box<dyn Clipboard>>>);
-
-impl SharedClipboard {
-    /// The clipboard, for one copy, cut or paste.
-    pub(super) fn borrow_mut(&self) -> std::cell::RefMut<'_, Box<dyn Clipboard>> {
-        self.0.borrow_mut()
-    }
-}
-
-impl Default for SharedClipboard {
-    fn default() -> Self {
-        Self(Rc::new(RefCell::new(Box::new(MemoryClipboard::new()))))
-    }
-}
 
 /// What the caret's blink is conditioned on, besides there being a focused
 /// field (RFC-0041 §6).
@@ -363,7 +346,7 @@ impl FieldHandle {
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
             let before = text_of(ctx, self.sig);
             self.edit(ctx, |state, value| {
-                let mut clipboard = self.clipboard.0.borrow_mut();
+                let mut clipboard = self.clipboard.borrow_mut();
                 self.with_multi(|m| {
                     state.on_key_in(value, key, mods, Keymap::here(), &mut **clipboard, m)
                 })
@@ -522,7 +505,7 @@ impl Interpreter {
     /// headless run and every test want: a copy can be pasted without
     /// touching the clipboard of the machine.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
-        *self.clipboard.0.borrow_mut() = clipboard;
+        *self.clipboard.borrow_mut() = clipboard;
     }
 
     /// Holds the caret showing (`false`) or lets it blink (`true`, the

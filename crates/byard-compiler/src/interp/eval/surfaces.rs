@@ -2165,6 +2165,12 @@ impl Interpreter {
     }
 }
 
+/// The scale of the sharpest of `screens`, or `1` with none known.
+pub(super) fn sharpest(screens: &[ScreenInfo]) -> f32 {
+    let scales = screens.iter().map(|screen| screen.scale);
+    scales.reduce(f32::max).unwrap_or(1.0)
+}
+
 /// `screens` as the list of records a program reads.
 fn screens_value(screens: &[ScreenInfo]) -> Value {
     let float = |v: f32| Value::Float(f64::from(v));

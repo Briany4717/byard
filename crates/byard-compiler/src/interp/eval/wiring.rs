@@ -18,6 +18,7 @@
 use super::scroll::ScrollDrag;
 use super::{Interpreter, NativeEntry, PerfWarning};
 use crate::diagnostics::CompileError;
+use crate::interp::bridge::host_to_value;
 use crate::interp::env::Value;
 use crate::parser::ast::{Attr, AttrKind, Expr, StrPart};
 use byard_core::access::AccessRole;
@@ -142,6 +143,34 @@ impl Interpreter {
         self.drain_calls();
     }
 
+    /// Queues the handlers of `attrs` for what the element's view raised, with
+    /// the scope the element was written in back in place.
+    #[inline(never)]
+    pub(super) fn queue_raised(&mut self, attrs: &[Attr], raised: Vec<byard_core::render::Raised>) {
+        for byard_core::render::Raised { event, value } in raised {
+            let handler = attrs.iter().find_map(|attr| match &attr.kind {
+                AttrKind::Event { payload, action } if attr.name.as_str() == event => {
+                    Some((action, payload.clone()))
+                }
+                _ => None,
+            });
+            if let Some((action, payload)) = handler
+                && let Ok(action) = self.lower_action(action, payload)
+            {
+                self.native_raised.push((action, host_to_value(&value)));
+            }
+        }
+    }
+
+    /// Runs the handlers of what this frame's native views raised: after the
+    /// walk, which reads the state they write, so the next frame shows it.
+    pub(super) fn run_raised(&mut self) {
+        self.measure_fired |= !self.native_raised.is_empty();
+        for (mut action, value) in std::mem::take(&mut self.native_raised) {
+            action(&mut self.ctx, Some(&value));
+        }
+    }
+
     /// Offers each event to the native views under the pointer, innermost
     /// first, and reports which events a view took (RFC-0039 × RFC-0003).
     ///
@@ -218,12 +247,13 @@ impl Interpreter {
                     continue;
                 };
                 let mut cx = byard_core::render::EventCtx::new();
-                if entry.view.on_event(
+                let handled = entry.view.on_event(
                     &view_event(ev, (0.0, 0.0)),
                     Layout::new([r.x, r.y, r.w, r.h]),
                     &mut cx,
-                ) == Handled::Yes
-                {
+                );
+                entry.raised.extend(cx.take_raised());
+                if handled == Handled::Yes {
                     consumed[i] = true;
                 }
                 continue;
@@ -252,6 +282,7 @@ impl Interpreter {
                     entry
                         .view
                         .on_event(&view_event(ev, layout.local((px, py))), layout, &mut cx);
+                entry.raised.extend(cx.take_raised());
                 if let Some(icon) = cx.cursor()
                     && let Some(slot_cursor) = self.native_cursors.get_mut(target.slot)
                 {
@@ -295,13 +326,20 @@ impl Interpreter {
         if let Some(mut view) = instance {
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             let wake = self.wake_hub.wake_for(&wake_slot);
-            let cx = byard_core::render::AttachCtx::with_shared(&wake, &self.native_shared);
+            let pool = self
+                .bridge
+                .dispatcher
+                .as_ref()
+                .map(byard_core::bridge::Dispatcher::pool);
+            let cx = byard_core::render::AttachCtx::with_shared(&wake, &self.native_shared)
+                .on(&self.clipboard, pool);
             view.attach(&cx);
             self.native_views.push(Some(NativeEntry {
                 contract,
                 view,
                 id,
                 wake_slot,
+                raised: Vec::new(),
             }));
         } else {
             // The catalog answered for this name a moment ago, so failing here
@@ -319,6 +357,7 @@ impl Interpreter {
                 view: Box::new(MissingNativeView),
                 id,
                 wake_slot,
+                raised: Vec::new(),
             }));
         }
         self.native_cursors.push(None);

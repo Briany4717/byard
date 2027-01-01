@@ -44,6 +44,8 @@ pub enum NativePropType {
     Vec2,
     /// A list of numbers, the shape a chart's data takes.
     Floats,
+    /// A list of strings, as the words of a command.
+    Strs,
 }
 
 /// One prop a native view declares.

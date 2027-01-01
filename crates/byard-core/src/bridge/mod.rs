@@ -797,6 +797,12 @@ impl Dispatcher {
         self.timed = on;
     }
 
+    /// The pool the calls run on.
+    #[must_use]
+    pub const fn pool(&self) -> &crate::task::Handle {
+        &self.handle
+    }
+
     /// The registered controllers, so the interpreter can seed one ambient
     /// handle per controller at mount and resolve `inject T as x`.
     #[must_use]

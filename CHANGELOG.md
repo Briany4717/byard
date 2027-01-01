@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Text and events from a native view (RFC-0039).** `cx.text` writes a line in `render`, in the pass a `Text` is drawn in, `cx.measure_text` says how big it is, and `cx.raise` runs the element's handler for one of the view's `#[event]`s, which could be declared and never raised.
 - **A lock screen of your own.** A `Panel` in the `lock` layer locks the session through `ext-session-lock-v1` and covers its screen, for as long as the program has one. Unplugging a screen or the end of the program does not unlock it. The `Login` service asks PAM whether a password is the one of the person who is here.
 - **The windows and the workspaces of the compositor (RFC-0083).** `OpenWindows` lists the windows of every program and activates, closes, minimises or maximises one, and `Workspaces` lists the workspaces, goes to one and sends a window there. They read `wlr-foreign-toplevel-management` and `ext-workspace`, and Hyprland's own sockets for what those leave out. Nothing is polled and neither has a thread.
 - **A list that lets the pointer through between its pieces.** `input: content` on a `ScrollView` takes presses and the wheel only where something it holds is, so notifications down the side of a screen leave the window under them usable. A `Panel`'s `input: auto` follows it.

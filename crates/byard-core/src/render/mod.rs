@@ -51,9 +51,9 @@ pub use batch::{ClipShape, NativeBatch, NativeBatches, PipelineKey};
 /// so an app needs no dependency of its own to write one.
 pub use bytemuck;
 pub use ctx::{
-    FrameSize, NativeCall, NativeViewId, OwnedTextureSource, PersistentTexture,
-    PersistentTextureId, PipelineHandle, RenderCtx, TextureDesc, TextureFormat, TextureHandle,
-    TextureKey, TextureLost, TextureRequest, TextureSource,
+    FrameSize, NativeCall, NativeHost, NativeViewId, OwnedTextureSource, PersistentTexture,
+    PersistentTextureId, PipelineHandle, RenderCtx, SharedMeasurer, TextStyle, TextureDesc,
+    TextureFormat, TextureHandle, TextureKey, TextureLost, TextureRequest, TextureSource,
 };
 #[cfg(all(target_os = "linux", feature = "external-textures"))]
 pub use external::{
@@ -82,7 +82,8 @@ pub use registry::{
 };
 pub use shared::Shared;
 pub use view::{
-    AttachCtx, Event, EventCtx, Handled, Layout, Measure, NativeProps, NativeView, RequestKey,
+    AttachCtx, Event, EventCtx, Handled, Layout, Measure, NativeProps, NativeView, Raised,
+    RequestKey,
 };
 
 /// How a texture is fitted into the rectangle it is drawn in, for
@@ -119,3 +120,5 @@ pub use crate::frame::{BoxInstance, CanvasShape, DecoratedBox, Transform};
 pub use crate::platform::{
     CursorIcon, EventKind, InputEvent, InputPayload, KeyModifiers, PointerButton,
 };
+/// The family the system writes code in, for a [`TextStyle`].
+pub use crate::text::monospace_family;

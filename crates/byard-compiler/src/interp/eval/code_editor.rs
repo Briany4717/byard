@@ -33,7 +33,7 @@ use byard_core::frame::{RenderFrame, Transform};
 
 use self::look::{Feel, Look, Past, Wrap};
 use self::paint::{AtCaret, Painter, Scratch};
-use super::editing::{SharedClipboard, SharedMeasurer};
+use super::editing::SharedMeasurer;
 use super::paint::dim_alpha;
 use super::{Interpreter, WheelHandler};
 use crate::code::{Buffer, Document, Documents, Keymap, Outcome, Pos, Selection, Wrapping, motion};
@@ -45,6 +45,7 @@ use crate::interp::events::{
 use crate::interp::intrinsics::Rect;
 use crate::parser::ast::Attr;
 use crate::symbol::Symbol;
+use byard_core::SharedClipboard;
 
 mod look;
 mod paint;

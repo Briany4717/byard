@@ -1055,8 +1055,9 @@ pub struct Interpreter {
     /// a second walk would have to re-derive that pairing and could disagree
     /// with it.
     measure_targets: Vec<(byard_core::atlas::layout::AtlasNodeId, u32)>,
-    /// Whether an `on measure` ran during the last [`render`](Self::render).
-    /// Its writes land after layout, so only the next frame shows them.
+    /// Whether an `on measure`, or the handler of an event a view raised as it
+    /// was drawn, ran during the last [`render`](Self::render). What it writes
+    /// lands after layout, so only the next frame shows it.
     measure_fired: bool,
     /// The [`frame_seq`](Self::frame_seq) on which an `on measure` fired for
     /// the first time for its element, `0` before any. What it wrote is drawn
@@ -1289,7 +1290,7 @@ pub struct Interpreter {
     edit: std::rc::Rc<std::cell::RefCell<super::edit::EditStore>>,
     /// The clipboard copy, cut and paste use (RFC-0041 §3); in memory unless
     /// the host supplies the system's through [`set_clipboard`](Self::set_clipboard).
-    clipboard: editing::SharedClipboard,
+    clipboard: byard_core::SharedClipboard,
     /// Whether the last key pressed ran a `shortcut` or a menu's command.
     shortcut_ran: bool,
     /// Whether the caret is in the off half of its blink (RFC-0041 §6).
@@ -1310,6 +1311,9 @@ pub struct Interpreter {
     /// answer has to come back to the view that asked and a `RenderCtx` is
     /// deliberately not told which view it belongs to.
     native_call_owners: Vec<(usize, std::ops::Range<usize>)>,
+    /// The handlers of what native views raised this frame, each with what it
+    /// is given, until the walk is over.
+    native_raised: Vec<(events::Action, Value)>,
     /// A native view's outstanding requests, by continuation id: which view
     /// asked, under which key, and which generation of the view table it
     /// belonged to (RFC-0039).
@@ -1525,6 +1529,8 @@ pub(super) struct NativeEntry {
     /// that took an old slot.
     pub(super) id: byard_core::render::NativeViewId,
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+    /// What it raised while it took events, for the next walk to queue.
+    pub(super) raised: Vec<byard_core::render::Raised>,
 }
 
 /// Platform-view runtime state on [`Interpreter`], boxed so programs without
@@ -3256,6 +3262,7 @@ impl Interpreter {
         // widget that asked for a tile on the frame it mounted has its request
         // in flight rather than waiting a frame for nothing.
         self.dispatch_native_calls(frame);
+        self.run_raised();
         // RFC-0069 §4: a platform view that was not drawn this frame (a
         // `NavStack` screen underneath, a branch a `when` stopped taking) is
         // hidden, not destroyed, so it keeps its state.

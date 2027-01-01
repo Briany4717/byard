@@ -978,6 +978,24 @@ impl Installed {
     }
 }
 
+/// The family the system writes code in, by the name its files give it, or any
+/// whose letters are all as wide when that one is not installed. `None` on a
+/// computer with no such family.
+#[must_use]
+pub fn monospace_family() -> Option<Arc<str>> {
+    static FAMILY: std::sync::OnceLock<Option<Arc<str>>> = std::sync::OnceLock::new();
+    let found = FAMILY.get_or_init(|| {
+        let wanted = system_fonts().1.family_name(&Family::Monospace);
+        Installed::find(wanted)
+            .map(|installed| installed.family)
+            .or_else(|| {
+                let first = installed_families(true).into_iter().next();
+                first.map(Arc::from)
+            })
+    });
+    found.as_ref().map(Arc::clone)
+}
+
 /// The names of the families of this computer, in order: those whose letters are
 /// all as wide, for code, or every one.
 #[must_use]

@@ -1452,20 +1452,11 @@ impl Interpreter {
             // The innermost scroll view under the pointer that can still move
             // the way the wheel asks; when none can, the innermost, which has
             // nothing to do but is the one the event is for.
-            let inside = |t: &&super::scroll::ScrollTarget| {
-                px >= t.rect.x
-                    && px < t.rect.x + t.rect.w
-                    && py >= t.rect.y
-                    && py < t.rect.y + t.rect.h
-            };
             let (dx, dy) = (ev.delta.0 * step, ev.delta.1 * step);
             let Some(t) = self
-                .scroll_targets
-                .iter()
-                .rev()
-                .filter(inside)
+                .targets_at((px, py))
                 .find(|t| self.can_nudge(t, dx, dy))
-                .or_else(|| self.scroll_targets.iter().rev().find(inside))
+                .or_else(|| self.targets_at((px, py)).next())
                 .copied()
             else {
                 continue;
@@ -1569,16 +1560,7 @@ impl Interpreter {
                     let target = if claimed && !pending {
                         None
                     } else {
-                        self.scroll_targets
-                            .iter()
-                            .rev()
-                            .find(|t| {
-                                px >= t.rect.x
-                                    && px < t.rect.x + t.rect.w
-                                    && py >= t.rect.y
-                                    && py < t.rect.y + t.rect.h
-                            })
-                            .copied()
+                        self.targets_at((px, py)).next().copied()
                     };
                     // A press reclaims the view, cancel any in-flight snap glide
                     // so the finger, not the spring, owns the offset (RFC-0021).

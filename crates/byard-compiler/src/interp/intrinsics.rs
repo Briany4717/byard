@@ -1378,6 +1378,9 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             props.insert("page", lay(PropType::Int));
             props.insert("page_count", lay(PropType::Int));
             props.insert("end_threshold", lay(PropType::Float));
+            // Where it takes the pointer: in all of its rectangle, or only
+            // where something it holds is.
+            props.insert("input", pnt(PropType::Enum(&["all", "content"])));
             Intrinsic {
                 arity: 0,
                 content: None,

@@ -54,10 +54,9 @@ impl Interpreter {
             at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h
         };
         let step = if precise { 1.0 } else { WHEEL_LINE_PX };
-        self.scroll_targets
-            .iter()
-            .any(|t| holds(&t.rect) && self.can_nudge(t, delta.0 * step, delta.1 * step))
-            || self.wheel_code.iter().any(|(rect, _)| holds(rect))
+        self.scroll_targets.iter().enumerate().any(|(i, t)| {
+            self.target_holds(i, at) && self.can_nudge(t, delta.0 * step, delta.1 * step)
+        }) || self.wheel_code.iter().any(|(rect, _)| holds(rect))
             || self.wheel_fields.iter().any(|(rect, _)| holds(rect))
             || [EventKind::Wheel, EventKind::Scroll, EventKind::Swipe]
                 .into_iter()

@@ -65,6 +65,9 @@ pub(super) struct ScrollTarget {
     /// Viewport rect in logical screen px (the wheel/drag hit region), as far
     /// as the views around it show it.
     pub(super) rect: crate::interp::intrinsics::Rect,
+    /// Whether it takes the pointer only where something it holds is (`input:
+    /// content`), which [`Interpreter::scroll_pieces`] says.
+    pub(super) content_only: bool,
     /// The whole viewport, wherever the views around it have put it.
     pub(super) view: crate::interp::intrinsics::Rect,
     /// The offsets the content was drawn at.
@@ -572,6 +575,61 @@ impl Interpreter {
     fn set_scroll_offset(&mut self, sig: SignalId, value: Value) {
         if self.ctx.peek_signal_ref(sig) != &value {
             self.write_var(sig, value);
+        }
+    }
+
+    /// The scroll views that take the pointer at `at`, the innermost first.
+    pub(super) fn targets_at(&self, at: (f32, f32)) -> impl Iterator<Item = &ScrollTarget> {
+        self.scroll_targets
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(move |(i, _)| self.target_holds(*i, at))
+            .map(|(_, t)| t)
+    }
+
+    /// Whether the `index`th scroll view takes the pointer at `at`: inside its
+    /// rectangle and, with `input: content`, on something it holds.
+    pub(super) fn target_holds(&self, index: usize, at: (f32, f32)) -> bool {
+        let holds = |r: &crate::interp::intrinsics::Rect| {
+            at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h
+        };
+        self.scroll_targets
+            .get(index)
+            .is_some_and(|t| holds(&t.rect) && !t.content_only)
+            || self
+                .scroll_pieces
+                .iter()
+                .any(|(of, r)| *of == index && holds(r))
+    }
+
+    /// Where the scroll views of the surface take the pointer.
+    pub(super) fn scrolling_rects(
+        &self,
+    ) -> impl Iterator<Item = crate::interp::intrinsics::Rect> + '_ {
+        let whole = self.scroll_targets.iter().filter(|t| !t.content_only);
+        whole
+            .map(|t| t.rect)
+            .chain(self.scroll_pieces.iter().map(|(_, r)| *r))
+    }
+
+    /// Notes that what is at `rect` of the layout is a piece of the `input:
+    /// content` view around it, and that what is inside it is that piece.
+    pub(super) fn note_piece(
+        &mut self,
+        rect: byard_core::frame::Rect,
+        transform: &byard_core::frame::Transform,
+        cull_clip: Option<byard_core::frame::Rect>,
+    ) {
+        let Some(target) = self.piece_of.take() else {
+            return;
+        };
+        let drawn = transform.bounds_of(rect);
+        let drawn =
+            crate::interp::intrinsics::Rect::new(drawn.x, drawn.y, drawn.width, drawn.height);
+        let shown = scrolled_hit_rect(drawn, (0.0, 0.0), cull_clip);
+        if shown.w > 0.0 && shown.h > 0.0 {
+            self.scroll_pieces.push((target, shown));
         }
     }
 

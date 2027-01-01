@@ -198,6 +198,16 @@ impl Interpreter {
             None
         };
         let around = self.scroll_parent;
+        let piece_of = self.piece_of;
+        if piece_of.is_some()
+            && !matches!(
+                node,
+                RenderNode::Box { .. } | RenderNode::Spacer { .. } | RenderNode::Overlay { .. }
+            )
+            && let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node)
+        {
+            self.note_piece(rect, &inherited_transform, cull_clip);
+        }
         // RFC-0084 §5: a fusing container fuses its own children only, and the
         // walk's depth is how a child knows it is one.
         self.paint_level = self.paint_level.saturating_add(1);
@@ -217,6 +227,7 @@ impl Interpreter {
         );
         self.paint_level = self.paint_level.saturating_sub(1);
         self.scroll_parent = around;
+        self.piece_of = piece_of;
         if let Some(saved) = recorded {
             self.inspect_leave(saved);
         }
@@ -784,6 +795,9 @@ impl Interpreter {
                     if self.inspect.recording {
                         let r = current_rect;
                         self.inspect_transform(&transform, [r.x, r.y, r.w, r.h]);
+                    }
+                    if self.piece_of.is_some() && is_a_piece(name.as_str(), paint_attrs) {
+                        self.note_piece(rect, &transform, cull_clip);
                     }
                     let bg = self.eval_color_prop(paint_attrs, "bg");
                     let radii = self.resolve_radii(paint_attrs, "radius");
@@ -1595,7 +1609,12 @@ impl Interpreter {
                         );
                         let parent = self.scroll_parent;
                         self.scroll_parent = Some(self.scroll_targets.len());
+                        let content_only = Self::enum_prop(attrs, "input") == Some("content");
+                        if content_only {
+                            self.piece_of = Some(self.scroll_targets.len());
+                        }
                         self.scroll_targets.push(ScrollTarget {
+                            content_only,
                             // A view that is itself scrolled away takes no
                             // pointer where it is not shown.
                             rect: scrolled_hit_rect(view, (0.0, 0.0), cull_clip),
@@ -3010,6 +3029,21 @@ impl Interpreter {
             self.router.track_region(idx, hit_rect);
         }
         self.env.truncate(env_base);
+    }
+}
+
+/// Whether an element in an `input: content` view is one of the things the view
+/// holds, and not only how they are laid out: it draws something of its own,
+/// listens to something, or is more than a container.
+fn is_a_piece(name: &str, attrs: &[Attr]) -> bool {
+    match name {
+        "Box" | "Column" | "Row" | "Grid" | "Stack" | "ZStack" | "Clip" => attrs.iter().any(|a| {
+            matches!(a.kind, AttrKind::Event { .. })
+                || crate::interp::intrinsics::draws_itself(a.name.as_str())
+        }),
+        // One that takes the pointer where its own pieces are is none.
+        "ScrollView" => Interpreter::enum_prop(attrs, "input") != Some("content"),
+        _ => true,
     }
 }
 

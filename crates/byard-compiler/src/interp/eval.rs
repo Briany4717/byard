@@ -1189,6 +1189,12 @@ pub struct Interpreter {
     /// reads this to convert a wheel into a clamped scroll, the same
     /// render-then-dispatch handshake the router's hit rects use.
     scroll_targets: Vec<ScrollTarget>,
+    /// What the views with `input: content` hold, where they were drawn: the
+    /// only places such a view takes the pointer. Each with its target.
+    scroll_pieces: Vec<(usize, super::intrinsics::Rect)>,
+    /// The target of the `input: content` view whose pieces the walk is among,
+    /// until it is inside one.
+    piece_of: Option<usize>,
     /// Where the elements inside those views were drawn, for focus and an
     /// assistive technology to bring one into view.
     placed: Vec<reach::Placed>,
@@ -2880,6 +2886,8 @@ impl Interpreter {
         // router's hit rects. RFC-0021 `snap: item` boundaries follow the same
         // lifecycle (settle above read the previous frame's; emit rebuilds them).
         self.scroll_targets.clear();
+        self.scroll_pieces.clear();
+        self.piece_of = None;
         self.placed.clear();
         self.scroll_parent = None;
         self.wheel_fields.clear();

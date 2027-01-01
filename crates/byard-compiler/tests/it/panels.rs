@@ -200,6 +200,32 @@ impl Shell {
         self.settle();
     }
 
+    fn int(&self, name: &str) -> i64 {
+        let sig = self.interp.var_signal(&Symbol::intern(name)).unwrap();
+        self.interp.peek(sig).as_int().unwrap()
+    }
+
+    fn float(&self, name: &str) -> f64 {
+        let sig = self.interp.var_signal(&Symbol::intern(name)).unwrap();
+        match self.interp.peek(sig) {
+            Value::Float(f) => f,
+            other => panic!("{name} is {other:?}"),
+        }
+    }
+
+    fn wheel(&mut self, name: &str, pos: (f32, f32), lines: f32) {
+        let event = InputEvent {
+            surface: self.panel(name),
+            kind: EventKind::Wheel,
+            pos,
+            delta: (0.0, lines),
+            time_ms: self.t + 5,
+            ..InputEvent::default()
+        };
+        self.step(&[event]);
+        self.settle();
+    }
+
     fn set_screens(&mut self, screens: Vec<ScreenInfo>) {
         self.interp.set_screens(screens);
         self.settle();
@@ -627,6 +653,68 @@ fn only_what_takes_the_pointer_is_in_the_input_region() {
     let b = rects[0];
     assert_eq!((b.x, b.width), (8, 80));
     assert!(b.y >= 0 && b.height > 0);
+}
+
+/// Notes in a column down a panel, with room between them.
+const NOTES: &str = r#"
+View Main() {
+    var y = 0.0
+    var under = 0
+    var last = -1
+    Panel #[anchor: (top, left), width: 200, height: 100, namespace: "p"] {
+        Box #[width: 200, height: 100, tap => under += 1] {
+            ScrollView #[width: 200, height: 100, offset: (0, y), input: content] {
+                Column #[gap: 20, p: (left: 50)] {
+                    for n in [0, 1, 2, 3] {
+                        Box #[width: 100, height: 40, bg: 0xFFFFFF, tap => last = n] {}
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_list_takes_the_pointer_where_its_pieces_are() {
+    let mut s = Shell::new(NOTES);
+    // On the second note, and between it and the first.
+    s.tap("p", 100.0, 70.0);
+    assert_eq!((s.int("last"), s.int("under")), (1, 0));
+    s.tap("p", 100.0, 50.0);
+    assert_eq!((s.int("last"), s.int("under")), (1, 1));
+    // The wheel scrolls from a note and does nothing beside them.
+    s.wheel("p", (20.0, 20.0), -1.0);
+    assert_eq!(s.float("y"), 0.0);
+    s.wheel("p", (100.0, 20.0), -1.0);
+    assert_eq!(s.float("y"), 40.0);
+    s.tap("p", 100.0, 30.0);
+    assert_eq!(s.int("last"), 1, "the pieces moved with the list");
+}
+
+#[test]
+fn only_the_pieces_of_a_list_are_in_the_input_region() {
+    // With nothing that listens, whose own regions would be in it too.
+    let src = NOTES
+        .replace(", tap => under += 1", "")
+        .replace(", tap => last = n", "");
+    let mut s = Shell::new(&src);
+    let rows = |s: &Shell| {
+        let Some(InputRegion::Rects(rects)) = s.region("p") else {
+            panic!("a region was expected, got {:?}", s.region("p"));
+        };
+        rects
+            .iter()
+            .map(|r| (r.x, r.y, r.width, r.height))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&s), [(50, 0, 100, 40), (50, 60, 100, 40)]);
+    // Cut where the list shows them.
+    s.set("y", Value::Float(20.0));
+    assert_eq!(rows(&s), [(50, 0, 100, 20), (50, 40, 100, 40)]);
+    // A list that says nothing takes all of its rectangle.
+    let s = Shell::new(&src.replace(", input: content", ""));
+    assert_eq!(rows(&s), [(0, 0, 200, 100)]);
 }
 
 #[test]

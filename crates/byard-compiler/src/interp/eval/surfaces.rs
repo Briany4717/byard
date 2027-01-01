@@ -80,6 +80,7 @@ pub(super) struct SurfaceState {
     retained: super::layout::RetainedLayout,
     paint: byard_core::frame::PaintDigest,
     scroll_targets: Vec<super::scroll::ScrollTarget>,
+    scroll_pieces: Vec<(usize, crate::interp::intrinsics::Rect)>,
     placed: Vec<super::reach::Placed>,
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, super::editing::FieldHandle)>,
     wheel_code: Vec<(crate::interp::intrinsics::Rect, super::WheelHandler)>,
@@ -551,7 +552,7 @@ impl Interpreter {
     fn swap_surface_state(&mut self, st: &mut SurfaceState) {
         swap_state!(
             self, st;
-            atlas, router, viewport, retained, paint, scroll_targets, placed, wheel_fields, wheel_code,
+            atlas, router, viewport, retained, paint, scroll_targets, scroll_pieces, placed, wheel_fields, wheel_code,
             native_targets, nav_targets, nav_swipe, scroll_item_bounds, end_reached_fired,
             scroll_page_last, scroll_quiet, snap_anims, pull_distance, pull_anims,
             refreshing_seen, scroll_vel, scroll_vel_last, scroll_drag, pending_scroll,
@@ -2125,7 +2126,7 @@ impl Interpreter {
                     .router
                     .pointer_rects()
                     .into_iter()
-                    .chain(self.scroll_targets.iter().map(|t| t.rect))
+                    .chain(self.scrolling_rects())
                     .filter(|r| r.w > 0.0 && r.h > 0.0)
                     .map(|r| {
                         #[allow(clippy::cast_possible_truncation)]

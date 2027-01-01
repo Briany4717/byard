@@ -464,6 +464,22 @@ item.
 hover and the wheel go to what is under it. It is still drawn and still in the
 accessibility tree. A tooltip is one.
 
+A `ScrollView` takes the pointer in all of its rectangle, which a list over something else
+may not want. With `input: content` it takes it only where something it holds is, and the
+room around its pieces and between them belongs to what is under it. A piece is anything that
+draws or listens, however deep in the columns and rows that arrange it. The wheel and a drag
+scroll the list from a piece. In a [panel](panels.md#the-input-region) the presses between
+them reach the window underneath:
+
+```byld,fragment
+var notes = ["The build is done", "Lunch at two"]
+ScrollView #[width: 360, grow: 1, input: content] {
+    Column #[gap: 12] {
+        for note in notes { Box #[p: 12, radius: 8] { Text(note) } }
+    }
+}
+```
+
 ## Images and icons
 
 ```byld,fragment

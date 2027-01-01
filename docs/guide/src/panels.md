@@ -83,7 +83,7 @@ the panel and makes it again, with its state. The checker warns when they read a
 
 With `input: auto`, the part of a panel that takes the pointer is where the program put
 something that does: a `tap` or `long_press` handler, a pointer or drag handler, a `hover`
-block, a `ScrollView`, a `TextField`, a `Slider`, and a modal overlay's scrim. Nothing inside
+block, a `ScrollView` (only its pieces [if it says so](layout.md#passing-the-pointer-through)), a `TextField`, a `Slider`, and a modal overlay's scrim. Nothing inside
 an `interactive: false` element counts. The rest of the panel lets the pointer
 through. It is worked out when the panel is drawn and sent to the compositor only when it
 changed. `input: all` takes every press on the panel, and `input: none` takes none, for an

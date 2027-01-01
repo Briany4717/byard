@@ -2372,6 +2372,9 @@ pub struct NativeOutcome {
     /// Where the view asked the input method's candidate window to go, in its
     /// own logical pixels, if it asked (RFC-0069 §10c).
     pub ime_area: Option<[f32; 4]>,
+    /// The cursor the view wants over it from now on, if it said one
+    /// ([`RenderCtx::set_cursor`](crate::render::RenderCtx::set_cursor)).
+    pub cursor: Option<crate::platform::CursorIcon>,
 }
 
 /// A content-clip rectangle (RFC-0005 `ScrollView`). `rect` is in logical
@@ -3778,6 +3781,7 @@ impl RenderFrame {
             repaint: cx.wants_repaint(),
             calls: cx.calls_issued(),
             ime_area: cx.ime_area(),
+            cursor: cx.cursor(),
         }
     }
 

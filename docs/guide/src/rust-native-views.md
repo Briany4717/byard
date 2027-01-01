@@ -105,7 +105,8 @@ impl NativeView for Sparkline {
   every bar, so a hundred bars are a hundred instances and one draw, not a hundred elements.
 - **`on_event`** handles a routed input event, in the view's own coordinates, and says
   whether it took it. Declining passes the event on to whatever is behind. Calling
-  `cx.set_cursor(icon)` sets the pointer cursor while the pointer is over the view.
+  `cx.set_cursor(icon)` sets the pointer cursor while the pointer is over the view. `render`
+  has the same call, for a cursor that changes while the pointer is still.
   `cx.capture_pointer()` on a `PointerDown` keeps that pointer for the view until it is let
   go, so a drag goes on over another element or out of the window. Without it, moves go to
   whatever is under the pointer, and the view it leaves gets a `PointerExit`. A press that no

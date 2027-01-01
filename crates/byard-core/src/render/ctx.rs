@@ -724,6 +724,8 @@ pub struct RenderCtx<'frame> {
     /// Where the view asked the input method's candidate window to go, in its
     /// own logical pixels (RFC-0069 §10c).
     ime_area: Option<[f32; 4]>,
+    /// The cursor the view wants over it (RFC-0073 §4).
+    cursor: Option<crate::platform::CursorIcon>,
     #[cfg(feature = "external-textures")]
     external_support: Option<std::sync::Arc<super::external::ExternalSupport>>,
     /// A raw pointer field is the plain way to say "this type is not `Send`",
@@ -755,6 +757,7 @@ impl<'frame> RenderCtx<'frame> {
             depth,
             repaint: false,
             ime_area: None,
+            cursor: None,
             #[cfg(feature = "external-textures")]
             external_support: None,
             _not_send: PhantomData,
@@ -1296,6 +1299,22 @@ impl<'frame> RenderCtx<'frame> {
     #[must_use]
     pub const fn ime_area(&self) -> Option<[f32; 4]> {
         self.ime_area
+    }
+
+    /// Sets the cursor shown while the pointer is over this view, from this frame on
+    /// (RFC-0073 §4).
+    ///
+    /// [`EventCtx::set_cursor`](super::EventCtx::set_cursor) answers what the pointer
+    /// does. This is for a cursor that changes under a pointer that is still, as when
+    /// what the view shows begins to work on something.
+    pub const fn set_cursor(&mut self, icon: crate::platform::CursorIcon) {
+        self.cursor = Some(icon);
+    }
+
+    /// The cursor this view set in this frame, if it did.
+    #[must_use]
+    pub const fn cursor(&self) -> Option<crate::platform::CursorIcon> {
+        self.cursor
     }
 
     /// The draw-order depth this view's emissions carry.

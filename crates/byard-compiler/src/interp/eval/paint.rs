@@ -2134,25 +2134,6 @@ impl Interpreter {
                         rect.width,
                         rect.height,
                     );
-                    let native_cursor = self.native_cursors.get(*slot).copied().flatten();
-                    let through = paint_attrs.iter().any(|a| a.name.as_str() == "interactive")
-                        && self.eval_bool_prop(paint_attrs, "interactive") == Some(false);
-                    if through {
-                        self.router.enter_pass_through();
-                    }
-                    self.register_element_cursor(
-                        name.as_str(),
-                        paint_attrs,
-                        elem_idx,
-                        view_rect,
-                        scroll_shift,
-                        cull_clip,
-                        native_cursor,
-                    );
-                    if through {
-                        self.router.leave_pass_through();
-                    }
-                    self.env.truncate(env_base);
                     if let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) {
                         if entry.wake_slot.take_dirty() {
                             self.wake_state.last_tick_woken = true;
@@ -2203,7 +2184,33 @@ impl Interpreter {
                         if !outcome.calls.is_empty() {
                             self.native_call_owners.push((*slot, outcome.calls));
                         }
+                        if let Some(icon) = outcome.cursor
+                            && let Some(kept) = self.native_cursors.get_mut(*slot)
+                        {
+                            *kept = Some(icon);
+                        }
                     }
+
+                    // After it drew, which may have said another cursor.
+                    let native_cursor = self.native_cursors.get(*slot).copied().flatten();
+                    let through = paint_attrs.iter().any(|a| a.name.as_str() == "interactive")
+                        && self.eval_bool_prop(paint_attrs, "interactive") == Some(false);
+                    if through {
+                        self.router.enter_pass_through();
+                    }
+                    self.register_element_cursor(
+                        name.as_str(),
+                        paint_attrs,
+                        elem_idx,
+                        view_rect,
+                        scroll_shift,
+                        cull_clip,
+                        native_cursor,
+                    );
+                    if through {
+                        self.router.leave_pass_through();
+                    }
+                    self.env.truncate(env_base);
 
                     // Events: the view's rect, under the same hit-rect rules an
                     // intrinsic follows (RFC-0003 E8 inflation included), and

@@ -18,6 +18,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`fuse` on a `ZStack`.** Children that share a place, a drawer over the bar it comes out of, can be one surface. It was an unknown attribute there.
 
+- **`RenderCtx::set_cursor` for a native view.** The cursor over a view can change as the view draws, under a pointer that is still. Before, it only changed with an event.
+
 - **`RenderCtx::draw_texture_part` for a native view.** It draws a part of a texture, cut to rounded corners, and reads its fourth byte as what it is: straight, premultiplied, as another program's window arrives, or nothing at all. `RenderCtx::external_support` says what buffers the device can import.
 
 - **A native view hears the pointer leave it.** It gets a `PointerExit` when the pointer goes to another view, to something drawn over it or out of the window, which it only heard as silence. One with a `loose_keys` prop takes the keys nothing has the focus for, and a view with the keys is told when the window loses them. The keys with no name come too, a modifier by itself or a dead key, with their place on the board.

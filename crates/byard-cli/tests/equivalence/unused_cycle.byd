@@ -1,0 +1,9 @@
+View Main() {
+    let first = second + 1
+    let second = third + 1
+    let third = first + 1
+    var value = 1
+    let shown = value + 2
+    on mount => { value = 40 }
+    Text("{shown}")
+}

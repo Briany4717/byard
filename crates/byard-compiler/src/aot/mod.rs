@@ -1947,6 +1947,11 @@ impl<'a> Lower<'a> {
         }
         for member in &view.body {
             match member {
+                // Eagerly binding either end would read an uninitialized slot.
+                // The checker still rejects any cycle with an outside reader.
+                Member::Let { span, .. } if self.program.desugared.unused_cycles.contains(span) => {
+                    continue;
+                }
                 Member::Inject {
                     ty: Type::Named { name, .. },
                     name: alias,

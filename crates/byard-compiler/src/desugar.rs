@@ -31,6 +31,8 @@ use crate::symbol::Symbol;
 /// `match` expressions without copying the AST.
 #[derive(Debug, Default)]
 pub struct Desugared {
+    /// Cyclic let declarations that the interpreter never forces.
+    pub unused_cycles: HashSet<Span>,
     /// Span of a payload enum constructor rewritten to a record literal ->
     /// `(enum_name, case_name)`.
     pub enum_ctors: HashMap<(u32, u32), (Symbol, Symbol)>,
@@ -47,6 +49,7 @@ pub struct Desugared {
 /// found that running has to know.
 pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) -> Desugared {
     let mut enums = Enums::of(views.first().map(|v| &v.enums[..]).unwrap_or_default());
+    enums.info.unused_cycles = checked.unused_cycles.iter().copied().collect();
     enums.info.exhaustive_matches = checked
         .exhaustive_matches
         .iter()

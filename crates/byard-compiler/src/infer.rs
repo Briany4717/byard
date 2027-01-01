@@ -273,6 +273,8 @@ pub enum Ty {
 /// transpiler).
 #[derive(Debug, Default)]
 pub struct Inference {
+    /// View-level let declarations in cycles never read from outside.
+    pub(crate) unused_cycles: HashSet<Span>,
     /// Starts of calls whose reply fields were checked against a descriptor.
     pub(crate) typed_replies: HashSet<u32>,
     /// Diagnostics produced by the checks.
@@ -657,7 +659,7 @@ fn check_all(
     }
     out.surfaces = crate::surfaces::check_surfaces(views, &mut out.errors);
     crate::menus::check_menus(views, &mut out.errors);
-    crate::names::check(views, &mut out.errors);
+    out.unused_cycles = crate::names::check(views, &mut out.errors);
     out
 }
 

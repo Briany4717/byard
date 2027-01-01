@@ -2083,7 +2083,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     redraw(&window);
                     return;
                 }
-                if !key_str.is_empty() {
+                if key_str.is_empty() {
+                    self.host
+                        .on_unnamed_key(surface, pressed, physical, event.repeat);
+                } else {
                     self.host
                         .on_key(surface, &key_str, pressed, physical, event.repeat);
                 }

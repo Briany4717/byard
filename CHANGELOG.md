@@ -18,6 +18,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`RenderCtx::draw_texture_part` for a native view.** It draws a part of a texture, cut to rounded corners, and reads its fourth byte as what it is: straight, premultiplied, as another program's window arrives, or nothing at all. `RenderCtx::external_support` says what buffers the device can import.
 
+- **A native view hears the pointer leave it.** It gets a `PointerExit` when the pointer goes to another view, to something drawn over it or out of the window, which it only heard as silence. One with a `loose_keys` prop takes the keys nothing has the focus for, and a view with the keys is told when the window loses them. The keys with no name come too, a modifier by itself or a dead key, with their place on the board.
+
 - **`EventCtx::capture_pointer` for a native view.** A view that asks for it on a `PointerDown` gets every move of that pointer and its release, over another element or out of the window, so a drag that leaves the view is not lost.
 
 - **Back and Forward from inside a text.** An arrow with `mod+alt` held is not one of a field's keys any more, nor of a `CodeEditor`'s, so a program's shortcut on it works with the caret in one.

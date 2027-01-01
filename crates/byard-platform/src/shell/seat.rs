@@ -1081,7 +1081,9 @@ impl Shell {
         if !name.is_empty() && self.host.on_chord(surface, &name, pressed, mods) {
             return;
         }
-        if !name.is_empty() {
+        if name.is_empty() {
+            self.host.on_unnamed_key(surface, pressed, physical, repeat);
+        } else {
             self.host.on_key(surface, &name, pressed, physical, repeat);
         }
         if pressed {

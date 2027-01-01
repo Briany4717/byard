@@ -197,7 +197,10 @@ impl Interpreter {
             if !ev.kind.is_positional() {
                 // Keys, text and composition have no position: they go to the
                 // focused element, and to a native view only when that element
-                // is the view (RFC-0069 §10c).
+                // is the view (RFC-0069 §10c). With nothing focused they go to
+                // the view that asked for what nobody has.
+                // The window losing the keyboard goes the same way, so a view
+                // can let go of the keys it was told are down.
                 if !matches!(
                     ev.kind,
                     byard_core::EventKind::KeyDown
@@ -206,13 +209,20 @@ impl Interpreter {
                         | byard_core::EventKind::Composition
                         | byard_core::EventKind::CompositionCommit
                         | byard_core::EventKind::CompositionEnd
+                        | byard_core::EventKind::WindowFocus
                 ) {
                     continue;
                 }
-                let Some(focused) = self.router.focused() else {
-                    continue;
+                let target = match self.router.focused() {
+                    Some(focused) => targets.iter().find(|t| t.elem == Some(focused)),
+                    None => targets.iter().rev().find(|t| {
+                        self.native_views
+                            .get(t.slot)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|entry| entry.view.takes_loose_keys())
+                    }),
                 };
-                let Some(target) = targets.iter().find(|t| t.elem == Some(focused)) else {
+                let Some(target) = target else {
                     continue;
                 };
                 let r = target.own;
@@ -229,11 +239,17 @@ impl Interpreter {
                     Layout::new([r.x, r.y, r.w, r.h]),
                     &mut cx,
                 ) == Handled::Yes
+                    && ev.kind != byard_core::EventKind::WindowFocus
                 {
                     consumed[i] = true;
                 }
                 continue;
             }
+            let moves = matches!(
+                ev.kind,
+                byard_core::EventKind::PointerMove | byard_core::EventKind::Hover
+            );
+            let mut offered = Vec::new();
             let held = self.capturing_view(ev);
             for target in targets.iter().rev() {
                 let r = target.rect;
@@ -258,6 +274,9 @@ impl Interpreter {
                 else {
                     continue;
                 };
+                if moves {
+                    offered.push(target.slot);
+                }
                 let own = target.own;
                 let layout = Layout::new([own.x, own.y, own.w, own.h]);
                 let mut cx = byard_core::render::EventCtx::new();
@@ -279,8 +298,48 @@ impl Interpreter {
                     break;
                 }
             }
+            if moves {
+                self.leave_native_views(&targets, ev, offered, &view_event);
+            }
         }
         consumed
+    }
+
+    /// Tells the views that had the pointer of `ev` and were not `offered` it
+    /// that it left them, and remembers who has it now.
+    fn leave_native_views(
+        &mut self,
+        targets: &[NativeTarget],
+        ev: &byard_core::InputEvent,
+        offered: Vec<usize>,
+        view_event: &impl Fn(&byard_core::InputEvent, (f32, f32)) -> byard_core::render::Event,
+    ) {
+        use byard_core::render::{EventCtx, Layout};
+
+        let had = self
+            .native_hovers
+            .iter()
+            .position(|(pointer, _)| *pointer == ev.pointer)
+            .map(|at| self.native_hovers.swap_remove(at).1)
+            .unwrap_or_default();
+        for slot in had.iter().filter(|slot| !offered.contains(slot)) {
+            // One that is no longer drawn has nowhere to be left from.
+            let Some(target) = targets.iter().find(|t| t.slot == *slot) else {
+                continue;
+            };
+            let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) else {
+                continue;
+            };
+            let own = target.own;
+            let layout = Layout::new([own.x, own.y, own.w, own.h]);
+            let local = layout.local(crate::interp::events::local_point(target.frame, ev.pos));
+            let mut event = view_event(ev, local);
+            event.kind = byard_core::EventKind::PointerExit;
+            entry.view.on_event(&event, layout, &mut EventCtx::new());
+        }
+        if !offered.is_empty() {
+            self.native_hovers.push((ev.pointer, offered));
+        }
     }
 
     /// The slot of the view that keeps the pointer of `ev`, when one does and
@@ -1111,6 +1170,12 @@ impl Interpreter {
             }
         }
         let mut consumed = self.dispatch_to_native_views(events);
+        // A key with no name is a view's that shows another program. Nothing
+        // written in byld has a word for it.
+        for (i, ev) in events.iter().enumerate() {
+            consumed[i] |=
+                matches!(ev.kind, CoreKind::KeyDown | CoreKind::KeyUp) && ev.payload.is_none();
+        }
         // RFC-0075 §4: what lands on a platform view whose pixels are on
         // Byard's surfaces, and the keys it has while focused, are its own.
         self.dispatch_to_platform_views(events, &mut consumed);

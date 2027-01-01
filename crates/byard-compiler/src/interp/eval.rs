@@ -1324,6 +1324,9 @@ pub struct Interpreter {
     /// The view that keeps each pressed pointer until it is let go, by slot
     /// (`EventCtx::capture_pointer`). A finger or a mouse, so a few at most.
     native_captures: Vec<(byard_core::PointerId, usize)>,
+    /// The views each pointer was last offered to, by slot, so that they are
+    /// told when it leaves them.
+    native_hovers: Vec<(byard_core::PointerId, Vec<usize>)>,
     /// What each `as` name's element is, by element identity, so a command
     /// call (`page.goBack()`) resolves the name to the view it means
     /// (RFC-0070 §4). Cleared with the tree it describes.
@@ -3466,6 +3469,7 @@ impl Interpreter {
         self.clear_rendered_platform_slots();
         self.native_cursors.clear();
         self.native_captures.clear();
+        self.native_hovers.clear();
         self.native_call_owners.clear();
         // The names and queued commands of the old tree go with it: a command
         // still queued would run against a view that no longer exists, and its

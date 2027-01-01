@@ -88,7 +88,7 @@ fn drag(interp: &mut Interpreter, xs: &[f32]) -> Vec<(bool, EventKind, (f32, f32
 
 #[test]
 fn a_captured_pointer_is_the_views_until_it_is_let_go() {
-    use EventKind::{PointerDown, PointerMove, PointerUp};
+    use EventKind::{PointerDown, PointerExit, PointerMove, PointerUp};
 
     byard_core::render::registry::register::<Pad>();
     let source = "View Main() { var taps = 0 Row #[width: 380, height: 100] { \
@@ -126,9 +126,13 @@ fn a_captured_pointer_is_the_views_until_it_is_let_go() {
             (true, PointerUp, (50.0, 50.0)),
         ]
     );
-    // One that does not ask for it loses it where it ends.
+    // One that does not ask for it loses it where it ends, and hears that it did.
+    drag(&mut interp, &[150.0, 160.0]);
     assert_eq!(
-        drag(&mut interp, &[150.0, 250.0]),
-        [(false, PointerDown, (50.0, 50.0))]
+        drag(&mut interp, &[160.0, 250.0]),
+        [
+            (false, PointerDown, (60.0, 50.0)),
+            (false, PointerExit, (150.0, 50.0)),
+        ]
     );
 }

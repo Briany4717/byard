@@ -285,6 +285,16 @@ pub trait NativeProps {
     fn focusable(&self) -> bool {
         false
     }
+
+    /// Whether this view takes the keys no element has the focus for.
+    ///
+    /// They come as they do to a focused view, and what it does not handle
+    /// goes on to the program's shortcuts. It is for a view that is the
+    /// keyboard's place while nothing else is, as a game's or another
+    /// program's window. Of several, the one drawn last has them.
+    fn takes_loose_keys(&self) -> bool {
+        false
+    }
 }
 
 /// The context handed to [`NativeView::attach`] once after mount on the
@@ -355,9 +365,15 @@ pub trait NativeView: NativeProps + 'static {
     /// obliged to say so. Declining routes the event on to whatever is behind
     /// the view, exactly as an intrinsic without a listener does.
     ///
-    /// Pointer events arrive by position. Key, text and input-method events
+    /// Pointer events arrive by position, and a `PointerExit` when the pointer
+    /// goes where the view is not offered it. Key, text and input-method events
     /// arrive only while the view has focus, which is what
-    /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c).
+    /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c), or while
+    /// nothing has it and the view [takes loose
+    /// keys](NativeProps::takes_loose_keys). A key with no name, a modifier by
+    /// itself or a dead key, has its [`physical`](Event::physical) and no
+    /// payload. `WindowFocus` comes the same way, so a view can let go of the
+    /// keys it was told are down.
     fn on_event(&mut self, event: &Event, layout: Layout, cx: &mut EventCtx) -> Handled {
         let _ = (event, layout, cx);
         Handled::No

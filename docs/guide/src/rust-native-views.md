@@ -108,7 +108,9 @@ impl NativeView for Sparkline {
   `cx.set_cursor(icon)` sets the pointer cursor while the pointer is over the view.
   `cx.capture_pointer()` on a `PointerDown` keeps that pointer for the view until it is let
   go, so a drag goes on over another element or out of the window. Without it, moves go to
-  whatever is under the pointer.
+  whatever is under the pointer, and the view it leaves gets a `PointerExit`.
+  Keys come while the view has the focus, which a `#[prop] focusable: bool` lets it take. A
+  `#[prop] loose_keys: bool` gives it the keys that no element has the focus for.
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
 - **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
   a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.

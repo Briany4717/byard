@@ -120,5 +120,5 @@ pub use crate::frame::{BoxInstance, CanvasShape, DecoratedBox, Transform};
 /// The event vocabulary [`Event`] carries and the cursor shapes [`EventCtx`] takes,
 /// and the whole event [`PlatformView::input`] is given.
 pub use crate::platform::{
-    CursorIcon, EventKind, InputEvent, InputPayload, KeyModifiers, PointerButton,
+    CursorIcon, EventKind, InputEvent, InputPayload, KeyModifiers, PhysicalKey, PointerButton,
 };

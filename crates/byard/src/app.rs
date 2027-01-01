@@ -1634,6 +1634,32 @@ impl PlatformHost for Host {
         self.push_event(event);
     }
 
+    fn on_unnamed_key(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        pressed: bool,
+        physical: byard_core::PhysicalKey,
+        repeat: bool,
+    ) {
+        let kind = if pressed {
+            byard_core::EventKind::KeyDown
+        } else {
+            byard_core::EventKind::KeyUp
+        };
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            kind,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            None,
+            now_ms(),
+            self.mods,
+        );
+        event.physical = physical;
+        event.repeat = repeat;
+        self.push_event(event);
+    }
+
     fn on_text(&mut self, surface: byard_core::SurfaceId, text: &str) {
         let payload = Some(byard_core::InputPayload::Key(text.to_string()));
         self.push_on(

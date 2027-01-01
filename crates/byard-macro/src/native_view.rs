@@ -109,7 +109,11 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
         .collect();
     let prop_layout: Vec<bool> = props.iter().map(|p| p.layout).collect();
     let prop_idents: Vec<&syn::Ident> = props.iter().map(|p| &p.ident).collect();
-    let focusable_fn = focusable_impl(&props);
+    let keyboard_fns = [
+        ("focusable", "focusable"),
+        ("loose_keys", "takes_loose_keys"),
+    ]
+    .map(|(prop, method)| keyboard_impl(&props, prop, method));
 
     let meta = if platform {
         quote! {
@@ -179,7 +183,7 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
                 }
             }
 
-            #focusable_fn
+            #( #keyboard_fns )*
         }
     };
     TokenStream::from(expanded)
@@ -194,15 +198,15 @@ fn role_const(role: Option<syn::Ident>) -> Option<proc_macro2::TokenStream> {
     })
 }
 
-/// The `focusable` method a `focusable` bool prop generates (RFC-0069 §10c),
-/// or nothing when the view declares no such prop.
-fn focusable_impl(props: &[Prop]) -> Option<proc_macro2::TokenStream> {
-    let prop = props
-        .iter()
-        .find(|p| p.ident == "focusable" && p.ty == "Bool")?;
+/// The `NativeProps` method a bool prop answers for (RFC-0069 §10c), or nothing
+/// when the view declares no such prop: `focusable` for a view that may have
+/// the keyboard, `loose_keys` for one that has the keys nobody else does.
+fn keyboard_impl(props: &[Prop], prop: &str, method: &str) -> Option<proc_macro2::TokenStream> {
+    let prop = props.iter().find(|p| p.ident == prop && p.ty == "Bool")?;
     let field = &prop.ident;
+    let method = syn::Ident::new(method, proc_macro2::Span::call_site());
     Some(quote! {
-        fn focusable(&self) -> bool {
+        fn #method(&self) -> bool {
             self.#field
         }
     })

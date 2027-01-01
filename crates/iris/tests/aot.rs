@@ -8,8 +8,10 @@ mod aot {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use byard_core::access::{AccessFlags, AccessRole};
     use byard_core::bridge::contract::{AnswerRef, Descriptor, MethodRef, TypeRef};
     use byard_core::bridge::{BoxFuture, Controller, HostValue};
+    use byard_core::code::{Pos, Selection};
     use byard_core::platform::{EventKind, ImeEvent, InputEvent, InputPayload, PointerButton};
     use byard_core::relay::Relay;
     use byard_core::{
@@ -194,14 +196,43 @@ mod aot {
         }
     }
 
+    // Match a painted code row to the editor's hit bounds. Other views can
+    // paint the same text while the workspace is still being laid out.
+    fn editor_point(frame: &byard_core::frame::RenderFrame, needle: &str) -> Option<(f32, f32)> {
+        let tree = frame.access()?;
+        frame.texts().iter().rev().find_map(|line| {
+            let point = (line.x + 4.0, line.y + line.font_size * 0.5);
+            (line.text.contains(needle)
+                && tree.nodes.iter().any(|node| {
+                    node.role == AccessRole::TextInput
+                        && node.bounds.height > line.font_size * 3.0
+                        && node.bounds.contains(point.0, point.1)
+                }))
+            .then_some(point)
+        })
+    }
+
     fn find_text_center(relay: &Relay, surface: SurfaceId, needle: &str) -> Option<(f32, f32)> {
         let frame = relay.current_for(surface)?;
-        let hit = frame
-            .texts()
-            .iter()
-            .rev()
-            .find(|t| t.text.contains(needle))?;
-        Some((hit.x + 4.0, hit.y + hit.font_size * 0.5))
+        editor_point(&frame, needle)
+    }
+
+    fn editor_focused(frame: &byard_core::frame::RenderFrame, point: (f32, f32)) -> bool {
+        frame.access().is_some_and(|tree| {
+            tree.nodes.iter().any(|node| {
+                node.role == AccessRole::TextInput
+                    && node.bounds.contains(point.0, point.1)
+                    && node.flags.contains(AccessFlags::FOCUSED)
+            })
+        })
+    }
+
+    fn editor_selection(buffers: &iris::buffers::Buffers, file: &Path) -> Option<Selection> {
+        let file = file.canonicalize().ok()?;
+        let key = iris::buffers::Buffers::key_of(&file);
+        let documents = buffers.documents();
+        let doc = documents.get(&key)?;
+        Some(doc.read(byard_core::code::Buffer::selection))
     }
 
     fn doc_text(buffers: &iris::buffers::Buffers, file: &Path) -> Option<String> {
@@ -454,21 +485,15 @@ mod aot {
             }
             interp.tick();
             draw_once(&mut interp, &mut frame);
-            if doc_text(&buffers, &file).is_some()
-                && frame.texts().iter().any(|t| t.text.contains("hello"))
+            if doc_text(&buffers, &file).as_deref() == Some(MAIN_SRC)
+                && editor_point(&frame, "hello").is_some()
             {
                 break;
             }
             assert!(Instant::now() < deadline, "interpreter did not open file");
             std::thread::sleep(Duration::from_millis(2));
         }
-        let hit = frame
-            .texts()
-            .iter()
-            .rev()
-            .find(|t| t.text.contains("hello"))
-            .unwrap();
-        let pos = (hit.x + 4.0, hit.y + hit.font_size * 0.5);
+        let pos = editor_point(&frame, "hello").unwrap();
         let surface = interp
             .surface_ids()
             .last()
@@ -536,7 +561,20 @@ mod aot {
                 },
             ],
         );
+        assert!(
+            editor_focused(&frame, pos),
+            "interpreter did not focus the editor"
+        );
+        let selected = editor_selection(&buffers, &file).unwrap();
+        assert!(
+            selected.is_empty() && selected.head.line == 1,
+            "{selected:?}"
+        );
         send_key(&mut interp, &mut frame, &mut step, "end");
+        assert_eq!(
+            editor_selection(&buffers, &file),
+            Some(Selection::caret(Pos::new(1, "    Text(\"hello\")".len())))
+        );
         send_key(&mut interp, &mut frame, &mut step, "enter");
         for ch in "Text(\"bye\")".chars() {
             step(
@@ -602,7 +640,7 @@ mod aot {
         );
         let mut changes = Vec::new();
         pump_until(&mut runtime, &relay, &mut changes, "editor text", |_, r| {
-            doc_text(&buffers, &file).is_some()
+            doc_text(&buffers, &file).as_deref() == Some(MAIN_SRC)
                 && find_text_center(r, SurfaceId::MAIN, "hello").is_some()
         });
         let pos = find_text_center(&relay, SurfaceId::MAIN, "hello").unwrap();
@@ -623,7 +661,21 @@ mod aot {
             },
         ];
         send(&mut runtime, &relay, &mut changes, &click);
+        let frame = relay.current_for(SurfaceId::MAIN).unwrap();
+        assert!(
+            editor_focused(&frame, pos),
+            "native editor did not receive focus"
+        );
+        let selected = editor_selection(&buffers, &file).unwrap();
+        assert!(
+            selected.is_empty() && selected.head.line == 1,
+            "{selected:?}"
+        );
         send_chord(&mut runtime, &relay, &mut changes, SurfaceId::MAIN, "end");
+        assert_eq!(
+            editor_selection(&buffers, &file),
+            Some(Selection::caret(Pos::new(1, "    Text(\"hello\")".len())))
+        );
         type_chars(
             &mut runtime,
             &relay,

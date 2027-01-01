@@ -462,6 +462,7 @@ impl Estela {
             i.show(opened.document, opened.own.then(|| path.to_path_buf()));
             i.watched = Some(crate::studio::path_copy(path));
             i.on_disk = Some(mark);
+            self.parts.shelf.saved();
             if !opened.notes.is_empty() {
                 let more = opened.notes.len() - 1;
                 let first = &opened.notes[0];
@@ -474,7 +475,6 @@ impl Estela {
             }
         });
         self.parts.shelf.opened(path);
-        self.parts.shelf.saved();
         Ok(())
     }
 
@@ -522,10 +522,10 @@ impl Estela {
             Some((_, Err(e))) => inner.say(e, true),
             None => {}
         }
+        p.shelf.saved();
         drop(inner);
         p.studio.touch();
         p.shelf.opened(path);
-        p.shelf.saved();
         Ok(files::stem(path))
     }
 }
@@ -952,7 +952,7 @@ impl Estela {
         if key == "left" {
             let kept = &self.parts.shelf;
             let (document, file) = kept
-                .left()
+                .recover()
                 .ok_or_else(|| failed("There is nothing left to go on with".into()))?;
             self.parts.studio.change(|i| {
                 i.show(document, file);
@@ -1000,8 +1000,8 @@ impl Estela {
         self.parts.studio.change(|i| {
             i.show(Document::default(), None);
             i.open = false;
+            self.parts.shelf.saved();
         });
-        self.parts.shelf.saved();
     }
 
     /// Resolves an external change to the open file: with `use_file`, replaces the

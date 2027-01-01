@@ -138,27 +138,25 @@ fn keep_drafts(parts: &Parts) {
     let _ = std::thread::Builder::new()
         .name("estela-drafts".into())
         .spawn(move || {
-            let mut kept = 0;
+            let mut kept = None;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(4));
                 let (Some(studio), Some(shelf)) = (studio.upgrade(), shelf.upgrade()) else {
                     return;
                 };
-                let (document, file) = {
-                    let i = studio.lock();
-                    let version = i.session.version();
-                    let same = kept == version || i.session.is_held();
-                    if !i.open || same || !i.session.is_changed() {
-                        continue;
-                    }
-                    kept = version;
-                    (
-                        Arc::clone(i.session.document()),
-                        i.file.as_deref().map(studio::path_copy),
-                    )
-                };
-                // The next one may get through.
-                let _ = shelf.draft(&document, file.as_deref());
+                let i = studio.lock();
+                let document = i.session.document();
+                let same = kept
+                    .as_ref()
+                    .is_some_and(|last| Arc::ptr_eq(last, document));
+                if !i.open || same || i.session.is_held() || !i.session.is_changed() {
+                    continue;
+                }
+                // Keep the snapshot and its write together with respect to saving
+                // or closing, so an old snapshot cannot recreate a cleared draft.
+                if shelf.draft(document, i.file.as_deref()).is_ok() {
+                    kept = Some(Arc::clone(document));
+                }
             }
         });
 }

@@ -50,9 +50,54 @@ fn what_was_not_saved_is_there_the_next_time() {
     assert!(shelf.left().is_none());
     let document = samples::make("wake");
     shelf.draft(&document, Some(&file)).unwrap();
-    let (left, of) = Shelf::at(file.parent().unwrap().into()).left().unwrap();
+    drop(shelf);
+    let shelf = Shelf::at(file.parent().unwrap().into());
+    let (left, of) = shelf.recover().unwrap();
     assert_eq!(format::write(&left), format::write(&document));
     assert_eq!(of.as_deref(), Some(&*file));
+    shelf.saved();
+    assert!(shelf.left().is_none());
+}
+
+#[test]
+fn running_instances_keep_and_clear_only_their_own_drafts() {
+    let folder = scratch("separate-drafts");
+    let first = Shelf::at(folder.clone());
+    let second = Shelf::at(folder.clone());
+    let observer = Shelf::at(folder);
+    let a = std::path::Path::new("a.estela");
+    let b = std::path::Path::new("b.estela");
+    first.draft(&samples::make("wake"), Some(a)).unwrap();
+    second.draft(&samples::make("byard"), Some(b)).unwrap();
+    assert!(observer.left().is_none());
+    first.saved();
+    assert!(observer.left().is_none());
+    drop(second);
+    let (_, recovered) = observer.recover().unwrap();
+    assert_eq!(recovered.as_deref(), Some(b));
+    assert!(first.left().is_none());
+    observer.saved();
+    assert!(first.left().is_none());
+}
+
+#[test]
+fn recovering_one_draft_leaves_the_others_available() {
+    let folder = scratch("multiple-drafts");
+    let a = std::path::Path::new("a.estela");
+    let b = std::path::Path::new("b.estela");
+    {
+        let first = Shelf::at(folder.clone());
+        let second = Shelf::at(folder.clone());
+        first.draft(&samples::make("wake"), Some(a)).unwrap();
+        second.draft(&samples::make("byard"), Some(b)).unwrap();
+    }
+    let shelf = Shelf::at(folder);
+    let (_, first) = shelf.recover().unwrap();
+    shelf.saved();
+    let (_, second) = shelf.recover().unwrap();
+    assert_ne!(first, second);
+    assert!(matches!(first.as_deref(), Some(p) if p == a || p == b));
+    assert!(matches!(second.as_deref(), Some(p) if p == a || p == b));
     shelf.saved();
     assert!(shelf.left().is_none());
 }

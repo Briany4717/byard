@@ -1,11 +1,13 @@
 //! What goes to the disk and comes from it: documents, what is brought in, what goes
-//! out, the ones that were opened before and a copy of the one that is not saved.
+//! out, the ones that were opened before and copies of the ones that are not saved.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use estela_core::byld;
 use estela_core::doc::{Board, Document, Family};
@@ -440,6 +442,7 @@ pub struct Recent {
 pub struct Shelf {
     folder: PathBuf,
     recent: Mutex<Vec<Recent>>,
+    draft: Mutex<Option<Draft>>,
 }
 
 impl Shelf {
@@ -454,6 +457,7 @@ impl Shelf {
         Self {
             folder,
             recent: Mutex::new(recent),
+            draft: Mutex::default(),
         }
     }
 
@@ -497,44 +501,147 @@ impl Shelf {
         }
     }
 
-    fn draft_at(&self) -> PathBuf {
-        self.folder.join("draft.estela")
+    fn owned_draft(&self) -> MutexGuard<'_, Option<Draft>> {
+        self.draft.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn drafts(&self) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(&self.folder) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().is_some_and(|ext| ext == "estela")
+                    && path
+                        .file_stem()
+                        .and_then(OsStr::to_str)
+                        .is_some_and(|stem| stem == "draft" || stem.starts_with("draft-"))
+            })
+            .collect();
+        paths.sort_by_key(|path| {
+            std::cmp::Reverse(fs::metadata(path).and_then(|meta| meta.modified()).ok())
+        });
+        paths
     }
 
     /// Keeps `document`, which is of `file` when it has one, for when the program ends
-    /// before it is saved.
+    /// before it is saved. Each running instance owns its own draft.
     ///
     /// # Errors
     /// When the disk says no.
     pub fn draft(&self, document: &Document, file: Option<&Path>) -> Result<(), String> {
-        put(&self.draft_at(), format::write(document).as_bytes())?;
-        let of = file.map_or(String::new(), |f| f.to_string_lossy().into_owned());
-        put(&self.folder.join("draft.of"), of.as_bytes())
+        let mut owned = self.owned_draft();
+        if owned.is_none() {
+            *owned = Some(Draft::new(&self.folder)?);
+        }
+        if let Some(draft) = owned.as_ref() {
+            let of = file.map_or(String::new(), |f| f.to_string_lossy().into_owned());
+            put(&draft.path.with_extension("of"), of.as_bytes())?;
+            put(&draft.path, format::write(document).as_bytes())?;
+        }
+        Ok(())
     }
 
-    /// Lets go of the draft, since what it had is saved.
+    /// Lets go of this instance's draft, since what it had is saved.
     pub fn saved(&self) {
-        for file in [self.draft_at(), self.folder.join("draft.of")] {
-            // There may be none.
-            let _ = fs::remove_file(file);
+        if let Some(draft) = self.owned_draft().take() {
+            let path = draft.path.clone();
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(path.with_extension("of"));
+            drop(draft);
+            let _ = fs::remove_file(path.with_extension("lock"));
         }
     }
 
-    /// What was not saved the last time, with its file.
+    /// What was not saved the last time, with its file. Active instances are skipped.
     #[must_use]
     pub fn left(&self) -> Option<(Document, Option<PathBuf>)> {
-        let text = fs::read_to_string(self.draft_at()).ok()?;
-        let (document, _) = format::read(&text).ok()?;
-        let of = fs::read_to_string(self.folder.join("draft.of")).unwrap_or_default();
-        let file = (!of.is_empty()).then(|| PathBuf::from(of));
-        Some((document, file))
+        let owned = self.owned_draft();
+        if let Some(draft) = owned.as_ref() {
+            return read_draft(&draft.path);
+        }
+        self.drafts().iter().find_map(|path| {
+            let draft = Draft::claim(path)?;
+            read_draft(&draft.path)
+        })
     }
 
-    /// When the draft was kept, if there is one.
+    /// Claims an abandoned draft for this instance, keeping it safe until saved.
+    #[must_use]
+    pub fn recover(&self) -> Option<(Document, Option<PathBuf>)> {
+        let mut owned = self.owned_draft();
+        if let Some(draft) = owned.as_ref() {
+            return read_draft(&draft.path);
+        }
+        for path in self.drafts() {
+            if let Some(draft) = Draft::claim(&path) {
+                if let Some(document) = read_draft(&draft.path) {
+                    *owned = Some(draft);
+                    return Some(document);
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether there is a draft that can be recovered.
     #[must_use]
     pub fn has_draft(&self) -> bool {
-        self.draft_at().exists()
+        self.left().is_some()
     }
+}
+
+/// The lock remains open while an instance owns a draft. An abandoned lock file
+/// can be reused after the operating system releases its lock on process exit.
+struct Draft {
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+impl Draft {
+    fn new(folder: &Path) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        fs::create_dir_all(folder).map_err(|e| said(folder, &e))?;
+        let time = UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!(
+            "draft-{}-{time}-{serial}.estela",
+            std::process::id()
+        ));
+        let lock_path = path.with_extension("lock");
+        let lock = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .map_err(|e| said(&lock_path, &e))?;
+        lock.try_lock()
+            .map_err(|e| format!("{}: {e}", lock_path.display()))?;
+        Ok(Self { path, _lock: lock })
+    }
+
+    fn claim(path: &Path) -> Option<Self> {
+        let lock = fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))
+            .ok()?;
+        lock.try_lock().ok()?;
+        Some(Self {
+            path: path.to_path_buf(),
+            _lock: lock,
+        })
+    }
+}
+
+fn read_draft(path: &Path) -> Option<(Document, Option<PathBuf>)> {
+    let text = fs::read_to_string(path).ok()?;
+    let (document, _) = format::read(&text).ok()?;
+    let of = fs::read_to_string(path.with_extension("of")).unwrap_or_default();
+    let file = (!of.is_empty()).then(|| PathBuf::from(of));
+    Some((document, file))
 }
 
 /// `path` as a person reads it, from their own folder.

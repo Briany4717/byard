@@ -1627,6 +1627,27 @@ impl<'a> Lower<'a> {
         params
     }
 
+    // A sync walk needs the locals feeding reconciliation and initial state,
+    // including their dependencies. Locals used only to draw stay in visit.
+    fn sync_lets<'s, const N: usize>(
+        &'s self,
+        id: usize,
+        parent: &[usize],
+        extra: [&'s str; N],
+    ) -> BTreeSet<usize> {
+        let scope = &self.scopes[id];
+        let mut visible = parent.to_vec();
+        visible.extend_from_slice(&scope.own_lets);
+        visible.sort_unstable();
+        let code = [scope.init_stmts.as_str(), scope.sync_body.as_str()];
+        flow::reads(
+            code.into_iter().chain(extra),
+            &visible,
+            &self.lets,
+            &self.expressions,
+        )
+    }
+
     fn emit_sync_branch(&mut self, id: usize, parent_scope: usize, parent_lets: &[usize]) {
         let params = self.sync_fn_params(parent_scope);
         let has_vars = !self.scopes[id].vars.is_empty();
@@ -1636,16 +1657,15 @@ impl<'a> Lower<'a> {
             self.model.sync_fns,
             "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_branch: &mut WhenState<ByldBranch{id}>, {params}) {{"
         );
-        if !self.scopes[id].init_stmts.is_empty() || has_children {
-            for &lid in parent_lets {
-                self.lets[lid].write_stmt(
-                    &mut self.model.sync_fns,
-                    &self.expressions,
-                    "unreachable!()",
-                );
-            }
-        }
         let init_struct = self.scope_struct_init(id, true);
+        let read = self.sync_lets(id, parent_lets, [&init_struct, &reflect]);
+        for &lid in parent_lets.iter().filter(|lid| read.contains(*lid)) {
+            self.lets[lid].write_stmt(
+                &mut self.model.sync_fns,
+                &self.expressions,
+                "unreachable!()",
+            );
+        }
         // One that comes back starts again from its first values, as a view
         // whose `when` was false does, unless it had not gone yet.
         let kept = if self.scopes[id].leaves {
@@ -1676,7 +1696,11 @@ impl<'a> Lower<'a> {
                 if has_vars {
                     let _ = writeln!(self.model.sync_fns, "let _v{id} = &_s{id}.vars;");
                 }
-                for &lid in &self.scopes[id].own_lets {
+                for &lid in self.scopes[id]
+                    .own_lets
+                    .iter()
+                    .filter(|lid| read.contains(*lid))
+                {
                     self.lets[lid].write_stmt(
                         &mut self.model.sync_fns,
                         &self.expressions,
@@ -1726,7 +1750,20 @@ impl<'a> Lower<'a> {
             self.model.sync_fns,
             "#[allow(dead_code, unused_variables, unused_mut, unused_parens, clippy::too_many_arguments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn byld_sync_{id}(_rows: &mut {rows_ty}, {params}) {{"
         );
-        for &lid in parent_lets {
+        let init_struct = self.scope_struct_init(id, false);
+        let reflect = self.reflect_stmts(id);
+        let read = self.sync_lets(
+            id,
+            parent_lets,
+            [
+                self.expressions.code_by_id(iter_code),
+                &sync_key_tmp,
+                computed_key.unwrap_or_default(),
+                &init_struct,
+                &reflect,
+            ],
+        );
+        for &lid in parent_lets.iter().filter(|lid| read.contains(*lid)) {
             self.lets[lid].write_stmt(
                 &mut self.model.sync_fns,
                 &self.expressions,
@@ -1746,7 +1783,6 @@ impl<'a> Lower<'a> {
                 "let _keys_{id}: Vec<_> = _items_{id}.iter().map(|_item_{id}| {code}).collect();"
             );
         }
-        let init_struct = self.scope_struct_init(id, false);
         if self.has_effects || self.has_nav || self.scopes[id].leaves {
             let gone = if self.scopes[id].leaves {
                 "&_rvars.gone, "
@@ -1799,7 +1835,6 @@ impl<'a> Lower<'a> {
                 "_rows.state[ri_{id}].snap_idx = ri_{id} as i64;\n}}"
             );
         }
-        let reflect = self.reflect_stmts(id);
         let has_children = !self.scopes[id].children.is_empty() || !self.scopes[id].navs.is_empty();
         if has_children || !reflect.is_empty() {
             let _ = writeln!(
@@ -1815,7 +1850,11 @@ impl<'a> Lower<'a> {
                     self.model.sync_fns,
                     "let _item_{id} = &_items_{id}[ii_{id}];\nlet _idx_{id} = ri_{id} as i64;"
                 );
-                for &lid in &self.scopes[id].own_lets {
+                for &lid in self.scopes[id]
+                    .own_lets
+                    .iter()
+                    .filter(|lid| read.contains(*lid))
+                {
                     self.lets[lid].write_stmt(
                         &mut self.model.sync_fns,
                         &self.expressions,
@@ -4252,18 +4291,19 @@ impl<'a> Lower<'a> {
         let mut needed: HashSet<usize> = HashSet::new();
         for &rid in row_ids.iter().rev() {
             let marker = format!("_item_{rid}");
-            let used = body.contains(&marker)
+            let used = flow::mentions(body, &marker)
                 || read.iter().any(|&lid| {
-                    self.expressions
-                        .code_by_id(self.lets[lid].rhs_code)
-                        .contains(&marker)
+                    flow::mentions(
+                        self.expressions.code_by_id(self.lets[lid].rhs_code),
+                        &marker,
+                    )
                 })
                 || row_ids.iter().any(|&other| {
                     needed.contains(&other)
                         && matches!(
                             self.scopes[other].kind,
                             ScopeKind::Row { iter_code, .. }
-                                if self.expressions.code_by_id(iter_code).contains(&marker)
+                                if flow::mentions(self.expressions.code_by_id(iter_code), &marker)
                         )
                 });
             if used {
@@ -4372,7 +4412,20 @@ impl<'a> Lower<'a> {
         if !self.model.fields.is_empty() {
             out.push_str("let _rvars = &mut self.vars;\n");
         }
-        for &id in &chain {
+        // The finder has validated the full path, even for a root-only write.
+        // Borrow down to the last binding used by the action or its locals.
+        let last = chain
+            .iter()
+            .rposition(|&id| {
+                id == 0
+                    || needed.contains(&id)
+                    || read.iter().any(|&lid| self.lets[lid].scope == id)
+                    || ["_s", "_v", "_idx_", "_route_", "_ne_", "_r"]
+                        .iter()
+                        .any(|stem| flow::mentions(body, &format!("{stem}{id}")))
+            })
+            .unwrap_or(0);
+        for &id in &chain[..=last] {
             if id == 0 {
                 for &lid in &read {
                     if self.lets[lid].scope == 0 {

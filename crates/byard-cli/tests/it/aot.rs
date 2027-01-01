@@ -8290,6 +8290,72 @@ fn main() {
 }
 
 #[test]
+fn sync_keeps_transitive_inputs_and_skips_display_locals() {
+    let project = Project::new("sync_inputs");
+    let source = r#"
+View Main() {
+    var count = 2
+    let caption = "display_only_{count}"
+    let first = count + 1
+    let second = first + 1
+    Column {
+        when count > 0 {
+            Button(caption) => count = 0
+            Values(seed: second)
+        }
+    }
+}
+View Values(seed: Int) {
+    var start = seed
+    let rows = [start, start + 1]
+    for n in rows key n {
+        Cell(initial: n + seed)
+    }
+}
+View Cell(initial: Int) {
+    var value = initial
+    Button("{value}") => value += 1
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let module = String::from_utf8_lossy(&output.stdout);
+        let (sync, view) = module.split_once("type ByldState =").unwrap();
+        assert!(sync.matches("fn byld_sync_").count() >= 2);
+        assert!(!sync.contains("display_only_"));
+        assert!(view.contains("display_only_"));
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    let mut lines = Vec::new();
+    let mut actions = Vec::new();
+    view.visit(|node| {
+        if let Node::Button {label, action, ..} = node {
+            lines.push(label.to_string());
+            actions.push(action);
+        }
+    });
+    assert_eq!(lines, ["display_only_2", "8", "9"]);
+    assert!(view.tap(actions[1]).unwrap().changed);
+    assert!(view.tap(actions[0]).unwrap().changed);
+    assert!(view.tap(actions[0]).is_none());
+    assert!(view.tap(actions[1]).is_none());
+}
+"#,
+        );
+    }
+}
+
+#[test]
 fn windowed_groups_keep_nested_loops_local() {
     let project = Project::new("groups");
     let source = r#"

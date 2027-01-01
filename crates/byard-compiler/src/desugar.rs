@@ -97,9 +97,7 @@ pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) -> Desugared 
         for member in &view.body {
             if let Member::Style { rules, .. } = member {
                 for rule in rules {
-                    enums
-                        .classes
-                        .insert(rule.class.to_owned(), rule.attrs.to_vec());
+                    enums.classes.insert(rule.class.clone(), rule.attrs.clone());
                 }
             }
         }
@@ -281,7 +279,7 @@ fn in_members(members: &mut Vec<Member>, enums: &mut Enums) {
                 {
                     attr.kind = AttrKind::Spread {
                         value: Expr::StyleValue {
-                            attrs: attrs.to_vec(),
+                            attrs: attrs.clone(),
                             states: Vec::new(),
                             span: *span,
                         },

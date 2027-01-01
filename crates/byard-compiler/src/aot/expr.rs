@@ -4610,7 +4610,7 @@ impl<'a> Expressions<'a> {
             let result_id = if added.is_empty() {
                 rec_id
             } else {
-                let original = self.records[rec_id].fields.to_vec();
+                let original = self.records[rec_id].fields.clone();
                 let shape = original
                     .iter()
                     .map(|f| (f.name.as_ref(), f.kind, f.optional))

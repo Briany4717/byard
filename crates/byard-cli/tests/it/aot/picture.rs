@@ -570,6 +570,32 @@ impl Words<'_> {
         words.join(" ")
     }
 
+    fn lettering(&mut self) -> Lettering {
+        Lettering {
+            color: self.color(),
+            size: self.read(),
+            weight: self.read(),
+            line: self.read(),
+            tracking: self.read(),
+            family: self.maybe(),
+            variations: std::array::from_fn(|_| {
+                let tag: u32 = self.read();
+                let val: f32 = self.read();
+                (tag.to_be_bytes(), val)
+            }),
+            wrap: self.read(),
+            max_lines: self.read(),
+            clip: self.read(),
+            align: match self.word() {
+                "Start" => TextAlign::Start,
+                "Center" => TextAlign::Center,
+                "End" => TextAlign::End,
+                "Justify" => TextAlign::Justify,
+                other => panic!("{other} is no way to align text"),
+            },
+        }
+    }
+
     /// In the order `native_host.rs` writes them.
     fn style(&mut self) -> Style {
         let shape = self.word();
@@ -638,29 +664,7 @@ impl Words<'_> {
             opacity: self.read(),
             carries: self.read(),
             cut: self.color(),
-            text: Lettering {
-                color: self.color(),
-                size: self.read(),
-                weight: self.read(),
-                line: self.read(),
-                tracking: self.read(),
-                family: self.maybe(),
-                variations: std::array::from_fn(|_| {
-                    let tag: u32 = self.read();
-                    let val: f32 = self.read();
-                    (tag.to_be_bytes(), val)
-                }),
-                wrap: self.read(),
-                max_lines: self.read(),
-                clip: self.read(),
-                align: match self.word() {
-                    "Start" => TextAlign::Start,
-                    "Center" => TextAlign::Center,
-                    "End" => TextAlign::End,
-                    "Justify" => TextAlign::Justify,
-                    other => panic!("{other} is no way to align text"),
-                },
-            },
+            text: self.lettering(),
             hint: self.color(),
             selection: self.color(),
             indicator: self.read(),

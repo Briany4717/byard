@@ -8283,7 +8283,7 @@ pub mod native;
 use native::*;
 fn main() {
     let mut view=View::default();
-    for (url,path,expected) in [(None, Some("éx"), if EDITION=="2027" { "éx|x|-" } else { "éx|́|-" }), (Some("abc"),None,"abc|b|-")] {
+    for (url,path,expected) in [(None, Some("e\u{301}x"), if EDITION=="2027" { "e\u{301}x|x|-" } else { "e\u{301}x|\u{301}|-" }), (Some("abc"),None,"abc|b|-")] {
         assert!(view.open(url,path).unwrap().changed);
         let mut text=String::new();
         view.visit(|n| if let Node::Text{label,..}=n {text=label.to_string()});

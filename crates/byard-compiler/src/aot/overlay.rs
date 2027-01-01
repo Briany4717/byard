@@ -329,6 +329,18 @@ impl<'a> Lower<'a> {
         attrs: &mut Vec<&'a Attr>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
+        const ANCHOR_EDGES: &[(&str, &str)] = &[
+            ("above", "AnchorEdge::Above"),
+            ("below", "AnchorEdge::Below"),
+            ("before", "AnchorEdge::Before"),
+            ("after", "AnchorEdge::After"),
+        ];
+        const ANCHOR_ALIGNS: &[(&str, &str)] = &[
+            ("start", "AnchorAlign::Start"),
+            ("center", "AnchorAlign::Center"),
+            ("end", "AnchorAlign::End"),
+        ];
+
         if let Some(i) = attrs.iter().position(|attr| attr.name.as_str() == "at") {
             let attr = attrs.remove(i);
             if attrs.iter().any(|a| a.name.as_str() == "anchor_to") {
@@ -359,18 +371,6 @@ impl<'a> Lower<'a> {
         let mut match_width = "None".to_owned();
         let mut dismiss = "None".to_owned();
         let mut strip_width = false;
-
-        const ANCHOR_EDGES: &[(&str, &str)] = &[
-            ("above", "AnchorEdge::Above"),
-            ("below", "AnchorEdge::Below"),
-            ("before", "AnchorEdge::Before"),
-            ("after", "AnchorEdge::After"),
-        ];
-        const ANCHOR_ALIGNS: &[(&str, &str)] = &[
-            ("start", "AnchorAlign::Start"),
-            ("center", "AnchorAlign::Center"),
-            ("end", "AnchorAlign::End"),
-        ];
 
         for attr in attrs.iter().copied() {
             match (&attr.kind, attr.name.as_str()) {

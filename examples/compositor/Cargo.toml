@@ -1,0 +1,25 @@
+[package]
+name = "compositor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# It starts from a console too, with no session under it. Needs libseat, libinput, libudev
+# and libgbm, which every other compositor does.
+console = ["byard-compositor/console"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+byard = { path = "../../crates/byard", default-features = false }
+byard-compositor = { path = "../../crates/byard-compositor" }
+byard-desktop = { workspace = true }
+byard-webview = { path = "../../crates/byard-webview" }
+
+[lints]
+workspace = true

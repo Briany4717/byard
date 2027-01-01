@@ -1,0 +1,260 @@
+// A window: what its program draws, and round it what is of the desktop.
+
+let barH = 34
+// How far out of a side a press still takes it.
+let reach = 8.0
+
+// The side a place is at: -1 for the first one, 1 for the last, and 0 between them.
+fn side(at: Float, size: Float) -> Int => at < 2.0 * reach ? -1 : at > size - 2.0 * reach ? 1 : 0
+
+// The press is of all of it: from the bar it moves, and from a side it changes size. What
+// the program draws is over this and takes its own. Small, among those that wait or with
+// all the others, a press anywhere chooses it.
+View Framed(p: Pane, left: Float, top: Float) {
+    inject Theme as t
+    inject ClientWindows as windows
+    inject Space as space
+    // The side the pointer is at, which its shape tells.
+    var sx = 0
+    var sy = 0
+    // How far it was pulled while it is small.
+    var cx = 0.0
+    var cy = 0.0
+
+    let small = p.look == "waiting" || p.look == "spread"
+    let w = p.width + 2.0 * reach
+    let h = p.height + p.bar + 2.0 * reach
+    let x = p.x + p.slide - left - reach * p.zoom + cx * p.zoom
+    let y = p.y - top - (p.bar + reach) * p.zoom + cy * p.zoom
+    let round = p.filling == "screen" && !small ? 0.0 : p.bar > 0 ? 14.0 : 0.0
+    let sized = !small && p.filling != "screen" && p.filling != "room"
+
+    ZStack #[
+        width: w with anim.spring(stiffness: 420, damping_ratio: 0.86),
+        height: h with anim.spring(stiffness: 420, damping_ratio: 0.86),
+        translate.x: x with anim.spring(stiffness: 420, damping_ratio: 0.86),
+        translate.y: y with anim.spring(stiffness: 420, damping_ratio: 0.86),
+        scale: p.zoom with anim.spring(stiffness: 420, damping_ratio: 0.86),
+        origin: top_left,
+        p: reach,
+        interactive: p.look != "away",
+        cursor: sized && sx == 0 && sy != 0
+            ? resize_ns
+            : sized && sx != 0 && sy == 0
+            ? resize_ew
+            : sized && sx != 0
+            ? (sx == sy ? resize_nwse : resize_nesw)
+            : default,
+        pointer_move(e) => {
+            sx = side(e.x, e.width)
+            sy = side(e.y, e.height)
+        },
+        pointer_down => { if !small { windows.focus(p.id) } },
+        double_tap => {
+            if !small && sx == 0 && sy == 0 {
+                windows.fill(p.id, "room") err e => space.failed = e.message
+            }
+        },
+        drag_start(e) => {
+            let ex = side(e.x - e.dx, e.width)
+            let ey = side(e.y - e.dy, e.height)
+            if !small {
+                windows.hold(p.id, ex, ey, left + x + e.x - e.dx, top + y + e.y - e.dy)
+            }
+        },
+        drag(e) => windows.pull(e.dx * 1.0, e.dy * 1.0),
+        drag_end => windows.release(),
+    ] {
+        on enter { opacity: 0.0 }
+        on leave { opacity: 0.0 with anim.easeIn(140ms) }
+        // What is in the hand is where the hand is.
+        on dragging {
+            width: w with anim.linear(1ms)
+            height: h with anim.linear(1ms)
+            translate.x: x with anim.linear(1ms)
+            translate.y: y with anim.linear(1ms)
+        }
+        Body(p: p, round: round)
+        when small {
+            Picked(
+                p: p,
+                round: round,
+                on_carry: {|dx, dy, ax, ay|
+                    cx = dx
+                    cy = dy
+                    space.over = space.spread
+                        ? deskAt(
+                            space.desks.filter(d => d.screen == p.screen),
+                            x + (reach + ax) * p.zoom,
+                            y + (reach + ay) * p.zoom,
+                            window.width,
+                            window.height,
+                        )
+                        : 0
+                },
+                on_drop: {
+                    cx = 0.0
+                    cy = 0.0
+                    if space.over != 0 {
+                        windows.send(p.id, space.over) err e => space.failed = e.message
+                    } else if p.look == "waiting" {
+                        windows.bring(p.id)
+                    }
+                    space.over = 0
+                },
+            )
+        }
+    }
+}
+
+private View Body(p: Pane, round: Float) {
+    inject Theme as t
+
+    ZStack #[
+        grow: 1,
+        align_self: stretch,
+        origin: center,
+        scale: 1.0 with anim.spring(stiffness: 420, damping_ratio: 0.86),
+    ] {
+        on enter { scale: 0.92 }
+        on leave { scale: 0.94 with anim.easeIn(140ms) }
+        // The shadow is of a sheet under it all, a little smaller, so that nothing of the
+        // sheet shows round the corners of what the program drew.
+        when round > 0.0 {
+            Box #[
+                grow: 1,
+                align_self: stretch,
+                m: 1,
+                radius: round,
+                bg: t.paper000,
+                shadow: p.active
+                    ? (y: 18, blur: 44, color: 0x55000000)
+                    : (y: 8, blur: 22, color: 0x30000000),
+            ]
+        }
+        Column #[grow: 1, align_self: stretch] {
+            when p.bar > 0 { TitleBar(p: p, round: round) }
+            ClientSurface #[
+                surface: p.id,
+                screen: p.screen,
+                grow: 1,
+                align_self: stretch,
+                radius: round,
+                square_top: p.bar > 0,
+                focusable: true,
+            ]
+        }
+    }
+}
+
+// What a window is pulled by, when its program draws nothing for that.
+private View TitleBar(p: Pane, round: Float) {
+    inject Theme as t
+    inject Space as space
+    inject ClientWindows as windows
+
+    Row #[
+        align_self: stretch,
+        height: barH,
+        p: (0, 6, 0, 14),
+        gap: 4,
+        align: center,
+        radius: (round, round, 0, 0),
+        bg: p.active ? t.paper000 : t.paper100 with t.springPress,
+    ] {
+        when p.above { VectorIcon("icons/pin.svg") #[size: 13, color: t.ink200] }
+        Text(p.title == "" ? p.app : p.title) #[
+            typo: t.label,
+            color: p.active ? t.ink100 : t.ink200,
+            grow: 1,
+            max_lines: 1,
+        ]
+        Press(icon: "minus", label: "Put away", on_tap: { windows.hide(p.id) })
+        Press(
+            icon: "window",
+            label: "What it can do",
+            on: space.acting == p.id,
+            on_tap: { space.acting = space.acting == p.id ? 0 : p.id },
+        )
+        Press(icon: "close", label: "Close", on_tap: { windows.close(p.id) })
+    }
+}
+
+// Over a window that is shown small, so that a press chooses it and nothing of its program
+// has it. Pulled to a desktop, it goes there.
+private View Picked(
+    p: Pane,
+    round: Float,
+    on_carry: Fn(Float, Float, Float, Float),
+    on_drop: Fn(),
+) {
+    inject Theme as t
+    inject ClientWindows as windows
+    // Where the pointer took it, from its corner.
+    var ax = 0.0
+    var ay = 0.0
+
+    Box #[
+        grow: 1,
+        align_self: stretch,
+        radius: round,
+        cursor: pointer,
+        border: t.lit1.alpha(0.0) with t.springPress,
+        border_width: 4.0 / p.zoom,
+        a11y_role: button,
+        a11y_label: p.title == "" ? p.app : p.title,
+        tap => {
+            windows.focus(p.id)
+            windows.spread(false)
+        },
+        drag_start(e) => {
+            ax = e.x - e.dx
+            ay = e.y - e.dy
+        },
+        drag(e) => on_carry(e.dx * 1.0, e.dy * 1.0, ax, ay),
+        drag_end => on_drop(),
+    ] {
+        on hover { border: t.lit1 }
+        on focus_visible { border: t.lit1 }
+    }
+}
+
+View Press(
+    icon: Str,
+    label: Str,
+    size: Float = 26.0,
+    on: Bool = false,
+    // Super shows a letter for it, when the shell is there.
+    lettered: Bool = false,
+    on_tap: Fn(),
+) {
+    inject Theme as t
+    inject Keys as keys
+
+    Box #[
+        width: size,
+        height: size,
+        radius: size / 2.0,
+        align: center,
+        justify: center,
+        bg: t.ink100.alpha(on ? 0.14 : 0.0) with t.springPress,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] as me {
+        on hover { bg: t.ink100.alpha(0.1) }
+        on pressed { bg: t.ink100.alpha(0.18) }
+        VectorIcon("icons/{icon}.svg") #[size: size * 0.62, color: t.ink100]
+        when lettered && keys.on && keys.shown.contains("") {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: above,
+                    anchor_align: center,
+                    anchor_gap: -9,
+                    interactive: false,
+                ] { Mark(word: label, quick: false, on_press: { on_tap() }) }
+            }
+        }
+    }
+}

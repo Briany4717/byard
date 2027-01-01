@@ -20,6 +20,37 @@ impl Expressions<'_> {
         }
     }
 
+    /// A fixed integer parameter, never a state slot or an optional value.
+    pub(in crate::aot) fn fixed_int(&self, value: Value) -> Option<i64> {
+        if value.kind != Kind::Int || value.optional || value.place {
+            return None;
+        }
+        let &(low, high) = self.bounds.get(&value.code)?;
+        (low == high).then_some(low)
+    }
+
+    /// Fold simple guards without discarding evaluation of arbitrary expressions.
+    pub(in crate::aot) fn fixed_guard(&self, expr: &Expr, scope: &Scope<'_>) -> Option<bool> {
+        let Expr::Binary { op, lhs, rhs, .. } = expr else {
+            return None;
+        };
+        let operand = |expr: &Expr| match expr {
+            Expr::IntLit(n, _) => Some(*n),
+            Expr::Ident(name, _) => self.fixed_int(*scope.get(name)?),
+            _ => None,
+        };
+        let (a, b) = (operand(lhs)?, operand(rhs)?);
+        Some(match op {
+            BinOp::Gt => a > b,
+            BinOp::Ge => a >= b,
+            BinOp::Lt => a < b,
+            BinOp::Le => a <= b,
+            BinOp::Eq => a == b,
+            BinOp::Ne => a != b,
+            _ => return None,
+        })
+    }
+
     /// The bounds of `expr`, if it is an integer that has any besides those of
     /// every integer. Arithmetic that may overflow has none.
     fn bounds(&self, expr: &Expr, scope: &Scope<'_>) -> Option<Bounds> {

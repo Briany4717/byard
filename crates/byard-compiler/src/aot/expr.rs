@@ -885,7 +885,7 @@ impl<'a> Expressions<'a> {
         self.record_has_float_at(rec_id, 0)
     }
 
-    fn child_list(kind: Kind, id: usize) -> bool {
+    pub(super) fn child_list(kind: Kind, id: usize) -> bool {
         matches!(kind, Kind::List(ElemKind {base:ScalarKind::Record(child),..}) if child == id)
     }
 

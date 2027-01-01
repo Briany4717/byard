@@ -685,6 +685,15 @@ impl Lower<'_> {
                 out.push_str(");}std::borrow::Cow::Owned(decoded)}");
             }
             Kind::Record(rec) => {
+                // The decoder currently expands each field inline. A self-list
+                // is finite in storage but has no finite inline decoder.
+                if self.expressions.records()[rec]
+                    .fields
+                    .iter()
+                    .any(|f| super::expr::Expressions::child_list(f.kind, rec))
+                {
+                    return None;
+                }
                 let program = self.program;
                 let declared = super::root_view(&program.views)?
                     .records

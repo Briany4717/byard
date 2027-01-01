@@ -3539,6 +3539,14 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
     let aot_cases = [
         // Controller inject / call (Http, Store)
         "View Main() {\n inject Store as s\n var x = \"\"\n Button(\"Go\") => s.get(\"k\") ok r => x = \"ok\"\n Column { Text(\"{x}\") }\n}",
+        // Recursive data needs a recursive decoder, not inline expansion.
+        r#"type Tree = { value: Int, kids: List<Tree> }
+View Main() {
+    inject Json as json
+    var n = 0
+    on mount => { json.parse("null") ok v => { n = (v as Tree).value } }
+    Text("{n}")
+}"#,
         // Controller stream
         "View Main() {\n inject Page as page\n var title = \"\"\n on mount => {\n page.events() each e => title = e\n }\n Column { Text(\"{title}\") }\n}",
         // Unsupported navigation properties
@@ -5653,6 +5661,21 @@ const CALLBACK_REJECTIONS: &[(&str, &str, &str)] = &[
         "View Bar(done: Fn()) { Button(\"a\") => done() }",
         "Bar(done: n)",
         "a parameter of type `Fn(…)` takes a block, a lambda, an action or a callback by its name, or `none`",
+    ),
+    (
+        "View Tree(depth: Int) { when depth > 0 { Tree(depth - 1) } }",
+        "Tree(n)",
+        "recursive or excessively nested view",
+    ),
+    (
+        "View Tree(depth: Int) { when depth > 0 { Tree(depth - 1) } }",
+        "Tree(1000000)",
+        "recursive or excessively nested view",
+    ),
+    (
+        "View Tree(depth: Int) { when depth > 0 { Tree(depth) } }",
+        "Tree(1)",
+        "recursive or excessively nested view",
     ),
     (
         "View Tree(depth: Int, done: Fn()) { Column { Button(\"a\") => done()  when depth > 0 { Tree(depth: depth - 1, done: done) } } }",

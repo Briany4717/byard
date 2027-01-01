@@ -368,6 +368,8 @@ struct Lower<'a> {
     /// The records made for those of a controller the program declares none for.
     made_records: HashMap<(*const byard_core::bridge::contract::Interface, usize), usize>,
     stack: Vec<&'a Symbol>,
+    /// Module-wide cap in addition to the depth limit for branching recursion.
+    recursive_calls: usize,
     scopes: Vec<ScopeNode>,
     cur_scope: usize,
     lets: Vec<LetCode>,
@@ -713,6 +715,7 @@ fn lower_with_scopes<'a>(
         made_records: HashMap::new(),
         scope_finders: std::collections::BTreeSet::new(),
         stack: Vec::new(),
+        recursive_calls: 0,
         scopes: vec![ScopeNode::new(None, ScopeKind::Root)],
         cur_scope: 0,
         lets: Vec::new(),
@@ -1795,14 +1798,70 @@ impl<'a> Lower<'a> {
         self.model.sync_fns.push_str("}\n");
     }
 
+    /// Only expand a direct recursive edge with a single known, strictly
+    /// decreasing nonnegative integer. A callback, slot or live binding cannot
+    /// serve as the termination proof.
+    fn countdown(
+        &self,
+        view: &ViewDecl,
+        call: Option<&ElementNode>,
+        parent: &Bindings<'_>,
+    ) -> bool {
+        let ([param], Some(call)) = (view.params.as_slice(), call) else {
+            return false;
+        };
+        let [arg] = call.content.as_slice() else {
+            return false;
+        };
+        if param.bind || param.optional || arg.bind || !call.children.is_empty() {
+            return false;
+        }
+        let Expr::Binary {
+            op: crate::parser::ast::BinOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } = &arg.value
+        else {
+            return false;
+        };
+        let (Expr::Ident(name, _), Expr::IntLit(step, _)) = (lhs.as_ref(), rhs.as_ref()) else {
+            return false;
+        };
+        name == &param.name
+            && *step > 0
+            && parent
+                .values
+                .get(name)
+                .and_then(|v| self.expressions.fixed_int(*v))
+                .is_some_and(|n| n >= *step)
+    }
+
     fn component(
         &mut self,
         view: &'a ViewDecl,
         call: Option<&'a ElementNode>,
         parent: &Bindings<'a>,
     ) -> Result<(), Failure> {
-        if self.stack.len() >= 64 || self.stack.contains(&&view.name) {
-            return Err((view.span, "recursive or excessively nested view"));
+        let depth_error = (view.span, "recursive or excessively nested view");
+        if self.stack.len() >= 64 {
+            return Err(depth_error);
+        }
+        if self.stack.contains(&&view.name) {
+            if self.stack.last() != Some(&&view.name)
+                || self
+                    .stack
+                    .iter()
+                    .rev()
+                    .take_while(|name| ***name == view.name)
+                    .count()
+                    >= 8
+                || self.recursive_calls >= 128
+                || !self.countdown(view, call, parent)
+            {
+                return Err(depth_error);
+            }
+            self.recursive_calls += 1;
         }
         let outer_anchors = self.anchors.len();
         self.anchor_reads.push(AnchorReads {
@@ -2790,6 +2849,7 @@ impl<'a> Lower<'a> {
         let settled = self
             .expressions
             .known(test)
+            .or_else(|| self.expressions.fixed_guard(cond, &env.values))
             .map(|holds| if holds { then } else { els.unwrap_or_default() });
         let cond_expr = if test.optional {
             format!("matches!({test_code}, Some(true))")

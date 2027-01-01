@@ -89,10 +89,31 @@ pub(super) fn is_collection_method(method: &str) -> bool {
 
 const RUNTIME: &str = r#"
 #[allow(dead_code)]
+const BYLD_FLOAT_GRID_LIMIT: f64 = 4.0;
+#[allow(dead_code)]
+const BYLD_FLOAT_GRID_SCALE: f64 = 1_099_511_627_776.0;
+
+#[allow(dead_code)]
+fn byld_float_grid_bucket(q: i64) -> u64 {
+    use std::hash::Hash as _;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    1u8.hash(&mut h);
+    q.hash(&mut h);
+    std::hash::Hasher::finish(&h)
+}
+
+#[allow(dead_code)]
 trait ByldHash {
     fn byld_hash(&self, h: &mut std::collections::hash_map::DefaultHasher);
+    fn byld_primary_bucket(&self) -> u64 {
+        byld_bucket(self)
+    }
+    fn byld_probe_buckets(&self, out: &mut [u64; 3]) -> usize {
+        out[0] = self.byld_primary_bucket();
+        1
+    }
 }
-fn byld_bucket<T: ByldHash>(value: &T) -> u64 {
+fn byld_bucket<T: ByldHash + ?Sized>(value: &T) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     value.byld_hash(&mut h);
     std::hash::Hasher::finish(&h)
@@ -108,11 +129,38 @@ impl ByldHash for f64 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn byld_hash(&self, h: &mut std::collections::hash_map::DefaultHasher) {
         use std::hash::Hash as _;
-        if self.is_finite() && self.fract() == 0.0 && self.abs() < 9.0e15 {
+        if !self.is_finite() {
+            9u8.hash(h);
+        } else if self.abs() < BYLD_FLOAT_GRID_LIMIT {
+            1u8.hash(h);
+        } else if self.fract() == 0.0 && self.abs() < 9.0e15 {
             0u8.hash(h);
             (*self as i64).hash(h);
         } else {
-            1u8.hash(h);
+            2u8.hash(h);
+            self.to_bits().hash(h);
+        }
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    fn byld_primary_bucket(&self) -> u64 {
+        if self.is_finite() && self.abs() < BYLD_FLOAT_GRID_LIMIT {
+            let q = (*self * BYLD_FLOAT_GRID_SCALE).floor() as i64;
+            byld_float_grid_bucket(q)
+        } else {
+            byld_bucket(self)
+        }
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    fn byld_probe_buckets(&self, out: &mut [u64; 3]) -> usize {
+        if self.is_finite() && self.abs() < BYLD_FLOAT_GRID_LIMIT {
+            let q = (*self * BYLD_FLOAT_GRID_SCALE).floor() as i64;
+            out[0] = byld_float_grid_bucket(q - 1);
+            out[1] = byld_float_grid_bucket(q);
+            out[2] = byld_float_grid_bucket(q + 1);
+            3
+        } else {
+            out[0] = byld_bucket(self);
+            1
         }
     }
 }
@@ -136,6 +184,21 @@ impl<T: ByldHash> ByldHash for Option<T> {
         match self {
             None => 4u8.hash(h),
             Some(v) => v.byld_hash(h),
+        }
+    }
+    fn byld_primary_bucket(&self) -> u64 {
+        match self {
+            None => byld_bucket(self),
+            Some(v) => v.byld_primary_bucket(),
+        }
+    }
+    fn byld_probe_buckets(&self, out: &mut [u64; 3]) -> usize {
+        match self {
+            None => {
+                out[0] = byld_bucket(self);
+                1
+            }
+            Some(v) => v.byld_probe_buckets(out),
         }
     }
 }
@@ -167,28 +230,33 @@ impl<K, V> ByldMap<K, V> {
 }
 #[allow(dead_code)]
 impl<K: ByldHash + ByldEq, V> ByldMap<K, V> {
+    fn find_in(pairs: &[(K, V)], index: &std::collections::HashMap<u64, Vec<usize>>, key: &K) -> Option<usize> {
+        let mut buckets = [0u64; 3];
+        let count = key.byld_probe_buckets(&mut buckets);
+        for &b in &buckets[..count] {
+            if let Some(slot) = index.get(&b)
+                && let Some(&i) = slot.iter().find(|&&i| pairs[i].0.byld_eq(key))
+            {
+                return Some(i);
+            }
+        }
+        None
+    }
     fn from_pairs(pairs: Vec<(K, V)>) -> Self {
         let mut out: Vec<(K, V)> = Vec::with_capacity(pairs.len());
         let mut index: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
         for (k, v) in pairs {
-            let b = byld_bucket(&k);
-            let slot = index.entry(b).or_default();
-            if let Some(&i) = slot.iter().find(|&&i| out[i].0.byld_eq(&k)) {
+            if let Some(i) = Self::find_in(&out, &index, &k) {
                 out[i].1 = v;
             } else {
-                slot.push(out.len());
+                index.entry(k.byld_primary_bucket()).or_default().push(out.len());
                 out.push((k, v));
             }
         }
         Self(std::sync::Arc::new((out, index)))
     }
     fn position(&self, key: &K) -> Option<usize> {
-        let (pairs, index) = &*self.0;
-        index
-            .get(&byld_bucket(key))?
-            .iter()
-            .copied()
-            .find(|&i| pairs[i].0.byld_eq(key))
+        Self::find_in(&self.0.0, &self.0.1, key)
     }
 }
 #[allow(dead_code)]
@@ -202,13 +270,34 @@ impl<K: ByldHash + ByldEq + ByldCopy, V: ByldCopy> ByldMap<K, V> {
     fn set(&self, key: K, val: V) -> Self {
         let mut pairs: Vec<(K, V)> = self.0.0.iter().map(|(k, v)| (k.byld_copy(), v.byld_copy())).collect();
         let mut index = self.0.1.clone();
-        if let Some(i) = self.position(&key) {
+        if let Some(i) = Self::find_in(&pairs, &index, &key) {
             pairs[i].1 = val;
         } else {
-            index.entry(byld_bucket(&key)).or_default().push(pairs.len());
+            index.entry(key.byld_primary_bucket()).or_default().push(pairs.len());
             pairs.push((key, val));
         }
         Self(std::sync::Arc::new((pairs, index)))
+    }
+    fn set_in_place(&mut self, key: K, val: V) -> bool
+    where
+        V: ByldBits,
+    {
+        if let Some(i) = self.position(&key)
+            && self.0.0[i].1.byld_bits(&val)
+        {
+            return false;
+        }
+        if let Some((pairs, index)) = std::sync::Arc::get_mut(&mut self.0) {
+            if let Some(i) = Self::find_in(pairs, index, &key) {
+                pairs[i].1 = val;
+            } else {
+                index.entry(key.byld_primary_bucket()).or_default().push(pairs.len());
+                pairs.push((key, val));
+            }
+            return true;
+        }
+        *self = self.set(key, val);
+        true
     }
     fn remove(&self, key: &K) -> Self {
         let Some(at) = self.position(key) else {
@@ -220,9 +309,24 @@ impl<K: ByldHash + ByldEq + ByldCopy, V: ByldCopy> ByldMap<K, V> {
             .collect();
         let mut index: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
         for (i, (k, _)) in pairs.iter().enumerate() {
-            index.entry(byld_bucket(k)).or_default().push(i);
+            index.entry(k.byld_primary_bucket()).or_default().push(i);
         }
         Self(std::sync::Arc::new((pairs, index)))
+    }
+    fn remove_in_place(&mut self, key: &K) -> bool {
+        let Some(at) = self.position(key) else {
+            return false;
+        };
+        if let Some((pairs, index)) = std::sync::Arc::get_mut(&mut self.0) {
+            pairs.remove(at);
+            index.clear();
+            for (i, (k, _)) in pairs.iter().enumerate() {
+                index.entry(k.byld_primary_bucket()).or_default().push(i);
+            }
+            return true;
+        }
+        *self = self.remove(key);
+        true
     }
 }
 #[allow(dead_code)]
@@ -302,23 +406,31 @@ impl<T> ByldSet<T> {
 }
 #[allow(dead_code)]
 impl<T: ByldHash + ByldEq> ByldSet<T> {
+    fn contains_in(items: &[T], index: &std::collections::HashMap<u64, Vec<usize>>, item: &T) -> bool {
+        let mut buckets = [0u64; 3];
+        let count = item.byld_probe_buckets(&mut buckets);
+        for &b in &buckets[..count] {
+            if let Some(slot) = index.get(&b)
+                && slot.iter().any(|&i| items[i].byld_eq(item))
+            {
+                return true;
+            }
+        }
+        false
+    }
     fn from_items(items: Vec<T>) -> Self {
         let mut out: Vec<T> = Vec::with_capacity(items.len());
         let mut index: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
         for item in items {
-            let slot = index.entry(byld_bucket(&item)).or_default();
-            if !slot.iter().any(|&i| out[i].byld_eq(&item)) {
-                slot.push(out.len());
+            if !Self::contains_in(&out, &index, &item) {
+                index.entry(item.byld_primary_bucket()).or_default().push(out.len());
                 out.push(item);
             }
         }
         Self(std::sync::Arc::new((out, index)))
     }
     fn contains(&self, item: &T) -> bool {
-        let (items, index) = &*self.0;
-        index
-            .get(&byld_bucket(item))
-            .is_some_and(|slot| slot.iter().any(|&i| items[i].byld_eq(item)))
+        Self::contains_in(&self.0.0, &self.0.1, item)
     }
 }
 #[allow(dead_code)]
@@ -329,9 +441,21 @@ impl<T: ByldHash + ByldEq + ByldCopy> ByldSet<T> {
         }
         let mut items: Vec<T> = self.0.0.iter().map(ByldCopy::byld_copy).collect();
         let mut index = self.0.1.clone();
-        index.entry(byld_bucket(&item)).or_default().push(items.len());
+        index.entry(item.byld_primary_bucket()).or_default().push(items.len());
         items.push(item);
         Self(std::sync::Arc::new((items, index)))
+    }
+    fn add_in_place(&mut self, item: T) -> bool {
+        if self.contains(&item) {
+            return false;
+        }
+        if let Some((items, index)) = std::sync::Arc::get_mut(&mut self.0) {
+            index.entry(item.byld_primary_bucket()).or_default().push(items.len());
+            items.push(item);
+            return true;
+        }
+        *self = self.add(item);
+        true
     }
     fn remove(&self, item: &T) -> Self {
         if !self.contains(item) {
@@ -343,15 +467,29 @@ impl<T: ByldHash + ByldEq + ByldCopy> ByldSet<T> {
             .collect();
         Self::from_items(items)
     }
+    fn remove_in_place(&mut self, item: &T) -> bool {
+        if !self.contains(item) {
+            return false;
+        }
+        if let Some((items, index)) = std::sync::Arc::get_mut(&mut self.0) {
+            items.retain(|x| !x.byld_eq(item));
+            index.clear();
+            for (i, x) in items.iter().enumerate() {
+                index.entry(x.byld_primary_bucket()).or_default().push(i);
+            }
+            return true;
+        }
+        *self = self.remove(item);
+        true
+    }
     fn union(&self, other: &Self) -> Self {
         if other.is_empty() { return self.clone(); }
         if self.is_empty() { return other.clone(); }
         let mut items: Vec<T> = self.0.0.iter().map(ByldCopy::byld_copy).collect();
         let mut index = self.0.1.clone();
         for item in other.items() {
-            let slot = index.entry(byld_bucket(item)).or_default();
-            if !slot.iter().any(|&i| items[i].byld_eq(item)) {
-                slot.push(items.len());
+            if !Self::contains_in(&items, &index, item) {
+                index.entry(item.byld_primary_bucket()).or_default().push(items.len());
                 items.push(item.byld_copy());
             }
         }
@@ -1009,8 +1147,10 @@ View Main() {
         assert!(code.contains("ByldMap::<Str, i64>::from_pairs"));
         assert!(code.contains("ByldSet::<Str>::from_items"));
         assert!(code.contains(".pairs().iter().enumerate()"));
-        assert!(code.contains(".set(Str::Borrowed(\"C-300\"), (12_i64))"));
-        assert!(code.contains(".add(Str::Borrowed(\"clearance\"))"));
+        assert!(code.contains(".set_in_place(_k, _v)"));
+        assert!(code.contains("let _k = Str::Borrowed(\"C-300\"); let _v = (12_i64);"));
+        assert!(code.contains(".add_in_place(_i)"));
+        assert!(code.contains("let _i = Str::Borrowed(\"clearance\");"));
     }
 
     #[test]
@@ -1032,8 +1172,10 @@ View Main() {
 "#;
         let code = compile_module(src);
         assert!(code.contains("ByldMap::<Str, i64>::from_pairs"));
-        assert!(code.contains(".set(Str::Borrowed(\"C-300\"), (12_i64))"));
-        assert!(code.contains(".add(Str::Borrowed(\"clearance\"))"));
+        assert!(code.contains(".set_in_place(_k, _v)"));
+        assert!(code.contains("let _k = Str::Borrowed(\"C-300\"); let _v = (12_i64);"));
+        assert!(code.contains(".add_in_place(_i)"));
+        assert!(code.contains("let _i = Str::Borrowed(\"clearance\");"));
         assert!(code.contains(".contains("));
         assert!(code.contains(".pairs().iter().enumerate()"));
     }
@@ -1051,7 +1193,8 @@ View Main() {
 "#;
         let code = compile_module(src);
         assert!(code.contains("ByldMap::<Str, i64>::from_pairs"));
-        assert!(code.contains(".set(Str::Borrowed(\"B-200\"), (5_i64))"));
+        assert!(code.contains(".set_in_place(_k, _v)"));
+        assert!(code.contains("let _k = Str::Borrowed(\"B-200\"); let _v = (5_i64);"));
         assert!(code.contains(".get("));
     }
 

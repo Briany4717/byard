@@ -574,6 +574,100 @@ impl<'a> Lower<'a> {
                         _ => Err(error),
                     };
                 }
+                if let Expr::Ident(name, _) = &**target
+                    && let Some(&slot) = env.values.get(name)
+                    && !slot.optional
+                    && matches!(slot.kind, Kind::Map(_) | Kind::Set(_))
+                    && env.writable.contains(name)
+                    && *op == AssignOp::Assign
+                    && let Expr::Call { callee, args, .. } = &**value
+                    && let Expr::Member { base, field, .. } = &**callee
+                    && matches!(&**base, Expr::Ident(receiver, _) if receiver == name)
+                    && !args.iter().any(|a| a.bind || a.name.is_some())
+                {
+                    match (slot.kind, field.as_str(), args.as_slice()) {
+                        (Kind::Map(id), "set", [k_arg, v_arg]) => {
+                            let ty = self.expressions.collections.map_type(id);
+                            let k_raw = self.expressions.compile_in(
+                                &k_arg.value,
+                                &env.values,
+                                Some(ty.key),
+                            )?;
+                            let k = self.expressions.coerce(k_raw, Some(ty.key));
+                            let v_raw = self.expressions.compile_in(
+                                &v_arg.value,
+                                &env.values,
+                                Some(ty.val),
+                            )?;
+                            let v = self.expressions.coerce(v_raw, Some(ty.val));
+                            if k.kind == ty.key.kind
+                                && k.optional == ty.key.optional
+                                && v.kind == ty.val.kind
+                                && v.optional == ty.val.optional
+                            {
+                                self.expressions.mark_traits();
+                                let k_code = self.expressions.owned(k).into_owned();
+                                let v_code = self.expressions.owned(v).into_owned();
+                                let place = self.expressions.code(slot);
+                                return Ok(format!(
+                                    "{{ let _k = {k_code}; let _v = {v_code}; if {place}.set_in_place(_k, _v) {{ update.changed = true; }} }}\n"
+                                ));
+                            }
+                        }
+                        (Kind::Map(id), "remove", [k_arg]) => {
+                            let ty = self.expressions.collections.map_type(id);
+                            let k_raw = self.expressions.compile_in(
+                                &k_arg.value,
+                                &env.values,
+                                Some(ty.key),
+                            )?;
+                            let k = self.expressions.coerce(k_raw, Some(ty.key));
+                            if k.kind == ty.key.kind && k.optional == ty.key.optional {
+                                self.expressions.mark_traits();
+                                let k_code = self.expressions.owned(k).into_owned();
+                                let place = self.expressions.code(slot);
+                                return Ok(format!(
+                                    "{{ let _k = {k_code}; if {place}.remove_in_place(&_k) {{ update.changed = true; }} }}\n"
+                                ));
+                            }
+                        }
+                        (Kind::Set(id), "add", [item_arg]) => {
+                            let ty = self.expressions.collections.set_type(id);
+                            let i_raw = self.expressions.compile_in(
+                                &item_arg.value,
+                                &env.values,
+                                Some(ty.item),
+                            )?;
+                            let i = self.expressions.coerce(i_raw, Some(ty.item));
+                            if i.kind == ty.item.kind && i.optional == ty.item.optional {
+                                self.expressions.mark_traits();
+                                let i_code = self.expressions.owned(i).into_owned();
+                                let place = self.expressions.code(slot);
+                                return Ok(format!(
+                                    "{{ let _i = {i_code}; if {place}.add_in_place(_i) {{ update.changed = true; }} }}\n"
+                                ));
+                            }
+                        }
+                        (Kind::Set(id), "remove", [item_arg]) => {
+                            let ty = self.expressions.collections.set_type(id);
+                            let i_raw = self.expressions.compile_in(
+                                &item_arg.value,
+                                &env.values,
+                                Some(ty.item),
+                            )?;
+                            let i = self.expressions.coerce(i_raw, Some(ty.item));
+                            if i.kind == ty.item.kind && i.optional == ty.item.optional {
+                                self.expressions.mark_traits();
+                                let i_code = self.expressions.owned(i).into_owned();
+                                let place = self.expressions.code(slot);
+                                return Ok(format!(
+                                    "{{ let _i = {i_code}; if {place}.remove_in_place(&_i) {{ update.changed = true; }} }}\n"
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let Some((root, index_expr, fields)) = write_target(target) else {
                     return Err(error);
                 };
@@ -753,15 +847,11 @@ impl<'a> Lower<'a> {
             };
             let key = operand(index_expr, ty.key)?;
             let val = operand(value, ty.val)?;
-            let code = format!("({}).set({key}, {val})", self.expressions.code(slot));
-            let next = self.expressions.value(slot.kind, code);
-            return self.assign_place(
-                &Place::Slot(slot),
-                ValType::plain(slot.kind),
-                op,
-                next,
-                expr,
-            );
+            self.expressions.mark_traits();
+            let place = self.expressions.code(slot);
+            return Ok(format!(
+                "{{ let _k = {key}; let _v = {val}; if {place}.set_in_place(_k, _v) {{ update.changed = true; }} }}\n"
+            ));
         }
         let Kind::List(elem) = slot.kind else {
             return Err(error);

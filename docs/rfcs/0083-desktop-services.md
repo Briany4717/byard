@@ -1037,9 +1037,16 @@ what it shows without it, and that is the checker's doing. The three adapters ar
 by the environment (`HYPRLAND_INSTANCE_SIGNATURE`, `SWAYSOCK`, `NIRI_SOCKET`) and the
 socket behind it. They read events and never ask on a timer.
 
+Hyprland's adapter came first. Its socket says the workspaces whole, with the windows and
+the focus that `ext-workspace` leaves out, so `Workspaces` reads only that there and does
+not join two accounts of the same thing by name. Sway's and niri's are still to be written:
+until then Sway's workspaces are `unsupported` and niri's are what the protocol says.
+
 `ext-foreign-toplevel-list` is offered by most of these too, and has a stable identifier,
 but says nothing about state and accepts no commands. It is used only to join a window
-with an adapter's address where the compositor maps one to the other, as Hyprland does.
+with an adapter's address where the compositor maps one to the other, as Hyprland does. Hyprland
+also maps the windows of `wlr-foreign-toplevel` (`hyprland-toplevel-mapping-v1`), and that
+is what its adapter asks, so nothing reads the second list.
 
 `i3` speaks Sway's protocol, and is X11, where Byard has no panels. The adapter would work
 and there would be nothing to show it in.

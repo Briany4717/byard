@@ -261,6 +261,9 @@ native controller calls require edition 2027: `server`
 native controller calls require edition 2027: `sockets`
     docs/guide/src/desktop.md#sockets (2026)
 
+native controller calls require edition 2027: `spaces`
+    docs/guide/src/desktop.md#windows-and-workspaces (2026)
+
 native views switch screens at once; write `transition: none`: `transition`
     docs/guide/src/navigation.md#navigation
 
@@ -272,6 +275,9 @@ package cannot serialize controller descriptors: `bluetooth`
 
 package cannot serialize controller descriptors: `clock`
     docs/guide/src/desktop.md#desktop-services (2027)
+
+package cannot serialize controller descriptors: `spaces`
+    docs/guide/src/desktop.md#windows-and-workspaces (2027)
 
 record literal does not match expected type
     docs/guide/src/expressions.md#record-types

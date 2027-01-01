@@ -42,6 +42,8 @@ with Byard, in the `byard-desktop` crate, and that a project turns on by naming 
 | [`Bluetooth`](#bluetooth) | The adapter radio, paired or nearby devices, and battery |
 | [`Media`](#media) | What is playing, where it is, and play, pause and skip |
 | [`Power`](#power) | Batteries, power profiles, screen brightness, and lock, sleep and shut down |
+| [`OpenWindows`](#windows-and-workspaces) | The windows of every program, and what to do with one |
+| [`Workspaces`](#windows-and-workspaces) | The workspaces of the compositor, and going to one |
 
 The methods of a service are called as any [controller's](data-and-io.md) are. One that says how
 something *is* works the same way in all of them: it is a stream whose first value is how the thing is
@@ -661,6 +663,66 @@ is off by default because fetching it tells a server what is being listened to. 
 remote_art = true`, only `https://` URLs are fetched, up to 1 MiB, never to local network addresses, and
 cached in a private directory.
 
+## Windows and workspaces
+
+```byld
+type Workspace = { id: Str, name: Str, active: Bool, urgent: Bool, hidden: Bool, windows: Int? }
+type OpenWindow = { id: Str, title: Str }
+
+View Main() {
+    inject Workspaces as spaces
+    inject OpenWindows as windows
+    var all: List<Workspace> = []
+    var active: OpenWindow? = none
+    on mount => spaces.list() each now => all = now
+    on mount => windows.active() each now => active = now
+    Row #[gap: 6, align: center] {
+        for s in all.filter(s => !s.hidden) key s.id {
+            Button(s.name) => spaces.activate(s.id)
+        }
+        when let w = active {
+            Text(w.title) #[max_lines: 1]
+            Button("Close") => windows.close(w.id)
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["OpenWindows", "Workspaces"]
+```
+
+| Method of `OpenWindows` | Gives |
+|--------|-------|
+| `status()` | `{ state, message, owner }`: `unsupported` on a compositor that does not tell |
+| `list()` | Every window (`{ id, app_id, title, screens, workspace, active, minimized, maximized, fullscreen, urgent }`), in the order they were opened |
+| `active()` | The window that has the keyboard, or `none` |
+| `activate(id)` | Nothing. Brings a window forward |
+| `close(id)` | Nothing. Asks a window to close |
+| `minimize(id, on)` | Nothing. Minimises a window, or brings it back |
+| `maximize(id, on)` | Nothing. Maximises a window, or restores it |
+| `fullscreen(id, on)` | Nothing. Makes a window full screen, or stops |
+
+| Method of `Workspaces` | Gives |
+|--------|-------|
+| `status()` | As above |
+| `list()` | Every workspace (`{ id, name, screen, active, focused, urgent, hidden, windows }`), in the compositor's order |
+| `activate(id)` | Nothing. Goes to one |
+| `send(window, id)` | Nothing. Moves a window to one and stays where you are |
+
+`id` is for `key` and for the calls: it is another one the next time the compositor starts. What to keep
+in a person's settings is `app_id`, which [`Apps`](#apps) knows a program by, or `name`.
+
+Both read the protocols a compositor has for this, `wlr-foreign-toplevel-management` and
+`ext-workspace`. What no protocol says is optional, and `none` where nothing tells it: the `workspace` of
+a window, and whether a workspace is `focused` and how many `windows` it has. On Hyprland its own sockets
+say these too, with which windows are `urgent`, and only there `send` works. There the `id` of a workspace
+is its number, and going to one that is not made yet makes it, for a bar that always shows ten.
+
+A workspace is `active` when its screen shows it, and `focused` when that is the screen in use. One that
+is `hidden` is not for a list: a scratchpad, or a special workspace of Hyprland.
+
 ## Power
 
 ```byld
@@ -861,6 +923,7 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `Network` | Yes | `unsupported` | `unsupported` |
 | `Bluetooth` | Yes | `unsupported` | `unsupported` |
 | `Media`, `Power` | Yes | `unsupported` | `unsupported` |
+| `OpenWindows`, `Workspaces` | Where the compositor tells | `unsupported` | `unsupported` |
 | `byard run --replace` | Yes | Yes | No |
 
 The [`desk_bar` example](https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/desk_bar)

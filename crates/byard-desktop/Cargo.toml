@@ -24,6 +24,7 @@ default = [
     "power",
     "processes",
     "sockets",
+    "windows",
 ]
 apps = ["byard-core/wayland", "icons", "dep:byard-dbus"]
 icons = ["dep:bytes", "dep:resvg", "dep:sha2", "dep:image"]
@@ -38,6 +39,15 @@ media = ["dep:byard-dbus", "dep:reqwest", "dep:sha2", "dep:url"]
 power = ["dep:byard-dbus"]
 processes = []
 sockets = []
+# The windows and the workspaces of the compositor.
+windows = [
+    "dep:serde",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
+    "dep:wayland-protocols-wlr",
+    "dep:wayland-scanner",
+]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
@@ -75,6 +85,15 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
 pulseaudio = { version = "0.3.2", optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-tls-webpki-roots"] }
 url = { workspace = true, optional = true }
+# The protocols of a Wayland compositor, in Rust from end to end. Already in the
+# tree: the shell windows of byard-platform speak them.
+wayland-backend = { version = "0.3", optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging"], optional = true }
+wayland-protocols-wlr = { version = "0.3", features = ["client"], optional = true }
+# What writes the code of a protocol when this is compiled. It is how the crates
+# above are written, and here it does the one of Hyprland's that they leave out.
+wayland-scanner = { version = "0.31", optional = true }
 
 # macOS and Windows have their own way to tell that a file changed. Already in
 # the tree (the dev runner watches its sources with it).
@@ -101,6 +120,10 @@ toml.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
 byard-dbus = { workspace = true, features = ["testing"] }
+# The other end of those protocols, for a compositor of a test's own.
+wayland-protocols = { version = "0.32", features = ["server", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
+wayland-server = "0.31"
 
 [lints]
 workspace = true

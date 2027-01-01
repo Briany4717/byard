@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The windows and the workspaces of the compositor (RFC-0083).** `OpenWindows` lists the windows of every program and activates, closes, minimises or maximises one, and `Workspaces` lists the workspaces, goes to one and sends a window there. They read `wlr-foreign-toplevel-management` and `ext-workspace`, and Hyprland's own sockets for what those leave out. Nothing is polled and neither has a thread.
 - **A list that lets the pointer through between its pieces.** `input: content` on a `ScrollView` takes presses and the wheel only where something it holds is, so notifications down the side of a screen leave the window under them usable. A `Panel`'s `input: auto` follows it.
 - **The numbers of a curve may change.** `anim.spring(stiffness: k, damping_ratio: 1.0 - bounce)` and `anim.ease(ms)` take any expression, so a program can let a person say how much things bounce and how fast they go. They had to be written out.
 - **A password in a `TextField`.** `secret: true` draws a dot for each character and keeps the text from the clipboard, from screen readers, which say it is a password and how long it is, and from what the input method learns. `frame::TextInputState` has a `secret` for a host of its own.

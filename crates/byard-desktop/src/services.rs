@@ -49,12 +49,16 @@ const OFFERED: &[&Descriptor] = &[
     crate::Network::DESCRIPTOR,
     #[cfg(feature = "notifications")]
     crate::Notifications::DESCRIPTOR,
+    #[cfg(feature = "windows")]
+    crate::OpenWindows::DESCRIPTOR,
     #[cfg(feature = "power")]
     crate::Power::DESCRIPTOR,
     #[cfg(feature = "processes")]
     crate::Processes::DESCRIPTOR,
     #[cfg(feature = "sockets")]
     crate::Sockets::DESCRIPTOR,
+    #[cfg(feature = "windows")]
+    crate::Workspaces::DESCRIPTOR,
 ];
 
 /// What each service this crate was built with offers.
@@ -100,6 +104,10 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
         "Processes" => Arc::new(crate::Processes::new(config, setup.project)),
         #[cfg(feature = "sockets")]
         "Sockets" => Arc::new(crate::Sockets::new(config, setup.project)),
+        #[cfg(feature = "windows")]
+        "OpenWindows" => Arc::new(crate::OpenWindows::default()),
+        #[cfg(feature = "windows")]
+        "Workspaces" => Arc::new(crate::Workspaces::default()),
         _ => return None,
     })
 }

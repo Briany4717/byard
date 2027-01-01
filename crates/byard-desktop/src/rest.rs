@@ -15,6 +15,7 @@ use crate::audio::tests::{audio, fake::Fake};
 use crate::dbus::Bus;
 use crate::paths::tests::Scratch;
 use crate::testing::{Items, alone, ceiling, field, open, private_memory, soon, text};
+use crate::windows::tests as windows;
 use crate::{
     Bluetooth, Clock, Commands, Files, Media, Network, Notifications, Power, Processes, Sockets,
 };
@@ -52,6 +53,7 @@ async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateB
         let words = ["sh", "-c", script].map(text);
         vec![HostValue::List(words.into())]
     };
+    let (open_windows, workspaces) = windows::Compositor::new(windows::BOTH).services();
     let mut all = vec![
         #[cfg(feature = "apps")]
         open(
@@ -69,6 +71,9 @@ async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateB
         open(&processes, "lines", command("echo one; exec sleep 1000")),
         open(&processes, "lastLine", command("echo one; exec sleep 1000")),
         open(&sockets, "lines", vec![text("d.sock")]),
+        open(&open_windows, "list", Vec::new()),
+        open(&open_windows, "active", Vec::new()),
+        open(&workspaces, "list", Vec::new()),
     ];
     if let Some(bus) = bus {
         let network = Network::on_address(bus.address(), Duration::from_secs(30));

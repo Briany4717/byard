@@ -28,7 +28,8 @@
         feature = "media",
         feature = "power",
         feature = "processes",
-        feature = "sockets"
+        feature = "sockets",
+        feature = "windows"
     )),
     allow(dead_code, unused_imports)
 )]
@@ -51,7 +52,8 @@ mod error;
     feature = "media",
     feature = "power",
     feature = "processes",
-    feature = "sockets"
+    feature = "sockets",
+    feature = "windows"
 ))]
 mod rest;
 pub mod scene;
@@ -144,6 +146,8 @@ mod power;
 mod processes;
 #[cfg(feature = "sockets")]
 mod sockets;
+#[cfg(feature = "windows")]
+mod windows;
 
 #[cfg(feature = "audio")]
 pub use audio::{Audio, AudioDevice, AudioStream};
@@ -171,6 +175,8 @@ pub use services::{Desktop, Played, link, offered, services};
 #[cfg(feature = "sockets")]
 pub use sockets::Sockets;
 pub use status::{ServiceState, ServiceStatus};
+#[cfg(feature = "windows")]
+pub use windows::{OpenWindow, OpenWindows, Workspace, Workspaces};
 
 #[cfg(feature = "apps")]
 mod apps;

@@ -192,6 +192,33 @@
       }
     ]
   },
+  "OpenWindows": {
+    "list": [
+      {
+        "id": "1",
+        "app_id": "foot",
+        "title": "~/src",
+        "screens": ["eDP-1"],
+        "workspace": "1",
+        "active": true
+      },
+      {
+        "id": "2",
+        "app_id": "org.gnome.Nautilus",
+        "title": "Downloads",
+        "screens": ["eDP-1"],
+        "workspace": "2"
+      }
+    ],
+    "active": {
+      "id": "1",
+      "app_id": "foot",
+      "title": "~/src",
+      "screens": ["eDP-1"],
+      "workspace": "1",
+      "active": true
+    }
+  },
   "Power": {
     "battery": {
       "id": "/org/freedesktop/UPower/devices/DisplayDevice",
@@ -220,6 +247,19 @@
         "screen": "eDP-1",
         "level": 0.6
       }
+    ]
+  },
+  "Workspaces": {
+    "list": [
+      {
+        "id": "1",
+        "name": "1",
+        "screen": "eDP-1",
+        "active": true,
+        "focused": true,
+        "windows": 1
+      },
+      { "id": "2", "name": "2", "screen": "eDP-1", "windows": 1 }
     ]
   }
 }

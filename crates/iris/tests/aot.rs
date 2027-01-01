@@ -56,11 +56,15 @@ mod aot {
     }
 
     fn save_code_layout(data: &Path, root: &Path) {
+        save_layout(data, root, "code");
+    }
+
+    fn save_layout(data: &Path, root: &Path, mode: &str) {
         Shelf::at(data)
             .save_layout(
                 root,
                 &Layout {
-                    mode: "code".to_string(),
+                    mode: mode.to_owned(),
                     tabs: vec!["src/main.byd".to_string()],
                     active: "src/main.byd".to_string(),
                     expanded: vec![String::new(), "src".to_string()],
@@ -149,6 +153,25 @@ mod aot {
         changes.extend(relay.drain_surface_changes());
     }
 
+    fn click_at(surface: SurfaceId, pos: (f32, f32)) -> [InputEvent; 2] {
+        [
+            InputEvent {
+                surface,
+                kind: EventKind::PointerDown,
+                pos,
+                button: Some(PointerButton::Left),
+                ..InputEvent::default()
+            },
+            InputEvent {
+                surface,
+                kind: EventKind::PointerUp,
+                pos,
+                button: Some(PointerButton::Left),
+                ..InputEvent::default()
+            },
+        ]
+    }
+
     fn send_chord(
         runtime: &mut WindowRuntime<SharedProgram<iris::compiled::View>>,
         relay: &Relay,
@@ -156,22 +179,23 @@ mod aot {
         surface: SurfaceId,
         chord: &str,
     ) {
+        send(runtime, relay, changes, &key_events(surface, chord));
+    }
+
+    fn key_events(surface: SurfaceId, chord: &str) -> [InputEvent; 2] {
         let (mods, name) = KeyModifiers::parse_chord(chord).unwrap();
         let down = InputEvent {
             surface,
             kind: EventKind::KeyDown,
-            payload: Some(InputPayload::Key(name.to_owned())),
+            payload: Some(InputPayload::Key(name)),
             mods,
             ..InputEvent::default()
         };
         let up = InputEvent {
-            surface,
             kind: EventKind::KeyUp,
-            payload: Some(InputPayload::Key(name.as_str().to_owned())),
-            mods,
-            ..InputEvent::default()
+            ..down.clone()
         };
-        send(runtime, relay, changes, &[down, up]);
+        [down, up]
     }
 
     fn type_chars(
@@ -453,7 +477,6 @@ mod aot {
         let root = byard_compiler::parser::ast::root_view(&program.views).unwrap();
         let tree = interp.lower_view(root, &known);
         let file = proj.join("src/main.byd");
-        let mut frame = byard_core::frame::RenderFrame::new();
         let draw_once = |interp: &mut byard_compiler::interp::eval::Interpreter,
                          frame: &mut byard_core::frame::RenderFrame| {
             let id = interp
@@ -465,8 +488,16 @@ mod aot {
             interp.request_surface_paint(id);
             let mut drawn = Vec::new();
             let mut spare = std::mem::take(frame);
-            spare.clear();
-            interp.render_surfaces(&tree, &mut || std::mem::take(&mut spare), &mut drawn);
+            interp.render_surfaces(
+                &tree,
+                &mut || {
+                    let mut next = std::mem::take(&mut spare);
+                    next.clear();
+                    next.set_access_wanted(true);
+                    next
+                },
+                &mut drawn,
+            );
             drop(interp.take_surface_changes());
             for (surface, rendered) in drawn {
                 if surface == id {
@@ -474,8 +505,20 @@ mod aot {
                 }
             }
         };
-        let deadline = Instant::now() + WAIT;
-        loop {
+        drive_interpreted_edit(interp, &relay, &buffers, &file, draw_once)
+    }
+
+    fn drive_interpreted_edit(
+        mut interp: byard_compiler::interp::eval::Interpreter,
+        relay: &Relay,
+        buffers: &iris::buffers::Buffers,
+        file: &Path,
+        draw_once: impl Fn(
+            &mut byard_compiler::interp::eval::Interpreter,
+            &mut byard_core::frame::RenderFrame,
+        ),
+    ) -> String {
+        let drain = |interp: &mut byard_compiler::interp::eval::Interpreter| {
             let mut results = Vec::new();
             while let Some(item) = relay.try_recv_io_result() {
                 results.push(item);
@@ -483,9 +526,14 @@ mod aot {
             if !results.is_empty() {
                 let _ = interp.apply_io_results(results);
             }
+        };
+        let mut frame = byard_core::frame::RenderFrame::new();
+        let deadline = Instant::now() + WAIT;
+        loop {
+            drain(&mut interp);
             interp.tick();
             draw_once(&mut interp, &mut frame);
-            if doc_text(&buffers, &file).as_deref() == Some(MAIN_SRC)
+            if doc_text(buffers, file).as_deref() == Some(MAIN_SRC)
                 && editor_point(&frame, "hello").is_some()
             {
                 break;
@@ -505,77 +553,27 @@ mod aot {
                         events: &[InputEvent]| {
             interp.set_now_ms(now);
             interp.dispatch_events(events);
-            let mut results = Vec::new();
-            while let Some(item) = relay.try_recv_io_result() {
-                results.push(item);
-            }
-            if !results.is_empty() {
-                let _ = interp.apply_io_results(results);
-            }
+            drain(interp);
             interp.tick();
             draw_once(interp, frame);
             now += 16;
         };
-        let send_key = |interp: &mut byard_compiler::interp::eval::Interpreter,
-                        frame: &mut byard_core::frame::RenderFrame,
-                        step: &mut dyn FnMut(
-            &mut byard_compiler::interp::eval::Interpreter,
-            &mut byard_core::frame::RenderFrame,
-            &[InputEvent],
-        ),
-                        chord: &str| {
-            let (mods, name) = KeyModifiers::parse_chord(chord).unwrap();
-            let down = InputEvent {
-                surface,
-                kind: EventKind::KeyDown,
-                payload: Some(InputPayload::Key(name.as_str().to_owned())),
-                mods,
-                ..InputEvent::default()
-            };
-            let up = InputEvent {
-                surface,
-                kind: EventKind::KeyUp,
-                payload: Some(InputPayload::Key(name)),
-                mods,
-                ..InputEvent::default()
-            };
-            step(interp, frame, &[down, up]);
-        };
-        step(
-            &mut interp,
-            &mut frame,
-            &[
-                InputEvent {
-                    surface,
-                    kind: EventKind::PointerDown,
-                    pos,
-                    button: Some(PointerButton::Left),
-                    ..InputEvent::default()
-                },
-                InputEvent {
-                    surface,
-                    kind: EventKind::PointerUp,
-                    pos,
-                    button: Some(PointerButton::Left),
-                    ..InputEvent::default()
-                },
-            ],
-        );
+        step(&mut interp, &mut frame, &click_at(surface, pos));
         assert!(
             editor_focused(&frame, pos),
             "interpreter did not focus the editor"
         );
-        let selected = editor_selection(&buffers, &file).unwrap();
+        let selected = editor_selection(buffers, file).unwrap();
         assert!(
             selected.is_empty() && selected.head.line == 1,
             "{selected:?}"
         );
-        send_key(&mut interp, &mut frame, &mut step, "end");
+        step(&mut interp, &mut frame, &key_events(surface, "end"));
         assert_eq!(
-            editor_selection(&buffers, &file),
+            editor_selection(buffers, file),
             Some(Selection::caret(Pos::new(1, "    Text(\"hello\")".len())))
         );
-        send_key(&mut interp, &mut frame, &mut step, "enter");
+        step(&mut interp, &mut frame, &key_events(surface, "enter"));
         for ch in "Text(\"bye\")".chars() {
             step(
                 &mut interp,
@@ -588,7 +586,7 @@ mod aot {
                 }],
             );
         }
-        let interp_edited = doc_text(&buffers, &file).unwrap();
+        let interp_edited = doc_text(buffers, file).unwrap();
         assert!(
             interp_edited.contains("Text(\"bye\")"),
             "surface={surface:?} hit={:?} pos={pos:?} edited={interp_edited:?}",
@@ -599,21 +597,15 @@ mod aot {
                 .find(|t| t.text.contains("hello"))
                 .map(|t| (t.x, t.y, t.font_size, t.text.as_str()))
         );
-        send_key(&mut interp, &mut frame, &mut step, "mod+s");
+        step(&mut interp, &mut frame, &key_events(surface, "mod+s"));
         let deadline = Instant::now() + WAIT;
         loop {
-            let mut results = Vec::new();
-            while let Some(item) = relay.try_recv_io_result() {
-                results.push(item);
-            }
-            if !results.is_empty() {
-                let _ = interp.apply_io_results(results);
-            }
+            drain(&mut interp);
             interp.set_now_ms(now);
             interp.tick();
             draw_once(&mut interp, &mut frame);
             now += 16;
-            let saved = std::fs::read_to_string(&file).unwrap();
+            let saved = std::fs::read_to_string(file).unwrap();
             if saved != MAIN_SRC {
                 return saved;
             }
@@ -644,23 +636,12 @@ mod aot {
                 && find_text_center(r, SurfaceId::MAIN, "hello").is_some()
         });
         let pos = find_text_center(&relay, SurfaceId::MAIN, "hello").unwrap();
-        let click = [
-            InputEvent {
-                surface: SurfaceId::MAIN,
-                kind: EventKind::PointerDown,
-                pos,
-                button: Some(PointerButton::Left),
-                ..InputEvent::default()
-            },
-            InputEvent {
-                surface: SurfaceId::MAIN,
-                kind: EventKind::PointerUp,
-                pos,
-                button: Some(PointerButton::Left),
-                ..InputEvent::default()
-            },
-        ];
-        send(&mut runtime, &relay, &mut changes, &click);
+        send(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            &click_at(SurfaceId::MAIN, pos),
+        );
         let frame = relay.current_for(SurfaceId::MAIN).unwrap();
         assert!(
             editor_focused(&frame, pos),
@@ -718,6 +699,206 @@ mod aot {
         save_code_layout(&interp_data, &interp_proj);
         let interp_saved = run_interpreted_edit(&interp_proj, &interp_data, &run_dir(&interp_base));
         assert_eq!(edited, interp_saved);
+    }
+
+    #[test]
+    fn aot_split_canvas_follows_unsaved_previews() {
+        let base = scratch("split-preview");
+        let data = base.join("data");
+        let proj = temp_project(&base);
+        let file = proj.join("src/main.byd");
+        let original = format!("{MAIN_SRC}\npreview \"plain\" #[size: (200, 60)] {{ Main() }}\n");
+        std::fs::write(&file, &original).unwrap();
+        save_layout(&data, &proj, "split");
+        let (mut runtime, relay, buffers, _words) = make_runtime(
+            &data,
+            &run_dir(&base),
+            Start {
+                project: Some(proj),
+                attach: None,
+            },
+            iris::words::Language::En,
+        );
+        let surface = SurfaceId::MAIN;
+        let mut changes = Vec::new();
+        // Code contains quoted literals. Only the canvas paints bare labels.
+        let caption = |relay: &Relay, name: &str| {
+            relay
+                .current_for(surface)
+                .is_some_and(|frame| frame.texts().iter().any(|line| line.text == name))
+        };
+        pump_until(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            "split canvas",
+            |_, r| find_text_center(r, surface, "hello").is_some() && caption(r, "plain"),
+        );
+        assert!(!caption(&relay, "draft"));
+        let pos = find_text_center(&relay, surface, "hello").unwrap();
+        send(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            &click_at(SurfaceId::MAIN, pos),
+        );
+        send_chord(&mut runtime, &relay, &mut changes, surface, "mod+end");
+        type_chars(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            surface,
+            "\npreview \"draft\" #[size: (200, 60)] {\nMain()",
+        );
+        send_chord(&mut runtime, &relay, &mut changes, surface, "mod+end");
+        send_chord(&mut runtime, &relay, &mut changes, surface, "enter");
+        let edited = doc_text(&buffers, &file).unwrap();
+        assert_eq!(
+            edited,
+            format!("{original}\npreview \"draft\" #[size: (200, 60)] {{\n    Main()\n}}\n")
+        );
+        pump_until(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            "both preview captions",
+            |_, r| caption(r, "plain") && caption(r, "draft"),
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        send_chord(&mut runtime, &relay, &mut changes, surface, "mod+s");
+        pump_until(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            "saved preview",
+            |_, r| {
+                std::fs::read_to_string(&file).is_ok_and(|s| s != original)
+                    && caption(r, "plain")
+                    && caption(r, "draft")
+            },
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+        assert_eq!(doc_text(&buffers, &file).as_deref(), Some(edited.as_str()));
+    }
+
+    fn created(cs: &[SurfaceChange], size: (f32, f32)) -> Option<SurfaceId> {
+        cs.iter().find_map(|change| match change {
+            SurfaceChange::Create { id, spec } if spec.size == size => Some(*id),
+            _ => None,
+        })
+    }
+
+    fn control(relay: &Relay, id: SurfaceId, name: &str) -> Option<(f32, f32)> {
+        let frame = relay.current_for(id)?;
+        let node = frame
+            .access()?
+            .nodes
+            .iter()
+            .rev()
+            .find(|node| node.name.as_deref() == Some(name))?;
+        let b = &node.bounds;
+        Some((b.x + b.width * 0.5, b.y + b.height * 0.5))
+    }
+
+    #[test]
+    fn aot_recent_project_replaces_welcome_and_returns_to_it() {
+        let base = scratch("recent");
+        let data = base.join("data");
+        let proj = temp_project(&base);
+        save_code_layout(&data, &proj);
+        Shelf::at(&data).remember("aot-test", &proj).unwrap();
+        let (mut runtime, relay, _buffers, _words) = make_runtime(
+            &data,
+            &run_dir(&base),
+            Start::default(),
+            iris::words::Language::En,
+        );
+        let mut changes = Vec::new();
+        let welcome = (800.0, 450.0);
+        let workspace = (1280.0, 720.0);
+        let open = "Open aot-test";
+        let menu = "aot-test, main menu";
+        pump_until(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            "recent project",
+            |cs, _| {
+                created(cs, welcome)
+                    .and_then(|id| control(&relay, id, open))
+                    .is_some()
+            },
+        );
+        let first = created(&changes, welcome).unwrap();
+        changes.clear();
+        send(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            &click_at(first, control(&relay, first, open).unwrap()),
+        );
+        pump_until(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            "project menu",
+            |cs, _| {
+                created(cs, workspace)
+                    .and_then(|id| control(&relay, id, menu))
+                    .is_some()
+                    && cs
+                        .iter()
+                        .any(|c| matches!(c, SurfaceChange::Destroy { id } if *id == first))
+            },
+        );
+        let project = created(&changes, workspace).unwrap();
+        assert_ne!(project, first);
+        assert!(relay.current_for(first).is_none());
+        changes.clear();
+        send(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            &click_at(project, control(&relay, project, menu).unwrap()),
+        );
+        let close = || {
+            let frame = relay.current_for(project)?;
+            let line = frame
+                .texts()
+                .iter()
+                .rev()
+                .find(|t| t.text == "Close the project")?;
+            Some((line.x + 4.0, line.y + line.font_size * 0.5))
+        };
+        pump_until(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            "close project item",
+            |_, _| close().is_some(),
+        );
+        send(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            &click_at(project, close().unwrap()),
+        );
+        pump_until(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            "welcome restored",
+            |cs, _| {
+                created(cs, welcome)
+                    .and_then(|id| control(&relay, id, open))
+                    .is_some()
+                    && cs
+                        .iter()
+                        .any(|c| matches!(c, SurfaceChange::Destroy { id } if *id == project))
+            },
+        );
+        assert!(relay.current_for(project).is_none());
+        assert!(!runtime.quit_requested());
     }
 
     #[test]
@@ -787,6 +968,61 @@ mod aot {
         assert!(relay.current_for(SurfaceId::MAIN).is_none());
     }
 
+    fn check_search_and_modes(
+        runtime: &mut WindowRuntime<SharedProgram<iris::compiled::View>>,
+        relay: &Relay,
+        changes: &mut Vec<SurfaceChange>,
+        buffers: &iris::buffers::Buffers,
+        file: &Path,
+        after_ime: &str,
+    ) {
+        // Global shortcut mod+k opens Search Everywhere and moves focus away
+        // from the editor; typing while it is open does not mutate the buffer.
+        let has_search_dialog = |r: &Relay| {
+            r.current_for(SurfaceId::MAIN).is_some_and(|f| {
+                f.access().is_some_and(|tree| {
+                    tree.nodes.iter().any(|n| {
+                        n.name.as_deref() == Some("Buscar en todo")
+                            && n.role == byard_core::access::AccessRole::Dialog
+                    })
+                })
+            })
+        };
+        send_chord(runtime, relay, changes, SurfaceId::MAIN, "mod+k");
+        pump_until(
+            runtime,
+            relay,
+            changes,
+            "search everywhere dialog",
+            |_, r| has_search_dialog(r),
+        );
+        type_chars(runtime, relay, changes, SurfaceId::MAIN, "q");
+        assert_eq!(doc_text(buffers, file).as_deref(), Some(after_ime));
+        send_chord(runtime, relay, changes, SurfaceId::MAIN, "escape");
+        pump_until(
+            runtime,
+            relay,
+            changes,
+            "search everywhere closed",
+            |_, r| !has_search_dialog(r),
+        );
+
+        // A focused editor owns printable Option combinations. Move focus to
+        // the mode selector before exercising the application shortcuts.
+        let code = control(relay, SurfaceId::MAIN, "Código").unwrap();
+        send(runtime, relay, changes, &click_at(SurfaceId::MAIN, code));
+        send_chord(runtime, relay, changes, SurfaceId::MAIN, "alt+1");
+        pump_until(runtime, relay, changes, "design mode", |_, r| {
+            r.current_for(SurfaceId::MAIN)
+                .is_some_and(|frame| editor_point(&frame, "hello").is_none())
+        });
+        send_chord(runtime, relay, changes, SurfaceId::MAIN, "alt+3");
+        pump_until(runtime, relay, changes, "code mode", |_, r| {
+            find_text_center(r, SurfaceId::MAIN, "hello").is_some()
+        });
+        assert_eq!(doc_text(buffers, file).as_deref(), Some(after_ime));
+    }
+
     #[test]
     fn aot_checks_focus_ime_shortcuts_menus_and_translations() {
         let base = scratch("interact");
@@ -817,23 +1053,12 @@ mod aot {
 
         // IME preedit does not mutate the buffer until committed.
         let pos = find_text_center(&relay, SurfaceId::MAIN, "hello").unwrap();
-        let click = [
-            InputEvent {
-                surface: SurfaceId::MAIN,
-                kind: EventKind::PointerDown,
-                pos,
-                button: Some(PointerButton::Left),
-                ..InputEvent::default()
-            },
-            InputEvent {
-                surface: SurfaceId::MAIN,
-                kind: EventKind::PointerUp,
-                pos,
-                button: Some(PointerButton::Left),
-                ..InputEvent::default()
-            },
-        ];
-        send(&mut runtime, &relay, &mut changes, &click);
+        send(
+            &mut runtime,
+            &relay,
+            &mut changes,
+            &click_at(SurfaceId::MAIN, pos),
+        );
         send_chord(&mut runtime, &relay, &mut changes, SurfaceId::MAIN, "end");
         let preedit = ImeEvent::Preedit {
             text: "あ".to_string(),
@@ -860,85 +1085,31 @@ mod aot {
             |_, _| std::fs::read_to_string(&file).unwrap() == after_ime,
         );
 
-        // Global shortcut mod+k opens Search Everywhere and moves focus away
-        // from the editor; typing while it is open does not mutate the buffer.
-        let has_search_dialog = |r: &Relay| {
-            r.current_for(SurfaceId::MAIN).is_some_and(|f| {
-                f.access().is_some_and(|tree| {
-                    tree.nodes.iter().any(|n| {
-                        n.name.as_deref() == Some("Buscar en todo")
-                            && n.role == byard_core::access::AccessRole::Dialog
-                    })
-                })
-            })
-        };
-        send_chord(&mut runtime, &relay, &mut changes, SurfaceId::MAIN, "mod+k");
-        pump_until(
+        check_search_and_modes(
             &mut runtime,
             &relay,
             &mut changes,
-            "search everywhere dialog",
-            |_, r| has_search_dialog(r),
-        );
-        type_chars(&mut runtime, &relay, &mut changes, SurfaceId::MAIN, "q");
-        assert_eq!(
-            doc_text(&buffers, &file).as_deref(),
-            Some(after_ime.as_str())
-        );
-        send_chord(
-            &mut runtime,
-            &relay,
-            &mut changes,
-            SurfaceId::MAIN,
-            "escape",
-        );
-        pump_until(
-            &mut runtime,
-            &relay,
-            &mut changes,
-            "search everywhere closed",
-            |_, r| !has_search_dialog(r),
-        );
-
-        // Switch modes/panels (Design -> Code) and verify the buffer survives.
-        send_chord(&mut runtime, &relay, &mut changes, SurfaceId::MAIN, "alt+1");
-        pump_until(&mut runtime, &relay, &mut changes, "design mode", |_, r| {
-            r.current_for(SurfaceId::MAIN).is_some()
-        });
-        send_chord(&mut runtime, &relay, &mut changes, SurfaceId::MAIN, "alt+3");
-        pump_until(&mut runtime, &relay, &mut changes, "code mode", |_, r| {
-            find_text_center(r, SurfaceId::MAIN, "hello").is_some()
-        });
-        assert_eq!(
-            doc_text(&buffers, &file).as_deref(),
-            Some(after_ime.as_str())
+            &buffers,
+            &file,
+            &after_ime,
         );
 
         // Menu changes API is safe to poll in AOT mode.
         let _menus = runtime.take_menu_changes();
 
         // Verify Spanish translations rendered in the compiled view.
-        let es_texts: Vec<String> = relay
-            .current_for(SurfaceId::MAIN)
-            .unwrap()
-            .texts()
-            .iter()
-            .map(|t| t.text.as_str().to_owned())
-            .collect();
-        assert!(
-            es_texts
-                .iter()
-                .any(|t| t == "Buscar una vista, un archivo o una acción"),
-            "expected Spanish search placeholder in {es_texts:?}"
-        );
-        assert!(
-            es_texts.iter().any(|t| t == "Ejecutar"),
-            "expected Spanish Run label in {es_texts:?}"
-        );
-        assert!(
-            es_texts.iter().any(|t| t == "Proyecto"),
-            "expected Spanish Project label in {es_texts:?}"
-        );
+        let spanish = relay.current_for(SurfaceId::MAIN).unwrap();
+        for expected in [
+            "Buscar una vista, un archivo o una acción",
+            "Ejecutar",
+            "Proyecto",
+        ] {
+            assert!(
+                spanish.texts().iter().any(|line| line.text == expected),
+                "missing {expected}"
+            );
+        }
+        drop(spanish);
 
         // Live language switch back to English updates view text and keeps state.
         words.speak(None);

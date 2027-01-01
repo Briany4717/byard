@@ -342,6 +342,10 @@ fn file_name(path: &Path) -> String {
 struct CasePackages<'a>(&'a [Package], Vec<ViewDeclaration>);
 
 impl PackageProvider for CasePackages<'_> {
+    fn contract_writer(&self) -> Option<byard_compiler::resolve::ContractWriter> {
+        Some(byard_project::controllers::written)
+    }
+
     fn declarations(&self) -> &[ViewDeclaration] {
         &self.1
     }

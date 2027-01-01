@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::Failure;
-use super::expr::{ElemKind, Expressions, Kind, Scope, ValType, Value};
+use super::expr::{Expressions, Kind, Scope, ValType, Value};
 use crate::Span;
 use crate::parser::ast::{Arg, Expr, PUT_ITEM};
 
@@ -850,15 +850,17 @@ impl<'a> Expressions<'a> {
                         Ok(Some(self.value(Kind::Map(map_id), code)))
                     }
                     ("keys", []) => {
-                        let elem = ElemKind::from_val(map_ty.key.kind, map_ty.key.optional)
-                            .ok_or((span, "nested lists are not supported"))?;
+                        let elem = self
+                            .list_elem_from_val(map_ty.key.kind, map_ty.key.optional)
+                            .ok_or((span, "unsupported map element type"))?;
                         self.mark_traits();
                         let code = format!("({}).keys()", self.code(base_val));
                         Ok(Some(self.value(Kind::List(elem), code)))
                     }
                     ("values", []) => {
-                        let elem = ElemKind::from_val(map_ty.val.kind, map_ty.val.optional)
-                            .ok_or((span, "nested lists are not supported"))?;
+                        let elem = self
+                            .list_elem_from_val(map_ty.val.kind, map_ty.val.optional)
+                            .ok_or((span, "unsupported map element type"))?;
                         self.mark_traits();
                         let code = format!("({}).values()", self.code(base_val));
                         Ok(Some(self.value(Kind::List(elem), code)))

@@ -2508,11 +2508,7 @@ fn windowed_rows_with_margin_do_not_jump() {
         .unwrap_or_else(|| panic!("y"));
     let mut f = byard_core::frame::RenderFrame::new();
     let row_y = |frame: &byard_core::frame::RenderFrame, label: &str| {
-        frame
-            .texts()
-            .iter()
-            .find(|t| t.text == label)
-            .map(|t| t.y)
+        frame.texts().iter().find(|t| t.text == label).map(|t| t.y)
     };
     // Measure initial rows at y=0 before scrolling across a row boundary.
     interp.write_var(y, Value::Float(0.0));

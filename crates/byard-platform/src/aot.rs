@@ -4,11 +4,11 @@
 
 use crate::clipboard::SystemClipboard;
 pub use byard_core::KeyModifiers;
-pub use byard_core::i18n::LayoutDirection;
 use byard_core::access::walk::Walk;
 use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
 use byard_core::edit::{EditStore, Keymap, access_runs};
 use byard_core::frame::{PaintDigest, RenderFrame, TargetId, TextInputState};
+pub use byard_core::i18n::LayoutDirection;
 pub use byard_core::render::Shared;
 use byard_core::{
     ByardError, Clipboard, Engine, EventKind, GesturePhase, ImeEvent, InputEvent, InputPayload,
@@ -297,6 +297,10 @@ pub trait View: Send + 'static {
     }
     /// Keep a controlled thumb under the pointer while its owner replies.
     fn pressed_slider(&mut self, _control: Option<usize>) {}
+    /// Take any integer overflow span reported during initial mount effects.
+    fn take_init_overflow(&mut self) -> Option<std::ops::Range<u32>> {
+        None
+    }
     /// Apply an action with what its event hands over, returning the original
     /// source span on overflow.
     fn activate(&mut self, action: usize, with: &Details<'_>) -> Option<std::ops::Range<u32>>;
@@ -534,6 +538,7 @@ impl<V: View> Runtime<V> {
             height: f64::from(size.1),
             ..window
         };
+        Self::report_overflow(view.take_init_overflow());
         if let Some(update) = view.window(window) {
             Self::report_overflow(update.overflow);
         }

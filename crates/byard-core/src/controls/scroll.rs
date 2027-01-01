@@ -536,13 +536,17 @@ mod tests {
         let metrics = RowMetrics::new(30.0, 100);
         // Header is 400 px tall, scrolled to 300 px, viewport is 200 px:
         // group starts at y=100, so 100 px of the group are visible.
-        let win = metrics.window(-100.0, 200.0).unwrap_or_else(|| panic!("win"));
+        let win = metrics
+            .window(-100.0, 200.0)
+            .unwrap_or_else(|| panic!("win"));
         assert_eq!(win.range.start, 0);
         assert!(win.range.contains(&0));
         assert!(win.range.end <= 10);
         assert!((win.top_spacer).abs() < f32::EPSILON);
         // Group completely below viewport.
-        let below = metrics.window(-300.0, 200.0).unwrap_or_else(|| panic!("below"));
+        let below = metrics
+            .window(-300.0, 200.0)
+            .unwrap_or_else(|| panic!("below"));
         assert_eq!(below.range, 0..0);
         assert!((below.top_spacer).abs() < f32::EPSILON);
         assert!((below.bottom_spacer - 3000.0).abs() < f32::EPSILON);

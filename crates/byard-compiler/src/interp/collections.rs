@@ -126,7 +126,9 @@ fn find_in_index<T>(
     let count = probe_buckets(key, &mut buckets);
     for &b in &buckets[..count] {
         if let Some(slot) = index.get(&b)
-            && let Some(&i) = slot.iter().find(|&&i| structural_eq(key_of(&items[i]), key))
+            && let Some(&i) = slot
+                .iter()
+                .find(|&&i| structural_eq(key_of(&items[i]), key))
         {
             return Some(i);
         }

@@ -576,7 +576,7 @@ impl Words<'_> {
         let stack = shape == "ZStack";
         let labels = shape == "Row";
         let row = self.read();
-        let rtl = self.read();
+        let rtl: Option<bool> = self.maybe();
         let place = self.place();
         let flow = match (stack, row) {
             (true, _) => Flow::Stack(place),
@@ -591,8 +591,14 @@ impl Words<'_> {
         Style {
             flow,
             labels,
-            rtl,
-            layout_dir: None,
+            rtl: rtl.unwrap_or(false),
+            layout_dir: rtl.map(|dir| {
+                if dir {
+                    byard_platform::aot::LayoutDirection::Rtl
+                } else {
+                    byard_platform::aot::LayoutDirection::Ltr
+                }
+            }),
             wrap,
             scrolls,
             width,
@@ -736,6 +742,11 @@ impl Shared {
     fn heard(&mut self, said: String) -> String {
         if let Some(why) = said.strip_prefix("@fault ") {
             self.did.fault.get_or_insert_with(|| why.to_owned());
+        } else if let Some(rest) = said.strip_prefix("@overflow ") {
+            let mut at = rest.split(' ').map_while(|w| w.parse::<u32>().ok());
+            if let Some(span) = at.next().zip(at.next()) {
+                self.did.overflow = self.did.overflow.or(Some(span));
+            }
         }
         said
     }

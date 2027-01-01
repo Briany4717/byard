@@ -2221,10 +2221,11 @@ impl Host {
             }
             interp.set_reduced_motion(reduced_motion);
             if let Some(words) = &words {
-                let dir = words.catalog().map_or(
-                    byard_core::i18n::LayoutDirection::Ltr,
-                    |catalog| catalog.direction(),
-                );
+                let dir = words
+                    .catalog()
+                    .map_or(byard_core::i18n::LayoutDirection::Ltr, |catalog| {
+                        catalog.direction()
+                    });
                 interp.set_layout_direction(dir);
             }
             // RFC-0077 §2: before lowering, so every element lowered is noted.
@@ -2488,10 +2489,11 @@ impl AppRuntime {
             self.interp.set_inspect_sources(&parsed.source_map, dir);
         }
         if let Some(words) = &self.words {
-            let dir = words.catalog().map_or(
-                byard_core::i18n::LayoutDirection::Ltr,
-                |catalog| catalog.direction(),
-            );
+            let dir = words
+                .catalog()
+                .map_or(byard_core::i18n::LayoutDirection::Ltr, |catalog| {
+                    catalog.direction()
+                });
             self.interp.set_layout_direction(dir);
         }
         let started = std::time::Instant::now();
@@ -4215,12 +4217,13 @@ mod tests {
         let words = Arc::new(Words::new(Some(catalog)));
         let shared =
             App::compiled_shared_with_words(Some(&words), byard_core::render::Shared::new());
-        let slot = shared
-            .get::<byard_platform::aot::words::Slot>()
-            .unwrap();
+        let slot = shared.get::<byard_platform::aot::words::Slot>().unwrap();
         let table = slot.table().unwrap();
         assert_eq!(table.direction(), byard_core::i18n::LayoutDirection::Rtl);
-        assert_eq!(table.locale().map(|l| l.to_tag()), Some("ar-SA".to_string()));
+        assert_eq!(
+            table.locale().map(|l| l.to_tag()),
+            Some("ar-SA".to_string())
+        );
         assert_eq!(table.plural("files", 0).as_deref(), Some("لا ملفات"));
         assert_eq!(table.plural("files", 1).as_deref(), Some("ملف واحد"));
         assert_eq!(table.plural("files", 2).as_deref(), Some("ملفان"));

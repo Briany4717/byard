@@ -62,6 +62,9 @@ pub trait Mounted {
     fn turn(&mut self, id: usize, turn: &str) -> Answer;
     fn leave(&mut self, gone: &[usize]) -> Answer;
     fn state(&self) -> &[i64];
+    fn take_init_overflow(&mut self) -> Option<Range<u32>> {
+        None
+    }
 }
 
 /// A line of what was said, a word for each value.
@@ -816,6 +819,10 @@ macro_rules! mounted {
             fn state(&self) -> &[i64] {
                 Self::state(self)
             }
+
+            fn take_init_overflow(&mut self) -> Option<std::ops::Range<u32>> {
+                Self::take_init_overflow(self)
+            }
         }
     };
 }
@@ -881,6 +888,9 @@ impl Open {
         }
         if let Some(ms) = self.view.next_wake() {
             let _ = writeln!(out, "@wake {ms}");
+        }
+        if let Some(span) = self.view.take_init_overflow() {
+            let _ = writeln!(out, "@overflow {} {}", span.start, span.end);
         }
         out.push_str("@state");
         for value in self.view.state() {

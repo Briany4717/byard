@@ -59,6 +59,12 @@ impl Cursors {
                 area.is_none_or(|area| area.enabled),
             ),
         };
+        if spot.rect[2] <= 0.0
+            || spot.rect[3] <= 0.0
+            || seen.is_some_and(|rect| rect.width <= 0.0 || rect.height <= 0.0)
+        {
+            return;
+        }
         let icon = match declared {
             Some(icon) => icon,
             None if !enabled => CursorIcon::Default,
@@ -75,6 +81,9 @@ impl Cursors {
     /// A modal scrim covers the whole window. A non-modal layer only
     /// covers the rectangles of its direct children.
     pub fn layer(&mut self, rect: [f32; 4], icon: CursorIcon) {
+        if rect[2] <= 0.0 || rect[3] <= 0.0 {
+            return;
+        }
         self.0.push(Region {
             spot: Spot {
                 rect,

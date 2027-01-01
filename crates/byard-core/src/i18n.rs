@@ -311,10 +311,7 @@ impl Locale {
                 currency_suffix: false,
                 currency_sep: "",
             },
-            (
-                "es",
-                Some("AR" | "CL" | "CO" | "UY" | "PE" | "PY" | "BO" | "VE" | "EC"),
-            )
+            ("es", Some("AR" | "CL" | "CO" | "UY" | "PE" | "PY" | "BO" | "VE" | "EC"))
             | ("pt", Some("BR")) => NumberFormat {
                 decimal: ',',
                 grouping: '.',

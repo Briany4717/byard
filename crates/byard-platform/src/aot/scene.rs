@@ -636,8 +636,9 @@ impl Column<'_> {
                     let Some(item) = self.tree.items.get(idx) else {
                         break;
                     };
-                    sum +=
-                        item.style.height.unwrap_or(row) + item.style.margin[0] + item.style.margin[2];
+                    sum += item.style.height.unwrap_or(row)
+                        + item.style.margin[0]
+                        + item.style.margin[2];
                     idx = item.end.max(idx + 1);
                 }
                 sum
@@ -1206,8 +1207,10 @@ impl Scene {
                     idx = item.end.max(idx + 1);
                 }
                 if (measured_headers - group.used_headers).abs() > 0.5 {
-                    self.header_heights
-                        .insert((group.scroll_id, group.group_idx), (measured_headers, visit));
+                    self.header_heights.insert(
+                        (group.scroll_id, group.group_idx),
+                        (measured_headers, visit),
+                    );
                     self.row_metrics_changed = true;
                 }
             }
@@ -1231,7 +1234,9 @@ impl Scene {
                 self.row_heights.push(outer);
                 idx = item.end.max(idx + 1);
             }
-            let Some((metrics, _)) = self.row_metrics.get_mut(&(group.scroll_id, group.group_idx))
+            let Some((metrics, _)) = self
+                .row_metrics
+                .get_mut(&(group.scroll_id, group.group_idx))
             else {
                 continue;
             };

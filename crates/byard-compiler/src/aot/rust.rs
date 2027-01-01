@@ -1830,7 +1830,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         out.push_str("clock: ByldClock,\n");
     }
     if lower.has_effects {
-        out.push_str("next_effect: u64,\nnext_timer: u64,\ntimers: Vec<ByldTimer>,\n");
+        out.push_str("next_effect: u64,\nnext_timer: u64,\ntimers: Vec<ByldTimer>,\ninit_overflow: Option<std::ops::Range<u32>>,\n");
         if changes.is_some() {
             out.push_str("changes: Vec<ByldChange>,\n");
         }
@@ -1916,7 +1916,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if lower.has_effects {
             let _ = write!(
                 out,
-                "next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
+                "next_effect: {}u64, next_timer: 1, timers: Vec::new(), init_overflow: None,",
                 lower.scopes[0].effects.len()
             );
             if changes.is_some() {
@@ -1942,7 +1942,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if lower.has_effects {
             out.push_str("; let mut _init_update = Update { changed: false, overflow: None");
             out.push_str(unhandled);
-            out.push_str(" }; view.settle(&mut _init_update); view");
+            out.push_str(" }; view.settle(&mut _init_update); view.init_overflow = _init_update.overflow; view");
         } else if model.has_dynamic() {
             out.push_str("; view.sync_rows(); view");
         }
@@ -2012,7 +2012,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if lower.has_effects {
             let _ = write!(
                 out,
-                "next_effect: {}u64, next_timer: 1, timers: Vec::new(),",
+                "next_effect: {}u64, next_timer: 1, timers: Vec::new(), init_overflow: None,",
                 lower.scopes[0].effects.len()
             );
             if changes.is_some() {
@@ -2038,7 +2038,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if lower.has_effects {
             out.push_str("; let mut _init_update = Update { changed: false, overflow: None");
             out.push_str(unhandled);
-            out.push_str(" }; view.settle(&mut _init_update); view");
+            out.push_str(" }; view.settle(&mut _init_update); view.init_overflow = _init_update.overflow; view");
         } else if model.has_dynamic() {
             out.push_str("; view.sync_rows(); view");
         }
@@ -2087,6 +2087,14 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     pub fn set_wall_clock(&mut self, _iso: &str) -> Result<(), String> { Ok(()) }
 ",
         );
+    }
+    out.push_str(
+        "    /// Take any integer overflow reported during initial mount effects.\n    pub fn take_init_overflow(&mut self) -> Option<std::ops::Range<u32>> {\n",
+    );
+    if lower.has_effects {
+        out.push_str("self.init_overflow.take() }\n");
+    } else {
+        out.push_str("let _ = self; None }\n");
     }
     out.push_str(
         r"    /// Fixed integer slots in mount order. Repeated component state is private.
@@ -2830,6 +2838,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         }
         if model.has_drag_out {
             out.push_str("fn take_drag_out(&mut self) -> Option<(&'static str, String)> { View::take_drag_out(self) }\n");
+        }
+        if lower.has_effects {
+            out.push_str("fn take_init_overflow(&mut self) -> Option<std::ops::Range<u32>> { View::take_init_overflow(self) }\n");
         }
         if model.platform_commands || model.platform_events {
             out.push_str("fn native_result(&mut self,action:usize,value:byard_platform::aot::HostValue)->Option<byard_platform::aot::Update>{

@@ -640,3 +640,57 @@ fn built_in_store_uses_its_real_contract_without_a_descriptor_file() {
 "#,
     );
 }
+
+#[test]
+fn mount_overflow_empty_cursor_and_menus_match_interpreter() {
+    use byard_compiler::edition::Edition;
+    let cases = [
+        (
+            "mount-add-overflow-2026",
+            vec![Edition::E2026],
+            "View Main() {\nvar n = 9223372036854775807\non mount => { n += 1 }\nText(\"{n}\")\n}\n",
+        ),
+        (
+            "mount-step-overflow-2027",
+            vec![Edition::E2027],
+            "View Main() {\nvar a = 9223372036854775807\nvar b = 9223372036854775807\nvar c = -9223372036854775807 - 1\non mount => { a += 1 b++ c-- }\nText(\"{a} {b} {c}\")\n}\n",
+        ),
+        (
+            "empty-cursor-box-pressed",
+            vec![Edition::E2026, Edition::E2027],
+            "View Main() {\nvar busy = false\nColumn #[cursor: default] {\n    Text(\"link\") #[cursor: busy ? wait : pointer]\n    Box #[cursor: grab] {\n        on pressed { cursor: grabbing }\n    }\n}\n}\n",
+        ),
+        (
+            "menu-bar-draws-and-dismisses",
+            vec![Edition::E2026, Edition::E2027],
+            "View Main() {\nMenuBar { Menu(\"File\") { MenuItem(\"New\") } }\nText(\"body\")\n}\n",
+        ),
+        (
+            "menu-item-checked-attribute",
+            vec![Edition::E2026, Edition::E2027],
+            "View Main() {\nvar on = true\nMenuBar {\n    Menu(\"File\") {\n        MenuItem(\"Open\") #[enabled: on, checked: true, role: copy] => { }\n    }\n}\nText(\"View\")\n}\n",
+        ),
+        (
+            "menu-item-shortcut-binding",
+            vec![Edition::E2026, Edition::E2027],
+            "View Main() {\nvar hits = 0\nMenuBar {\n    Menu(\"File\") {\n        MenuItem(\"New\") #[shortcut: \"mod+t\"] => { hits += 1 }\n    }\n}\nText(\"{hits}\")\n}\n",
+        ),
+    ];
+    let entries: Vec<Entry> = cases
+        .into_iter()
+        .map(|(name, editions, src)| Entry {
+            name: name.to_owned(),
+            line: None,
+            source: Source::Text(src.to_owned()),
+            editions,
+            steps: Vec::new(),
+        })
+        .collect();
+    let tally = run("g4_regressions", &entries);
+    assert!(
+        tally.refused.is_empty() && tally.problems.is_empty(),
+        "refused: {:?}\nproblems:\n{}",
+        tally.refused,
+        tally.problems.join("\n")
+    );
+}

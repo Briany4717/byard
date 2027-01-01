@@ -347,6 +347,13 @@ impl<'a> Reference<'a> {
         for _ in 1..frames {
             frame = self.session.frame();
         }
+        for fault in self.session.interp.take_faults() {
+            if let CompileError::IntOverflow { span, .. } = &fault
+                && self.assigns(*span)
+            {
+                overflow.push((span.start, span.end));
+            }
+        }
         let mut now = described(&frame);
         now.push(asks(self.session.interp.needs_another_frame()));
         let last = self.shown.last().map(|shown| &shown.drawn);
@@ -741,6 +748,7 @@ impl<'a> Reference<'a> {
 #[derive(Default)]
 struct Actual<'a> {
     wake: Option<u64>,
+    overflow: Option<(u32, u32)>,
     state: Vec<i64>,
     lines: Vec<&'a str>,
     fault: Option<&'a str>,
@@ -751,6 +759,11 @@ fn actual(said: &[String]) -> Actual<'_> {
     for line in said {
         if let Some(rest) = line.strip_prefix("@wake ") {
             now.wake = rest.parse().ok();
+        } else if let Some(rest) = line.strip_prefix("@overflow ") {
+            let mut at = rest.split(' ').map_while(|w| w.parse::<u32>().ok());
+            if let Some(span) = at.next().zip(at.next()) {
+                now.overflow = now.overflow.or(Some(span));
+            }
         } else if let Some(rest) = line.strip_prefix("@state") {
             now.state = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
         } else if let Some(rest) = line.strip_prefix("@fault ") {
@@ -812,13 +825,14 @@ fn difference(
         // The interpreter tells each place once, and all of a step's; an
         // update has room for one, and has it every time.
         told.extend(&want.overflow);
-        let missed = did.overflow.is_none() && !want.overflow.is_empty();
-        if missed || did.overflow.is_some_and(|place| !told.contains(&place)) {
+        let overflow = did.overflow.or(got.overflow);
+        let missed = overflow.is_none() && !want.overflow.is_empty();
+        if missed || overflow.is_some_and(|place| !told.contains(&place)) {
             return at(format!(
                 "in edition {} the interpreter overflowed at {:?}, the compiled view at {:?}",
                 edition.as_str(),
                 want.overflow,
-                did.overflow
+                overflow
             ));
         }
         if got.wake != want.wake {

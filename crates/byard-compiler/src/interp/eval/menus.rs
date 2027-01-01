@@ -509,6 +509,9 @@ impl Interpreter {
                 // A check mark at the trailing end, where the chord is, so the
                 // labels of a menu line up whether or not an item can be
                 // checked; it follows `checked:` while the menu is open.
+                if let Some(a11y_checked) = prop("checked") {
+                    node_attrs.push(Self::menu_attr("a11y_checked", a11y_checked, span));
+                }
                 if let Some(checked) = checked {
                     let text = |t: &str| {
                         Box::new(Expr::StrLit(
@@ -1213,7 +1216,18 @@ impl Interpreter {
         let Some(uid) = PENDING_ACTIVATE.with(Cell::take) else {
             return;
         };
-        if self.run_menu_item(MenuItemId(uid)) {
+        let close = if self
+            .menus
+            .as_ref()
+            .is_some_and(|m| m.effects.contains_key(&uid))
+        {
+            self.run_menu_item(MenuItemId(uid))
+        } else {
+            // An enabled item with no action or shortcut still dismisses its
+            // drawn menu; a disabled item is blocked by its tap handler.
+            true
+        };
+        if close {
             let titles: Vec<SignalId> = self
                 .menus
                 .as_ref()

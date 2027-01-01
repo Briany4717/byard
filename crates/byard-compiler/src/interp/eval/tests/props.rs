@@ -1329,6 +1329,14 @@ fn default_layout_direction_mirrors_rows_unless_overridden() {
         .iter()
         .find(|b| b.color[2] > 0.8 && b.color[0] < 0.2 && b.color[1] < 0.2)
         .unwrap_or_else(|| panic!("blue box"));
-    assert!((red.rect[0] - 160.0).abs() < 0.5, "rtl red x={}", red.rect[0]);
-    assert!((blue.rect[0] - 0.0).abs() < 0.5, "ltr blue x={}", blue.rect[0]);
+    assert!(
+        (red.rect[0] - 160.0).abs() < 0.5,
+        "rtl red x={}",
+        red.rect[0]
+    );
+    assert!(
+        (blue.rect[0] - 0.0).abs() < 0.5,
+        "ltr blue x={}",
+        blue.rect[0]
+    );
 }

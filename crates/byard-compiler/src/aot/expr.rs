@@ -2558,6 +2558,28 @@ impl<'a> Expressions<'a> {
             }
             return Err(error);
         }
+        if matches!(op, BinOp::Eq | BinOp::Ne)
+            && let (Kind::Record(a), Kind::Record(b)) = (left.kind, right.kind)
+            && a != b
+            && !left.optional
+            && !right.optional
+        {
+            let a_fields = &self.records[a].fields;
+            if a_fields.len() != self.records[b].fields.len()
+                || a_fields
+                    .iter()
+                    .any(|f| self.record_field(b, &f.name).is_none())
+            {
+                // Both operands still run, in source order.
+                let text = format!(
+                    "{{ let _ = &({}); let _ = &({}); {} }}",
+                    self.code(left),
+                    self.code(right),
+                    op == BinOp::Ne
+                );
+                return Ok(self.value(Kind::Bool, text));
+            }
+        }
         if op == BinOp::Add
             && let (Kind::List(a), Kind::List(b)) = (left.kind, right.kind)
             && a != b
@@ -3017,6 +3039,10 @@ impl<'a> Expressions<'a> {
         let base_val = self.compile_in(base, scope, None)?;
         if base_val.kind == Kind::None {
             return Ok(self.none(Kind::None));
+        }
+        if base_val.kind == Kind::Str && field == "len" {
+            let length = self.field_access(base_val, field, span)?;
+            return Ok(self.coerce(length, Some(ValType::opt(Kind::Int))));
         }
         if matches!(base_val.kind, Kind::List(_) | Kind::Map(_) | Kind::Set(_)) && field == "len" {
             let code = self.code(base_val);
@@ -4180,9 +4206,17 @@ impl<'a> Expressions<'a> {
         let Kind::Record(rec_id) = base.kind else {
             return Err((span, "unsupported native expression"));
         };
-        let (idx, field_type) = self
-            .record_field(rec_id, field)
-            .ok_or((span, "unknown record field"))?;
+        let Some((idx, field_type)) = self.record_field(rec_id, field) else {
+            // An inferred record can lack a field on the way to a fallback.
+            // Keep the evaluation of the base, including any runtime faults.
+            if self.synthetic_records.contains(&rec_id) {
+                return Ok(self.value_opt(
+                    Kind::None,
+                    format!("{{ let _ = &({}); None::<()> }}", self.code(base)),
+                ));
+            }
+            return Err((span, "unknown record field"));
+        };
         if base.optional {
             // Reading a field through a possibly missing record is nothing
             // for a missing record, and the field's own value otherwise.
@@ -4353,6 +4387,9 @@ impl<'a> Expressions<'a> {
             if fields.is_empty() {
                 return Ok(base);
             }
+            // Spreading an inferred record can add fields. The resulting
+            // record may already exist with a different declaration order.
+            let mut added = Vec::new();
             let mut overrides: HashMap<usize, usize> = HashMap::new();
             let mut bindings = String::new();
             if base.place {
@@ -4361,14 +4398,35 @@ impl<'a> Expressions<'a> {
                 let _ = writeln!(bindings, "let _base = {};", self.code(base));
             }
             for (step, (name, value_expr)) in fields.iter().enumerate() {
-                let (idx, wanted) = self
-                    .record_field(rec_id, name.as_str())
-                    .ok_or((value_expr.span(), "unknown record field"))?;
-                let val = self.field_value(value_expr, scope, wanted)?;
+                let val = if let Some((_, wanted)) = self.record_field(rec_id, name.as_str()) {
+                    self.field_value(value_expr, scope, wanted)?
+                } else if expected.is_none() {
+                    let val = self.compile_in(value_expr, scope, None)?;
+                    added.push((name.as_str(), val.kind, val.optional));
+                    val
+                } else {
+                    return Err((value_expr.span(), "unknown record field"));
+                };
                 let _ = writeln!(bindings, "let _f{step} = {};", self.owned(val));
+            }
+            let result_id = if added.is_empty() {
+                rec_id
+            } else {
+                let original = self.records[rec_id].fields.to_vec();
+                let shape = original
+                    .iter()
+                    .map(|f| (f.name.as_ref(), f.kind, f.optional))
+                    .chain(added)
+                    .collect::<Vec<_>>();
+                self.record_of(&shape, span)?.0
+            };
+            for (step, (name, expr)) in fields.iter().enumerate() {
+                let (idx, _) = self
+                    .record_field(result_id, name.as_str())
+                    .ok_or((expr.span(), "unknown record field"))?;
                 overrides.insert(idx, step);
             }
-            let field_count = self.records[rec_id].fields.len();
+            let field_count = self.records[result_id].fields.len();
             let mut init = String::new();
             for idx in 0..field_count {
                 if idx > 0 {
@@ -4377,13 +4435,16 @@ impl<'a> Expressions<'a> {
                 if let Some(step) = overrides.get(&idx) {
                     let _ = write!(init, "f{idx}: _f{step}");
                 } else {
-                    let kind = self.records[rec_id].fields[idx].kind;
-                    let carried = self.carried_field(kind, idx, base.place);
+                    let field = &self.records[result_id].fields[idx];
+                    let (source_idx, _) = self
+                        .record_field(rec_id, &field.name)
+                        .ok_or((span, "missing spread field"))?;
+                    let carried = self.carried_field(field.kind, source_idx, base.place);
                     let _ = write!(init, "f{idx}: {carried}");
                 }
             }
-            let text = format!("{{ {bindings} ByldRec{rec_id} {{ {init} }} }}");
-            return Ok(self.value(Kind::Record(rec_id), text));
+            let text = format!("{{ {bindings} ByldRec{result_id} {{ {init} }} }}");
+            return Ok(self.value(Kind::Record(result_id), text));
         }
 
         let declared = match expected {

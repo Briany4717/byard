@@ -1,0 +1,11 @@
+View Main() {
+    let expected = { on: true, score: 10, name: "Ada" }
+    let source = { name: "Ada", score: 3 }
+    let result = { ..source, score: 10, on: true }
+    let labels: Map<Str, Str> = ["ok": "ab"]
+    Column {
+        Text("{result == expected} {source != result} {result.name} {result.score} {result.on}")
+        Text("{labels["ok"]?.len ?? 0} {labels["missing"]?.len ?? 0}")
+        Text("{source.missing?.name ?? "unknown"}")
+    }
+}

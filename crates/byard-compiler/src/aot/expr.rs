@@ -885,6 +885,10 @@ impl<'a> Expressions<'a> {
         self.record_has_float_at(rec_id, 0)
     }
 
+    fn child_list(kind: Kind, id: usize) -> bool {
+        matches!(kind, Kind::List(ElemKind {base:ScalarKind::Record(child),..}) if child == id)
+    }
+
     fn record_has_float_at(&self, rec_id: usize, depth: usize) -> bool {
         if depth > 64 {
             return false;
@@ -892,7 +896,7 @@ impl<'a> Expressions<'a> {
         self.records[rec_id]
             .fields
             .iter()
-            .any(|f| self.has_float_at(f.kind, depth + 1))
+            .any(|f| !Self::child_list(f.kind, rec_id) && self.has_float_at(f.kind, depth + 1))
     }
 
     pub fn enum_has_float(&self, enum_id: usize) -> bool {
@@ -1017,6 +1021,35 @@ impl<'a> Expressions<'a> {
                     },
                 )
             })
+    }
+
+    /// Before 2027 a mismatched scalar literal kept its runtime type.
+    /// Writes to the resulting slot must still agree with that storage.
+    pub fn binding_value(
+        &mut self,
+        init: &Expr,
+        scope: &Scope<'_>,
+        ty: Option<&Type>,
+        expected: Option<ValType>,
+    ) -> Result<Value, Failure> {
+        let value = self.compile_in(init, scope, expected)?;
+        let value = self.coerce(value, expected);
+        if self.root.editions.at(init.span()) < Edition::E2027
+            && let Some(want) = expected
+            && value.kind != want.kind
+        {
+            if value.kind == Kind::None {
+                return Ok(self.none(want.kind));
+            }
+            if matches!(
+                init,
+                Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..)
+            ) {
+                return Ok(value);
+            }
+        }
+        self.check_val_type(value, ty, false)?;
+        Ok(value)
     }
 
     pub fn check_val_type(
@@ -1343,6 +1376,7 @@ impl<'a> Expressions<'a> {
         let mut fields = Vec::with_capacity(decl.fields.len());
         let mut seen = HashSet::new();
         let mut error = None;
+        let mut children = Vec::new();
         for field in &decl.fields {
             if field.default.is_some() {
                 error = Some((span, "defaulted record fields are not supported"));
@@ -1351,6 +1385,28 @@ impl<'a> Expressions<'a> {
             if !seen.insert(field.name.as_str()) {
                 error = Some((span, "duplicate record field"));
                 break;
+            }
+            // A list provides indirection. Resolve its self reference only after
+            // nested declarations have taken their own record indices.
+            if let Type::Named {
+                name: list, args, ..
+            } = &field.ty
+                && list.as_str() == "List"
+                && let [
+                    Type::Named {
+                        name: child, args, ..
+                    },
+                ] = args.as_slice()
+                && child.as_str() == name
+                && args.is_empty()
+            {
+                children.push(fields.len());
+                fields.push(RecordFieldInfo {
+                    name: field.name.as_str().into(),
+                    kind: Kind::None,
+                    optional: field.optional,
+                });
+                continue;
             }
             match self.val_type_from_type(&field.ty) {
                 Ok(mut vt) => {
@@ -1372,6 +1428,12 @@ impl<'a> Expressions<'a> {
         self.active_records.remove(name);
         if let Some(err) = error {
             return Err(err);
+        }
+        for index in children {
+            fields[index].kind = Kind::List(ElemKind {
+                base: ScalarKind::Record(self.records.len()),
+                optional: false,
+            });
         }
         let id = self
             .records
@@ -1405,10 +1467,9 @@ impl<'a> Expressions<'a> {
         if self.reordered_records.contains(&rec_id) {
             return true;
         }
-        self.records[rec_id]
-            .fields
-            .iter()
-            .any(|f| self.kind_contains_reordered(f.kind, depth + 1))
+        self.records[rec_id].fields.iter().any(|f| {
+            !Self::child_list(f.kind, rec_id) && self.kind_contains_reordered(f.kind, depth + 1)
+        })
     }
 
     fn kind_contains_reordered(&self, kind: Kind, depth: usize) -> bool {
@@ -1531,6 +1592,10 @@ impl<'a> Expressions<'a> {
                         self.mark_traits();
                         self.owned(tmp).into_owned()
                     } else {
+                        // Two distinct recursive shapes would expand forever inline.
+                        if Self::child_list(sf_ty.kind, src) && Self::child_list(dkind, dst) {
+                            return None;
+                        }
                         self.project_compat(sf_ty, dst_ft, &field_expr)?
                     };
                     let _ = write!(out, "f{di}: {val_expr},");
@@ -1737,6 +1802,38 @@ impl<'a> Expressions<'a> {
                 if let Some(case) = self.desugared.case_tests.get(&(span.start, span.end)) {
                     let base = self.compile_in(base, scope, None)?;
                     return self.case_field(base, case.as_str(), field.as_str(), *span);
+                }
+                // A concatenation observed only through its length needs no
+                // allocation or common element representation. Keep contextual
+                // typing for empty arrays, records and other inferred operands.
+                if field.as_str() == "len"
+                    && let Expr::Binary {
+                        op: BinOp::Add,
+                        lhs,
+                        rhs,
+                        ..
+                    } = base.as_ref()
+                    && let Expr::Ident(name, _) = lhs.as_ref()
+                    && let Some(&left) = scope.get(name)
+                    && matches!(left.kind, Kind::List(_))
+                    && !left.optional
+                    && let Expr::Array(items, _) = rhs.as_ref()
+                    && !items.is_empty()
+                    && items.iter().all(|item| {
+                        matches!(
+                            item,
+                            Expr::IntLit(..) | Expr::StrLit(..) | Expr::FloatLit(..)
+                        )
+                    })
+                    && self.root.editions.at(*span) < Edition::E2027
+                {
+                    let right = self.compile_in(rhs, scope, None)?;
+                    let code = format!(
+                        "(({}).len() + ({}).len()) as i64",
+                        self.code(left),
+                        self.code(right)
+                    );
+                    return Ok(self.value(Kind::Int, code));
                 }
                 if field.as_str() == "len"
                     && let Some(call) = LambdaCall::of(base)

@@ -2315,9 +2315,9 @@ impl<'a> Lower<'a> {
             .filter(|t| expr::bare_list_optional(t).is_none())
             .map(|t| self.expressions.val_type_from_type(t))
             .transpose()?;
-        let value = self.expressions.compile_in(init, &env.values, expected)?;
-        let value = self.expressions.coerce(value, expected);
-        self.expressions.check_val_type(value, ty, false)?;
+        let value = self
+            .expressions
+            .binding_value(init, &env.values, ty, expected)?;
         if value.kind == Kind::None {
             return Err((init.span(), "none binding requires an optional type"));
         }
@@ -2336,8 +2336,7 @@ impl<'a> Lower<'a> {
         if in_dynamic_scope {
             let init_val = self
                 .expressions
-                .compile_in(init, &env.init_values, expected)?;
-            let init_val = self.expressions.coerce(init_val, expected);
+                .binding_value(init, &env.init_values, ty, expected)?;
             let init_place = self.hold_init(let_id, init_val, readers, env);
             self.expressions.remember_tag(init, init_place);
             if expected.is_none_or(|ty| ty.kind == Kind::Int) {
@@ -2475,8 +2474,7 @@ impl<'a> Lower<'a> {
             .transpose()?;
         let value = self
             .expressions
-            .compile_in(init, &env.init_values, expected)?;
-        let value = self.expressions.coerce(value, expected);
+            .binding_value(init, &env.init_values, ty, expected)?;
         if value.kind == Kind::None && ty.is_none() {
             // No value type to store yet. Keep the known absence in both
             // environments. A write still requires a declared optional type.
@@ -2485,7 +2483,6 @@ impl<'a> Lower<'a> {
             env.init_values.insert(name, value);
             return Ok(());
         }
-        self.expressions.check_val_type(value, ty, false)?;
         let value = if self.empty.contains(&init.span()) {
             let maybe = expr::ValType {
                 kind: value.kind,

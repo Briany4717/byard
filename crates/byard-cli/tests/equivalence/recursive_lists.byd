@@ -1,0 +1,8 @@
+type Tree<T> = { value: T, kids: List<Tree<T>> }
+View Main() {
+    let t: Tree<Int> = { value: 1, kids: [{ value: 2, kids: [] }] }
+    Column {
+        Text("{t.kids[0].value}")
+        Text("{t == t} {t}")
+    }
+}

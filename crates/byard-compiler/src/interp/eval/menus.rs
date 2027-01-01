@@ -25,6 +25,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use byard_core::menu::{
     ContextMenuDesc, MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry, MenuId,
@@ -69,7 +70,7 @@ const DISABLED_OPACITY: f64 = 0.38;
 
 /// The environment marker set while a drawn menu's popup branch is lowered:
 /// its items are copies of the model's, so they bind no second shortcut.
-const POPUP_MARK: &str = "$menu_popup";
+static POPUP_MARK: LazyLock<Symbol> = LazyLock::new(|| Symbol::intern("$menu_popup"));
 
 thread_local! {
     /// A secondary press on an element with a `ContextMenu`: the menu's uid and
@@ -305,6 +306,16 @@ impl Interpreter {
         }
     }
 
+    /// Whether what is lowered here goes in a menu that opens.
+    pub(super) fn in_menu_popup(&self) -> bool {
+        matches!(self.env.lookup(&POPUP_MARK), Some(Value::Bool(true)))
+    }
+
+    /// Says that what is lowered from here on goes in a menu that opens.
+    pub(super) fn mark_menu_popup(&mut self) {
+        self.env.push(Symbol::clone(&POPUP_MARK), Value::Bool(true));
+    }
+
     /// Lowers a menu element for a host that does not draw menus itself: a
     /// real menu bar, real dropdowns and real items, in the window's own tree.
     ///
@@ -325,10 +336,7 @@ impl Interpreter {
     ) -> RenderNode {
         let span = el.span;
         let name = el.name.as_str();
-        let in_popup = matches!(
-            self.env.lookup(&Symbol::intern(POPUP_MARK)),
-            Some(Value::Bool(true))
-        );
+        let in_popup = self.in_menu_popup();
         let mut node_attrs = attrs;
         let mut anchor_name = el.anchor_name.clone();
         match name {
@@ -396,7 +404,7 @@ impl Interpreter {
                     Value::Int(i64::from(title_uid)),
                 );
                 let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
-                self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
+                self.mark_menu_popup();
                 let env_snapshot = Some(self.env.snapshot());
                 let popup = self.menu_popup_ast(&anchor, members, Some(open_name), span);
                 let pool = self.alloc_when_pool(WhenPool {
@@ -554,7 +562,7 @@ impl Interpreter {
                 self.env.push(x_name.clone(), Value::Signal(x));
                 self.env.push(y_name.clone(), Value::Signal(y));
                 let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
-                self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
+                self.mark_menu_popup();
                 let env_snapshot = Some(self.env.snapshot());
                 let popup = self.context_popup_ast(members, &x_name, &y_name, open_name, span);
                 let pool = self.alloc_when_pool(WhenPool {

@@ -662,7 +662,7 @@ impl Interpreter {
         &mut self,
         param: &Param,
         call: &ElementNode,
-        call_site: &mut CallerFrame,
+        call_site: &super::env::Captured,
     ) {
         let arg_ty_count = match &param.ty {
             Some(Type::Function { params, .. }) => params.len(),
@@ -672,8 +672,7 @@ impl Interpreter {
             match arg {
                 // `on_tap: none`, given on purpose: not given (RFC-0062).
                 Expr::Ident(word, _)
-                    if word.as_str() == "none"
-                        && call_site.captured(&self.env).find(word).is_none() =>
+                    if word.as_str() == "none" && call_site.find(word).is_none() =>
                 {
                     self.env.push(param.name.clone(), Value::Unit);
                 }
@@ -688,7 +687,7 @@ impl Interpreter {
                             found: params.len(),
                         });
                     }
-                    let captured = call_site.captured(&self.env);
+                    let captured = std::sync::Arc::clone(call_site);
                     let id = self.register_callback(params, body, captured);
                     self.type_callback(id, param.ty.as_ref());
                     self.env.push(param.name.clone(), Value::Fn(id));
@@ -702,7 +701,7 @@ impl Interpreter {
                 Expr::Ident(other, span) => {
                     // The name is looked up where the call is written, not
                     // among the callee's parameters pushed so far.
-                    let captured = call_site.captured(&self.env);
+                    let captured = std::sync::Arc::clone(call_site);
                     let found = captured.find(other).cloned();
                     if matches!(found, Some(Value::Unit)) {
                         // Forwarded from a view that was not given one.
@@ -911,8 +910,18 @@ impl Interpreter {
         //    parameter in declaration order, a bound argument's memo, else a
         //    default evaluated in the callee scope, then the callee's
         //    own declarations.
-        let snapshot = self.env.len();
-        let mut call_site = CallerFrame::new(snapshot);
+        //
+        //    A callback written in the call is lowered among the caller's
+        //    names, and nothing else of the callee sees them: a name it does
+        //    not declare is the module's.
+        let takes_callbacks = callee.params.iter().any(is_callback_param);
+        let call_site = takes_callbacks.then(|| self.env.snapshot());
+        let in_popup = self.in_menu_popup();
+        let caller_env = self.env.enter_view();
+        if in_popup {
+            // Its items are drawn as items also when a view holds them.
+            self.mark_menu_popup();
+        }
         for param in &callee.params {
             // A slot is present or not, which `slot != none` asks (RFC-0062).
             if is_slot_param(param) {
@@ -931,8 +940,8 @@ impl Interpreter {
             // A callback prop (RFC-0019) binds the caller's action block as a
             // `Value::Fn`, resolved at invocation in `lower_call`, rather than a
             // projected value memo.
-            if is_callback_param(param) {
-                self.bind_callback_param(param, el, &mut call_site);
+            if let Some(call_site) = call_site.as_ref().filter(|_| is_callback_param(param)) {
+                self.bind_callback_param(param, el, call_site);
                 continue;
             }
             // A binding (RFC-0051) is the caller's signal itself, so a read
@@ -1024,14 +1033,14 @@ impl Interpreter {
         self.declare_state_names(body, false, tagged);
         let nodes = self.lower_members(body, known_views);
         self.inspect_restore(path);
-        self.inspect_note_bindings(self.cur_inst, snapshot, &callee.params);
+        self.inspect_note_bindings(self.cur_inst, 0, &callee.params);
         self.slot_stack.pop();
         self.ctx_chain = outer_contexts;
         self.cur_inst = caller_inst;
         out.extend(nodes);
 
         // 4) Close the instance scope (RFC-0007 §2 step 6).
-        self.env.truncate(snapshot);
+        self.env.leave_closure(caller_env);
         self.views = outer_views;
     }
 
@@ -1157,28 +1166,5 @@ fn same_value(a: &Expr, b: &Expr) -> bool {
             (*x == 0.0, x.is_sign_negative()) == (*y == 0.0, y.is_sign_negative())
         }
         _ => a.span_eq(b),
-    }
-}
-
-/// The names visible where a user view is called: the frame a callback written
-/// in the call captures. Taken once, on the first callback that needs it, so a
-/// call with no callback copies nothing.
-struct CallerFrame {
-    len: usize,
-    captured: Option<super::env::Captured>,
-}
-
-impl CallerFrame {
-    fn new(len: usize) -> Self {
-        Self {
-            len,
-            captured: None,
-        }
-    }
-
-    fn captured(&mut self, env: &super::env::Env<'_>) -> super::env::Captured {
-        self.captured
-            .get_or_insert_with(|| env.capture(self.len))
-            .clone()
     }
 }

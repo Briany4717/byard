@@ -208,6 +208,8 @@ pub struct Env<'p> {
     /// The scopes taken here that still hold, the longest last: what is taken
     /// again at the same place is the same one.
     taken: RefCell<Vec<Taken>>,
+    /// What every view instance starts over, made once.
+    bottom: Option<Captured>,
 }
 
 /// The bindings visible at one place, kept once however many elements,
@@ -220,6 +222,9 @@ pub struct Scope {
     /// What was in sight beneath the scope last put back and is not part of
     /// it: a name bound after that scope was taken.
     beyond: Option<Captured>,
+    /// Nothing beneath is in sight: a view sees what it declares, and none of
+    /// the names of whoever calls it.
+    closed: bool,
 }
 
 /// A [`Scope`] and a share in it.
@@ -235,6 +240,7 @@ impl Scope {
     pub fn over(under: Captured, own: Box<[(Symbol, Value)]>) -> Self {
         Self {
             own,
+            closed: under.closed,
             under: Some(under),
             beyond: None,
         }
@@ -384,8 +390,9 @@ impl<'p> Env<'p> {
                 Entry::One((k, v)) if k == name => return Some(v),
                 Entry::One(_) => {}
                 Entry::All(scope) => {
-                    if let Some(v) = scope.find(name) {
-                        return Some(v);
+                    let found = scope.find(name);
+                    if found.is_some() || scope.closed {
+                        return found;
                     }
                 }
             }
@@ -395,8 +402,11 @@ impl<'p> Env<'p> {
 
     /// The names in sight, the last bound first.
     pub fn names(&self) -> impl Iterator<Item = &Symbol> {
-        let base = self.base.as_deref().map(Scope::newest);
-        self.entries
+        let closed = |entry: &Entry| matches!(entry, Entry::All(scope) if scope.closed);
+        let floor = self.entries.iter().rposition(closed);
+        let base = self.base.as_deref().filter(|_| floor.is_none());
+        let base = base.map(Scope::newest);
+        self.entries[floor.unwrap_or(0)..]
             .iter()
             .rev()
             .flat_map(|entry| {
@@ -420,6 +430,19 @@ impl<'p> Env<'p> {
             base: self.base.replace(base),
             taken: std::mem::take(self.taken.get_mut()),
         }
+    }
+
+    /// Like [`Env::enter_closure`], for the body of a view: nothing that is
+    /// bound here is in sight of it, nor of what is written in it when it is
+    /// put back among other names.
+    pub fn enter_view(&mut self) -> ClosureFrame {
+        let bottom = Arc::clone(self.bottom.get_or_insert_with(|| {
+            Arc::new(Scope {
+                closed: true,
+                ..Scope::default()
+            })
+        }));
+        self.enter_closure(bottom)
     }
 
     /// Puts back what [`Env::enter_closure`] set aside.
@@ -461,6 +484,7 @@ impl<'p> Env<'p> {
                 t.scope.under.as_ref().map(Arc::clone),
                 t.scope.beyond.as_ref().map(Arc::clone),
             ),
+            (_, Some((_, scope))) if scope.closed => (from, Some(Arc::clone(scope)), None),
             (_, Some((at, scope))) => {
                 let beneath = self.take(at, taken);
                 let beyond = (!scope.has(&beneath)).then_some(beneath);
@@ -477,7 +501,15 @@ impl<'p> Env<'p> {
             .collect();
         let scope = match under {
             Some(under) if own.is_empty() && beyond.is_none() => under,
-            under => Arc::new(Scope { own, under, beyond }),
+            under => {
+                let closed = under.as_ref().is_some_and(|scope| scope.closed);
+                Arc::new(Scope {
+                    own,
+                    under,
+                    beyond,
+                    closed,
+                })
+            }
         };
         taken.insert(
             known(taken),
@@ -730,6 +762,36 @@ mod tests {
         assert_eq!(other.lookup(&sym("y")), None);
         other.restore(None);
         assert_eq!(other.len(), base);
+    }
+
+    #[test]
+    fn a_view_sees_what_it_declares_and_nothing_of_its_caller() {
+        let mut env = Env::new();
+        env.push(sym("total"), Value::Int(9));
+        let caller = env.enter_view();
+        assert_eq!(env.lookup(&sym("total")), None);
+        env.push(sym("own"), Value::Int(1));
+        let body = env.snapshot();
+        env.leave_closure(caller);
+        assert_eq!(env.lookup(&sym("total")), Some(&Value::Int(9)));
+
+        // What was written in it is drawn later, among the names of another.
+        env.restore(Some(&body));
+        env.push(sym("row"), Value::Int(2));
+        assert_eq!(env.lookup(&sym("own")), Some(&Value::Int(1)));
+        assert_eq!(env.lookup(&sym("total")), None);
+        let names: Vec<&str> = env.names().map(Symbol::as_str).collect();
+        assert_eq!(names, ["row", "own"]);
+        let row = env.snapshot();
+        assert!(row.closed);
+        assert_eq!(seen(&row, &["row", "total"]), [Some(Value::Int(2)), None]);
+
+        // Every instance starts over the same one.
+        let (one, other) = (env.enter_view(), env.snapshot());
+        env.leave_closure(one);
+        let two = env.enter_view();
+        assert!(Arc::ptr_eq(&other, &env.snapshot()));
+        env.leave_closure(two);
     }
 
     #[test]

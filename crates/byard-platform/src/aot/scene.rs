@@ -611,7 +611,7 @@ impl Column<'_> {
             return;
         };
         let room = room.unwrap_or(self.tall);
-        let (prior_groups, prior_height, header_start) = self
+        let (group_idx, prior_height, header_start) = self
             .cut
             .last()
             .filter(|cut| cut.list == list)
@@ -620,7 +620,6 @@ impl Column<'_> {
             });
         let header_end = self.tree.items.len();
         let (scroll_id, offset_y) = (placed.scroll.id, placed.at[1]);
-        let group_idx = prior_groups;
         let visit = self.offsets.visit();
         // Count preceding siblings (headers or footers between groups), using
         // previously measured layout heights when available so auto-sized
@@ -668,7 +667,7 @@ impl Column<'_> {
                 top_spacer: 0.0,
                 bottom_spacer: total,
             }
-        } else if prior_groups > 0 && local_offset >= total {
+        } else if group_idx > 0 && local_offset >= total {
             RowWindow {
                 range: count..count,
                 top_spacer: total,

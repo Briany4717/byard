@@ -591,6 +591,12 @@ impl CompiledView<'_> {
         self.0.model.code_editor
     }
 
+    /// Whether the standalone host must drain commands on embedded views.
+    #[must_use]
+    pub fn has_view_commands(&self) -> bool {
+        self.0.model.platform_commands
+    }
+
     /// Whether the program declares explicit windows.
     #[must_use]
     pub fn has_windows(&self) -> bool {
@@ -707,7 +713,7 @@ fn lower_with_scopes<'a>(
         },
         model: Model {
             has_platform_targets: anywhere(
-                &|member| matches!(member,Member::Element(el) if el.anchor_name.is_some() && el.declaration.as_ref().is_some_and(|d|!d.commands.is_empty())),
+                &|member| matches!(member,Member::Element(el) if el.anchor_name.is_some() && platform::has_commands(el)),
             ),
             ..Model::default()
         },
@@ -2660,7 +2666,9 @@ impl<'a> Lower<'a> {
                 self.native_window(el, env)?;
             }
             Member::Element(el) if el.name.as_str() == "CodeEditor" => self.code_editor(el, env)?,
-            Member::Element(el) if el.declaration.is_some() => self.platform_view(el, env)?,
+            Member::Element(el) if el.declaration.is_some() || platform::linked(el).is_some() => {
+                self.platform_view(el, env)?;
+            }
             Member::Element(el) if el.name.as_str() == "MenuBar" => self.menu_bar(el, env)?,
             Member::Element(el) if el.name.as_str() == "Overlay" => self.overlay(el, env)?,
             Member::Element(el) if el.name.as_str() == "Image" => self.image(el, env)?,
@@ -4594,6 +4602,7 @@ fn is_dynamic(member: &Member, own_styles: &HashSet<&Symbol>) -> bool {
             el.action.is_some()
                 || el.anchor_name.is_some()
                 || el.declaration.is_some()
+                || platform::linked(el).is_some()
                 || area::is_own(&el.attrs, own_styles)
                 || matches!(
                     el.name.as_str(),

@@ -362,12 +362,24 @@ fn preview_programs_match_on_every_tick() {
         |entry| matches!(&entry.source, Source::Conformance(case) if case.preview().is_some()),
     );
     assert!(!entries.is_empty());
-    let tally = run("preview-equivalence", &entries);
+    assert_all_equivalent("preview-equivalence", &entries);
+}
+
+#[test]
+fn native_view_commands_match_the_interpreter() {
+    let mut entries = conformance_entries();
+    entries.retain(|entry| entry.name.starts_with("conformance/17_commands.byd:"));
+    assert!(entries.len() >= 3);
+    assert_all_equivalent("native-commands", &entries);
+}
+
+fn assert_all_equivalent(name: &str, entries: &[Entry]) {
+    let tally = run(name, entries);
     assert_eq!(
         tally.compiled.values().sum::<usize>(),
         entries.len(),
         "{}",
-        listed(&tally, &entries)
+        listed(&tally, entries)
     );
     assert!(tally.problems.is_empty(), "{}", tally.problems.join("\n\n"));
 }

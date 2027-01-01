@@ -1074,7 +1074,11 @@ enum Outcome {
     /// Refused, for this reason.
     Refused(String),
     /// Compiled, with what the interpreter shows for its script.
-    Compiled { module: String, expected: Checks },
+    Compiled {
+        module: String,
+        expected: Checks,
+        commands: bool,
+    },
     /// Neither, which fails the test.
     Failed(String),
 }
@@ -1168,9 +1172,16 @@ fn outcome(entry: &Entry, edition: Edition) -> Outcome {
             }
             None => compile_with_vectors(&program, &theme, read),
         }
-        .map(|view| (view.has_windows(), view.module(), view.into_vector_fields()))
+        .map(|view| {
+            (
+                view.has_windows(),
+                view.has_view_commands(),
+                view.module(),
+                view.into_vector_fields(),
+            )
+        })
     }));
-    let (windows, module, icons) = match made {
+    let (windows, commands, module, icons) = match made {
         Ok(Ok(module)) => module,
         Ok(Err(refusal)) => {
             return reason(&program, &refusal).map_or_else(
@@ -1198,7 +1209,11 @@ fn outcome(entry: &Entry, edition: Edition) -> Outcome {
         Ok::<_, String>(Checks::Single(reference.shown))
     }));
     match ran {
-        Ok(Ok(expected)) => Outcome::Compiled { module, expected },
+        Ok(Ok(expected)) => Outcome::Compiled {
+            module,
+            expected,
+            commands,
+        },
         Ok(Err(why)) => Outcome::Failed(why),
         Err(panic) => Outcome::Failed(format!("the interpreter panicked: {}", said(&*panic))),
     }
@@ -1209,6 +1224,7 @@ struct Built<'a> {
     entry: &'a Entry,
     edition: Edition,
     module: String,
+    commands: bool,
     expected: Checks,
 }
 
@@ -1250,7 +1266,12 @@ fn check_crate(dir: &Path, programs: &[Built<'_>]) -> Vec<String> {
         } else {
             ""
         };
-        let _ = writeln!(main, "pub mod {name};\nmounted!({name}{roots});");
+        let commands = if program.commands {
+            ";take_platform_commands"
+        } else {
+            ""
+        };
+        let _ = writeln!(main, "pub mod {name};\nmounted!({name}{roots}{commands});");
         let _ = writeln!(
             table,
             "    host::Entry {{ name: {name:?}, edition: {name}::EDITION, schema: {name}::SCHEMA, mount: |clock| {name}::View::with_wall_clock(clock).map(|v| Box::new(v) as _) }},"
@@ -1339,12 +1360,17 @@ pub(super) fn run<'a>(name: &str, entries: &'a [Entry]) -> Tally<'a> {
                     .problems
                     .push(format!("{entry} (edition {}): {why}", edition.as_str()));
             }
-            Outcome::Compiled { module, expected } => {
+            Outcome::Compiled {
+                module,
+                expected,
+                commands,
+            } => {
                 *tally.compiled.entry(edition.as_str()).or_default() += 1;
                 built.push(Built {
                     entry,
                     edition,
                     module,
+                    commands,
                     expected,
                 });
             }

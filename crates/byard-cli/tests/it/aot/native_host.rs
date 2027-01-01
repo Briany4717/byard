@@ -47,6 +47,11 @@ pub trait Mounted {
     fn look(&self) -> Said;
     fn fonts(&self) -> Said;
     fn act(&mut self, act: Act<'_>) -> Answer;
+    fn commands(&mut self) -> String { String::new() }
+    fn has_commands(&self) -> bool { false }
+    fn reply(&mut self, _id: usize, _words: std::str::Split<'_,char>) -> Result<Answer,String> {
+        Err("this view has no command handlers".into())
+    }
     fn advance(&mut self, now_ms: u64) -> Answer;
     fn next_wake(&self) -> Option<u64>;
     /// Whether the picture is still on its way somewhere.
@@ -69,7 +74,7 @@ pub trait Mounted {
 
 /// A line of what was said, a word for each value.
 #[derive(Default)]
-pub struct Said(String);
+pub struct Said(pub(crate) String);
 
 impl Said {
     pub fn say(mut self, value: impl Say) -> Self {
@@ -318,8 +323,55 @@ impl Screen {
 /// Answers for one compiled module, whose types are its own.
 #[macro_export]
 macro_rules! mounted {
-    ($module:ident $(, $roots:ident)?) => {
+    ($module:ident $(, $roots:ident)? $(; $take:ident)?) => {
         impl $crate::host::Mounted for $crate::$module::View {
+            $(
+            fn has_commands(&self) -> bool { true }
+            fn commands(&mut self) -> String {
+                use $crate::$module::PlatformProp as Prop;
+                use std::fmt::Write as _;
+                let mut lines=String::new();
+                for command in self.$take() {
+                    let mut line=$crate::host::Said::default().text(command.anchor).text(command.name).say(command.native.is_some());
+                    if let Some(arms)=command.native {line=line.say(arms);}
+                    line=line.say(command.args.len());
+                    for arg in command.args {
+                        line=match arg {
+                            Prop::Int(n)=>line.word(Some("int")).say(n),
+                            Prop::Float(n)=>line.word(Some("float")).say(n),
+                            Prop::Bool(n)=>line.word(Some("bool")).say(n),
+                            Prop::Str(s)=>line.word(Some("str")).text(s),
+                            _=>panic!("unexpected command argument"),
+                        };
+                    }
+                    let _=writeln!(lines,"{}",line.0.trim_start());
+                }
+                lines
+            }
+            fn reply(&mut self,id:usize,mut words:std::str::Split<'_,char>)->Result<$crate::host::Answer,String>{
+                use $crate::$module::{PlatformProp as Prop, Details};
+                use $crate::host::{number,unhexed};
+                fn read(words:&mut std::str::Split<'_,char>)->Result<Prop,String>{
+                    Ok(match words.next() {
+                        Some("int")=>Prop::Int(number(words.next())?),
+                        Some("float")=>Prop::Float(number(words.next())?),
+                        Some("bool")=>Prop::Bool(number(words.next())?),
+                        Some("str")=>Prop::Str(unhexed(words.next())?),
+                        Some("record")=>{
+                            let count:usize=number(words.next())?;
+                            let mut fields=Vec::new();
+                            for _ in 0..count {
+                                fields.push((unhexed(words.next())?,read(words)?));
+                            }
+                            Prop::Record(fields)
+                        }
+                        _=>return Err("invalid command reply".into())
+                    })
+                }
+                let reply=if words.clone().next()==Some("unit"){None}else{Some(read(&mut words)?)};
+                Ok(self.act(id,&Details{reply:reply.as_ref(),..Details::default()}).map(|u|(u.changed,u.overflow)))
+            }
+            )?
             $(
             fn surfaces(&mut self) -> String {
                 use std::fmt::Write as _;
@@ -923,13 +975,13 @@ fn answered(answer: Answer) -> String {
     }
 }
 
-fn number<T: std::str::FromStr>(word: Option<&str>) -> Result<T, String> {
+pub(crate) fn number<T: std::str::FromStr>(word: Option<&str>) -> Result<T, String> {
     word.and_then(|word| word.parse().ok())
         .ok_or_else(|| "a number is missing".to_owned())
 }
 
 /// Text, which goes by its bytes, as what a view draws goes back.
-fn unhexed(word: Option<&str>) -> Result<String, String> {
+pub(crate) fn unhexed(word: Option<&str>) -> Result<String, String> {
     let mut bytes = Vec::new();
     let word = word.unwrap_or("x");
     for at in (1..word.len()).step_by(2) {
@@ -959,12 +1011,16 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
     let mut words = line.split(' ');
     let verb = words.next().unwrap_or("");
     if verb == "open" {
-        *open_view = Some(open(entries, words)?);
-        return Ok(String::new());
+        let opened=open(entries,words)?;
+        let commands=opened.view.has_commands();
+        *open_view = Some(opened);
+        return Ok(if commands { "commands".into() } else { String::new() });
     }
     let open = open_view.as_mut().ok_or("no view is open")?;
     let view = &mut open.view;
     Ok(match verb {
+        "commands" => view.commands(),
+        "reply" => answered(view.reply(number(words.next())?,words)?),
         "draw" => open.draw(),
         "surfaces" => view.surfaces(),
         "select" => {

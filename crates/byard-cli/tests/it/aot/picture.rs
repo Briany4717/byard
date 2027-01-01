@@ -730,6 +730,7 @@ pub(super) struct Did {
 }
 
 struct Shared {
+    commands: bool,
     program: Arc<Mutex<Program>>,
     did: Did,
     /// What it last drew, a line for each element.
@@ -956,7 +957,92 @@ fn element(line: &str, column: &mut Column<'_>) {
     }
 }
 
+/// Generated modules use static names. Intern only those names, never data
+/// supplied by the script or returned by a widget.
+fn command_symbol(name: String) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::LazyLock;
+    static NAMES: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
+    let mut names = NAMES.lock().unwrap();
+    if let Some(&held) = names.get(name.as_str()) {
+        return held;
+    }
+    let held: &'static str = name.leak();
+    names.insert(held);
+    held
+}
+
+fn command_reply(out: &mut String, value: byard_core::bridge::HostValue) {
+    use byard_core::bridge::HostValue;
+    fn text(out: &mut String, s: &str) {
+        out.push_str(" x");
+        for byte in s.bytes() {
+            let _ = write!(out, "{byte:02x}");
+        }
+    }
+    match value {
+        HostValue::Unit => out.push_str(" unit"),
+        HostValue::Str(s) => {
+            out.push_str(" str");
+            text(out, &s);
+        }
+        HostValue::Int(n) => {
+            let _ = write!(out, " int {n}");
+        }
+        HostValue::Float(n) => {
+            let _ = write!(out, " float {n}");
+        }
+        HostValue::Bool(v) => {
+            let _ = write!(out, " bool {v}");
+        }
+        HostValue::Record(fields) => {
+            let _ = write!(out, " record {}", fields.len());
+            for (key, v) in fields {
+                text(out, &key);
+                command_reply(out, v);
+            }
+        }
+        other => panic!("unsupported command reply {other:?}"),
+    }
+}
+
 impl View for Remote {
+    fn take_platform_commands(&mut self) -> Vec<byard_platform::aot::PlatformCommand> {
+        let shared = self.0.lock().unwrap();
+        if !shared.commands {
+            return Vec::new();
+        }
+        let lines = shared.program.lock().unwrap().ask("commands");
+        lines
+            .iter()
+            .map(|line| {
+                let mut words = Words(line.split(' '));
+                let anchor = command_symbol(words.text());
+                let name = command_symbol(words.text());
+                let native = words.read::<bool>().then(|| [words.maybe(), words.maybe()]);
+                let args = (0..words.read::<usize>())
+                    .map(|_| platform_property(&mut words))
+                    .collect();
+                byard_platform::aot::PlatformCommand {
+                    anchor,
+                    name,
+                    native,
+                    args,
+                }
+            })
+            .collect()
+    }
+
+    fn native_result(
+        &mut self,
+        action: usize,
+        value: byard_core::bridge::HostValue,
+    ) -> Option<Update> {
+        let mut request = format!("reply {action}");
+        command_reply(&mut request, value);
+        self.act(&request)
+    }
+
     fn draw(&self, column: &mut Column<'_>) {
         let mut shared = self.0.lock().unwrap();
         let mut said = shared.program.lock().unwrap().ask("draw");
@@ -1216,11 +1302,12 @@ impl Views {
 
     pub(super) fn attach(&self, command: &str, size: (f32, f32)) -> Host {
         let mut shared = Shared {
+            commands: false,
             program: Arc::clone(&self.0),
             did: Did::default(),
             lines: Vec::new(),
         };
-        shared.word(command);
+        shared.commands = shared.word(command) == "commands";
         let shared = Arc::new(Mutex::new(shared));
         let mut runtime = Runtime::new(Remote(Arc::clone(&shared)), size);
         runtime.set_now_ms(0);

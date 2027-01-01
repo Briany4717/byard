@@ -12,6 +12,19 @@ use crate::{
 use byard_core::render::NativePropType;
 use std::fmt::Write as _;
 
+/// Linked Rust widgets supply their own contract. Resolution intentionally
+/// leaves the manifest declaration empty for those elements.
+pub(super) fn linked(el: &ElementNode) -> Option<byard_core::render::NativeViewInfo> {
+    byard_core::render::registry::info(el.name.as_str())
+}
+
+pub(super) fn has_commands(el: &ElementNode) -> bool {
+    el.declaration.as_ref().map_or_else(
+        || linked(el).is_some_and(|info| !info.commands.is_empty()),
+        |d| !d.commands.is_empty(),
+    )
+}
+
 impl<'a> Lower<'a> {
     pub(super) fn platform_command(
         &mut self,
@@ -39,7 +52,7 @@ impl<'a> Lower<'a> {
         let Expr::Ident(receiver, _) = base.as_ref() else {
             return Ok(None);
         };
-        if !self.model.has_platform_targets {
+        if !self.model.has_platform_targets || env.values.contains_key(receiver) {
             return Ok(None);
         }
         let Some(root) = super::root_view(&self.program.views) else {
@@ -53,17 +66,23 @@ impl<'a> Lower<'a> {
             if el.anchor_name.as_ref() != Some(receiver) {
                 return false;
             }
-            let Some(d) = el.declaration.as_ref() else {
+            let signature = if let Some(d) = el.declaration.as_ref() {
+                d.commands
+                    .iter()
+                    .find(|c| c.name == field.as_str() && c.args.len() == args.len())
+                    .map(|c| (d.platform, c.returns))
+            } else {
+                linked(el).and_then(|info| {
+                    info.commands
+                        .iter()
+                        .find(|c| c.name == field.as_str() && c.args.len() == args.len())
+                        .map(|c| (false, c.returns))
+                })
+            };
+            let Some(signature) = signature else {
                 return false;
             };
-            let Some(command) = d
-                .commands
-                .iter()
-                .find(|c| c.name == field.as_str() && c.args.len() == args.len())
-            else {
-                return false;
-            };
-            found.set(Some((d.platform, command.returns)));
+            found.set(Some((signature, el.name.clone())));
             true
         };
         if !super::any_member(
@@ -76,7 +95,7 @@ impl<'a> Lower<'a> {
         ) {
             return Ok(None);
         }
-        let Some((platform, returns)) = found.get() else {
+        let Some(((platform, returns), view)) = found.take() else {
             return Ok(None);
         };
         let native = if platform {
@@ -86,7 +105,11 @@ impl<'a> Lower<'a> {
             "None".to_owned()
         } else {
             let success = self.command_arm(ok, returns, env)?;
-            let failure = self.command_arm(err, None, env)?;
+            let failure = if let Some(arm) = err {
+                self.command_failure(arm, env, &format!("{view}.{}", field.as_str()))?
+            } else {
+                "None".into()
+            };
             format!("Some([{success},{failure}])")
         };
         let mut values = String::new();
@@ -121,6 +144,46 @@ impl<'a> Lower<'a> {
             field.as_str()
         )))
     }
+    fn command_failure(
+        &mut self,
+        arm: &'a crate::parser::ast::ResultArm,
+        env: &Bindings<'a>,
+        target: &str,
+    ) -> Result<String, Failure> {
+        let fields = ["kind", "message"]
+            .into_iter()
+            .map(|name| RecordFieldInfo {
+                name: name.into(),
+                kind: Kind::Str,
+                optional: false,
+            })
+            .collect();
+        let record = self.expressions.add_synthetic_record(fields);
+        let mut local = env.child();
+        local.writable.remove(&arm.binding);
+        local.values.insert(
+            &arm.binding,
+            self.expressions.place(Kind::Record(record), "_reply"),
+        );
+        let missing = format!("\x60{target}()\x60: the element is not mounted");
+        let mut body = format!(
+            r#"
+            let _text=|key:&str| match _with.reply.and_then(|p|p.field(key)) {{
+                Some(PlatformProp::Str(s)) => Some(Str::Owned(s.to_string())),
+                _ => None,
+            }};
+            let _kind=_text("kind").unwrap_or_default();
+            let _message=_text("message").unwrap_or_else(|| if _kind=="not_mounted" {{ Str::Borrowed({missing:?}) }} else {{Str::default()}});
+            let _reply=ByldRec{record}{{f0:_kind,f1:_message}};
+        "#
+        );
+        let outer = std::mem::take(&mut self.flow);
+        let result = self.handler(&arm.action, &local);
+        self.flow = outer;
+        body.push_str(&result?);
+        Ok(format!("Some({})", self.run_by(&body, &local)))
+    }
+
     fn command_arm(
         &mut self,
         arm: Option<&'a crate::parser::ast::ResultArm>,
@@ -162,10 +225,28 @@ impl<'a> Lower<'a> {
         el: &'a ElementNode,
         env: &Bindings<'a>,
     ) -> Result<(), Failure> {
-        let decl = el
-            .declaration
-            .as_deref()
-            .ok_or((el.span, "missing platform view declaration"))?;
+        let registered;
+        let decl = if let Some(decl) = el.declaration.as_deref() {
+            decl
+        } else {
+            let info = linked(el).ok_or((el.span, "missing platform view declaration"))?;
+            registered = crate::resolve::NativeViewDecl {
+                platform: false,
+                name: info.name.into(),
+                props: info
+                    .props
+                    .iter()
+                    .map(|p| byard_core::render::registry::DeclaredProp {
+                        name: p.name.into(),
+                        ty: p.ty,
+                        layout: p.layout,
+                    })
+                    .collect(),
+                events: Vec::new(),
+                commands: Vec::new(),
+            };
+            &registered
+        };
         if !el.children.is_empty() || !el.content.is_empty() || el.action.is_some() {
             return Err((el.span, "expected a platform view leaf"));
         }

@@ -386,6 +386,8 @@ struct Composition {
 pub struct Runtime<V> {
     menu: Option<Box<menus::Bar>>,
     platform: platform::Views,
+    /// Commands from mount wait for the first frame to attach native targets.
+    startup_commands: Vec<PlatformCommand>,
     menu_dirty: bool,
     context: Option<Box<menus::Context>>,
     transparent: bool,
@@ -553,6 +555,7 @@ impl<V: View> Runtime<V> {
         Self {
             surface,
             menu: None,
+            startup_commands: Vec::new(),
             platform: platform::Views::default(),
             menu_dirty: true,
             context: None,
@@ -1382,8 +1385,19 @@ impl<V: View> Runtime<V> {
         });
         // Bound re-entrant command handlers just as the interpreter does.
         for _ in 0..1024 {
-            let commands = self.view.take_platform_commands();
+            let commands = if self.seq != 0 && !self.startup_commands.is_empty() {
+                std::mem::take(&mut self.startup_commands)
+            } else {
+                self.view.take_platform_commands()
+            };
             if commands.is_empty() {
+                break;
+            }
+            if self.seq == 0
+                && (commands.iter().any(|command| command.native.is_some())
+                    || !self.startup_commands.is_empty())
+            {
+                self.startup_commands.extend(commands);
                 break;
             }
             for command in commands {
@@ -1466,6 +1480,7 @@ impl<V: View> Runtime<V> {
             frame.begin_access();
         }
         self.visit(Some(&mut *frame));
+        self.dirty |= !self.startup_commands.is_empty();
         #[cfg(feature = "code-editor")]
         if !self.scene.native.editors.is_empty() {
             self.dispatch();

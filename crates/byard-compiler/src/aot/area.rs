@@ -898,6 +898,7 @@ impl<'a> Lower<'a> {
             && (button
                 || el.name.as_str() == "CodeEditor"
                 || el.declaration.is_some()
+                || super::platform::linked(el).is_some()
                 || layer
                 || drag_region.is_some()
                 || drag_out.is_some()

@@ -1886,7 +1886,7 @@ impl<'a> Lower<'a> {
                 (val, init_val)
             } else if let Some(default) = &param.default {
                 if param.bind {
-                    self.state(&param.name, default, param.ty.as_ref(), &mut env)?;
+                    self.state(&param.name, default, param.ty.as_ref(), &mut env, true)?;
                     continue;
                 }
                 let val = self
@@ -1941,7 +1941,7 @@ impl<'a> Lower<'a> {
                     }
                 }
                 Member::Var { name, init, ty, .. } => {
-                    self.state(name, init, ty.as_ref(), &mut env)?;
+                    self.state(name, init, ty.as_ref(), &mut env, true)?;
                 }
                 Member::Let {
                     name,
@@ -2011,8 +2011,7 @@ impl<'a> Lower<'a> {
                         && matches!(callee.as_ref(), Expr::Ident(id, _) if id.as_str() == "untrack")
                         && let [arg] = args.as_slice()
                     {
-                        self.state(name, &arg.value, ty.as_ref(), &mut env)?;
-                        env.writable.remove(name);
+                        self.state(name, &arg.value, ty.as_ref(), &mut env, false)?;
                         continue;
                     }
                     let readers = self.readers(view, name.as_str());
@@ -2430,8 +2429,11 @@ impl<'a> Lower<'a> {
         init: &'a Expr,
         ty: Option<&Type>,
         env: &mut Bindings<'a>,
+        writable: bool,
     ) -> Result<(), Failure> {
-        self.model.sites.push(("state", init.span()));
+        if writable {
+            self.model.sites.push(("state", init.span()));
+        }
         let expected = ty
             .filter(|t| expr::bare_list_optional(t).is_none())
             .map(|t| self.expressions.val_type_from_type(t))
@@ -2462,7 +2464,8 @@ impl<'a> Lower<'a> {
         let rust_ty = self.expressions.rust_value_type(value.kind, value.optional);
         let owned = self.expressions.owned(value);
         let (live_place, init_local, owner_slot) = if cur == 0 {
-            if value.kind == Kind::Int && !value.optional {
+            // Only mutable integer slots belong to the public state snapshot.
+            if writable && value.kind == Kind::Int && !value.optional {
                 let slot = self.model.integers.len();
                 let local = format!("_iv_{slot}");
                 let _ = writeln!(self.scopes[0].init_stmts, "let {local} = {owned};");
@@ -2524,7 +2527,11 @@ impl<'a> Lower<'a> {
             env.list_literals
                 .insert(slot_val.code, ListLiteral { items, fixed });
         }
-        env.writable.insert(name);
+        if writable {
+            env.writable.insert(name);
+        } else {
+            env.writable.remove(name);
+        }
         env.values.insert(name, slot_val);
         env.init_values.insert(name, init_val);
         Ok(())
@@ -3193,13 +3200,7 @@ impl<'a> Lower<'a> {
                 key: visit_key,
             });
             self.passive_depth += 1;
-            let mut result = Ok(());
-            for child in body {
-                if let Err(err) = self.member(child, &nested) {
-                    result = Err(err);
-                    break;
-                }
-            }
+            let result = self.branch_members(body, &mut nested, None, false);
             self.passive_depth -= 1;
             self.rows_stack.pop();
             result?;
@@ -3279,9 +3280,7 @@ impl<'a> Lower<'a> {
             label_site,
             key: visit_key,
         });
-        for child in body {
-            self.member(child, &nested)?;
-        }
+        self.branch_members(body, &mut nested, None, true)?;
         self.anchors.truncate(saved_anchors);
         self.rows_stack.pop();
         self.cur_scope = parent;

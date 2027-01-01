@@ -112,7 +112,7 @@ View PaintSheet(row: PanelRow) {
 
     var picked = 0
     let at = picked.min(row.stops.len - 1).max(0)
-    let stop = row.stops[at]
+    let stop: StopRow? = row.stops[at]
     let ramp = row.stops.len > 1
     let key = ramp ? "{row.key}.stop.{at}" : row.key
 
@@ -142,9 +142,9 @@ View PaintSheet(row: PanelRow) {
             when ramp {
                 RampBar(row: row, picked: at, on_pick: {|i| picked = i })
             }
-            when row.stops.len > 0 {
+            when let selected = stop {
                 ColorField(
-                    stop: stop,
+                    stop: selected,
                     on_color: {|value| estela.set("{key}.color", value, desk.gesture) },
                     on_alpha: {|value| estela.set("{key}.alpha", value, desk.gesture) },
                 )
@@ -363,8 +363,10 @@ fn hueColor(hue: Float) -> Color => hueStep(hue / 60)
 
 let hues: List<Color> = [0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFF0000]
 
-fn hueStep(at: Float) -> Color =>
-    (hues[at.floor()] ?? 0xFF0000).mix(hues[at.floor() + 1] ?? 0xFF0000, at - at.floor())
+fn hueStep(at: Float) -> Color => hueMix(at, at.floor() ?? 0)
+
+fn hueMix(at: Float, step: Int) -> Color =>
+    (hues[step] ?? 0xFF0000).mix(hues[step + 1] ?? 0xFF0000, at - step)
 
 // A bar with a knob, over what `content` draws.
 View SlideBar(

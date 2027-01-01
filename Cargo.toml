@@ -27,6 +27,9 @@ members = [
     # RFC-0083 §10: the D-Bus client, for Linux; empty elsewhere.
     "crates/byard-dbus",
     "crates/byard-webview",
+    # A Wayland compositor whose windows are views of a Byard app, for Linux;
+    # empty elsewhere.
+    "crates/byard-compositor",
     # RFC-0083: what a shell asks of the desktop, as controllers. Only the
     # `byard` command and a program that names it link it.
     "crates/byard-desktop",

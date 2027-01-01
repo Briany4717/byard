@@ -310,20 +310,20 @@ down is then at the new end, and its `var` says so. A number past the end is the
 A wheel or a drag moves what is on top under the pointer, and at its end the `ScrollView`
 around that. What an `Overlay` with a scrim covers does not move.
 
-For a long list, add `windowed: true` and `row_height`. Byard lays out and
-paints the visible rows plus a few on either side. Every row must then be exactly `row_height` tall, margins included, because
-the window works out which rows are visible by multiplying. Put spacing in the
-row's own height or margin, not the container's `gap`. The list fills whatever
-size the view ends up with, so `grow: 1` works as well as a `height`. Windowing is
-for a list that scrolls up and down: a `ScrollView` with `axis: horizontal` or
-`both` builds all of its content.
+For a long list, add `windowed: true` (and optionally `row_height`, which defaults to
+`44` logical pixels as an initial estimate). Byard lays out and paints the visible rows
+plus a few on either side, and refines measured heights as rows enter view so rows may
+have variable heights (margins included). Put spacing in each row's own height or margin,
+not the container's `gap`. The list fills whatever size the view ends up with, so `grow: 1`
+works as well as a `height`. Windowing is for a list that scrolls up and down: a
+`ScrollView` with `axis: horizontal` or `both` builds all of its content.
 
-For a vertical `ScrollView` containing a single `Column` with one unkeyed
-`for`, Byard can also reuse mounted rows as they scroll into view. Use a
-single stateless root per item, such as a `Row` of labels. In
-`for i, item in items`, `i` always refers to the full list. Keyed rows and
-rows with local state, focusable controls or animations keep their own
-instances. When filtering the list, reset the offset to return to the top.
+For a vertical `ScrollView` containing a single `Column` with one stateless `for` (keyed
+or unkeyed), Byard can also reuse mounted rows as they scroll into view. Use a single
+stateless root per item, such as a `Row` of labels. In `for i, item in items`, `i` always
+refers to the full list. Stateful rows and rows with local state, focusable controls or
+animations keep their own instances. When filtering the list, reset the offset to return
+to the top.
 
 The keyboard reaches everything in a `ScrollView`, in view or not: Tab and Shift+Tab
 go through the controls in order, and the view scrolls to show the one that takes focus.

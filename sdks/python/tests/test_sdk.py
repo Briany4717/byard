@@ -7,6 +7,7 @@ import enum
 import io
 import json
 import math
+import time
 import unittest
 from typing import Any
 
@@ -71,6 +72,15 @@ class Stock:
     @byard.method
     def pick_color(self, c: Color) -> Color:
         return c
+
+    @byard.method
+    def slow_sync(self, seconds: float) -> str:
+        time.sleep(seconds)
+        return "done"
+
+    @byard.method
+    def fast_sync(self) -> str:
+        return "fast"
 
 
 class DescriptorAndCodecTests(unittest.TestCase):
@@ -214,6 +224,38 @@ class ServerProtocolTests(unittest.TestCase):
         self.assertEqual(by_id[3]["t"], "err")
         self.assertEqual(by_id[3]["error"]["kind"], "panicked")
         self.assertIn({"t": "unknown", "of": "futurePing"}, replies)
+
+    def test_sync_methods_do_not_block_event_loop(self) -> None:
+        async def check() -> tuple[list[str], float]:
+            order: list[str] = []
+
+            class _RecordingOut:
+                def write(self, data: str) -> int:
+                    for line in data.splitlines():
+                        if not line:
+                            continue
+                        msg = json.loads(line)
+                        if msg.get("t") == "ok":
+                            order.append(str(msg["value"]))
+                    return len(data)
+
+                def flush(self) -> None:
+                    pass
+
+            server = _WireServer(Stock(), io.StringIO(), _RecordingOut())
+            slow = asyncio.create_task(
+                server._run_call(1, server.methods["slowSync"], [0.35])
+            )
+            await asyncio.sleep(0.02)
+            t0 = time.monotonic()
+            await server._run_call(2, server.methods["fastSync"], [])
+            fast_elapsed = time.monotonic() - t0
+            await slow
+            return order, fast_elapsed
+
+        order, fast_elapsed = asyncio.run(check())
+        self.assertEqual(order, ["fast", "done"])
+        self.assertLess(fast_elapsed, 0.2)
 
 
 if __name__ == "__main__":

@@ -190,6 +190,12 @@ jobs:
             exit 1
           fi
 
+      - name: Iris AOT (startup, contracts, editor and interaction)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p byard-cli --bin byard-cli
+          IRIS_AOT_CLI="$PWD/target/debug/byard-cli" cargo test --locked -p iris --test aot
+
   # Formatting, clippy, the a11y feature and the documentation. Clippy runs
   # on every platform because byard-platform and the encoder have code for
   # one target only.

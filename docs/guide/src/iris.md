@@ -447,6 +447,5 @@ If you set `CARGO_TARGET_DIR`, use its absolute path in place of
 With `IRIS_AOT_CLI` set, Cargo asks the CLI to emit the window module into
 the build directory. The compiled interface uses Iris's controllers and
 shared editor buffers. The designer still needs the compiler for projects
-you open. Live translation reloads are unavailable in this mode. Run
-`cargo run --locked -p iris --bin iris` to try the compiled interface.
+you open. Run `cargo run --locked -p iris --bin iris` to try the compiled interface.
 Unset `IRIS_AOT_CLI` to return to the default build.

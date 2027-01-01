@@ -25,7 +25,7 @@ The response should be a JSON line with a `Stockroom` descriptor.
 
 ## Testing a controller process
 
-Use '''+chr(96)+'''byard.testing.open_controller'''+chr(96)+''' in an async test to run the controller as
+Use `byard.testing.open_controller` in an async test to run the controller as
 a child process. This example runs from the SDK directory and writes only
 inside a temporary directory.
 

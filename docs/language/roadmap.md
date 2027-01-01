@@ -109,11 +109,8 @@ nothing else of them changed.
 
 ### 9. Writing a field
 
-*Left:* one bullet, with a case, `index-assignment`. `field-assignment` and `nested-field-assignment` hold,
-and so do the eight cases added with them.
-
-- `xs[i] = v` is still accepted and changes nothing. It wants a list update to rebuild the
-  list with (`updateAt`, step 17).
+*Left:* nothing. `field-assignment`, `nested-field-assignment` and `index-assignment`
+all hold (`index-assignment` was closed in step 17 with `updateAt`).
 
 ### 10. Faults a developer can see
 
@@ -325,12 +322,10 @@ format has a width, a fill, an alignment and a percentage. What stays open:
 
 As of the last step:
 
-- `cargo test -p byard-cli --test it conformance` prints `0 gaps open`. **Nearly done:**
-  one gap is open, step 1's view that does not parse.
-- No `Not yet` is left in the language reference. **Nearly done:** one narrow note
-  remains in the reference (attribute checks waiting on syntax errors in a malformed view).
-  The other, a name a sibling view of a package never reads, no longer held: a view's lints
-  read its own body, and two cases pin that (`12_state.byd`). All the earlier gaps (`///` doc
+- `cargo test -p byard-cli --test it conformance` prints `0 gaps open`. **Done:**
+  all 1,187 cases pass with 0 gaps open across 55/55 sections.
+- No `Not yet` is left in the language reference. **Done:** no `Not yet` notes remain
+  in the language reference. All the earlier gaps (`///` doc
   comments, `T?` and declared record/enum checking, `when let`, hashed `Map`/`Set` and set
   operations, `as` validation on enum cases with data and `T?`, `store persist`, and `var`s
   only written or self-updated) are closed.

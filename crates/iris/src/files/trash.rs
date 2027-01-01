@@ -117,12 +117,13 @@ fn put(path: &Path, trash: &Path, now: &str) -> io::Result<()> {
             file => file?,
         };
         let to = files.join(&name);
-        let done = file.write_all(note.as_bytes()).and_then(|()| {
-            if to.symlink_metadata().is_ok() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            std::fs::rename(&path, &to)
-        });
+        if to.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&at);
+            continue;
+        }
+        let done = file
+            .write_all(note.as_bytes())
+            .and_then(|()| std::fs::rename(&path, &to));
         if done.is_err() {
             let _ = std::fs::remove_file(&at);
         }
@@ -169,6 +170,16 @@ mod tests {
         assert!(note.contains(&format!("DeletionDate={now}\n")), "{note}");
         assert!(put(&file, &trash, &now).is_err());
         assert!(!trash.join("info/a card.byd.3.trashinfo").exists());
+        // An orphan entry in `files/` without a matching `.trashinfo` is skipped.
+        let orphan = trash.join("files/orphan.byd");
+        std::fs::write(&orphan, "stale").unwrap();
+        let src = base.join("orphan.byd");
+        std::fs::write(&src, "fresh").unwrap();
+        put(&src, &trash, &now).unwrap();
+        assert_eq!(read("files/orphan.byd"), "stale");
+        assert_eq!(read("files/orphan.byd.2"), "fresh");
+        assert!(!trash.join("info/orphan.byd.trashinfo").exists());
+        assert!(trash.join("info/orphan.byd.2.trashinfo").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

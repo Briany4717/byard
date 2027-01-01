@@ -195,11 +195,11 @@ class _WireServer:
                     if entry.is_async:
                         result = await entry.fn(*args)
                     else:
-                        result = entry.fn(*args)
+                        result = await asyncio.to_thread(entry.fn, *args)
             elif entry.is_async:
                 result = await entry.fn(*args)
             else:
-                result = entry.fn(*args)
+                result = await asyncio.to_thread(entry.fn, *args)
             encoded = encode_value(result, entry.return_ann)
             self.send({"t": "ok", "id": wire_id, "value": encoded})
         except asyncio.CancelledError:

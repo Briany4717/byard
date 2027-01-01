@@ -599,7 +599,7 @@ impl Interpreter {
                         let hit_rect = scrolled_hit_rect(
                             crate::interp::intrinsics::inflate_hit_rect(self_rect, parent_rect),
                             scroll_shift,
-                            cull_clip,
+                            self.hit_viewport(cull_clip),
                         );
                         self.note_hit_bounds(elem_idx, self_rect, scroll_shift, cull_clip);
                         self.register_event_attrs(
@@ -1030,7 +1030,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(current_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_viewport(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, current_rect, scroll_shift, cull_clip);
 
@@ -1081,7 +1081,7 @@ impl Interpreter {
                         self.router.drag_region(scrolled_hit_rect(
                             current_rect,
                             scroll_shift,
-                            cull_clip,
+                            self.hit_viewport(cull_clip),
                         ));
                     }
 
@@ -1858,7 +1858,8 @@ impl Interpreter {
                     );
                 }
                 // `route_change` and any pointer handlers on the container.
-                let hit_rect = scrolled_hit_rect(nav_rect, scroll_shift, cull_clip);
+                let hit_rect =
+                    scrolled_hit_rect(nav_rect, scroll_shift, self.hit_viewport(cull_clip));
                 self.register_event_attrs(
                     &p.attrs,
                     hit_rect,
@@ -2207,7 +2208,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_viewport(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
                     self.native_targets.push(NativeTarget {
@@ -2524,7 +2525,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(canvas_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_viewport(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, canvas_rect, scroll_shift, cull_clip);
                     // RFC-0016: an `on hover`/`on pressed` block with no handler
@@ -2938,7 +2939,7 @@ impl Interpreter {
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
             scroll_shift,
-            cull_clip,
+            self.hit_viewport(cull_clip),
         );
         self.paint_platform_view(
             frame,
@@ -2954,7 +2955,7 @@ impl Interpreter {
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
             scroll_shift,
-            cull_clip,
+            self.hit_viewport(cull_clip),
         );
         self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
         // RFC-0069 §7: a platform view is one stop in the Tab order, at its

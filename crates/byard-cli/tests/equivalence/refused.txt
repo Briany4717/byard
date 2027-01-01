@@ -165,6 +165,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/state.md#sharing-state-between-views
     docs/guide/src/theming.md#colours-chosen-while-the-app-runs
     docs/guide/src/theming.md#theming
+    examples/app_shell
     examples/aura_weather
     examples/controller_demo
     examples/inventory

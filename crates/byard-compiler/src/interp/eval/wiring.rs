@@ -869,7 +869,8 @@ impl Interpreter {
         let Some(icon) = icon else {
             return;
         };
-        let clipped = super::scroll::scrolled_hit_rect(rect, scroll_shift, cull_clip);
+        let clipped =
+            super::scroll::scrolled_hit_rect(rect, scroll_shift, self.hit_viewport(cull_clip));
         self.router.register_cursor(elem_idx, clipped, icon);
     }
 

@@ -244,6 +244,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A press in a `ScrollView` whose parent is moved.** With a `translate` or a `scale` on an ancestor, the list took no press on the side it came from: its edges were moved twice.
 - **The edges of what is drawn over joined backgrounds.** The partly covered pixels round a box over a `fuse` container's surface let what was behind the surface through, the desktop in a panel. They blend with the surface now.
 - **The text under joined backgrounds.** A `fuse` container drawn over another element's text let that text show through it.
 - **`PanelTakesNoKeys` on a `keyboard` chosen by a condition.** A panel with `keyboard: open ? exclusive : on_demand` was told that it never has the keys.

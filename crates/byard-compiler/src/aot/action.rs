@@ -356,6 +356,35 @@ impl<'a> Lower<'a> {
                 }
                 let tmp = self.expressions.next_code();
                 let iter_code = self.expressions.owned(iter_val).into_owned();
+                // Map loops arrive as an entry followed by synthetic key/value
+                // lets. Bind the pair directly without constructing a record.
+                let mut map_body = None;
+                let (var, index) = if matches!(iter_val.kind, Kind::Map(_)) {
+                    let Expr::Block(stmts, _) = body.as_ref() else {
+                        return Err((iter.span(), "expected a map loop body"));
+                    };
+                    let binding = |stmt: &'a Expr, wanted: &str| {
+                        if let Expr::Let { name, value, .. } = stmt
+                            && let Expr::Member { base, field, .. } = value.as_ref()
+                            && matches!(base.as_ref(), Expr::Ident(entry, _) if entry == var)
+                            && field.as_str() == wanted
+                        {
+                            Some(name)
+                        } else {
+                            None
+                        }
+                    };
+                    let key = stmts.first().and_then(|s| binding(s, "key"));
+                    let rest = &stmts[usize::from(key.is_some())..];
+                    let value = rest
+                        .first()
+                        .and_then(|s| binding(s, "value"))
+                        .ok_or((iter.span(), "expected a map entry binding"))?;
+                    map_body = Some(&rest[1..]);
+                    (value, key)
+                } else {
+                    (var, index.as_ref())
+                };
                 let mut local = env.child();
                 local.writable.remove(var);
                 let header = match iter_val.kind {
@@ -439,7 +468,15 @@ impl<'a> Lower<'a> {
                 for slot in ahead {
                     self.flow.write(slot);
                 }
-                let inner = self.action(body, &local, depth + 1)?;
+                let inner = if let Some(stmts) = map_body {
+                    let mut code = String::new();
+                    let block = self.flow.open();
+                    self.statements(stmts, &mut local, depth + 1, &mut code)?;
+                    self.flow.close(block);
+                    code
+                } else {
+                    self.action(body, &local, depth + 1)?
+                };
                 let mut written = self.flow.other_branch(start);
                 self.flow.join(written.split_off(known));
                 Ok(format!("{read}{header} {{ {inner} }}\n"))

@@ -1,0 +1,13 @@
+View Main() {
+    let entries: Map<Str, Int> = ["a": 3, "b": 4]
+    var total = 0
+    var names = ""
+    on mount => {
+        for key, value in entries {
+            names = names + key
+            total += value
+        }
+        for value in entries { total += value }
+    }
+    Text("{names} {total}")
+}

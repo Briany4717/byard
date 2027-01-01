@@ -3916,7 +3916,14 @@ impl RenderFrame {
     /// gives it its members afterwards. An empty head draws nothing, so a
     /// container whose children turn out to have no fusable background costs
     /// one discarded quad of zero size.
+    ///
+    /// The group is a layer by itself. Inside one layer the boxes are drawn
+    /// before the shapes and the text after them, so the text of what the group
+    /// covers would be drawn over it. And the partly covered pixels at the edge
+    /// of a box it holds would hide the group behind them instead of blending
+    /// with it: on a transparent surface the desktop shows through there.
     pub fn reserve_fusion(&mut self) -> FusionSlot {
+        self.begin_layer();
         let slot = FusionSlot(self.canvas_shapes.len());
         self.push_canvas_shape(CanvasShape {
             kind: CANVAS_SHAPE_RECT,
@@ -3924,6 +3931,7 @@ impl RenderFrame {
             dirty: true,
             ..CanvasShape::default()
         });
+        self.begin_layer();
         slot
     }
 
@@ -4119,7 +4127,7 @@ impl RenderFrame {
     /// single layer and renders through the exact pre-layering draw stream.
     pub fn begin_layer(&mut self) {
         let mark = self.cursor();
-        if self.layer_marks.last() == Some(&mark) {
+        if self.layer_marks.last().copied().unwrap_or_default() == mark {
             return; // empty layer, dedup, an overlay that emitted nothing is free
         }
         self.layer_marks.push(mark);
@@ -5274,6 +5282,25 @@ mod tests {
         assert_eq!(head.group_mode, GROUP_FUSE_ALIKE);
         assert_eq!(head.group_count, 2);
         assert_eq!(f.shape_records().len(), 2);
+    }
+
+    /// The boxes of a layer are drawn before its shapes and its text after them,
+    /// so what a group covers is in an earlier layer, and what is over it in a
+    /// later one. Nothing is before a group that opens a frame.
+    #[test]
+    fn a_fusion_is_a_layer_by_itself() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0)]);
+        f.push_instance(BoxInstance::default());
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0)]);
+        let marks: Vec<_> = f
+            .layer_marks()
+            .iter()
+            .map(|m| (m.canvas, m.solid))
+            .collect();
+        assert_eq!(marks, [(1, 0), (1, 1), (2, 1)]);
     }
 
     /// RFC-0084 §5: the quad is the union of the boxes grown by `k`, the

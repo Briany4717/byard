@@ -9,8 +9,9 @@ pub(super) const SCHEMA: u32 = 22;
 // each sample. The emitted module remains usable without sidecar files.
 pub(super) fn byte_literal(out: &mut String, bytes: &[u8]) {
     out.push_str("b\"");
-    for &byte in bytes {
+    for (index, &byte) in bytes.iter().enumerate() {
         match byte {
+            0 if bytes.get(index + 1).is_some_and(u8::is_ascii_digit) => out.push_str("\\x00"),
             0 => out.push_str("\\0"),
             b'\'' => out.push('\''),
             _ => out.extend(byte.escape_ascii().map(char::from)),

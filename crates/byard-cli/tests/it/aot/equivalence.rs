@@ -545,6 +545,24 @@ fn replies_settle_once_and_a_retired_scope_ignores_late_answers() {
 }
 
 #[test]
+fn capture_only_the_locals_read_by_the_reply() {
+    let dir = suite_dir().join("records_reply");
+    let manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
+    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
+    // list uses offset in its success arm. save and both error paths do not.
+    let captures = module
+        .split_once("enum Resume {")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap();
+    assert_eq!(captures.matches("f0:").count(), 1, "{captures}");
+    assert_eq!(module.matches("let _c0 = ").count(), 1);
+}
+
+#[test]
 fn record_list_reply_keeps_action_locals_and_retires_a_complete_call_without_cancel() {
     compare_replies(
         "records_reply",

@@ -682,30 +682,20 @@ impl<'a> Lower<'a> {
         };
         let complete = method.mode == Some(Mode::Complete);
         let mut held = env.child();
-        let mut fields = String::new();
-        let mut init = String::new();
-        let mut bindings = String::new();
-        let mut restore = String::new();
+        // Compile the arms first. A local in scope is not necessarily used
+        // after this call, and retaining it can copy an entire record or list.
+        let mut captures = Vec::new();
         if armed {
-            for (i, (name, value)) in env.values.stack_values().enumerate() {
-                if value.kind == Kind::None {
-                    continue;
+            for (name, value) in env.values.stack_values() {
+                if value.kind != Kind::None {
+                    let i = captures.len();
+                    let local = self.expressions.stand_in(value, format!("_c{i}"));
+                    held.values.push_local(name, local);
+                    captures.push(value);
                 }
-                let ty = self.expressions.rust_value_type(value.kind, value.optional);
-                let _ = write!(fields, "f{i}: {ty},");
-                let _ = write!(init, "f{i}: {},", self.expressions.owned(value));
-                let _ = write!(bindings, "f{i}: _f{i},");
-                let read = self.expressions.stand_in(value, format!("(*_f{i})"));
-                let _ = write!(restore, "let _c{i} = {};", self.expressions.owned(read));
-                let captured = self.expressions.stand_in(value, format!("_c{i}"));
-                held.values.push_local(name, captured);
             }
         }
-        let _ = write!(self.calls.captures, "C{id} {{ {fields} }},");
-        let site = format!("Resume::C{id} {{ {bindings} }}");
-        let code = format!(
-            "{{ let call = Call::M{mid} {{ {values} }}; self.bridge.start(Resume::C{id} {{ {init} }}, {owner}, {latest}, {complete}, call); }}\n"
-        );
+        let mut needed = vec![false; captures.len()];
         let success = if stream { "Step::Item" } else { "Ok" };
         let failure = if stream {
             String::new()
@@ -713,24 +703,21 @@ impl<'a> Lower<'a> {
             format!("Answer::M{mid}(Err(_value)) | ")
         };
         let failed_pattern = if extra.is_empty() {
-            format!("({site}, {failure}Answer::Failed(_value))")
+            format!("{failure}Answer::Failed(_value)")
         } else {
-            format!("({site}, _answer @ (Answer::M{mid}(Err(_)) | Answer::Failed(_)))")
+            format!("_answer @ (Answer::M{mid}(Err(_)) | Answer::Failed(_))")
         };
+        let mut arms = String::new();
         let mut resumes = String::new();
         for (which, arm, pattern) in [
-            (
-                0,
-                ok.or(each),
-                format!("({site}, Answer::M{mid}({success}(_value)))"),
-            ),
-            (1, done, format!("({site}, Answer::M{mid}(Step::Done))")),
+            (0, ok.or(each), format!("Answer::M{mid}({success}(_value))")),
+            (1, done, format!("Answer::M{mid}(Step::Done)")),
             (2, err, failed_pattern),
         ] {
             if which == 1 && !stream {
                 continue;
             }
-            let _ = write!(resumes, "{pattern} => {{");
+            resumes.clear();
             if which == 2 && !extra.is_empty() {
                 let _ = write!(
                     resumes,
@@ -760,7 +747,7 @@ impl<'a> Lower<'a> {
                     resumes.push_str("let _value=_reply;");
                 }
             }
-            resumes.push_str(&restore);
+            let restore_at = resumes.len();
             if which != 0 || !stream {
                 resumes.push_str("let _call=self.bridge.waiting.remove(index);");
             }
@@ -898,8 +885,33 @@ impl<'a> Lower<'a> {
                 );
             }
             resumes.push_str("}\n");
+            let _ = write!(arms, "(Resume::C{id} {{ ");
+            let (decode, action) = resumes.split_at(restore_at);
+            let mut restore = String::new();
+            // Include uses in arguments and nested calls. As with local lets,
+            // a name inside a literal can only retain an extra field.
+            for (i, &value) in captures.iter().enumerate() {
+                if super::flow::mentions(action, &format!("_c{i}")) {
+                    needed[i] = true;
+                    let _ = write!(arms, "f{i}: _f{i},");
+                    let read = self.expressions.stand_in(value, format!("(*_f{i})"));
+                    let _ = write!(restore, "let _c{i} = {};", self.expressions.owned(read));
+                }
+            }
+            let _ = write!(arms, ".. }}, {pattern}) => {{{decode}{restore}{action}");
         }
-        self.calls.resumes.push((id, resumes));
+        let mut fields = String::new();
+        let mut init = String::new();
+        for (i, value) in captures.into_iter().enumerate().filter(|(i, _)| needed[*i]) {
+            let ty = self.expressions.rust_value_type(value.kind, value.optional);
+            let _ = write!(fields, "f{i}: {ty},");
+            let _ = write!(init, "f{i}: {},", self.expressions.owned(value));
+        }
+        let _ = write!(self.calls.captures, "C{id} {{ {fields} }},");
+        let code = format!(
+            "{{ let call = Call::M{mid} {{ {values} }}; self.bridge.start(Resume::C{id} {{ {init} }}, {owner}, {latest}, {complete}, call); }}\n"
+        );
+        self.calls.resumes.push((id, arms));
         Ok(Some(code))
     }
 }

@@ -562,9 +562,10 @@ impl Interpreter {
     /// preserves the scroll anchor when rows strictly above the viewport change
     /// height.
     pub(super) fn record_measured_rows(&mut self, win: WindowSpec, heights: &[f32]) {
-        let Some((metrics, _)) = self.row_metrics.get_mut(&win.scroll_uid) else {
+        let Some((metrics, seen)) = self.row_metrics.get_mut(&win.scroll_uid) else {
             return;
         };
+        *seen = self.frame_seq;
         let (changed, anchor_shift) = metrics.record_batch(win.start, win.offset_y, heights);
         if !changed {
             return;

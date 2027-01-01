@@ -2084,6 +2084,33 @@ impl LayoutAtlas {
         )
     }
 
+    /// The margin a node was laid out with, `Spacing::default()` for a node
+    /// that has none or is unknown.
+    #[must_use]
+    pub fn margin_of(&self, node: AtlasNodeId) -> Spacing {
+        self.tree.layout(node.node_id).map_or_else(
+            |_| Spacing::default(),
+            |l| Spacing {
+                top: l.margin.top,
+                right: l.margin.right,
+                bottom: l.margin.bottom,
+                left: l.margin.left,
+            },
+        )
+    }
+
+    /// The unrounded height of a node including its vertical margins, or
+    /// `None` if the node is foreign or unknown. Using unrounded layout avoids
+    /// pixel-rounding oscillation when measuring fractional row heights.
+    #[must_use]
+    pub fn unrounded_outer_height(&self, node: AtlasNodeId) -> Option<f32> {
+        if node.atlas_id != self.instance_id || self.tree.layout(node.node_id).is_err() {
+            return None;
+        }
+        let l = self.tree.unrounded_layout(node.node_id);
+        Some(l.size.height + l.margin.top + l.margin.bottom)
+    }
+
     /// Adds a container node that wraps the given children.
     ///
     /// # Panics

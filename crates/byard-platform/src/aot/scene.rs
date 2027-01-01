@@ -14,7 +14,7 @@ use byard_core::atlas::{
     TextLeaf,
 };
 use byard_core::controls::overlay::{self, Anchor};
-use byard_core::controls::scroll::{RowMetrics, rows_in_view};
+use byard_core::controls::scroll::{RowMetrics, RowWindow};
 use byard_core::frame::{MotionCurve, Shadow, Viewport};
 use byard_core::light::{Glow, Glows};
 use byard_core::text::TextMeasurer;
@@ -266,19 +266,26 @@ struct Cut {
     list: usize,
     // First sibling after the last completed group.
     next: usize,
-    rows: usize,
-    headers: f32,
+    // Number of `rows` groups already emitted inside this list.
+    groups: usize,
+    // Cumulative height of headers and prior groups before `next`.
+    prior_height: f32,
+    // Total height of the group currently being emitted.
+    group_height: f32,
     trailing: Option<f32>,
 }
 
 struct MeasuredGroup {
     scroll_id: usize,
+    group_idx: usize,
     scroll_at: usize,
-    list: usize,
+    first_header_item: usize,
+    header_end: usize,
+    used_headers: f32,
     first_row_item: usize,
     start: usize,
     end: usize,
-    headers: f32,
+    local_offset: f32,
     offset_y: f32,
 }
 
@@ -290,7 +297,8 @@ pub struct Column<'a> {
     open: &'a mut Vec<usize>,
     /// The lists whose last rows are not there, and the place those take.
     cut: &'a mut Vec<Cut>,
-    row_metrics: &'a mut FxHashMap<usize, (RowMetrics, u64)>,
+    row_metrics: &'a mut FxHashMap<(usize, usize), (RowMetrics, u64)>,
+    header_heights: &'a mut FxHashMap<(usize, usize), (f32, u64)>,
     row_groups: &'a mut Vec<MeasuredGroup>,
     /// How tall the window is.
     tall: f32,
@@ -601,82 +609,102 @@ impl Column<'_> {
             return;
         };
         let room = room.unwrap_or(self.tall);
-        let mut prior: usize = 0;
-        let mut headers = 0.0;
-        let mut next = list + 1;
-        if let Some(cut) = self.cut.last().filter(|cut| cut.list == list) {
-            prior = cut.rows;
-            headers = cut.headers;
-            next = cut.next;
-        }
-        // Count headers once, skipping all their descendants.
-        while let Some(item) = self.tree.items.get(next) {
-            headers += item.style.height.unwrap_or(row);
-            next = item.end.max(next + 1);
-        }
-        // Include earlier groups in the range so groups far below the
-        // viewport do not each mount their first screen of rows.
-        let count = prior.saturating_add(shown.len());
-        if prior == 0 {
-            let (scroll_id, offset_y) = (placed.scroll.id, placed.at[1]);
-            let visit = self.offsets.visit();
-            let entry = self
-                .row_metrics
-                .entry(scroll_id)
-                .or_insert_with(|| (RowMetrics::new(row, count), visit));
-            entry.1 = visit;
-            entry.0.sync(row, count);
-            let Some(win) = entry.0.window(offset_y - headers, room) else {
+        let (prior_groups, prior_height, header_start) = self
+            .cut
+            .last()
+            .filter(|cut| cut.list == list)
+            .map_or((0, 0.0, list + 1), |cut| {
+                (cut.groups, cut.prior_height, cut.next)
+            });
+        let header_end = self.tree.items.len();
+        let (scroll_id, offset_y) = (placed.scroll.id, placed.at[1]);
+        let group_idx = prior_groups;
+        let visit = self.offsets.visit();
+        // Count preceding siblings (headers or footers between groups), using
+        // previously measured layout heights when available so auto-sized
+        // headers are not miscounted as a single row.
+        let headers = if header_end > header_start {
+            if let Some(entry) = self.header_heights.get_mut(&(scroll_id, group_idx)) {
+                entry.1 = visit;
+                entry.0
+            } else {
+                let mut sum = 0.0_f32;
+                let mut idx = header_start;
+                while idx < header_end {
+                    let Some(item) = self.tree.items.get(idx) else {
+                        break;
+                    };
+                    sum +=
+                        item.style.height.unwrap_or(row) + item.style.margin[0] + item.style.margin[2];
+                    idx = item.end.max(idx + 1);
+                }
+                sum
+            }
+        } else {
+            0.0
+        };
+        let group_start_y = prior_height + headers;
+        let count = shown.len();
+        let entry = self
+            .row_metrics
+            .entry((scroll_id, group_idx))
+            .or_insert_with(|| (RowMetrics::new(row, count), visit));
+        entry.1 = visit;
+        entry.0.sync(row, count);
+        let local_offset = offset_y - group_start_y;
+        let total = entry.0.total_height();
+        let win = if count == 0 {
+            RowWindow {
+                range: 0..0,
+                top_spacer: 0.0,
+                bottom_spacer: 0.0,
+            }
+        } else if local_offset + room <= 0.0 {
+            RowWindow {
+                range: 0..0,
+                top_spacer: 0.0,
+                bottom_spacer: total,
+            }
+        } else if prior_groups > 0 && local_offset >= total {
+            RowWindow {
+                range: count..count,
+                top_spacer: total,
+                bottom_spacer: 0.0,
+            }
+        } else {
+            let Some(win) = entry.0.window(local_offset, room) else {
                 return;
             };
-            // The rows are placed by how tall they are, and a gap would put them
-            // somewhere else.
-            self.tree.items[list].style.gap = 0.0;
-            self.cut.pop_if(|cut| cut.list == list);
-            self.cut.push(Cut {
-                list,
-                next,
-                rows: count,
-                headers,
-                trailing: Some(win.bottom_spacer),
-            });
-            self.gap(win.top_spacer);
-            let first_row_item = self.tree.items.len();
-            self.row_groups.push(MeasuredGroup {
-                scroll_id,
-                scroll_at,
-                list,
-                first_row_item,
-                start: win.range.start,
-                end: win.range.end,
-                headers,
-                offset_y,
-            });
-            *shown = win.range;
-            return;
-        }
-        // Multi-group lists stay on the uniform window path so interleaved
-        // headers remain consistent across groups.
-        self.row_groups.retain(|group| group.list != list);
-        let Some(global) = rows_in_view(placed.at[1] - headers, room, row, count) else {
-            return;
+            win
         };
-        let rows = global.start.saturating_sub(prior)..global.end.saturating_sub(prior);
         // The rows are placed by how tall they are, and a gap would put them
         // somewhere else.
         self.tree.items[list].style.gap = 0.0;
-        #[allow(clippy::cast_precision_loss)]
-        let tall = |rows: usize| rows as f32 * row;
         self.cut.pop_if(|cut| cut.list == list);
         self.cut.push(Cut {
             list,
-            next,
-            rows: count,
-            headers,
-            trailing: Some(tall(shown.len() - rows.end)),
+            next: header_end,
+            groups: group_idx + 1,
+            prior_height: group_start_y,
+            group_height: total,
+            trailing: Some(win.bottom_spacer),
         });
-        self.gap(tall(rows.start));
-        *shown = rows;
+        self.gap(win.top_spacer);
+        let first_row_item = self.tree.items.len();
+        self.row_groups.push(MeasuredGroup {
+            scroll_id,
+            group_idx,
+            scroll_at,
+            first_header_item: header_start,
+            header_end,
+            used_headers: headers,
+            first_row_item,
+            start: win.range.start,
+            end: win.range.end,
+            local_offset,
+            offset_y,
+        });
+        *shown = win.range;
     }
 
     /// Finish a group before any footer or following group is drawn.
@@ -685,6 +713,8 @@ impl Column<'_> {
             && self.open.last() == Some(&cut.list)
             && let Some(height) = cut.trailing.take()
         {
+            cut.prior_height += cut.group_height;
+            cut.group_height = 0.0;
             cut.next = self.tree.items.len() + 1;
             self.gap(height);
         }
@@ -985,7 +1015,8 @@ pub(super) struct Scene {
     pub glows: Glows,
     pub ripples: super::paint::Ripples,
     pub cursors: super::cursor::Cursors,
-    row_metrics: FxHashMap<usize, (RowMetrics, u64)>,
+    row_metrics: FxHashMap<(usize, usize), (RowMetrics, u64)>,
+    header_heights: FxHashMap<(usize, usize), (f32, u64)>,
     row_groups: Vec<MeasuredGroup>,
     row_heights: Vec<f32>,
     cut: Vec<Cut>,
@@ -1075,6 +1106,7 @@ impl Scene {
             turns: &mut self.turns,
             cut: &mut self.cut,
             row_metrics: &mut self.row_metrics,
+            header_heights: &mut self.header_heights,
             row_groups: &mut self.row_groups,
             tall,
             next: None,
@@ -1087,9 +1119,12 @@ impl Scene {
         }
         self.motions.end();
         self.offsets.end();
+        let visit = self.offsets.visit();
         if !self.row_metrics.is_empty() {
-            let visit = self.offsets.visit();
             self.row_metrics.retain(|_, (_, seen)| *seen == visit);
+        }
+        if !self.header_heights.is_empty() {
+            self.header_heights.retain(|_, (_, seen)| *seen == visit);
         }
     }
 
@@ -1148,25 +1183,57 @@ impl Scene {
         if self.row_groups.is_empty() {
             return;
         }
+        let visit = self.offsets.visit();
         for group in &self.row_groups {
+            if group.header_end > group.first_header_item {
+                let mut measured_headers = 0.0_f32;
+                let mut idx = group.first_header_item;
+                while idx < group.header_end {
+                    let Some(item) = self.tree.items.get(idx) else {
+                        break;
+                    };
+                    let outer = self
+                        .nodes
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .and_then(|node| self.atlas.unrounded_outer_height(node))
+                        .unwrap_or(item.rect[3] + item.style.margin[0] + item.style.margin[2]);
+                    measured_headers += outer;
+                    idx = item.end.max(idx + 1);
+                }
+                if (measured_headers - group.used_headers).abs() > 0.5 {
+                    self.header_heights
+                        .insert((group.scroll_id, group.group_idx), (measured_headers, visit));
+                    self.row_metrics_changed = true;
+                }
+            }
             let count = group.end.saturating_sub(group.start);
+            if count == 0 {
+                continue;
+            }
             self.row_heights.clear();
             let mut idx = group.first_row_item;
             for _ in 0..count {
                 let Some(item) = self.tree.items.get(idx) else {
                     break;
                 };
-                self.row_heights.push(item.rect[3]);
+                let outer = self
+                    .nodes
+                    .get(idx)
+                    .copied()
+                    .flatten()
+                    .and_then(|node| self.atlas.unrounded_outer_height(node))
+                    .unwrap_or(item.rect[3] + item.style.margin[0] + item.style.margin[2]);
+                self.row_heights.push(outer);
                 idx = item.end.max(idx + 1);
             }
-            let Some((metrics, _)) = self.row_metrics.get_mut(&group.scroll_id) else {
+            let Some((metrics, _)) = self.row_metrics.get_mut(&(group.scroll_id, group.group_idx))
+            else {
                 continue;
             };
-            let (changed, anchor_shift) = metrics.record_batch(
-                group.start,
-                group.offset_y - group.headers,
-                &self.row_heights,
-            );
+            let (changed, anchor_shift) =
+                metrics.record_batch(group.start, group.local_offset, &self.row_heights);
             if !changed {
                 continue;
             }
@@ -2084,7 +2151,7 @@ mod tests {
         assert!((top_spacer - 0.0).abs() < 0.01);
         let metrics = &scene
             .row_metrics
-            .get(&7)
+            .get(&(7, 0))
             .unwrap_or_else(|| panic!("row metrics"))
             .0;
         assert!(metrics.is_variable());
@@ -2132,5 +2199,114 @@ mod tests {
         // Overscan exposes rows 13 and 14 strictly above anchor row 15 (+30 each = +60).
         let pending_target = anchored.offsets.pending_for(9, 1);
         assert_eq!(pending_target, Some(360.0));
+    }
+
+    fn boxed_row(column: &mut Column<'_>, h: Option<f32>, inner: Option<f32>) {
+        column.open(&Style {
+            width: Some(200.0),
+            height: h,
+            ..Style::default()
+        });
+        if let Some(inner) = inner {
+            column.open(&Style {
+                width: Some(200.0),
+                height: Some(inner),
+                ..Style::default()
+            });
+            column.close();
+        }
+        column.close();
+    }
+
+    fn run_list(scene: &mut Scene, offset: f32, draw: impl FnOnce(&mut Column<'_>)) {
+        scene.update((200.0, 200.0), |column| {
+            column.scroll(&Scroll {
+                id: 9,
+                along: [Along::Still, Along::Own],
+                ..Scroll::default()
+            });
+            column.offsets.set(9, 1, offset);
+            column.open(&Style {
+                width: Some(200.0),
+                height: Some(200.0),
+                scrolls: [false, true],
+                ..Style::default()
+            });
+            column.open(&Style::default());
+            draw(column);
+            column.close();
+            column.close();
+        });
+    }
+
+    fn emit_group(column: &mut Column<'_>, n: usize, h: f32) -> Range<usize> {
+        let mut shown = 0..n;
+        column.rows(Some(30.0), Some(200.0), &mut shown);
+        for _ in shown.start..shown.end {
+            boxed_row(column, Some(h), None);
+        }
+        column.end_rows();
+        shown
+    }
+
+    #[test]
+    fn empty_first_group_settles_without_infinite_redraw() {
+        let mut scene = Scene::default();
+        let mut changed_late = 0;
+        for step in 0..50 {
+            run_list(&mut scene, 0.0, |c| {
+                emit_group(c, 0, 50.0);
+                emit_group(c, 100, 50.0);
+            });
+            if step >= 4 && scene.row_metrics_changed {
+                changed_late += 1;
+            }
+        }
+        assert_eq!(changed_late, 0, "empty first group must settle");
+    }
+
+    #[test]
+    fn auto_height_header_keeps_visible_rows() {
+        for fixed in [true, false] {
+            let mut scene = Scene::default();
+            let mut shown = 0..0;
+            for _ in 0..4 {
+                run_list(&mut scene, 300.0, |c| {
+                    boxed_row(c, fixed.then_some(400.0), Some(400.0));
+                    shown = emit_group(c, 100, 30.0);
+                });
+            }
+            assert!(
+                shown.contains(&0),
+                "fixed={fixed}: row 0 should be visible at offset 300, got {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn append_preserves_measured_heights_in_scene() {
+        let mut scene = Scene::default();
+        let mut off = 0.0;
+        while off < 4500.0 {
+            run_list(&mut scene, off, |c| {
+                emit_group(c, 200, 90.0);
+            });
+            off += 100.0;
+        }
+        let mut before = 0..0;
+        run_list(&mut scene, 4500.0, |c| {
+            before = emit_group(c, 200, 90.0);
+        });
+        assert!(before.contains(&50), "before={before:?}");
+        let mut after = 0..0;
+        for _ in 0..3 {
+            run_list(&mut scene, 4500.0, |c| {
+                after = emit_group(c, 201, 90.0);
+            });
+            assert!(
+                after.contains(&50),
+                "append jumped away from row 50: {after:?}"
+            );
+        }
     }
 }

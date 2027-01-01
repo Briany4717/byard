@@ -4028,4 +4028,60 @@ mod tests {
             assert_eq!(log.lost, vec![42]);
         });
     }
+
+    #[test]
+    fn empty_first_group_runtime_comes_to_rest() {
+        struct Two(usize);
+        impl View for Two {
+            fn draw(&self, column: &mut Column<'_>) {
+                column.scroll(&Scroll {
+                    id: 9,
+                    along: [Along::Still, Along::Own],
+                    ..Scroll::default()
+                });
+                column.open(&Style {
+                    width: Some(200.0),
+                    height: Some(200.0),
+                    scrolls: [false, true],
+                    ..Style::default()
+                });
+                column.open(&Style::default());
+                for n in [self.0, 100] {
+                    let mut shown = 0..n;
+                    column.rows(Some(30.0), Some(200.0), &mut shown);
+                    for _ in shown {
+                        column.open(&Style {
+                            width: Some(200.0),
+                            height: Some(50.0),
+                            ..Style::default()
+                        });
+                        column.close();
+                    }
+                    column.end_rows();
+                }
+                column.close();
+                column.close();
+            }
+            fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<std::ops::Range<u32>> {
+                None
+            }
+        }
+
+        for first in [0, 3] {
+            let mut rt = Runtime::new(Two(first), (200.0, 200.0));
+            let mut busy_late = 0;
+            for k in 0..30 {
+                rt.set_now_ms(k * 16);
+                let mut frame = RenderFrame::new();
+                rt.evaluate_tick(&mut frame, &[], &[]);
+                if k >= 5 && rt.at_rest().is_none() {
+                    busy_late += 1;
+                }
+            }
+            assert_eq!(
+                busy_late, 0,
+                "first group {first} rows must settle ({busy_late}/25 late busy ticks)"
+            );
+        }
+    }
 }

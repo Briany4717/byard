@@ -1706,10 +1706,8 @@ impl Interpreter {
                         let child_id = flat_ids[*flat_idx].id;
                         let h = self
                             .atlas
-                            .resolved_rect(child_id)
-                            .ok()
-                            .flatten()
-                            .map_or(win.row_height, |r| r.height);
+                            .unrounded_outer_height(child_id)
+                            .unwrap_or(win.row_height);
                         measured.push(h);
                         let out = left_out.get(i) == Some(&true);
                         render_child(self, row, out, frame, flat_idx);

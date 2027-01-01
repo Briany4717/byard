@@ -2448,3 +2448,184 @@ fn windowed_variable_height_preserves_scroll_anchor_when_above_rows_grow() {
         "anchor row moved from {before} to {after}"
     );
 }
+
+#[test]
+fn windowed_append_keeps_place_for_tall_rows() {
+    let src = "View V() { var y: Float = 0.0 var n = 200 \
+        ScrollView #[width: 200, height: 200, row_height: 30, windowed: true, offset: (0, y)] { \
+            Column { for i in 0..n { Box #[width: 180, height: 90] { Text(\"r{i}\") } } } } }";
+    let (mut interp, tree) = lower_named(src, "V");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let y = interp
+        .var_signal(&Symbol::intern("y"))
+        .unwrap_or_else(|| panic!("y"));
+    let n = interp
+        .var_signal(&Symbol::intern("n"))
+        .unwrap_or_else(|| panic!("n"));
+    let mut f = byard_core::frame::RenderFrame::new();
+    let mut at = 0.0;
+    while at <= 4500.0 {
+        interp.write_var(y, Value::Float(at));
+        for _ in 0..2 {
+            interp.tick();
+            f.clear();
+            interp.render(&tree, &mut f, 400.0, 300.0);
+        }
+        at += 100.0;
+    }
+    for _ in 0..5 {
+        interp.tick();
+        f.clear();
+        interp.render(&tree, &mut f, 400.0, 300.0);
+    }
+    let before_texts: Vec<String> = f.texts().iter().map(|t| t.text.to_string()).collect();
+    assert!(
+        before_texts.iter().any(|t| t == "r50"),
+        "expected row 50 before append: {before_texts:?}"
+    );
+    interp.write_var(n, Value::Int(201));
+    for _ in 0..6 {
+        interp.tick();
+        f.clear();
+        interp.render(&tree, &mut f, 400.0, 300.0);
+    }
+    let after_texts: Vec<String> = f.texts().iter().map(|t| t.text.to_string()).collect();
+    assert!(
+        after_texts.iter().any(|t| t == "r50"),
+        "appending a row must not jump away from row 50: {after_texts:?}"
+    );
+}
+
+#[test]
+fn windowed_rows_with_margin_do_not_jump() {
+    let src = "View V() { var y: Float = 0.0 \
+        ScrollView #[width: 200, height: 200, row_height: 30, windowed: true, offset: (0, y)] { \
+            Column { for i in 0..200 { Box #[width: 180, height: 30, margin: 8] { Text(\"r{i}\") } } } } }";
+    let (mut interp, tree) = lower_named(src, "V");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let y = interp
+        .var_signal(&Symbol::intern("y"))
+        .unwrap_or_else(|| panic!("y"));
+    let mut f = byard_core::frame::RenderFrame::new();
+    let row_y = |frame: &byard_core::frame::RenderFrame, label: &str| {
+        frame
+            .texts()
+            .iter()
+            .find(|t| t.text == label)
+            .map(|t| t.y)
+    };
+    // Measure initial rows at y=0 before scrolling across a row boundary.
+    interp.write_var(y, Value::Float(0.0));
+    for _ in 0..4 {
+        interp.tick();
+        f.clear();
+        interp.render(&tree, &mut f, 400.0, 300.0);
+    }
+    interp.write_var(y, Value::Float(179.0));
+    for _ in 0..5 {
+        interp.tick();
+        f.clear();
+        interp.render(&tree, &mut f, 400.0, 300.0);
+    }
+    let Value::Float(off_before) = interp.peek(y) else {
+        panic!("expected float offset");
+    };
+    let y_before = row_y(&f, "r5").unwrap_or_else(|| {
+        let seen: Vec<_> = f.texts().iter().map(|t| (t.text.as_str(), t.y)).collect();
+        panic!("r5 before (off={off_before}): {seen:?}")
+    });
+    interp.write_var(y, Value::Float(181.0));
+    for _ in 0..5 {
+        interp.tick();
+        f.clear();
+        interp.render(&tree, &mut f, 400.0, 300.0);
+    }
+    let Value::Float(off_after) = interp.peek(y) else {
+        panic!("expected float offset");
+    };
+    let y_after = row_y(&f, "r5").unwrap_or_else(|| {
+        let seen: Vec<_> = f.texts().iter().map(|t| (t.text.as_str(), t.y)).collect();
+        panic!("r5 after (off={off_after}): {seen:?}")
+    });
+    assert!(
+        ((off_after - off_before) - 2.0).abs() < 1.0,
+        "offset jumped unexpectedly: before={off_before} after={off_after}"
+    );
+    assert!(
+        ((y_before - y_after) - 2.0).abs() < 1.0,
+        "margin row jumped unexpectedly: before={y_before} after={y_after}"
+    );
+}
+
+#[test]
+fn windowed_quiet_frames_keep_metrics_and_two_instances_rest() {
+    let src = "View V() { var y: Float = 0.0 \
+        ScrollView #[width: 200, height: 200, row_height: 30, windowed: true, offset: (0, y)] { \
+            Column { for i in 0..200 { Box #[width: 180, height: 90] { Text(\"r{i}\") } } } } }";
+    let (mut interp, tree) = lower_named(src, "V");
+    let y = interp
+        .var_signal(&Symbol::intern("y"))
+        .unwrap_or_else(|| panic!("y"));
+    let mut f = byard_core::frame::RenderFrame::new();
+    let mut at = 0.0;
+    while at <= 4500.0 {
+        interp.write_var(y, Value::Float(at));
+        for _ in 0..2 {
+            interp.tick();
+            f.clear();
+            interp.render(&tree, &mut f, 400.0, 300.0);
+        }
+        at += 100.0;
+    }
+    for k in 0..8 {
+        interp.tick();
+        f.clear();
+        interp.render(&tree, &mut f, 400.0, 300.0);
+        assert_eq!(interp.row_metrics.len(), 1, "quiet frame {k} lost metrics");
+    }
+
+    let two = "View L(h: Int) { var y: Float = 0.0 \
+        ScrollView #[width: 100, height: 100, row_height: 30, windowed: true, offset: (0, y)] { \
+            Column { for i in 0..100 { Box #[width: 80, height: h] { Text(\"{h}-{i}\") } } } } } \
+        View V() { Row { L(h: 50) L(h: 20) } }";
+    let (mut interp, tree) = lower_named(two, "V");
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    for _ in 0..6 {
+        interp.tick();
+        f.clear();
+        interp.render(&tree, &mut f, 400.0, 300.0);
+    }
+    assert_eq!(interp.row_metrics.len(), 2);
+    assert!(!interp.any_active, "two instances must settle");
+}
+
+#[test]
+fn windowed_fractional_row_heights_come_to_rest() {
+    for h in ["44.5", "30.7", "61.3", "29.5"] {
+        let src = format!(
+            "View V() {{ var y: Float = 0.0 \
+             ScrollView #[width: 200, height: 200, row_height: 30, windowed: true, offset: (0, y)] {{ \
+                 Column {{ for i in 0..500 {{ Box #[width: 180, height: {h}] {{ Text(\"r{{i}}\") }} }} }} }} }}"
+        );
+        let (mut interp, tree) = lower_named(&src, "V");
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        let y = interp
+            .var_signal(&Symbol::intern("y"))
+            .unwrap_or_else(|| panic!("y"));
+        let mut f = byard_core::frame::RenderFrame::new();
+        interp.write_var(y, Value::Float(3333.0));
+        let mut active_late = 0;
+        for step in 0..40 {
+            interp.tick();
+            f.clear();
+            interp.render(&tree, &mut f, 400.0, 300.0);
+            if step >= 10 && interp.any_active {
+                active_late += 1;
+            }
+        }
+        assert_eq!(
+            active_late, 0,
+            "fractional height {h} failed to settle ({active_late}/30 late active frames)"
+        );
+    }
+}

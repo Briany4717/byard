@@ -48,6 +48,29 @@ impl VariableHeights {
         }
     }
 
+    /// Resizes the tracked delta array while preserving previously measured
+    /// heights for rows `0..min(old, new)` and rebuilding the Fenwick tree in
+    /// linear time.
+    fn resize(&mut self, new_count: usize) {
+        let old_len = self.deltas.len();
+        if old_len == new_count {
+            return;
+        }
+        self.deltas.resize(new_count, 0.0);
+        if new_count < old_len {
+            self.total_delta = self.deltas.iter().map(|&d| f64::from(d)).sum();
+        }
+        self.bit.clear();
+        self.bit.resize(new_count + 1, 0.0);
+        for i in 1..=new_count {
+            self.bit[i] += f64::from(self.deltas[i - 1]);
+            let p = i + (i & i.wrapping_neg());
+            if p <= new_count {
+                self.bit[p] += self.bit[i];
+            }
+        }
+    }
+
     fn add(&mut self, index: usize, diff: f64) {
         let mut i = index + 1;
         while i < self.bit.len() {
@@ -122,13 +145,19 @@ impl RowMetrics {
         self.variable.is_some()
     }
 
-    /// Updates the row estimate and count, resetting measured deltas when
-    /// either changes.
+    /// Updates the row estimate and count. Measured deltas are preserved across
+    /// count changes (resized in place) and cleared only when the estimate
+    /// changes past `HEIGHT_EPS` or the list becomes empty.
     pub fn sync(&mut self, estimate: f32, count: usize) {
-        if (self.estimate - estimate).abs() > HEIGHT_EPS || self.count != count {
+        if (self.estimate - estimate).abs() > HEIGHT_EPS || count == 0 {
             self.estimate = estimate;
             self.count = count;
             self.variable = None;
+        } else if self.count != count {
+            self.count = count;
+            if let Some(var) = &mut self.variable {
+                var.resize(count);
+            }
         }
     }
 
@@ -198,8 +227,21 @@ impl RowMetrics {
                 bottom_spacer: 0.0,
             });
         }
+        let (eff_offset, eff_room) = if offset < 0.0 {
+            let remaining = room + offset;
+            if remaining <= 0.0 {
+                return Some(RowWindow {
+                    range: 0..0,
+                    top_spacer: 0.0,
+                    bottom_spacer: self.total_height(),
+                });
+            }
+            (0.0, remaining)
+        } else {
+            (offset, room)
+        };
         if self.variable.is_none() {
-            let range = rows_in_view(offset, room, self.estimate, self.count)?;
+            let range = rows_in_view(eff_offset, eff_room, self.estimate, self.count)?;
             let top_spacer = range.start as f32 * self.estimate;
             let bottom_spacer = (self.count - range.end) as f32 * self.estimate;
             return Some(RowWindow {
@@ -209,8 +251,8 @@ impl RowMetrics {
             });
         }
         let total = self.total_height();
-        let view = room.max(0.0);
-        let off = offset.clamp(0.0, (total - view).max(0.0));
+        let view = eff_room.max(0.0);
+        let off = eff_offset.clamp(0.0, (total - view).max(0.0));
         let first_vis = self.row_at(off).min(self.count.saturating_sub(1));
         let end_edge = off + view;
         let (last_idx, last_offset) = self.row_at_with_offset(end_edge);
@@ -460,11 +502,50 @@ mod tests {
         let (changed2, shift2) = metrics.record_batch(0, 0.0, &[80.0]);
         assert!(changed2);
         assert!((shift2).abs() < f32::EPSILON);
+        // Row 0 changed from 60.0 to 80.0 (+20.0).
+        let updated_prefix = expected_prefix + 20.0;
 
-        // Changing count or estimate resets back to uniform mode.
+        // Changing count preserves measured deltas and recomputes totals.
         metrics.sync(30.0, 50);
+        assert!(metrics.is_variable());
+        assert!((metrics.offset_of(20) - updated_prefix).abs() < 1e-3);
+        let shrunk_total = updated_prefix + 30.0 * 30.0;
+        assert!((metrics.total_height() - shrunk_total).abs() < 0.5);
+
+        // Appending rows preserves measured deltas for existing rows.
+        metrics.sync(30.0, 200);
+        assert!(metrics.is_variable());
+        assert!((metrics.offset_of(20) - updated_prefix).abs() < 1e-3);
+        let grown_total = updated_prefix + 180.0 * 30.0;
+        assert!((metrics.total_height() - grown_total).abs() < 0.5);
+
+        // Changing estimate or emptying the list resets back to uniform mode.
+        metrics.sync(40.0, 200);
         assert!(!metrics.is_variable());
-        assert!((metrics.total_height() - 1500.0).abs() < f32::EPSILON);
+        assert!((metrics.total_height() - 8000.0).abs() < f32::EPSILON);
+
+        let _ = metrics.record(0, 90.0);
+        assert!(metrics.is_variable());
+        metrics.sync(40.0, 0);
+        assert!(!metrics.is_variable());
+        assert!((metrics.total_height()).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn negative_offset_windows_only_visible_head_of_group() {
+        let metrics = RowMetrics::new(30.0, 100);
+        // Header is 400 px tall, scrolled to 300 px, viewport is 200 px:
+        // group starts at y=100, so 100 px of the group are visible.
+        let win = metrics.window(-100.0, 200.0).unwrap_or_else(|| panic!("win"));
+        assert_eq!(win.range.start, 0);
+        assert!(win.range.contains(&0));
+        assert!(win.range.end <= 10);
+        assert!((win.top_spacer).abs() < f32::EPSILON);
+        // Group completely below viewport.
+        let below = metrics.window(-300.0, 200.0).unwrap_or_else(|| panic!("below"));
+        assert_eq!(below.range, 0..0);
+        assert!((below.top_spacer).abs() < f32::EPSILON);
+        assert!((below.bottom_spacer - 3000.0).abs() < f32::EPSILON);
     }
 
     #[test]

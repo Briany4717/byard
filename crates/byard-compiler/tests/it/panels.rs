@@ -348,6 +348,25 @@ View Main() {{
     }
 }
 
+/// A launcher that shares its panel with the rest of a shell takes every key while
+/// it is open and only the ones of a click when it is not.
+#[test]
+fn a_keyboard_worked_out_as_the_program_runs_may_take_the_keys() {
+    let chosen = errors_of(
+        r#"
+View Main() {
+    var asking = false
+    var q = ""
+    Panel #[edge: top, keyboard: asking ? exclusive : on_demand] {
+        TextField #[bind: q]
+        Button("Ask") => asking = true
+    }
+}
+"#,
+    );
+    assert!(chosen.is_empty(), "{chosen:?}");
+}
+
 #[test]
 fn a_namespace_or_screen_that_reads_a_var_is_a_warning() {
     let errors = errors_of(

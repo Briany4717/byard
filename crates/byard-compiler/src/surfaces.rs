@@ -357,7 +357,13 @@ impl<'a> Walk<'a, '_> {
                 }
             }
         }
-        if matches!(word("keyboard").as_deref(), None | Some("none")) {
+        // A value worked out as the program runs may be one that takes the keys.
+        let keyless = match prop("keyboard") {
+            None => true,
+            Some(Expr::Ident(word, _)) => word.as_str() == "none",
+            Some(_) => false,
+        };
+        if keyless {
             let mut seen = Vec::new();
             self.takes_keys(&el.children, &mut seen, &mut Vec::new());
         }

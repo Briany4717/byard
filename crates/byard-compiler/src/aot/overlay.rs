@@ -352,42 +352,33 @@ impl<'a> Lower<'a> {
             return Ok(String::new());
         };
         let to_expr = self.resolve_anchor_expr(prop(to_attr)?, env)?;
-        let mut edge = "Below";
-        let mut align = "Start";
+        let mut edge = "AnchorEdge::Below".to_owned();
+        let mut align = "AnchorAlign::Start".to_owned();
         let mut gap = "0.0_f32".to_owned();
         let mut flip = "true".to_owned();
         let mut match_width = "None".to_owned();
         let mut dismiss = "None".to_owned();
         let mut strip_width = false;
 
+        const ANCHOR_EDGES: &[(&str, &str)] = &[
+            ("above", "AnchorEdge::Above"),
+            ("below", "AnchorEdge::Below"),
+            ("before", "AnchorEdge::Before"),
+            ("after", "AnchorEdge::After"),
+        ];
+        const ANCHOR_ALIGNS: &[(&str, &str)] = &[
+            ("start", "AnchorAlign::Start"),
+            ("center", "AnchorAlign::Center"),
+            ("end", "AnchorAlign::End"),
+        ];
+
         for attr in attrs.iter().copied() {
             match (&attr.kind, attr.name.as_str()) {
                 (AttrKind::Prop { .. }, "anchor_edge") => {
-                    edge = match token(prop(attr)?) {
-                        Some("above") => "Above",
-                        Some("below") => "Below",
-                        Some("before") => "Before",
-                        Some("after") => "After",
-                        _ => {
-                            return Err((
-                                attr.span,
-                                "anchor_edge must be `above`, `below`, `before` or `after`",
-                            ));
-                        }
-                    };
+                    edge = self.word(attr, ANCHOR_EDGES, env)?;
                 }
                 (AttrKind::Prop { .. }, "anchor_align") => {
-                    align = match token(prop(attr)?) {
-                        Some("start") => "Start",
-                        Some("center") => "Center",
-                        Some("end") => "End",
-                        _ => {
-                            return Err((
-                                attr.span,
-                                "anchor_align must be `start`, `center` or `end`",
-                            ));
-                        }
-                    };
+                    align = self.word(attr, ANCHOR_ALIGNS, env)?;
                 }
                 (AttrKind::Prop { .. }, "anchor_gap") => {
                     let val = self.compile_f64_prop(attr, env)?;
@@ -435,7 +426,7 @@ impl<'a> Lower<'a> {
         });
 
         Ok(format!(
-            "send(Node::AnchorTo {{ to: {to_expr}, edge: AnchorEdge::{edge}, align: AnchorAlign::{align}, gap: {gap}, flip: {flip}, match_width: {match_width}, dismiss: {dismiss} }});\n"
+            "send(Node::AnchorTo {{ to: {to_expr}, edge: {edge}, align: {align}, gap: {gap}, flip: {flip}, match_width: {match_width}, dismiss: {dismiss} }});\n"
         ))
     }
 }

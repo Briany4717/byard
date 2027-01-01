@@ -1,0 +1,12 @@
+//# edition: 2027
+type User = { email: Str?, age: Int? }
+View Main() {
+    var empty: User = {}
+    let users: List<User> = [{ email: "a" }, {}]
+    Column {
+        Text("{empty.age == none}")
+        for user in users {
+            when let email = user.email { Text(email) } else { Text("none") }
+        }
+    }
+}

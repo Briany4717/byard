@@ -193,6 +193,7 @@ enum EffectKind {
     Change,
     MemoryPressure,
     NotificationClick,
+    Open,
     Shortcut,
 }
 
@@ -2004,6 +2005,16 @@ impl<'a> Lower<'a> {
                 Member::Let { name, init, ty, .. } => {
                     env.styles.remove(name);
                     env.shadows.remove(name);
+                    // A wholly untracked let samples its initializer once per
+                    // mount, before lifecycle actions can change its inputs.
+                    if let Expr::Call { callee, args, .. } = init
+                        && matches!(callee.as_ref(), Expr::Ident(id, _) if id.as_str() == "untrack")
+                        && let [arg] = args.as_slice()
+                    {
+                        self.state(name, &arg.value, ty.as_ref(), &mut env)?;
+                        env.writable.remove(name);
+                        continue;
+                    }
                     let readers = self.readers(view, name.as_str());
                     self.bind_let(
                         name,
@@ -2635,22 +2646,18 @@ impl<'a> Lower<'a> {
                 self.lower_lifecycle(*kind, action, *span, env)?;
             }
             Member::Lifecycle {
-                kind: LifecycleKind::NotificationClick,
+                kind: kind @ (LifecycleKind::NotificationClick | LifecycleKind::Open),
                 binding,
                 action,
                 span,
             } => {
-                self.lower_notification_click(binding.as_ref(), action, *span, env)?;
-            }
-            Member::Lifecycle {
-                kind: LifecycleKind::Open,
-                span,
-                ..
-            } => {
-                return Err((
+                self.lower_system_event(
+                    matches!(kind, LifecycleKind::Open),
+                    binding.as_ref(),
+                    action,
                     *span,
-                    "deep links (`on open`) are not supported in native views; remove `on open`",
-                ));
+                    env,
+                )?;
             }
             Member::Lifecycle { span, .. } => {
                 return Err((*span, "unsupported lifecycle event in native view"));
@@ -3000,6 +3007,15 @@ impl<'a> Lower<'a> {
             })
         };
         match (elem_kind, key_expr) {
+            (
+                ElemKind {
+                    base: ScalarKind::Enum(id),
+                    optional: false,
+                },
+                Expr::Ident(key, _),
+            ) if key == var && self.expressions.enums()[id].is_plain() => {
+                Ok((format!("Key::Int(*({item_expr}) as i64)"), false))
+            }
             (ElemKind::STR, Expr::Ident(key, _)) if key == var => {
                 Ok((format!("Key::Str({item_expr})"), distinct(&[], Kind::Str)?))
             }
@@ -3483,32 +3499,52 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn lower_notification_click(
+    fn lower_system_event(
         &mut self,
+        open: bool,
         binding: Option<&'a Symbol>,
         action: &'a Expr,
         span: Span,
         env: &Bindings<'a>,
     ) -> Result<(), Failure> {
         let mut body_env = env.snapshot();
+        let mut setup = String::new();
         if let Some(binding) = binding {
-            let val = self.expressions.place(Kind::Str, "_event_id".to_owned());
+            let kind = if open {
+                let fields = ["url", "path"]
+                    .into_iter()
+                    .map(|name| expr::RecordFieldInfo {
+                        name: name.into(),
+                        kind: Kind::Str,
+                        optional: true,
+                    })
+                    .collect();
+                let id = self.expressions.add_synthetic_record(fields);
+                let _ = writeln!(
+                    setup,
+                    "let _event_id = ByldRec{id} {{ f0: _payload.0.map(|s| Str::Owned(s.to_owned())), f1: _payload.1.map(|s| Str::Owned(s.to_owned())) }};"
+                );
+                Kind::Record(id)
+            } else {
+                setup.push_str("let _event_id: Str = Str::Owned(String::from(_payload));\n");
+                Kind::Str
+            };
+            let val = self.expressions.place(kind, "_event_id".to_owned());
             body_env.writable.remove(binding);
             body_env.values.push_local(binding, val);
         }
         let body = self.handler(action, &body_env)?;
         let (_dynamic, mut action_code) = self.build_action_code(&body, env);
-        if binding.is_some() {
-            action_code.insert_str(
-                0,
-                "let _event_id: Str = Str::Owned(String::from(_payload));\n",
-            );
-        }
+        action_code.insert_str(0, &setup);
         let cur = self.cur_scope;
         let eid = self.model.effects.len();
         self.model.sites.push(("effect", span));
         self.model.effects.push(EffectMeta {
-            kind: EffectKind::NotificationClick,
+            kind: if open {
+                EffectKind::Open
+            } else {
+                EffectKind::NotificationClick
+            },
             action_code,
             dur_setup: String::new(),
             set_timer_code: String::new(),

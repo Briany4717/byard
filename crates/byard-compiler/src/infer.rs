@@ -6690,7 +6690,7 @@ fn is_none(e: &Expr) -> bool {
 
 /// Whether `e` is empty braces `{}` (parsed as an empty action block, also
 /// written for a record whose fields are all optional).
-fn is_empty_braces(e: &Expr) -> bool {
+pub(crate) fn is_empty_braces(e: &Expr) -> bool {
     matches!(
         e,
         Expr::Lambda { params, body, .. }

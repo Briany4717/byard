@@ -720,9 +720,12 @@ mod tests {
         )
         .expect("generate_path")
         .bitmap;
-        assert!(code.contains(&format!("static VECTOR_0: &[u8] = &{expected:?};")));
+        let mut literal = String::new();
+        crate::aot::rust::byte_literal(&mut literal, &expected);
+        assert!(code.contains(&format!("static VECTOR_0: &[u8] = {literal};")));
         assert!(code.contains("Node::CanvasVector { slot: 0, field: VECTOR_0,"));
         assert_eq!(compiled.vector_paths().count(), 0);
+        assert_eq!(compiled.into_vector_fields()[0].1.bitmap, expected);
     }
 
     #[test]

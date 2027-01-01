@@ -1593,6 +1593,15 @@ impl<'a> Expressions<'a> {
             Expr::Cast { value, ty, span } => {
                 let val = self.compile_in(value, scope, None)?;
                 let dst_ty = self.val_type_from_type(ty)?;
+                if let Kind::Enum(id) = dst_ty.kind
+                    && !dst_ty.optional
+                    && let Expr::StrLit(parts, _) = value.as_ref()
+                    && let [StrPart::Text(name)] = parts.as_slice()
+                    && let Some(variant) = self.enum_variant_index(id, name)
+                    && self.enums[id].variants[variant].fields.is_empty()
+                {
+                    return Ok(self.value(Kind::Enum(id), format!("ByldEnum{id}::V{variant}")));
+                }
                 let src_ty = ValType {
                     kind: val.kind,
                     optional: val.optional,
@@ -2175,6 +2184,17 @@ impl<'a> Expressions<'a> {
                     Ok(self.value(ret_kind, text))
                 }
             }
+            Expr::Lambda { span, .. }
+                if matches!(
+                    expected,
+                    Some(ValType {
+                        kind: Kind::Record(_),
+                        ..
+                    })
+                ) && crate::infer::is_empty_braces(expr) =>
+            {
+                self.compile_record(&[], None, *span, scope, expected)
+            }
             Expr::Lambda { span, .. } => {
                 Err((*span, "a lambda is only supported in a list method"))
             }
@@ -2538,6 +2558,45 @@ impl<'a> Expressions<'a> {
             }
             return Err(error);
         }
+        if op == BinOp::Add
+            && let (Kind::List(a), Kind::List(b)) = (left.kind, right.kind)
+            && a != b
+            && !left.optional
+            && !right.optional
+        {
+            let base = match (a.base, b.base) {
+                (a, b) if a == b => a,
+                (ScalarKind::Int, ScalarKind::Float) | (ScalarKind::Float, ScalarKind::Int) => {
+                    ScalarKind::Float
+                }
+                _ => return Err(error),
+            };
+            let elem = ElemKind {
+                base,
+                optional: a.optional || b.optional,
+            };
+            let mut items = |source: ElemKind, value| {
+                let mut iter = self.iter_copy_items(source, value);
+                if source.base != base {
+                    iter.push_str(if source.optional {
+                        ".map(|v| v.map(|n| n as f64))"
+                    } else {
+                        ".map(|n| n as f64)"
+                    });
+                }
+                if !source.optional && elem.optional {
+                    iter.push_str(".map(Some)");
+                }
+                iter
+            };
+            let lhs = items(a, left);
+            let rhs = items(b, right);
+            let ty = self.rust_elem_type(elem);
+            return Ok(self.value(
+                Kind::List(elem),
+                format!("std::borrow::Cow::<[{ty}]>::Owned(({lhs}).chain({rhs}).collect())"),
+            ));
+        }
         if left.kind != right.kind {
             return Err(error);
         }
@@ -2894,6 +2953,29 @@ impl<'a> Expressions<'a> {
         if let Kind::Map(map_id) = base_val.kind {
             return self.compile_map_index(base_val, map_id, index, span, scope);
         }
+        if base_val.kind == Kind::Str {
+            let idx = self.compile_in(index, scope, Some(ValType::plain(Kind::Int)))?;
+            if idx.kind != Kind::Int || idx.optional {
+                return Err((index.span(), "expected an integer text index"));
+            }
+            let nth = if self.root.editions.at(span) >= Edition::E2027 {
+                self.helpers |= HELPER_GRAPHEMES;
+                "byld_graphemes::split(_text).nth(_i).map(|s| Str::Owned(s.to_owned()))"
+            } else {
+                "_text.chars().nth(_i).map(|c| Str::Owned(c.to_string()))"
+            };
+            let source = self.code(base_val);
+            let text = if base_val.optional {
+                format!("({source}).as_deref()")
+            } else {
+                format!("Some(&*({source}))")
+            };
+            let code = format!(
+                "match ({text}, usize::try_from({})) {{ (Some(_text), Ok(_i)) => {nth}, _ => None }}",
+                self.code(idx)
+            );
+            return Ok(self.value_opt(Kind::Str, code));
+        }
         let Kind::List(elem) = base_val.kind else {
             return Err((span, "expected a list to index"));
         };
@@ -3016,6 +3098,8 @@ impl<'a> Expressions<'a> {
                     | "updateAt"
                     | "reverse"
                     | "enumerate"
+                    | "zip"
+                    | "chunk"
                     | "take"
                     | "skip"
                     | "slice"
@@ -3041,7 +3125,10 @@ impl<'a> Expressions<'a> {
         {
             return Ok(None);
         }
-        let receiver = self.compile_in(base, scope, None)?;
+        let expected = (method == "join"
+            && matches!(base, Expr::Array(items, _) if items.is_empty()))
+        .then_some(ValType::plain(Kind::List(ElemKind::STR)));
+        let receiver = self.compile_in(base, scope, expected)?;
         self.compile_method_value(receiver, method, args, span, scope)
     }
 
@@ -3187,6 +3274,8 @@ impl<'a> Expressions<'a> {
                 | "get"
                 | "reverse"
                 | "enumerate"
+                | "zip"
+                | "chunk"
                 | "take"
                 | "skip"
                 | "slice"
@@ -3292,6 +3381,47 @@ impl<'a> Expressions<'a> {
                     "; let mut _v = {vec_code}; if let Ok(_i) = usize::try_from(_i) && _i < _v.len() {{ _v[_i] = _item; }} std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
                 );
                 self.value(Kind::List(elem), text)
+            }
+            "zip" => {
+                let [arg] = args else {
+                    return Err(err);
+                };
+                let other = self.compile_in(&arg.value, scope, None)?;
+                let Kind::List(second) = other.kind else {
+                    return Err(err);
+                };
+                if other.optional {
+                    return Err(err);
+                }
+                let (record, ordered) = self.record_of(
+                    &[
+                        ("first", elem_kind, elem.optional),
+                        ("second", self.elem_to_kind(second), second.optional),
+                    ],
+                    span,
+                )?;
+                let (x, y) = if ordered { (0, 1) } else { (1, 0) };
+                let left = self.iter_copy_items(elem, base_val);
+                let right = self.iter_copy_items(second, other);
+                self.value(Kind::List(ElemKind {base: ScalarKind::Record(record),optional:false}),
+                    format!("std::borrow::Cow::<[ByldRec{record}]>::Owned(({left}).zip({right}).map(|(a,b)| ByldRec{record}{{ f{x}:a, f{y}:b }}).collect())"))
+            }
+            "chunk" => {
+                let [arg] = args else {
+                    return Err(err);
+                };
+                let width = self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Int)))?;
+                if width.kind != Kind::Int || width.optional {
+                    return Err(err);
+                }
+                let group = self.list_elem_from_val(base_val.kind, false).ok_or(err)?;
+                let suffix = self.copy_iter_suffix(elem);
+                let source = self.code(base_val);
+                let size = self.code(width);
+                let code = format!(
+                    "{{let _xs=&({source}); let _n={size}; std::borrow::Cow::<[std::borrow::Cow<'static,[{elem_ty}]>]>::Owned(if _n <= 0 {{ Vec::new() }} else {{ _xs.chunks(usize::try_from(_n).unwrap_or(usize::MAX)).map(|part| std::borrow::Cow::Owned(part.iter(){suffix}.collect())).collect() }})}}"
+                );
+                self.value(Kind::List(group), code)
             }
             "enumerate" => {
                 if !args.is_empty() {
@@ -4568,6 +4698,14 @@ impl<'a> Expressions<'a> {
         out: &mut String,
     ) -> Result<(), Failure> {
         let shows_collections = self.root.editions.at(expr.span()).saturates();
+        if spec.is_none() && matches!(expr, Expr::Array(items, _) if items.is_empty()) {
+            out.push_str(if shows_collections {
+                r#""[]""#
+            } else {
+                r#""""#
+            });
+            return Ok(());
+        }
         let value = self.compile_token(expr, scope, None)?;
         if value.kind == Kind::None {
             let _ = write!(out, r#"{{ let _ = {}; "" }}"#, self.code(value));
@@ -4893,7 +5031,7 @@ fn float_literal(f: f64) -> String {
 /// is more than a value to work out.
 pub(super) fn runs_action(expr: &Expr) -> bool {
     match expr {
-        Expr::Assign { .. } | Expr::Postfix { .. } | Expr::If { .. } => true,
+        Expr::Assign { .. } | Expr::Postfix { .. } | Expr::If { .. } | Expr::ForEach { .. } => true,
         Expr::Let { value, .. } => runs_action(value),
         Expr::Block(stmts, _) => stmts.split_last().is_some_and(|(last, before)| {
             runs_action(last)

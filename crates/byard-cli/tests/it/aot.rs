@@ -1334,16 +1334,6 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "View Main() { var xs = [1, 2, 3]\nColumn { Text(\"{xs.chunk(2)}\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
-        "View Main() { var xs = [1, 2, 3]\nColumn { Text(\"{xs.chunk(2).len}\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
         "View Main() { var xs = [1, 2]\nColumn { Button(\"Bad\") => xs = xs.insert(0, 9) } }",
         "error[",
     ),
@@ -3551,8 +3541,6 @@ fn unsupported_members_and_clock_uses_fail_strictly() {
         "View Main() {\n inject Store as s\n var x = \"\"\n Button(\"Go\") => s.get(\"k\") ok r => x = \"ok\"\n Column { Text(\"{x}\") }\n}",
         // Controller stream
         "View Main() {\n inject Page as page\n var title = \"\"\n on mount => {\n page.events() each e => title = e\n }\n Column { Text(\"{title}\") }\n}",
-        // Unsupported lifecycle variants
-        "View Main() {\n var x = \"\"\n on open(item) => x = item.url ?? \"\"\n Column { Text(\"{x}\") }\n}",
         // style, fn, route
         "View Main() {\n style { .a #[color: 0xFFFFFF] }\n Column { Text(\"hi\") }\n}",
         "View Main() {\n NavStack #[path: \"/a\"] {\n route \"/a\" { Text(\"a\") }\n }\n}",
@@ -3971,15 +3959,6 @@ const LAMBDA_REJECTIONS: &[(&str, &str)] = &[
         r#"Button("b") => xs = xs.map(x => n++)"#,
         "error[EffectInPureLambda]",
     ),
-    (
-        r#"Text("{xs.groupBy(x => x % 2).len}")"#,
-        "error[aot]: groupBy",
-    ),
-    (
-        r#"Text("{xs.zip(xs).map(e => e.first).len}")"#,
-        "error[aot]",
-    ),
-    (r#"Text("{xs.chunk(2).map(e => e.len).len}")"#, "error[aot]"),
     (r#"Text("{xs.map(twice).len}")"#, "error[aot]"),
     (r#"Text("{xs.map(x => none).len}")"#, "error[aot]"),
     (
@@ -4696,10 +4675,6 @@ fn nav_rejects_unsupported_properties_and_words_that_are_not_written() {
         (
             r#"View Main() { var p = "/" NavStack(path: p) #[transition: none, fuse: 4] { route "/" { Text("a") } } }"#,
             "unsupported native property",
-        ),
-        (
-            r#"View Main() { var x = "" on open(item) => x = item.url ?? "" Column { Text("{x}") } }"#,
-            "on open",
         ),
     ];
     for (source, expected) in cases {
@@ -8285,4 +8260,77 @@ fn main() {
 }
 "#,
     );
+}
+
+#[test]
+fn open_items_and_text_indexes_follow_the_edition() {
+    let project = Project::new("open-item");
+    let source = r#"
+View Main() {
+    var shown = ""
+    on open(item) => shown = item.url ?? item.path ?? ""
+    Text("{shown}|{shown[1] ?? "-"}|{shown[-1] ?? "-"}")
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(&output.stdout,r#"
+pub mod native;
+use native::*;
+fn main() {
+    let mut view=View::default();
+    for (url,path,expected) in [(None, Some("éx"), if EDITION=="2027" { "éx|x|-" } else { "éx|́|-" }), (Some("abc"),None,"abc|b|-")] {
+        assert!(view.open(url,path).unwrap().changed);
+        let mut text=String::new();
+        view.visit(|n| if let Node::Text{label,..}=n {text=label.to_string()});
+        assert_eq!(text,expected);
+    }
+}
+"#);
+    }
+}
+
+#[test]
+fn chunk_and_zip_keep_typed_items_in_order() {
+    let project = Project::new("group-lists");
+    let source = r#"
+View Main() {
+    var xs = [1, 2, 3]
+    Column {
+        Text("{xs.chunk(2)}")
+        Text("{xs.chunk(2).len}")
+        Text("{xs.chunk(2).map(e => e.len).len}")
+        Text("{xs.zip(xs).map(e => e.first).len}")
+        Text("{xs.zip(["a", "b"]).map(p => "{p.first}{p.second}").join(",")}")
+        Text("{xs.chunk(0).len}")
+        Text("{xs.groupBy(x => x % 2).len}")
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::*;
+fn main() {
+    let view=View::default();
+    let mut lines=Vec::new();
+    view.visit(|n| if let Node::Text{label,..}=n {lines.push(label.to_string())});
+    assert_eq!(lines,[if EDITION=="2027" {"[[1, 2], [3]]"} else {""},"2","2","3","1a,2b","0","2"]);
+}
+"#,
+        );
+    }
 }

@@ -328,6 +328,11 @@ pub trait View: Send + 'static {
     fn notification_click(&mut self, _id: &str) -> Option<Update> {
         None
     }
+    /// Deliver the OS item after URL routing, including plain file paths.
+    fn open(&mut self, _url: Option<&str>, _path: Option<&str>) -> Option<Update> {
+        None
+    }
+
     /// Whether any navigation stack in this view accepts OS URL intents (`deep_link: true`).
     fn accepts_deep_links(&self) -> bool {
         false
@@ -1141,12 +1146,11 @@ impl<V: View> Runtime<V> {
                 }
             }
             EventKind::Open => {
-                if let Some(InputPayload::Open(item)) = &event.payload
-                    && let Some(url) = item.url.as_deref()
-                    && let Some(update) = self.view.deep_link(url)
-                {
-                    Self::report_overflow(update.overflow);
-                    self.dirty |= update.changed;
+                if let Some(InputPayload::Open(item)) = &event.payload {
+                    for update in open_item(&mut self.view, item).into_iter().flatten() {
+                        Self::report_overflow(update.overflow);
+                        self.dirty |= update.changed;
+                    }
                 }
             }
             EventKind::WindowFocus if matches!(event.payload, Some(InputPayload::Bool(false))) => {
@@ -1619,7 +1623,7 @@ struct Host<V> {
     /// Notification clicks received before the engine starts (including launch args).
     pending_notification_clicks: Vec<String>,
     /// Deep-link URLs received before the engine starts (including launch args).
-    pending_deep_links: Vec<String>,
+    pending_opens: Vec<byard_core::OpenItem>,
     /// What the time of each event is counted from.
     started: std::time::Instant,
 }
@@ -1642,11 +1646,11 @@ impl<V> Host<V> {
                 ..Default::default()
             });
         }
-        for url in std::mem::take(&mut self.pending_deep_links) {
+        for item in std::mem::take(&mut self.pending_opens) {
             self.send(InputEvent {
                 surface: SurfaceId::MAIN,
                 kind: EventKind::Open,
-                payload: Some(InputPayload::Open(byard_core::OpenItem::url(url))),
+                payload: Some(InputPayload::Open(item)),
                 ..Default::default()
             });
         }
@@ -1827,17 +1831,14 @@ impl<V: View> PlatformHost for Host<V> {
     }
 
     fn on_open(&mut self, item: byard_core::OpenItem) {
-        let Some(url) = item.url else {
-            return;
-        };
         if self.engine.is_none() {
-            self.pending_deep_links.push(url);
+            self.pending_opens.push(item);
             return;
         }
         self.send(InputEvent {
             surface: SurfaceId::MAIN,
             kind: EventKind::Open,
-            payload: Some(InputPayload::Open(byard_core::OpenItem::url(url))),
+            payload: Some(InputPayload::Open(item)),
             ..Default::default()
         });
     }
@@ -2236,6 +2237,14 @@ impl<V: View> PlatformHost for Host<V> {
             ..Default::default()
         });
     }
+}
+
+fn open_item(view: &mut impl View, item: &byard_core::OpenItem) -> [Option<Update>; 2] {
+    let url = item.url.as_deref();
+    [
+        url.and_then(|url| view.deep_link(url)),
+        view.open(url, item.path.as_deref()),
+    ]
 }
 
 #[cfg(test)]
@@ -2761,7 +2770,7 @@ mod tests {
         let host = Host::<TimerView> {
             presenter: None,
             pending_notification_clicks: Vec::new(),
-            pending_deep_links: Vec::new(),
+            pending_opens: Vec::new(),
             registry: ControllerRegistry::new(),
             vector_acks: None,
             engine: None,
@@ -3139,7 +3148,7 @@ mod tests {
             asked: Window::default(),
             mods: KeyModifiers::default(),
             pending_notification_clicks: Vec::new(),
-            pending_deep_links: Vec::new(),
+            pending_opens: Vec::new(),
             started: std::time::Instant::now(),
         };
         host.on_notification_click("early-1".to_string());
@@ -3227,17 +3236,18 @@ mod tests {
             asked: Window::default(),
             mods: KeyModifiers::default(),
             pending_notification_clicks: Vec::new(),
-            pending_deep_links: Vec::new(),
+            pending_opens: Vec::new(),
             started: std::time::Instant::now(),
         };
         host.on_open(byard_core::OpenItem::path("/tmp/doc.txt"));
         host.on_open(byard_core::OpenItem::url("byard://detail/1"));
         host.on_open(byard_core::OpenItem::url("https://app.example/detail/2"));
         assert_eq!(
-            host.pending_deep_links,
+            host.pending_opens,
             vec![
-                "byard://detail/1".to_string(),
-                "https://app.example/detail/2".to_string(),
+                byard_core::OpenItem::path("/tmp/doc.txt"),
+                byard_core::OpenItem::url("byard://detail/1"),
+                byard_core::OpenItem::url("https://app.example/detail/2"),
             ]
         );
     }

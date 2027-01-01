@@ -126,7 +126,7 @@ impl App {
             asked: Window::default(),
             mods: KeyModifiers::default(),
             pending_notification_clicks: notification_click_from_arguments().into_iter().collect(),
-            pending_deep_links: deep_links_from_arguments(),
+            pending_opens: opens_from_arguments(),
             started: std::time::Instant::now(),
         };
         // As `App::run` does: Byard's own backend in a Wayland session, which winit
@@ -180,15 +180,19 @@ fn notification_click_from_args(args: impl IntoIterator<Item = String>) -> Optio
         })
 }
 
-fn deep_links_from_arguments() -> Vec<String> {
-    deep_links_from_args(std::env::args().skip(1))
+fn opens_from_arguments() -> Vec<byard_core::OpenItem> {
+    opens_from_args(std::env::args().skip(1))
 }
 
-fn deep_links_from_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+fn opens_from_args(args: impl IntoIterator<Item = String>) -> Vec<byard_core::OpenItem> {
     byard_core::OpenItem::from_args(args)
         .into_iter()
-        .filter_map(|item| item.url)
-        .filter(|url| !url.starts_with(NOTIFICATION_CLICK_PREFIX))
+        .filter(|item| {
+            !item
+                .url
+                .as_deref()
+                .is_some_and(|url| url.starts_with(NOTIFICATION_CLICK_PREFIX))
+        })
         .collect()
 }
 
@@ -240,9 +244,9 @@ mod tests {
     }
 
     #[test]
-    fn deep_links_from_args_extracts_urls_and_skips_flags_and_notifications() {
+    fn opens_from_args_extracts_urls_and_skips_flags_and_notifications() {
         assert_eq!(
-            super::deep_links_from_args([
+            super::opens_from_args([
                 "--flag".to_string(),
                 "byard-notification:dl-1".to_string(),
                 "byard://detail/7".to_string(),
@@ -250,8 +254,8 @@ mod tests {
                 "plain-word".to_string(),
             ]),
             vec![
-                "byard://detail/7".to_string(),
-                "https://app.example/item/2?utm=x".to_string(),
+                byard_core::OpenItem::url("byard://detail/7"),
+                byard_core::OpenItem::url("https://app.example/item/2?utm=x"),
             ]
         );
     }

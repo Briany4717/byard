@@ -39,6 +39,12 @@ pub trait WindowProgram {
         Vec::new()
     }
 
+    /// Handle an OS open request even before the first window exists.
+    /// Return false to let the targeted window handle it instead.
+    fn open_item(&mut self, _item: &byard_core::OpenItem) -> bool {
+        false
+    }
+
     /// Deliver system memory pressure once to the shared program model.
     fn memory_pressure(&mut self, _level: super::MemoryPressure) {}
 
@@ -358,6 +364,13 @@ impl<P: WindowProgram> WindowRuntime<P> {
         for event in events {
             if let Some(InputPayload::Screens(screens)) = &event.payload {
                 self.program.outputs(screens);
+                continue;
+            }
+            if event.kind == EventKind::Open
+                && let Some(InputPayload::Open(item)) = &event.payload
+                && self.program.open_item(item)
+            {
+                self.dispatch();
                 continue;
             }
             if event.kind == EventKind::MemoryPressure {

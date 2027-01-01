@@ -114,6 +114,20 @@ impl<V: WindowModel> WindowProgram for SharedProgram<V> {
         }
         update.changed
     }
+    fn open_item(&mut self, item: &byard_core::OpenItem) -> bool {
+        let mut state = self.state();
+        for update in super::open_item(&mut state.view, item)
+            .into_iter()
+            .flatten()
+        {
+            super::Runtime::<V>::report_overflow(update.overflow);
+            if update.changed {
+                state.revision = state.revision.wrapping_add(1);
+            }
+        }
+        true
+    }
+
     fn memory_pressure(&mut self, level: MemoryPressure) {
         let mut state = self.state();
         if let Some(update) = state.view.memory_pressure(level) {
@@ -157,6 +171,9 @@ impl<V: WindowModel> Content<V> {
 }
 
 impl<V: WindowModel> View for Content<V> {
+    fn take_init_overflow(&mut self) -> Option<Range<u32>> {
+        self.program.state().view.take_init_overflow()
+    }
     fn fonts(&self) -> FontTable {
         self.program.state().view.fonts()
     }
@@ -266,12 +283,16 @@ mod tests {
 
     #[derive(Default)]
     struct Model {
+        overflow: Option<Range<u32>>,
         key: usize,
         path: Vec<Target>,
         replies: Vec<(usize, usize, Vec<Target>)>,
     }
 
     impl View for Model {
+        fn take_init_overflow(&mut self) -> Option<Range<u32>> {
+            self.overflow.take()
+        }
         fn draw(&self, _: &mut Column<'_>) {}
         fn activate(&mut self, _: usize, _: &Details<'_>) -> Option<Range<u32>> {
             None
@@ -294,6 +315,16 @@ mod tests {
         fn select(&mut self, key: usize) {
             self.key = key;
         }
+    }
+
+    #[test]
+    fn mount_overflow_is_consumed_once_across_windows() {
+        let program = SharedProgram::new(Model {
+            overflow: Some(7..12),
+            ..Model::default()
+        });
+        assert_eq!(program.mount(&1).take_init_overflow(), Some(7..12));
+        assert_eq!(program.mount(&2).take_init_overflow(), None);
     }
 
     #[test]

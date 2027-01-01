@@ -5,6 +5,20 @@ use std::fmt::Write as _;
 
 pub(super) const SCHEMA: u32 = 22;
 
+// One byte string per asset keeps rustc from building an expression for
+// each sample. The emitted module remains usable without sidecar files.
+pub(super) fn byte_literal(out: &mut String, bytes: &[u8]) {
+    out.push_str("b\"");
+    for &byte in bytes {
+        match byte {
+            0 => out.push_str("\\0"),
+            b'\'' => out.push('\''),
+            _ => out.extend(byte.escape_ascii().map(char::from)),
+        }
+    }
+    out.push('"');
+}
+
 const NAV_HELPER: &str = r#"
 #[allow(dead_code)]
 #[derive(Default)]
@@ -761,6 +775,7 @@ pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
     let memory_pressure = lower.memory_pressure_effects();
     let mp_enum = lower.memory_pressure_enum();
     let notification_clicks = lower.notification_click_effects();
+    let opens = lower.effect_pattern(|kind| matches!(kind, super::EffectKind::Open));
     let shortcuts = lower.shortcuts();
     // What moves with the time keeps the time it was last told.
     let timed = lower.has_effects || model.uses_clock || faded.is_some();
@@ -794,7 +809,9 @@ pub(super) fn emit(lower: &Lower<'_>, app: Option<&super::App<'_>>) -> String {
         out.push_str("_=>(0,\"\",&[]),}}\n");
     }
     for (slot, field) in lower.fields.iter().enumerate() {
-        let _ = writeln!(out, "static VECTOR_{slot}: &[u8] = &{field:?};");
+        let _ = write!(out, "static VECTOR_{slot}: &[u8] = ");
+        byte_literal(&mut out, field);
+        out.push_str(";\n");
     }
     out.push_str(
         r#"
@@ -1840,6 +1857,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         if notification_clicks.is_some() {
             out.push_str("notification_clicks: Vec<(usize, usize)>,\n");
         }
+        if opens.is_some() {
+            out.push_str("opens: Vec<(usize, usize)>,\n");
+        }
         if shortcuts.is_some() {
             out.push_str(
                 "shortcuts: Vec<ByldShortcut>,\nheld_keys: std::collections::HashSet<String>,\n",
@@ -1927,6 +1947,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             }
             if notification_clicks.is_some() {
                 out.push_str("notification_clicks: Vec::new(),");
+            }
+            if opens.is_some() {
+                out.push_str("opens: Vec::new(),");
             }
             if shortcuts.is_some() {
                 out.push_str("shortcuts: Vec::new(), held_keys: std::collections::HashSet::new(),");
@@ -2023,6 +2046,9 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             }
             if notification_clicks.is_some() {
                 out.push_str("notification_clicks: Vec::new(),");
+            }
+            if opens.is_some() {
+                out.push_str("opens: Vec::new(),");
             }
             if shortcuts.is_some() {
                 out.push_str("shortcuts: Vec::new(), held_keys: std::collections::HashSet::new(),");
@@ -2206,6 +2232,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 "if matches!(_eid, {nc}) {{ self.notification_clicks.retain(|&(e, t)| (e, t) != (_eid, _tok)); }}"
             );
         }
+        if let Some(nc) = &opens {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {nc}) {{ self.opens.retain(|&(e, t)| (e, t) != (_eid, _tok)); }}"
+            );
+        }
         if let Some(shortcuts) = &shortcuts {
             let _ = writeln!(
                 out,
@@ -2229,6 +2261,12 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             let _ = writeln!(
                 out,
                 "if matches!(_eid, {nc}) {{ self.notification_clicks.push((_eid, _tok)); }}"
+            );
+        }
+        if let Some(nc) = &opens {
+            let _ = writeln!(
+                out,
+                "if matches!(_eid, {nc}) {{ self.opens.push((_eid, _tok)); }}"
             );
         }
         if let Some(shortcuts) = &shortcuts {
@@ -2270,6 +2308,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                         super::EffectKind::Change => watches,
                         super::EffectKind::MemoryPressure
                         | super::EffectKind::NotificationClick
+                        | super::EffectKind::Open
                         | super::EffectKind::Shortcut => false,
                     };
                     want.then_some((eid, fx.action_code.as_str()))
@@ -2366,10 +2405,30 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
                 "    /// Deliver a system memory-pressure level (`\"moderate\"` or `\"critical\"`) to mounted `on memory_pressure` handlers.\n    #[allow(unused_mut, unused_variables)]\n    pub fn memory_pressure(&mut self, level: &str) -> Option<Update> {{\n        if self.memory_pressure.is_empty() {{ return None; }}\n        let _payload = match level {{\n            \"moderate\" => ByldEnum{mp_id}::V{moderate_idx},\n            \"critical\" => ByldEnum{mp_id}::V{critical_idx},\n            _ => return None,\n        }};\n        let mut update = Update {{ changed: false, overflow: None{unhandled} }};\n        for _i in 0..self.memory_pressure.len() {{\n            let (_eid, _tok) = self.memory_pressure[_i];\n            self.run_memory_pressure(_eid, _tok, _payload, &mut update);\n        }}\n        if update.changed {{ self.settle(&mut update); }}\n        Some(update)\n    }}"
             );
         }
-        if notification_clicks.is_some() {
+        for (present, name, payload, args, value, is_open) in [
+            (
+                notification_clicks.is_some(),
+                "notification_click",
+                "&str",
+                "id: &str",
+                "id",
+                false,
+            ),
+            (
+                opens.is_some(),
+                "open",
+                "(Option<&str>, Option<&str>)",
+                "url: Option<&str>, path: Option<&str>",
+                "(url, path)",
+                true,
+            ),
+        ] {
+            if !present {
+                continue;
+            }
             let _ = writeln!(
                 out,
-                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn run_notification_click(&mut self, effect: usize, _token: usize, _payload: &str, update: &mut Update) {{"
+                "#[allow(dead_code, unused_mut, unused_variables, unused_assignments, clippy::double_parens, clippy::unreadable_literal, clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::needless_borrow, clippy::redundant_closure_call, clippy::used_underscore_binding, clippy::no_effect_underscore_binding)]\nfn run_{name}(&mut self, effect: usize, _token: usize, _payload: {payload}, update: &mut Update) {{"
             );
             if model.uses_clock {
                 out.push_str("let _clock = self.clock;\nlet _now_ms = self.now_ms;\n");
@@ -2379,7 +2438,10 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             }
             out.push_str("match effect {\n");
             for (eid, fx) in model.effects.iter().enumerate() {
-                if matches!(fx.kind, super::EffectKind::NotificationClick) {
+                if matches!(
+                    (&fx.kind, is_open),
+                    (super::EffectKind::NotificationClick, false) | (super::EffectKind::Open, true)
+                ) {
                     let _ = writeln!(
                         out,
                         "{eid} => {{ let _ = (|| -> Option<()> {{ {} Some(()) }})(); }}",
@@ -2390,7 +2452,7 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
             out.push_str("_ => {}\n}\n}\n");
             let _ = writeln!(
                 out,
-                "    /// Deliver a clicked notification's `id` to mounted `on notification_click` handlers.\n    #[allow(unused_mut, unused_variables)]\n    pub fn notification_click(&mut self, id: &str) -> Option<Update> {{\n        if self.notification_clicks.is_empty() {{ return None; }}\n        let mut update = Update {{ changed: false, overflow: None{unhandled} }};\n        for _i in 0..self.notification_clicks.len() {{\n            let (_eid, _tok) = self.notification_clicks[_i];\n            self.run_notification_click(_eid, _tok, id, &mut update);\n        }}\n        if update.changed {{ self.settle(&mut update); }}\n        Some(update)\n    }}"
+                "    /// Deliver a system event to mounted handlers.\n    #[allow(unused_mut, unused_variables)]\n    pub fn {name}(&mut self, {args}) -> Option<Update> {{\n        if self.{name}s.is_empty() {{ return None; }}\n        let mut update = Update {{ changed: false, overflow: None{unhandled} }};\n        for _i in 0..self.{name}s.len() {{\n            let (_eid, _tok) = self.{name}s[_i];\n            self.run_{name}(_eid, _tok, {value}, &mut update);\n        }}\n        if update.changed {{ self.settle(&mut update); }}\n        Some(update)\n    }}"
             );
         }
         if shortcuts.is_some() {
@@ -2877,6 +2939,9 @@ self.act(action,&Details{reply:reply.as_ref(),..Details::default()}).map(|u|byar
             out.push_str(
                 "    fn memory_pressure(&mut self, level: byard_platform::aot::MemoryPressure) -> Option<byard_platform::aot::Update> {\n        View::memory_pressure(self, level.as_str()).map(|update| byard_platform::aot::Update {\n            changed: update.changed,\n            overflow: update.overflow,\n        })\n    }\n",
             );
+        }
+        if opens.is_some() {
+            out.push_str("    fn open(&mut self, url: Option<&str>, path: Option<&str>) -> Option<byard_platform::aot::Update> {\n        View::open(self, url, path).map(|update| byard_platform::aot::Update { changed: update.changed, overflow: update.overflow })\n    }\n");
         }
         if lower.has_deep_links() {
             out.push_str(

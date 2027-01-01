@@ -73,6 +73,7 @@ mod looping_example;
 mod memory_pressure;
 mod menus;
 mod modal_overlay;
+mod motion_values;
 mod native_view_async;
 mod native_view_commands;
 mod native_view_element;

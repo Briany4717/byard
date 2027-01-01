@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The numbers of a curve may change.** `anim.spring(stiffness: k, damping_ratio: 1.0 - bounce)` and `anim.ease(ms)` take any expression, so a program can let a person say how much things bounce and how fast they go. They had to be written out.
 - **A password in a `TextField`.** `secret: true` draws a dot for each character and keeps the text from the clipboard, from screen readers, which say it is a password and how long it is, and from what the input method learns. `frame::TextInputState` has a `secret` for a host of its own.
 - **A caret the program moves.** `caret: at` on a `TextField` is where its caret is, and `caret: (from, to)` what is selected. The `var`s are read and written, an action that writes the text leaves the caret where they say, and the selection shows without focus, for the result of a search.
 - **`selectable: true` on a `Text`.** The pointer selects in it, two presses take a word and three a line, and `mod+c` copies. Only the text something is selected in keeps its glyphs.

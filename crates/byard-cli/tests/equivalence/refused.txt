@@ -462,6 +462,7 @@ unsupported native property: `shrink`
 unsupported native property: `tap`
     docs/guide/src/events-and-actions.md#writing-a-handler
     docs/guide/src/motion.md#colours-and-gradients-2
+    docs/guide/src/motion.md#curves
 
 unsupported native property: `weight`
     docs/guide/src/layout.md#layout

@@ -4538,6 +4538,7 @@ impl Checker<'_> {
             }
             Expr::Animated { value, anim, .. } => {
                 self.word(anim);
+                self.check_curve_numbers(anim);
                 self.check_expr(value)
             }
             Expr::KeyframeStep { value, .. } => self.check_expr(value),
@@ -6371,6 +6372,38 @@ impl Checker<'_> {
                 let params = params.iter().map(|p| self.resolve_type(p)).collect();
                 let ret = ret.as_ref().map(|r| Box::new(self.resolve_type(r)));
                 Ty::Fn(params, ret)
+            }
+        }
+    }
+
+    /// Reports a value that is surely no number where a curve takes one
+    /// (`anim.spring(stiffness: name)`).
+    fn check_curve_numbers(&mut self, curve: &Expr) {
+        let Expr::Call { callee, args, .. } = curve else {
+            return;
+        };
+        if !matches!(callee.as_ref(), Expr::Member { base, .. }
+            if matches!(base.as_ref(), Expr::Ident(name, _) if name.as_str() == "anim"))
+        {
+            return;
+        }
+        for arg in args {
+            let takes_a_number = arg.name.as_ref().is_some_and(|name| {
+                matches!(
+                    name.as_str(),
+                    "stiffness" | "damping" | "damping_ratio" | "initial_velocity" | "duration"
+                )
+            });
+            // One written wrong is told where the curve is read.
+            if !takes_a_number || matches!(arg.value, Expr::StrLit(..)) {
+                continue;
+            }
+            let found = self.silent_type(&arg.value);
+            if is_concrete(&found) && !matches!(found, Ty::Int | Ty::Float) {
+                self.errors.push(CompileError::AttributeTypeMismatch {
+                    span: arg.value.span(),
+                    expected: format!("a number, and this is `{}`", ty_name(&found)),
+                });
             }
         }
     }

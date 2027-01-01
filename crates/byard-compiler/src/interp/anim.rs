@@ -16,7 +16,8 @@
 //! `byard-core`'s `frame` owns the repeat/keyframe time arithmetic.
 
 use crate::diagnostics::{CompileError, Span};
-use crate::interp::theme::{MotionToken, Theme};
+use crate::interp::env::{Env, Value};
+use crate::interp::theme::{MotionToken, Theme, spring_damping};
 use crate::parser::ast::{Arg, Expr};
 use crate::symbol::Symbol;
 use crate::util::closest_match;
@@ -205,6 +206,71 @@ pub struct KeyframeTrack<'a> {
     pub restart: Option<&'a Expr>,
 }
 
+/// What a curve is resolved with besides its own words.
+#[derive(Clone, Copy, Default)]
+pub struct Known<'a> {
+    /// The active theme, whose motion tokens are curves and durations.
+    pub theme: Option<&'a Theme>,
+    /// The scope the curve is written in, which says which names are the theme:
+    /// `t.durationShort2` is a token and `settings.speed` a value. Without one
+    /// every `a.b` is taken for a token.
+    pub scope: Option<&'a Env<'a>>,
+    /// What the numbers that are not written out come to, by where they are
+    /// ([`unwritten_numbers`]). `None` while a program is only checked: each
+    /// stands for a number that is not known yet.
+    pub values: Option<&'a [(Span, f64)]>,
+}
+
+impl Known<'_> {
+    fn is_theme(self, name: &Symbol) -> bool {
+        self.scope
+            .is_none_or(|env| matches!(env.lookup(name), Some(Value::Theme(_))))
+    }
+}
+
+/// The softest and the least damped a spring is when a program works it out.
+/// Below them it would take minutes to arrive, or never would, and every frame
+/// until then is drawn.
+const SOFTEST: f32 = 1.0;
+const LEAST_RATIO: f32 = 0.05;
+
+/// Calls `each` with every number of the curve `anim` that is worked out as the
+/// program runs: not written out, and not a token of the theme. The modifiers
+/// that take an expression of their own (`delay:`, `from:`, `restart:` and the
+/// index of a stagger) are not among them.
+pub fn unwritten_numbers<'e>(anim: &'e Expr, scope: &Env<'_>, each: &mut impl FnMut(&'e Expr)) {
+    let Expr::Call { callee, args, .. } = anim else {
+        return;
+    };
+    let staggers = match callee.as_ref() {
+        Expr::Member { base, field, .. } if is_anim_base(base) => field.as_str() == "stagger",
+        Expr::Ident(..) => false,
+        _ => return,
+    };
+    for (at, arg) in args.iter().enumerate() {
+        let number = match arg.name.as_ref().map(Symbol::as_str) {
+            Some(
+                "stiffness" | "damping" | "damping_ratio" | "initial_velocity" | "duration"
+                | "step",
+            ) => true,
+            Some("base") => false,
+            Some(_) => continue,
+            None => !staggers || at == 1,
+        };
+        match &arg.value {
+            Expr::IntLit(..) | Expr::FloatLit(..) | Expr::KeyframeStep { .. } => {}
+            curve @ Expr::Call { .. } if staggers && !number => {
+                unwritten_numbers(curve, scope, each);
+            }
+            Expr::Member { base, .. }
+                if matches!(base.as_ref(), Expr::Ident(name, _)
+                    if matches!(scope.lookup(name), Some(Value::Theme(_)))) => {}
+            value if number => each(value),
+            _ => {}
+        }
+    }
+}
+
 /// The closed set of curve names, for the unknown-curve suggestion.
 const CURVE_NAMES: &[&str] = &[
     "linear",
@@ -261,7 +327,7 @@ const SEGMENT_EASINGS: &[(&str, u32)] = &[
 /// Returns the first diagnostic encountered (not an `anim.*` call, unknown
 /// curve, or a bad argument list).
 pub fn resolve_curve(anim: &Expr) -> Result<Curve, CompileError> {
-    resolve_curve_in(anim, None)
+    resolve_curve_in(anim, Known::default())
 }
 
 /// [`resolve_curve`] with the active theme, so a motion token (`t.springSpatialFast`,
@@ -270,8 +336,8 @@ pub fn resolve_curve(anim: &Expr) -> Result<Curve, CompileError> {
 /// # Errors
 ///
 /// As [`resolve_motion_in`].
-pub fn resolve_curve_in(anim: &Expr, theme: Option<&Theme>) -> Result<Curve, CompileError> {
-    resolve_motion_in(anim, theme).map(|spec| spec.curve)
+pub fn resolve_curve_in(anim: &Expr, known: Known<'_>) -> Result<Curve, CompileError> {
+    resolve_motion_in(anim, known).map(|spec| spec.curve)
 }
 
 /// Resolves the `anim` side of a `with` clause into a typed, validated
@@ -290,7 +356,7 @@ pub fn resolve_curve_in(anim: &Expr, theme: Option<&Theme>) -> Result<Curve, Com
 /// curve, a bad argument list, or `anim.keyframes` used after `with`, keyframes
 /// carry their own values and belong in value position).
 pub fn resolve_motion(anim: &Expr) -> Result<MotionSpec<'_>, CompileError> {
-    resolve_motion_in(anim, None)
+    resolve_motion_in(anim, Known::default())
 }
 
 /// [`resolve_motion`] with the active theme (RFC-0053): a member of the injected
@@ -305,9 +371,9 @@ pub fn resolve_motion(anim: &Expr) -> Result<MotionSpec<'_>, CompileError> {
 /// wrong kind.
 pub fn resolve_motion_in<'a>(
     anim: &'a Expr,
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Result<MotionSpec<'a>, CompileError> {
-    if let Some(curve) = token_curve(anim, theme)? {
+    if let Some(curve) = token_curve(anim, known)? {
         return Ok(MotionSpec::once(curve));
     }
     let (name, name_span, args) = destructure_anim_call(anim, true)?;
@@ -320,10 +386,10 @@ pub fn resolve_motion_in<'a>(
         });
     }
     if name.as_str() == "stagger" {
-        return resolve_stagger(args, name_span, theme);
+        return resolve_stagger(args, name_span, known);
     }
-    let (curve_args, mods) = split_modifiers(args, theme)?;
-    let curve = resolve_named_curve(name, name_span, &curve_args, mods.duration_ms, theme)?;
+    let (curve_args, mods) = split_modifiers(args, known)?;
+    let curve = resolve_named_curve(name, name_span, &curve_args, mods.duration_ms, known)?;
     Ok(MotionSpec {
         curve,
         repeat: mods.repeat.unwrap_or_default(),
@@ -345,20 +411,20 @@ pub fn resolve_motion_in<'a>(
 /// out-of-range percentages, a missing `duration:`, an unknown easing name) or
 /// [`CompileError::TooManyKeyframes`] past the RFC's step cap.
 pub fn resolve_keyframes(expr: &Expr) -> Option<Result<KeyframeTrack<'_>, CompileError>> {
-    resolve_keyframes_in(expr, None)
+    resolve_keyframes_in(expr, Known::default())
 }
 
 /// [`resolve_keyframes`] with the active theme, so the track's `duration:` may be
 /// a duration token (`duration: t.durationMedium2`, RFC-0053).
 pub fn resolve_keyframes_in<'a>(
     expr: &'a Expr,
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Option<Result<KeyframeTrack<'a>, CompileError>> {
     let (name, name_span, args) = destructure_anim_call(expr, true).ok()?;
     if name.as_str() != "keyframes" {
         return None;
     }
-    Some(resolve_keyframe_args(args, name_span, theme))
+    Some(resolve_keyframe_args(args, name_span, known))
 }
 
 /// Whether `expr` is an `anim.keyframes(…)` call, the cheap shape test the
@@ -384,9 +450,9 @@ pub fn is_keyframes_call(expr: &Expr) -> bool {
 fn resolve_keyframe_args<'a>(
     args: &'a [Arg],
     call_span: Span,
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Result<KeyframeTrack<'a>, CompileError> {
-    let (step_args, mods) = split_modifiers(args, theme)?;
+    let (step_args, mods) = split_modifiers(args, known)?;
     let mut steps = Vec::with_capacity(step_args.len());
     for arg in &step_args {
         let Expr::KeyframeStep {
@@ -469,13 +535,13 @@ fn resolve_keyframe_args<'a>(
 fn resolve_stagger<'a>(
     args: &'a [Arg],
     call_span: Span,
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Result<MotionSpec<'a>, CompileError> {
     const FIELDS: [&str; 3] = ["base", "step", "index"];
     // Modifiers may sit on the stagger itself (`anim.stagger(spring(), 90ms, i,
     // restart: attempt)`) as well as on its base curve, the outer position is
     // the natural place for `restart:`, which is about the cascade, not the curve.
-    let (args, stagger_mods) = split_modifiers(args, theme)?;
+    let (args, stagger_mods) = split_modifiers(args, known)?;
     let mut slots: [Option<&Expr>; 3] = [None; 3];
     for (position, arg) in args.iter().enumerate() {
         let slot = match &arg.name {
@@ -511,15 +577,15 @@ fn resolve_stagger<'a>(
     // The base curve may be written bare (`spring()`) inside `stagger`, since
     // the `anim.` namespace is already established by the enclosing call.
     // A spring token is a base curve too (`anim.stagger(t.springSpatialFast, 50ms, i)`).
-    let (curve, mods) = if let Some(curve) = token_curve(base, theme)? {
+    let (curve, mods) = if let Some(curve) = token_curve(base, known)? {
         (curve, Modifiers::default())
     } else {
         let (name, name_span, curve_args) = destructure_anim_call(base, false)?;
-        let (curve_args, mods) = split_modifiers(curve_args, theme)?;
-        let curve = resolve_named_curve(name, name_span, &curve_args, mods.duration_ms, theme)?;
+        let (curve_args, mods) = split_modifiers(curve_args, known)?;
+        let curve = resolve_named_curve(name, name_span, &curve_args, mods.duration_ms, known)?;
         (curve, mods)
     };
-    let step_ms = duration_literal(step, "anim.stagger's step", theme)?;
+    let step_ms = duration_literal(step, "anim.stagger's step", known)?;
     Ok(MotionSpec {
         curve,
         repeat: mods.repeat.unwrap_or_default(),
@@ -571,7 +637,7 @@ struct Modifiers<'a> {
 /// shared RFC-0025 modifiers, validating each modifier's value.
 fn split_modifiers<'a>(
     args: impl IntoIterator<Item = &'a Arg>,
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Result<(ArgList<'a>, Modifiers<'a>), CompileError> {
     let mut rest = ArgList::new();
     let mut mods = Modifiers::default();
@@ -604,7 +670,7 @@ fn split_modifiers<'a>(
             }
             "reverse" => mods.reverse = Some(bool_literal(&arg.value, "reverse")?),
             "delay" => mods.delay = Some(&arg.value),
-            "duration" => mods.duration_ms = Some(duration_literal(&arg.value, "duration", theme)?),
+            "duration" => mods.duration_ms = Some(duration_literal(&arg.value, "duration", known)?),
             "from" => mods.from = Some(&arg.value),
             "restart" => mods.restart = Some(&arg.value),
             _ => rest.push(arg),
@@ -651,8 +717,8 @@ fn bool_literal(expr: &Expr, name: &str) -> Result<bool, CompileError> {
 /// Reads a duration literal as whole milliseconds (`200ms`, `1.5s`, or a bare
 /// integer count of ms), rejecting a fractional or out-of-range value rather
 /// than silently truncating it.
-fn duration_literal(expr: &Expr, what: &str, theme: Option<&Theme>) -> Result<u32, CompileError> {
-    if let Some(ms) = token_duration(expr, theme)? {
+fn duration_literal(expr: &Expr, what: &str, known: Known<'_>) -> Result<u32, CompileError> {
+    if let Some(ms) = token_duration(expr, known)? {
         return Ok(ms);
     }
     match expr {
@@ -660,6 +726,7 @@ fn duration_literal(expr: &Expr, what: &str, theme: Option<&Theme>) -> Result<u3
             span: *span,
             message: format!("`{what}` must be between 0 and {} milliseconds", u32::MAX),
         }),
+        value if is_worked_out(value) => unwritten_ms(value, known),
         // `200.5` folds to a `FloatLit`; a duration must be whole ms.
         Expr::FloatLit(_, span) => Err(CompileError::InvalidAnimation {
             span: *span,
@@ -667,7 +734,9 @@ fn duration_literal(expr: &Expr, what: &str, theme: Option<&Theme>) -> Result<u3
         }),
         other => Err(CompileError::InvalidAnimation {
             span: other.span(),
-            message: format!("`{what}` must be a duration literal, e.g. `200ms` or `1.5s`"),
+            message: format!(
+                "`{what}` must be a duration, e.g. `200ms`, `1.5s` or an `Int` of milliseconds"
+            ),
         }),
     }
 }
@@ -680,18 +749,18 @@ fn resolve_named_curve(
     name_span: Span,
     args: &[&Arg],
     duration_ms: Option<u32>,
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Result<Curve, CompileError> {
     let ease = |kind| -> Result<Curve, CompileError> {
         Ok(Curve::Ease {
-            ms: single_duration(args, name_span, name.as_str(), duration_ms, theme)?,
+            ms: single_duration(args, name_span, name.as_str(), duration_ms, known)?,
             kind,
         })
     };
     match name.as_str() {
-        "spring" => resolve_spring(args, name_span),
+        "spring" => resolve_spring(args, known),
         "linear" => Ok(Curve::Linear {
-            ms: single_duration(args, name_span, "linear", duration_ms, theme)?,
+            ms: single_duration(args, name_span, "linear", duration_ms, known)?,
         }),
         "ease" | "easeInOut" => ease(EaseKind::InOut),
         "easeIn" => ease(EaseKind::In),
@@ -769,9 +838,9 @@ fn motion_token(
     base: &Symbol,
     field: &Symbol,
     span: Span,
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Result<MotionToken, CompileError> {
-    let Some(theme) = theme else {
+    let Some(theme) = known.theme else {
         return Err(not_a_curve(span));
     };
     let f = field.as_str();
@@ -801,11 +870,11 @@ fn motion_token(
 
 /// The curve a spring token stands for, `None` when `expr` is not a token
 /// reference at all.
-fn token_curve(expr: &Expr, theme: Option<&Theme>) -> Result<Option<Curve>, CompileError> {
+fn token_curve(expr: &Expr, known: Known<'_>) -> Result<Option<Curve>, CompileError> {
     let Some((base, field, span)) = token_ref(expr) else {
         return Ok(None);
     };
-    match motion_token(base, field, span, theme)? {
+    match motion_token(base, field, span, known)? {
         MotionToken::Spring { stiffness, damping } => Ok(Some(Curve::Spring {
             stiffness,
             damping,
@@ -822,11 +891,12 @@ fn token_curve(expr: &Expr, theme: Option<&Theme>) -> Result<Option<Curve>, Comp
 
 /// The milliseconds a duration token stands for, `None` when `expr` is not a
 /// token reference at all.
-fn token_duration(expr: &Expr, theme: Option<&Theme>) -> Result<Option<u32>, CompileError> {
-    let Some((base, field, span)) = token_ref(expr) else {
+fn token_duration(expr: &Expr, known: Known<'_>) -> Result<Option<u32>, CompileError> {
+    let Some((base, field, span)) = token_ref(expr).filter(|(base, ..)| known.is_theme(base))
+    else {
         return Ok(None);
     };
-    match motion_token(base, field, span, theme)? {
+    match motion_token(base, field, span, known)? {
         MotionToken::Duration(ms) => Ok(Some(ms)),
         MotionToken::Spring { .. } => Err(CompileError::InvalidAnimation {
             span,
@@ -845,7 +915,7 @@ fn is_anim_base(base: &Expr) -> bool {
 /// is written `damping:` (the coefficient) or `damping_ratio:` (1.0 is no
 /// bounce, less bounces, RFC-0053), never both; a ratio becomes the coefficient
 /// `2 * ratio * sqrt(stiffness)` whatever order the arguments came in.
-fn resolve_spring(args: &[&Arg], call_span: Span) -> Result<Curve, CompileError> {
+fn resolve_spring(args: &[&Arg], known: Known<'_>) -> Result<Curve, CompileError> {
     let Curve::Spring {
         mut stiffness,
         mut damping,
@@ -869,7 +939,7 @@ fn resolve_spring(args: &[&Arg], call_span: Span) -> Result<Curve, CompileError>
         // reports "did you mean `reverse`?" rather than complaining that `true`
         // is not a number.
         match name.as_str() {
-            "stiffness" => stiffness = literal_f32(&arg.value)?,
+            "stiffness" => stiffness = number_f32(&arg.value, known, stiffness)?,
             "damping" | "damping_ratio" => {
                 if damping_written {
                     return Err(CompileError::InvalidAnimation {
@@ -881,14 +951,13 @@ fn resolve_spring(args: &[&Arg], call_span: Span) -> Result<Curve, CompileError>
                     });
                 }
                 damping_written = true;
-                let value = literal_f32(&arg.value)?;
                 if name.as_str() == "damping_ratio" {
-                    ratio = Some(value);
+                    ratio = Some(number_f32(&arg.value, known, 1.0)?);
                 } else {
-                    damping = value;
+                    damping = number_f32(&arg.value, known, damping)?;
                 }
             }
-            "initial_velocity" => v0 = literal_f32(&arg.value)?,
+            "initial_velocity" => v0 = number_f32(&arg.value, known, 0.0)?,
             other => {
                 // Modifier names are candidates too, so a misspelt `revrse:`
                 // on a spring is caught here rather than read as a parameter.
@@ -904,9 +973,15 @@ fn resolve_spring(args: &[&Arg], call_span: Span) -> Result<Curve, CompileError>
             }
         }
     }
-    let _ = call_span;
+    let worked_out = args.iter().any(|arg| is_worked_out(&arg.value));
+    if worked_out {
+        stiffness = stiffness.max(SOFTEST);
+    }
     if let Some(ratio) = ratio {
-        damping = crate::interp::theme::spring_damping(stiffness, ratio);
+        damping = spring_damping(stiffness, ratio);
+    }
+    if worked_out {
+        damping = damping.max(spring_damping(stiffness, LEAST_RATIO));
     }
     Ok(Curve::Spring {
         stiffness,
@@ -924,7 +999,7 @@ fn single_duration(
     call_span: Span,
     curve: &str,
     modifier_ms: Option<u32>,
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Result<u32, CompileError> {
     // `duration:` may supply it instead of the positional slot.
     if args.is_empty() {
@@ -950,7 +1025,7 @@ fn single_duration(
             ),
         });
     }
-    if let Some(ms) = token_duration(&arg.value, theme)? {
+    if let Some(ms) = token_duration(&arg.value, known)? {
         return Ok(ms);
     }
     match &arg.value {
@@ -961,6 +1036,7 @@ fn single_duration(
                 u32::MAX
             ),
         }),
+        value if is_worked_out(value) => unwritten_ms(value, known),
         // `200.5` folds to a `FloatLit`; a duration must be whole ms.
         Expr::FloatLit(_, span) => Err(CompileError::InvalidAnimation {
             span: *span,
@@ -968,22 +1044,68 @@ fn single_duration(
         }),
         other => Err(CompileError::InvalidAnimation {
             span: other.span(),
-            message: format!("`anim.{curve}` duration must be a millisecond literal, e.g. `200ms`"),
+            message: format!("`anim.{curve}` duration must be milliseconds, e.g. `200ms`"),
         }),
     }
 }
 
-/// Reads a compile-time numeric literal (`IntLit`/`FloatLit`) as `f32`. Curve
-/// parameters are constants, so a non-literal (e.g. a `var`) is rejected.
-fn literal_f32(expr: &Expr) -> Result<f32, CompileError> {
+/// Whether `expr` is a value the program works out, and not a word, a text or a
+/// curve where a number goes.
+fn is_worked_out(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Ident(..)
+            | Expr::Member { .. }
+            | Expr::Index { .. }
+            | Expr::Call { .. }
+            | Expr::Binary { .. }
+            | Expr::Unary { .. }
+            | Expr::Ternary { .. }
+    )
+}
+
+/// What a number that is not written out came to, `None` while it is not known.
+fn worked_out(expr: &Expr, known: Known<'_>) -> Result<Option<f64>, CompileError> {
+    let Some(values) = known.values else {
+        return Ok(None);
+    };
+    let span = expr.span();
+    match values.iter().find(|(at, _)| *at == span) {
+        Some((_, value)) => Ok(Some(*value)),
+        None => Err(CompileError::InvalidAnimation {
+            span,
+            message: "an animation's argument must be a number".to_string(),
+        }),
+    }
+}
+
+/// A duration the program works out, in whole milliseconds. What is no length of
+/// time is none at all.
+fn unwritten_ms(expr: &Expr, known: Known<'_>) -> Result<u32, CompileError> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let whole = |ms: f64| ms.round() as u32;
+    Ok(worked_out(expr, known)?.map_or(1, whole))
+}
+
+/// Reads a number of a spring: written out, or worked out as the program runs.
+/// `stand_in` is for one that is not known yet or is not finite.
+fn number_f32(expr: &Expr, known: Known<'_>, stand_in: f32) -> Result<f32, CompileError> {
     match expr {
+        value if is_worked_out(value) => {
+            #[allow(clippy::cast_possible_truncation)]
+            let held = |n: f64| {
+                let n = n as f32;
+                if n.is_finite() { n } else { stand_in }
+            };
+            Ok(worked_out(value, known)?.map_or(stand_in, held))
+        }
         #[allow(clippy::cast_precision_loss)]
         Expr::IntLit(n, _) => Ok(*n as f32),
         #[allow(clippy::cast_possible_truncation)]
         Expr::FloatLit(f, _) => Ok(*f as f32),
         other => Err(CompileError::InvalidAnimation {
             span: other.span(),
-            message: "animation arguments must be numeric literals".to_string(),
+            message: "an animation's argument must be a number".to_string(),
         }),
     }
 }

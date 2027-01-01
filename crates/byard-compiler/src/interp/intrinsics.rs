@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::diagnostics::CompileError;
-use crate::interp::theme::Theme;
+use crate::interp::anim::Known;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StrPart};
 use crate::util::closest_match;
 use byard_core::access::AccessRole;
@@ -1919,7 +1919,7 @@ pub fn validate_element(
     attrs: &[Attr],
     known_views: &[&str],
 ) -> Vec<CompileError> {
-    validate_element_in(el, attrs, known_views, None)
+    validate_element_in(el, attrs, known_views, Known::default())
 }
 
 /// [`validate_element`] against a theme, so a motion token in a `with`
@@ -1929,7 +1929,7 @@ pub fn validate_element_in(
     el: &ElementNode,
     attrs: &[Attr],
     known_views: &[&str],
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Vec<CompileError> {
     let mut errs = Vec::new();
     let name = el.name.as_str();
@@ -2218,7 +2218,7 @@ pub fn validate_element_in(
                         // the curve, a misspelt `revrse:` or an out-of-range
                         // `repeat:` is a diagnostic, never a silently ignored
                         // modifier.
-                        if let Err(err) = crate::interp::anim::resolve_motion_in(anim, theme) {
+                        if let Err(err) = crate::interp::anim::resolve_motion_in(anim, known) {
                             errs.push(err);
                         }
                         target = inner;
@@ -2227,7 +2227,7 @@ pub fn validate_element_in(
                         errs.push(err);
                     }
                 }
-            } else if let Some(track) = crate::interp::anim::resolve_keyframes_in(value, theme) {
+            } else if let Some(track) = crate::interp::anim::resolve_keyframes_in(value, known) {
                 // Same rule for the keyframe form (RFC-0025 §3).
                 // RFC-0025 §3: `anim.keyframes(…)` stands in value position. It
                 // is rejected on a layout property for the same reason `with`
@@ -3133,16 +3133,12 @@ fn validate_path_members(members: &[Member], errs: &mut Vec<CompileError>) {
 /// canvas's own attrs/events through the ordinary intrinsic contract).
 #[must_use]
 pub fn validate_canvas(el: &ElementNode, attrs: &[Attr]) -> Vec<CompileError> {
-    validate_canvas_in(el, attrs, None)
+    validate_canvas_in(el, attrs, Known::default())
 }
 
 /// [`validate_canvas`] against a theme (motion tokens in a shape's `with`).
 #[must_use]
-pub fn validate_canvas_in(
-    el: &ElementNode,
-    attrs: &[Attr],
-    theme: Option<&Theme>,
-) -> Vec<CompileError> {
+pub fn validate_canvas_in(el: &ElementNode, attrs: &[Attr], known: Known<'_>) -> Vec<CompileError> {
     let mut errs = Vec::new();
 
     // A canvas is a fixed-size surface: it never sizes to content, so both
@@ -3156,7 +3152,7 @@ pub fn validate_canvas_in(
         errs.push(CompileError::CanvasMissingSize { span: el.span });
     }
 
-    validate_canvas_body(&el.children, &mut errs, theme);
+    validate_canvas_body(&el.children, &mut errs, known);
     validate_group_cap(el, attrs, &mut errs);
     validate_group_mode(el, attrs, &mut errs);
     errs
@@ -3465,11 +3461,11 @@ fn collect_group_members(members: &[Member], out: &mut Vec<crate::diagnostics::S
 /// surface is for. Everything else stays rejected: a `var` or a `style` block
 /// inside a canvas has no meaning to give it, and silently ignoring one is how
 /// a developer spends an afternoon on a shape that was never going to appear.
-fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, theme: Option<&Theme>) {
+fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, known: Known<'_>) {
     for member in members {
         match member {
             Member::Element(child) if is_shape_command(child.name.as_str()) => {
-                errs.extend(validate_shape(child, theme));
+                errs.extend(validate_shape(child, known));
             }
             Member::Element(child) => {
                 let name = child.name.as_str();
@@ -3482,17 +3478,17 @@ fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, theme:
             }
             Member::For { key, body, .. } => {
                 push_key_in_canvas(key.as_ref(), errs);
-                validate_canvas_body(body, errs, theme);
+                validate_canvas_body(body, errs, known);
             }
             Member::Match { arms, .. } => {
                 for arm in arms {
-                    validate_canvas_body(&arm.body, errs, theme);
+                    validate_canvas_body(&arm.body, errs, known);
                 }
             }
             Member::When { then, els, .. } => {
-                validate_canvas_body(then, errs, theme);
+                validate_canvas_body(then, errs, known);
                 if let Some(els) = els {
-                    validate_canvas_body(els, errs, theme);
+                    validate_canvas_body(els, errs, known);
                 }
             }
             // Declarations and style blocks are not shape commands. Reported
@@ -3533,7 +3529,7 @@ fn push_non_shape(errs: &mut Vec<CompileError>, span: crate::diagnostics::Span, 
 /// scalar-literal type mismatches, no attribute block, no children, and the
 /// `path`-is-fill-only rule ([`CompileError::PathStrokeUnsupported`]).
 #[must_use]
-pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileError> {
+pub fn validate_shape(el: &ElementNode, known: Known<'_>) -> Vec<CompileError> {
     let mut errs = Vec::new();
     let shape = el.name.as_str();
     let (required, optional) = shape_geometry(shape);
@@ -3597,12 +3593,12 @@ pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileErr
             continue;
         };
         let pname = name.as_str();
-        let known = param_type(pname)
+        let takes = param_type(pname)
             .is_some_and(|_| paint_allowed || !SHAPE_PAINT_PARAMS.iter().any(|(k, _)| *k == pname))
             // A mesh and an MSDF have no distance for a halo to follow, and a
             // curve is many short lines whose halos would add up.
             && !(pname == "halo" && matches!(shape, "path" | "bezier"));
-        if !known {
+        if !takes {
             let candidates = required
                 .iter()
                 .chain(optional)
@@ -3648,7 +3644,7 @@ pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileErr
             // RFC-0010 `with` animation chain walk.
             let mut target = &arg.value;
             while let Expr::Animated { value, anim, .. } = target {
-                if let Err(err) = crate::interp::anim::resolve_curve_in(anim, theme) {
+                if let Err(err) = crate::interp::anim::resolve_curve_in(anim, known) {
                     errs.push(err);
                 }
                 target = value;

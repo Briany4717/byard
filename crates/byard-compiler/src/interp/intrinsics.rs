@@ -191,7 +191,25 @@ const SNAP_ALIGN: &[&str] = &["start", "center", "end"];
 const ANCHOR: &[&str] = &["center", "top", "bottom", "start", "end"];
 /// RFC-0036 `anchor_edge`: which side of the anchor the overlay sits on.
 const PANEL_EDGES: &[&str] = &["top", "bottom", "left", "right"];
-const PANEL_LAYERS: &[&str] = &["background", "bottom", "top", "overlay"];
+const PANEL_LAYERS: &[&str] = &["background", "bottom", "top", "overlay", "lock"];
+/// What a panel that locks the session has to itself: it covers its screen and
+/// takes every key and press.
+const LOCK_DECIDES: &[&str] = &[
+    "edge",
+    "anchor",
+    "exclusive",
+    "keyboard",
+    "input",
+    "width",
+    "height",
+    "m",
+    "mt",
+    "mr",
+    "mb",
+    "ml",
+    "mx",
+    "my",
+];
 const PANEL_KEYBOARD: &[&str] = &["none", "on_demand", "exclusive"];
 const PANEL_INPUT: &[&str] = &["auto", "all", "none"];
 const ANCHOR_EDGE: &[&str] = &["above", "below", "before", "after"];
@@ -1527,7 +1545,8 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
                 focusable: false,
                 interactive: false,
                 props,
-                events: HashSet::new(),
+                // When the compositor refuses to lock the session, or ends it.
+                events: HashSet::from(["close"]),
             }
         }
         // RFC-0017: the overlay escape-hatch. Content: none. Children: the
@@ -2309,6 +2328,19 @@ fn check_combinations(name: &str, attrs: &[Attr], errs: &mut Vec<CompileError>) 
                  write one of them"
                     .to_string(),
             );
+        }
+        let locks = prop("layer")
+            .is_some_and(|(_, v)| matches!(v, Expr::Ident(layer, _) if layer.as_str() == "lock"));
+        for &name in LOCK_DECIDES {
+            if let (true, Some((at, _))) = (locks, prop(name)) {
+                bad(
+                    at,
+                    format!(
+                        "a panel in the `lock` layer covers its whole screen and has every key \
+                         and press: remove `{name}`"
+                    ),
+                );
+            }
         }
     }
     let counts: &[&str] = match name {

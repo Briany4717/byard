@@ -13,8 +13,8 @@ use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
 use byard_core::frame::RenderFrame;
 use byard_core::surface::Size;
-use byard_core::surface::placement::arrange;
-use byard_core::surface::{Exclusive, InputRegion, KeyboardMode, Rect};
+use byard_core::surface::placement::{Layer, arrange};
+use byard_core::surface::{Exclusive, InputMode, InputRegion, KeyboardMode, Rect};
 use byard_core::{
     EventKind, InputEvent, KeyModifiers, ScreenInfo, SurfaceChange, SurfaceId, SurfaceSpec,
 };
@@ -794,6 +794,91 @@ fn a_tap_reaches_the_button_of_a_panel() {
     let mut s = Shell::new(ISLANDS);
     s.tap("bar", 20.0, 15.0);
     assert_eq!(s.texts("bar"), ["one", "clock 1", "ghost"]);
+}
+
+// ── the lock ────────────────────────────────────────────────────────────
+
+const LOCK: &str = r#"
+View Main() {
+    var locked = false
+    var open = true
+    Panel #[edge: top, height: 40, namespace: "bar"] { Text("bar") as bar }
+    when locked {
+        for s in screens key s.name {
+            Panel #[screen: s, layer: lock, namespace: s.name, close => locked = false] {
+                Text("Locked") as title
+                when open {
+                    Overlay #[modal: false] {
+                        Box #[anchor_to: title] { Text("menu") }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_lock_panel_has_its_whole_screen_every_key_and_no_popups() {
+    let mut s = Shell::new(LOCK);
+    s.set("locked", Value::Bool(true));
+    let spec = s.spec("screen-1");
+    assert!(spec.handles_close);
+    let layer = spec.layer.unwrap();
+    assert_eq!(layer.layer, Layer::Lock);
+    assert_eq!(layer.screen.as_deref(), Some("screen-1"));
+    assert_eq!(layer.keyboard, KeyboardMode::Exclusive);
+    assert_eq!(layer.input, InputMode::All);
+    assert_eq!(s.size("screen-1"), (1280.0, 800.0));
+    assert_eq!(s.texts("screen-1"), ["Locked", "menu"]);
+    assert_eq!(s.known.len(), 2, "the bar and the lock: {:?}", s.known);
+}
+
+#[test]
+fn a_lock_that_is_refused_runs_close_and_every_screen_has_one() {
+    let two = vec![
+        ScreenInfo::new("a", 1280.0, 800.0),
+        ScreenInfo::new("b", 1280.0, 800.0),
+    ];
+    let mut s = Shell::with_screens(LOCK, two);
+    s.set("locked", Value::Bool(true));
+    let (a, _) = (s.panel("a"), s.panel("b"));
+    s.step(&[InputEvent {
+        surface: a,
+        kind: EventKind::CloseRequest,
+        ..InputEvent::default()
+    }]);
+    s.settle();
+    assert_eq!(s.known.len(), 1, "only the bar is left: {:?}", s.known);
+}
+
+#[test]
+fn a_panel_that_starts_to_lock_is_made_again() {
+    let mut s = Shell::new(
+        r#"
+View Main() {
+    var locks = false
+    Panel #[layer: locks ? lock : top, namespace: "p"] { Text("x") }
+}
+"#,
+    );
+    let first = s.panel("p");
+    s.set("locks", Value::Bool(true));
+    assert_ne!(s.panel("p"), first);
+    assert_eq!(s.size("p"), (1280.0, 800.0));
+}
+
+#[test]
+fn a_lock_panel_says_nothing_of_where_it_is() {
+    let src = r"
+View Main() {
+    Panel #[layer: lock, edge: top, keyboard: none] { TextField #[width: 10] }
+}
+";
+    let all = "InvalidAttributeCombination";
+    assert_eq!(lowered_kinds(src), [all, all]);
+    // It has the keys, so its field is no mistake.
+    assert_eq!(kinds(&errors_of(src)), [""; 0]);
 }
 
 // ── screens ─────────────────────────────────────────────────────────────

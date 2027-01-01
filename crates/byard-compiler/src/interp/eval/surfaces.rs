@@ -393,6 +393,12 @@ impl Surfaces {
 }
 
 impl Live {
+    /// Whether it locks the session.
+    pub(super) fn locks(&self) -> bool {
+        let layer = self.panel.as_ref().map(|p| p.ask.layer.layer);
+        layer == Some(Layer::Lock)
+    }
+
     /// Whether anything this surface showed may have changed since it was
     /// drawn.
     pub(super) fn needs_drawing(
@@ -935,19 +941,19 @@ impl Interpreter {
     /// The platform asked to close surface `id`: its `close =>` runs, and a
     /// window with none ends the program (RFC-0068 §2).
     fn close_requested(&mut self, id: SurfaceId) {
-        let close = self
+        let closed = self
             .surfaces
             .as_ref()
             .and_then(|s| s.live.iter().find(|l| l.id == id))
-            .map(|l| l.close.clone());
-        match close {
-            Some(Some(action)) => (action.borrow_mut())(&mut self.ctx, None),
-            Some(None) => {
+            .map(|l| (l.close.as_ref().map(Rc::clone), l.panel.is_some()));
+        match closed {
+            Some((Some(action), _)) => (action.borrow_mut())(&mut self.ctx, None),
+            Some((None, false)) => {
                 if let Some(s) = self.surfaces.as_mut() {
                     s.quit = true;
                 }
             }
-            None => {}
+            Some((None, true)) | None => {}
         }
     }
 
@@ -1105,8 +1111,10 @@ impl Interpreter {
         // reports.
         let structure_moved = structure_moved || popup.is_some();
         // A panel or a popup is where an anchored overlay becomes a popup.
-        self.popup.host = live.panel.is_some() || live.popup.is_some();
-        self.popup.opt_in = true;
+        // One that locks the session has no popups: the compositor takes none
+        // there, and it has the whole screen to draw them in.
+        self.popup.host = !live.locks() && (live.panel.is_some() || live.popup.is_some());
+        self.popup.opt_in = !live.locks();
         self.popup.opt_in_seen = false;
         self.popup.frame = popup;
         self.popup.a11y_hidden = live.a11y_hidden;
@@ -1520,8 +1528,10 @@ impl Interpreter {
                         continue;
                     };
                     // Fixed when the surface is made: a change makes it again.
+                    let locks = |ask: &PanelAsk| ask.layer.layer == Layer::Lock;
                     if p.ask.layer.namespace != ask.layer.namespace
                         || p.ask.layer.screen != ask.layer.screen
+                        || locks(&p.ask) != locks(&ask)
                     {
                         let id = l.id;
                         s.close_popups_of(id);
@@ -1910,7 +1920,25 @@ impl Interpreter {
         });
         let mut layer = LayerSpec::new(namespace.clone());
         layer.anchors = anchors;
-        layer.layer = match word(self, "layer").as_deref() {
+        let screen = find("screen").and_then(|v| match self.eval_pure(&v) {
+            Value::Record(fields) => fields.iter().find_map(|(k, v)| match v {
+                Value::Str(s) if k.as_str() == "name" => Some(s.clone()),
+                _ => None,
+            }),
+            _ => None,
+        });
+        let name = name.map_or_else(|| String::clone(&namespace), |n| n.as_str().to_string());
+        let wanted = word(self, "layer");
+        if wanted.as_deref() == Some("lock") {
+            self.env.truncate(env_base);
+            return PanelAsk {
+                layer: LayerSpec::lock(namespace, screen),
+                size: (None, None),
+                name,
+            };
+        }
+        layer.screen = screen;
+        layer.layer = match wanted.as_deref() {
             Some("background") => Layer::Background,
             Some("bottom") => Layer::Bottom,
             Some("overlay") => Layer::Overlay,
@@ -1938,13 +1966,6 @@ impl Interpreter {
                 _ => Exclusive::Off,
             },
         };
-        layer.screen = find("screen").and_then(|v| match self.eval_pure(&v) {
-            Value::Record(fields) => fields.iter().find_map(|(k, v)| match v {
-                Value::Str(s) if k.as_str() == "name" => Some(s.clone()),
-                _ => None,
-            }),
-            _ => None,
-        });
         #[allow(clippy::cast_possible_truncation)]
         let px = |this: &mut Self, n: &str| this.eval_px_prop(attrs, n).map(|v| v.round() as i32);
         let mut margin = Margin::default();
@@ -1975,11 +1996,7 @@ impl Interpreter {
             self.eval_px_prop(attrs, "height"),
         );
         self.env.truncate(env_base);
-        PanelAsk {
-            layer,
-            size,
-            name: name.map_or(namespace, |n| n.as_str().to_string()),
-        }
+        PanelAsk { layer, size, name }
     }
 
     /// Measures what a panel's content needs along the axes that take it, tells
@@ -2042,7 +2059,8 @@ impl Interpreter {
             return;
         };
         p.measured = measured;
-        let spec = compose_panel_spec(p);
+        let mut spec = compose_panel_spec(p);
+        spec.handles_close = l.close.is_some();
         let (sw, sh) = p.stretched();
         // An axis the program sizes follows what it asks for; a stretched one is
         // the compositor's to say.

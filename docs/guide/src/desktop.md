@@ -40,6 +40,7 @@ with Byard, in the `byard-desktop` crate, and that a project turns on by naming 
 | [`Audio`](#audio) | What plays, what records, and how loud each is |
 | [`Network`](#network) | The connection, Wi-Fi networks, and radio control |
 | [`Bluetooth`](#bluetooth) | The adapter radio, paired or nearby devices, and battery |
+| [`Login`](#login) | Whether a password is the one of the person who is here |
 | [`Media`](#media) | What is playing, where it is, and play, pause and skip |
 | [`Power`](#power) | Batteries, power profiles, screen brightness, and lock, sleep and shut down |
 | [`OpenWindows`](#windows-and-workspaces) | The windows of every program, and what to do with one |
@@ -603,6 +604,49 @@ services = ["Bluetooth"]
 
 `Bluetooth` speaks to BlueZ on the system bus, and resets cleanly when BlueZ stops and returns.
 
+## Login
+
+```byld
+View Main() {
+    inject Login as login
+    var locked = false
+    var word = ""
+    var wrong = ""
+    Panel #[edge: top] {
+        Button("Lock") => locked = true
+    }
+    when locked {
+        for s in screens key s.name {
+            Panel #[screen: s, layer: lock, close => locked = false] {
+                Column #[grow: 1, align: center, justify: center, gap: 12, bg: 0xFF101218] {
+                    TextField #[bind: word, secret: true, autofocus: true, color: 0xFFFFFFFF, submit(text) => {
+                        login.check(text)
+                            ok _ => { locked = false }
+                            err e => { wrong = e.message }
+                        word = ""
+                    }]
+                    Text(wrong) #[color: 0xFFFFB4AB]
+                }
+            }
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Login"]
+```
+
+| Method | Gives |
+|--------|-------|
+| `check(password)` | Nothing, when it is the password of the person whose session this is. `denied` when it is wrong, with the system's words if it has any, as when there were too many tries; `refused` or `unavailable` when it could not be checked |
+
+`Login` asks PAM, with the rules in `/etc/pam.d/byard` if that file is there and otherwise with the ones
+of `login`, which every system has. Write the first to ask for something else, such as a fingerprint. The
+answer to a wrong password comes late, a couple of seconds on most systems: it is PAM that waits, so that
+nobody tries many. The panel that locks the session is in [panels](panels.md#locking-the-session).
+
 ## Media
 
 ```byld
@@ -922,7 +966,7 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `Audio` | Yes | `unsupported` | `unsupported` |
 | `Network` | Yes | `unsupported` | `unsupported` |
 | `Bluetooth` | Yes | `unsupported` | `unsupported` |
-| `Media`, `Power` | Yes | `unsupported` | `unsupported` |
+| `Login`, `Media`, `Power` | Yes | `unsupported` | `unsupported` |
 | `OpenWindows`, `Workspaces` | Where the compositor tells | `unsupported` | `unsupported` |
 | `byard run --replace` | Yes | Yes | No |
 

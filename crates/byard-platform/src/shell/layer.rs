@@ -48,7 +48,8 @@ pub(crate) fn layer(layer: Layer) -> wlr_layer::Layer {
         Layer::Background => wlr_layer::Layer::Background,
         Layer::Bottom => wlr_layer::Layer::Bottom,
         Layer::Top => wlr_layer::Layer::Top,
-        Layer::Overlay => wlr_layer::Layer::Overlay,
+        // `Lock` is none of them: its surfaces are made in `lock.rs`.
+        Layer::Overlay | Layer::Lock => wlr_layer::Layer::Overlay,
     }
 }
 

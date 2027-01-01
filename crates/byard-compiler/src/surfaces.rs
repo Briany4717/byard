@@ -359,7 +359,10 @@ impl<'a> Walk<'a, '_> {
         }
         if matches!(word("keyboard").as_deref(), None | Some("none")) {
             let mut seen = Vec::new();
-            self.takes_keys(&el.children, &mut seen, &mut Vec::new());
+            // The one that locks the session has them all.
+            if word("layer").as_deref() != Some("lock") {
+                self.takes_keys(&el.children, &mut seen, &mut Vec::new());
+            }
         }
     }
 

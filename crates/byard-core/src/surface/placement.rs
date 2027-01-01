@@ -39,16 +39,26 @@ pub enum Layer {
     /// Above the windows: bars and panels. The default for a `Panel`.
     #[default]
     Top,
-    /// Above everything: launchers, lock prompts, on-screen displays.
+    /// Above everything: launchers and on-screen displays.
     Overlay,
+    /// Over all of them, on a session that is locked. This is no layer of the
+    /// layer shell: a surface in it is an `ext_session_lock_surface_v1`, and the
+    /// session stays locked for as long as the program has one.
+    Lock,
 }
 
 impl Layer {
     /// The order sway arranges the layers in (`arrange_layers`): front to
     /// back, so that an overlay's exclusive zone is subtracted before a top
-    /// bar's.
-    const ARRANGE_ORDER: [Layer; 4] =
-        [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background];
+    /// bar's. A lock surface covers its screen and reserves nothing, so where it
+    /// comes does not matter.
+    const ARRANGE_ORDER: [Layer; 5] = [
+        Layer::Lock,
+        Layer::Overlay,
+        Layer::Top,
+        Layer::Bottom,
+        Layer::Background,
+    ];
 }
 
 /// The set of screen edges a surface is anchored to

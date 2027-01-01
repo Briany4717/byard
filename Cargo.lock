@@ -749,6 +749,8 @@ dependencies = [
  "bytes",
  "chrono",
  "image",
+ "libc",
+ "libloading",
  "notify",
  "pulseaudio",
  "reqwest",
@@ -767,6 +769,7 @@ dependencies = [
  "wayland-scanner",
  "wayland-server",
  "windows",
+ "zeroize",
 ]
 
 [[package]]

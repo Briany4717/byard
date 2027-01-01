@@ -883,7 +883,7 @@ small, documented by the protocol, and testable on its own.
 ## Not in this RFC
 
 - **Session lock** (`ext-session-lock-v1`) and its PAM prompt. A bug there is a
-  security bug, so it gets its own RFC and its own review.
+  security bug, so it gets its own RFC (RFC-0094) and its own review.
 - **Blur behind a panel** (`ext-background-effect-v1`). Compositors without it
   blur by namespace (`layerrule = blur, bar`), which `namespace` already serves.
 - **User shaders** for effects like nyshell's metaballs. They get a separate RFC

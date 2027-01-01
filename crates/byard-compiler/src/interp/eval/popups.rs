@@ -25,7 +25,8 @@
 //!   does in a window.
 //!
 //! An `Overlay` in a panel with no `anchor_to`, and every overlay in a `Window`,
-//! are drawn inside their surface as they always were.
+//! are drawn inside their surface as they always were. So is every overlay of a
+//! panel in the `lock` layer.
 //!
 //! [`SurfaceState`]: super::surfaces::SurfaceState
 
@@ -245,6 +246,10 @@ impl Interpreter {
             return;
         }
         let under = live.a11y_hidden;
+        // What locks the session takes no popup.
+        if live.locks() {
+            return;
+        }
         let always = live.panel.is_some() || live.popup.is_some();
         let found = self.find_popups(children, pools, slot, always);
         // A popup's overlay is written in this surface's tree, which its own

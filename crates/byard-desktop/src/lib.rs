@@ -134,6 +134,8 @@ mod clock;
 mod commands;
 #[cfg(feature = "files")]
 mod files;
+#[cfg(feature = "login")]
+mod login;
 #[cfg(feature = "media")]
 mod media;
 #[cfg(feature = "network")]
@@ -160,6 +162,8 @@ pub use commands::{Command, Commands, Instance, call};
 pub use error::ServiceError;
 #[cfg(feature = "files")]
 pub use files::{Entry, Files, JsonFile};
+#[cfg(feature = "login")]
+pub use login::Login;
 #[cfg(feature = "media")]
 pub use media::{Media, Playback, Player};
 #[cfg(feature = "network")]

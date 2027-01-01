@@ -18,6 +18,7 @@ default = [
     "clock",
     "commands",
     "files",
+    "login",
     "media",
     "network",
     "notifications",
@@ -32,6 +33,8 @@ audio = ["dep:pulseaudio"]
 clock = []
 commands = ["dep:byard-shared", "dep:serde"]
 files = []
+# Whether a password is the one of the person who is here, asked of PAM.
+login = ["dep:libc", "dep:libloading", "dep:zeroize"]
 notifications = ["byard-core/wayland", "icons", "dep:byard-dbus"]
 bluetooth = ["dep:byard-dbus"]
 network = ["dep:byard-dbus"]
@@ -85,6 +88,10 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
 pulseaudio = { version = "0.3.2", optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-tls-webpki-roots"] }
 url = { workspace = true, optional = true }
+libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
+# PAM is opened when a password is checked, so a system without it runs the rest.
+libloading = { version = "0.8.9", optional = true }
+zeroize = { version = "1", features = ["std"], optional = true }
 # The protocols of a Wayland compositor, in Rust from end to end. Already in the
 # tree: the shell windows of byard-platform speak them.
 wayland-backend = { version = "0.3", optional = true }

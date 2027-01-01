@@ -52,6 +52,7 @@ mod handlers;
 mod ime;
 mod keys;
 mod layer;
+mod lock;
 mod outputs;
 mod popup;
 mod region;
@@ -313,6 +314,7 @@ enum Role {
     Layer(LayerSurface),
     Window(Window),
     Popup(Popup),
+    Lock(lock::LockSurface),
 }
 
 impl Role {
@@ -321,6 +323,9 @@ impl Role {
             Self::Layer(l) => l.commit(),
             Self::Window(w) => w.commit(),
             Self::Popup(p) => p.wl_surface().commit(),
+            // A commit with nothing drawn is an error here: the compositor
+            // configures it unasked, and the frame that is drawn commits.
+            Self::Lock(_) => {}
         }
     }
 }
@@ -364,6 +369,7 @@ pub struct Shell {
     layers: Option<LayerShell>,
     /// The layer-shell version bound, 1 to 4, with [`layers`](Self::layers).
     layer_version: Option<u32>,
+    lock: lock::Lock,
     xdg: Option<XdgShell>,
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
@@ -503,6 +509,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
         seats: SeatState::new(&globals, &qh),
         layers,
         layer_version,
+        lock: lock::Lock::bind(&globals, &qh),
         xdg: XdgShell::bind(&globals, &qh).ok(),
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
@@ -724,6 +731,9 @@ impl Shell {
                 self.fail(platform_error(e));
                 return;
             }
+            // A screen that a lock panel gave up is another one's now.
+            self.make_waiting();
+            self.settle_lock();
         }
         // The menus are drawn by the program itself on this backend (Linux
         // has no native menu), so the queue is only drained, never installed.
@@ -923,6 +933,10 @@ impl Shell {
     /// Makes the surface of `id` from `spec`, or waits for its screen.
     fn make_surface(&mut self, id: SurfaceId, spec: &SurfaceSpec) -> Result<(), String> {
         match role_kind(spec)? {
+            RoleKind::Layer if lock::locks(spec) => {
+                self.make_lock(id, spec);
+                Ok(())
+            }
             RoleKind::Layer => self.make_panel(id, spec),
             RoleKind::Window => self.make_toplevel(id, spec),
             RoleKind::Popup => self.make_popup(id, spec),
@@ -1096,7 +1110,7 @@ impl Shell {
         let scale = parent.scale;
         let parent_kind = role_kind(&parent.spec)?;
         let parent_xdg = match &parent.role {
-            Role::Layer(_) => None,
+            Role::Layer(_) | Role::Lock(_) => None,
             Role::Window(w) => Some(w.xdg_surface()),
             Role::Popup(p) => Some(p.xdg_surface()),
         };
@@ -1229,7 +1243,8 @@ impl Shell {
                 // Before version 3 a popup cannot be moved: it stays where it
                 // opened, and its content is laid out again at its new size.
             }
-            (Role::Layer(_), None) => {}
+            // All it is was said when it was made.
+            (Role::Layer(_), None) | (Role::Lock(_), _) => {}
         }
         surf.spec = spec.clone();
     }
@@ -1237,11 +1252,19 @@ impl Shell {
     /// Takes a surface down: the engine's surface first, since it holds the
     /// Wayland object, then the objects.
     fn destroy_surface(&mut self, id: SurfaceId) {
-        self.waiting.retain(|w| w.id != id);
+        if let Some(i) = self.waiting.iter().position(|w| w.id == id) {
+            let waiting = self.waiting.swap_remove(i);
+            if lock::locks(&waiting.spec) {
+                self.lock_dropped(&waiting.spec);
+            }
+        }
         self.queued.retain(|s| *s != id);
         let Some(surf) = self.surfs.remove(id) else {
             return;
         };
+        if lock::locks(&surf.spec) {
+            self.lock_dropped(&surf.spec);
+        }
         #[cfg(feature = "wayland")]
         if let Some(door) = &mut self.door {
             door.surface(id, &surf, wayland::Hook::Destroyed);
@@ -1303,7 +1326,7 @@ impl Shell {
         let Some(surf) = self.surfs.get_mut(id) else {
             return;
         };
-        if first || changed {
+        if first || changed || matches!(surf.role, Role::Lock(_)) {
             surf.want_draw = true;
             self.queued.push(id);
         } else {
@@ -1861,6 +1884,7 @@ impl Shell {
             seats: SeatState::new(&globals, &qh),
             layers: LayerShell::bind(&globals, &qh).ok(),
             layer_version: None,
+            lock: lock::Lock::bind(&globals, &qh),
             xdg: XdgShell::bind(&globals, &qh).ok(),
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),

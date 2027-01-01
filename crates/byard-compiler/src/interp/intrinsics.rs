@@ -1688,6 +1688,9 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             let mut props = props_from(&[LAYOUT, BASIS, DECORATION, EFFECTS, TRANSFORM]);
             props.insert("focused", pnt(PropType::Bool));
             props.insert("disabled", pnt(PropType::Bool));
+            // RFC-0084: children that share a place are the ones most likely to
+            // be one surface, a drawer over the bar it comes out of.
+            props.insert("fuse", pnt(PropType::Float));
             props.insert("anchor", lay(PropType::Enum(ANCHOR)));
             // A ZStack can itself be a grid child.
             props.insert("col", lay(PropType::Int));

@@ -12,6 +12,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`fuse` on a `ZStack`.** Children that share a place, a drawer over the bar it comes out of, can be one surface. It was an unknown attribute there.
+
 - **Back and Forward from inside a text.** An arrow with `mod+alt` held is not one of a field's keys any more, nor of a `CodeEditor`'s, so a program's shortcut on it works with the caret in one.
 
 - **A debugger in Iris (RFC-0090).** Press beside a line and a program of the project stops there, with the calls it is in, what each of them knows and the expressions you watch. It goes on a line, a call or a stop at a time, stops only when something is so if you say what, and stops at a panic. It debugs what Run runs or one test, with the `lldb-dap` or `gdb` your computer has.

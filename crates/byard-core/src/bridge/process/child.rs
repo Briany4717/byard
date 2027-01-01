@@ -86,9 +86,13 @@ impl Default for StderrTail {
 
 /// Spawns a background thread draining `stderr` into `tail` and logging each
 /// line to the app's stderr prefixed with `[{controller_name}]`.
-fn spawn_stderr_drain(controller_name: &str, stderr: ChildStderr, tail: StderrTail) {
+fn spawn_stderr_drain(
+    controller_name: &str,
+    stderr: ChildStderr,
+    tail: StderrTail,
+) -> Option<thread::JoinHandle<()>> {
     let prefix = format!("[{controller_name}]");
-    let _ = thread::Builder::new()
+    thread::Builder::new()
         .name(format!("byard-proc-err-{controller_name}"))
         .spawn(move || {
             let mut reader = BufReader::new(stderr);
@@ -111,7 +115,8 @@ fn spawn_stderr_drain(controller_name: &str, stderr: ChildStderr, tail: StderrTa
                     }
                 }
             }
-        });
+        })
+        .ok()
 }
 
 /// Why starting or handshaking with a process controller failed.
@@ -269,6 +274,13 @@ pub struct SpawnConfig<'a> {
     pub parse_descriptor: &'a DescriptorParser,
 }
 
+fn finish_stderr(drain: &mut Option<thread::JoinHandle<()>>, tail: &StderrTail) -> String {
+    if let Some(handle) = drain.take() {
+        let _ = handle.join();
+    }
+    tail.snapshot()
+}
+
 /// Spawns `cfg.run` in `cfg.cwd` (without a shell) and completes the `hello`
 /// handshake within `cfg.timeout`.
 pub fn spawn_and_handshake(cfg: &SpawnConfig<'_>) -> Result<LiveChild, HandshakeError> {
@@ -286,18 +298,21 @@ pub fn spawn_and_handshake(cfg: &SpawnConfig<'_>) -> Result<LiveChild, Handshake
         .map_err(|e| HandshakeError::Spawn(format!("failed to execute `{program}`: {e}")))?;
 
     let stderr_tail = StderrTail::new();
-    if let Some(stderr) = child.stderr.take() {
-        spawn_stderr_drain(cfg.controller_name, stderr, stderr_tail.share());
-    }
+    let mut stderr_drain = child
+        .stderr
+        .take()
+        .and_then(|stderr| spawn_stderr_drain(cfg.controller_name, stderr, stderr_tail.share()));
 
     let Some(mut stdin) = child.stdin.take() else {
         let _ = child.kill();
         let _ = child.wait();
+        let _ = finish_stderr(&mut stderr_drain, &stderr_tail);
         return Err(HandshakeError::Spawn("missing child stdin pipe".to_owned()));
     };
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
+        let _ = finish_stderr(&mut stderr_drain, &stderr_tail);
         return Err(HandshakeError::Spawn(
             "missing child stdout pipe".to_owned(),
         ));
@@ -310,7 +325,7 @@ pub fn spawn_and_handshake(cfg: &SpawnConfig<'_>) -> Result<LiveChild, Handshake
             shutdown_process(&mut child, Some(stdin), cfg.shutdown_grace);
             return Err(HandshakeError::Protocol {
                 message: msg,
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
     };
@@ -318,7 +333,7 @@ pub fn spawn_and_handshake(cfg: &SpawnConfig<'_>) -> Result<LiveChild, Handshake
         shutdown_process(&mut child, Some(stdin), cfg.shutdown_grace);
         return Err(HandshakeError::Protocol {
             message: format!("failed to write `hello` to child stdin: {e}"),
-            stderr: stderr_tail.snapshot(),
+            stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
         });
     }
 
@@ -348,7 +363,7 @@ pub fn spawn_and_handshake(cfg: &SpawnConfig<'_>) -> Result<LiveChild, Handshake
                     cfg.timeout.as_millis(),
                     cfg.controller_name,
                 ),
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -358,20 +373,31 @@ pub fn spawn_and_handshake(cfg: &SpawnConfig<'_>) -> Result<LiveChild, Handshake
                     "handshake reader stopped unexpectedly for `{}`",
                     cfg.controller_name
                 ),
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
     };
 
-    finish_handshake(cfg, child, stdin, reader, stderr_tail, read_outcome, &buf)
+    finish_handshake(
+        cfg,
+        child,
+        stdin,
+        reader,
+        stderr_tail,
+        stderr_drain,
+        read_outcome,
+        &buf,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_handshake(
     cfg: &SpawnConfig<'_>,
     mut child: Child,
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     stderr_tail: StderrTail,
+    mut stderr_drain: Option<thread::JoinHandle<()>>,
     read_outcome: std::io::Result<ReadLine>,
     buf: &[u8],
 ) -> Result<LiveChild, HandshakeError> {
@@ -384,7 +410,7 @@ fn finish_handshake(
             shutdown_process(&mut child, Some(stdin), grace);
             return Err(HandshakeError::Protocol {
                 message: format!("failed reading `hello` from `{controller_name}`: {e}"),
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
     };
@@ -398,21 +424,21 @@ fn finish_handshake(
                     "`hello` line from `{controller_name}` exceeded {} bytes",
                     protocol::MAX_LINE_BYTES
                 ),
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
         ReadLine::Truncated => {
             shutdown_process(&mut child, Some(stdin), grace);
             return Err(HandshakeError::Protocol {
                 message: format!("`hello` from `{controller_name}` was truncated before newline"),
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
         ReadLine::Eof => {
             shutdown_process(&mut child, Some(stdin), grace);
             return Err(HandshakeError::Protocol {
                 message: format!("`{controller_name}` exited before sending `hello`"),
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
     }
@@ -423,7 +449,7 @@ fn finish_handshake(
             shutdown_process(&mut child, Some(stdin), grace);
             return Err(HandshakeError::Protocol {
                 message: format!("invalid `hello` from `{controller_name}`: {msg}"),
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
     };
@@ -438,7 +464,7 @@ fn finish_handshake(
                 protocol::PROTOCOL_VERSION,
                 peer_hello.protocol
             ),
-            stderr: stderr_tail.snapshot(),
+            stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
         });
     };
 
@@ -448,7 +474,7 @@ fn finish_handshake(
             shutdown_process(&mut child, Some(stdin), grace);
             return Err(HandshakeError::Protocol {
                 message: format!("invalid descriptor from `{controller_name}`: {msg}"),
-                stderr: stderr_tail.snapshot(),
+                stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
             });
         }
     };
@@ -460,7 +486,7 @@ fn finish_handshake(
                 "expected descriptor for `{controller_name}`, got `{}`",
                 interface.name
             ),
-            stderr: stderr_tail.snapshot(),
+            stderr: finish_stderr(&mut stderr_drain, &stderr_tail),
         });
     }
 

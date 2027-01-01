@@ -7,24 +7,11 @@ View Main() {
 
     Column #[gap: 8, p: 8] {
         Button("Flip") => rtl_on = !rtl_on
-        Row #[
-            width: 220,
-            pl: 12,
-            pr: 28,
-            gap: 8,
-            layout_dir: rtl_on ? rtl : ltr,
-            bg: 0x161B22,
-        ] {
+        Row #[width: 220, pl: 12, pr: 28, gap: 8, layout_dir: rtl_on ? rtl : ltr, bg: 0x161B22] {
             Text("مرحبا") #[size: 14, color: 0xE6EDF3]
             Text("Order 42") #[size: 14, color: 0x8B949E]
         }
-        Row #[
-            width: 220,
-            pl: 10,
-            pr: 20,
-            layout_dir: rtl,
-            bg: 0x21262D,
-        ] {
+        Row #[width: 220, pl: 10, pr: 20, layout_dir: rtl, bg: 0x21262D] {
             Text("שלום") #[size: 14, color: 0xE6EDF3]
             Text("Hi") #[size: 14, color: 0x8B949E]
         }

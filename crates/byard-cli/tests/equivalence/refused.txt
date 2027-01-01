@@ -53,6 +53,9 @@ expected a layout container without content, action or anchor: `Column`
 expected a list of integers, floats, booleans, strings, enums or records: `List`
     docs/guide/src/state.md#let-a-value-worked-out-from-other-values
 
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `AppView`
+    docs/guide/src/desktop.md#an-app-in-a-panel
+
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `BrowserView`
     docs/guide/src/rust-platform-views.md#commands
 

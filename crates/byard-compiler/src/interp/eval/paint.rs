@@ -2206,6 +2206,8 @@ impl Interpreter {
                                 measurer: Some(&*self.text_measurer),
                                 focused: elem_idx.is_some_and(|idx| self.router.is_focused(idx)),
                                 scale: super::surfaces::sharpest(&self.screens),
+                                dark: self.theme.active_dark,
+                                reduced_motion: self.reduced_motion,
                             },
                         );
                         raised = std::mem::take(&mut entry.raised);

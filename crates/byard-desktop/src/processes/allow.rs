@@ -58,6 +58,35 @@ impl Programs {
         })
     }
 
+    /// The project or the program of an app that `word` names, when it may be
+    /// shown: one of this project, or one of the list.
+    #[cfg(all(unix, feature = "guest"))]
+    pub fn check_app(&self, word: &str) -> Result<PathBuf, ServiceError> {
+        let at = |word: &str| -> Result<_, ServiceError> {
+            Ok(resolve(&expand(word, &self.project)?)
+                .ok()
+                .filter(|real| real.exists))
+        };
+        let Some(asked) = at(word)? else {
+            return Err(ServiceError::refused(format!(
+                "there is no app at `{word}`"
+            )));
+        };
+        let own = resolve(&self.project).is_ok_and(|own| asked.path.starts_with(own.path));
+        let listed = || {
+            self.entries
+                .iter()
+                .filter(|entry| !is_name(entry))
+                .any(|entry| matches!(at(entry), Ok(Some(entry)) if entry.path == asked.path))
+        };
+        if own || self.entries.iter().any(|entry| entry == "*") || listed() {
+            return Ok(asked.path);
+        }
+        Err(ServiceError::denied(format!(
+            "`{LIST}` does not allow the app at `{word}`: add `\"{word}\"` to it in byard.toml"
+        )))
+    }
+
     /// The file `word` runs, with no links: from `PATH`, when it is a name.
     fn find(&self, word: &str) -> Result<Option<PathBuf>, ServiceError> {
         let at = |path: &Path| {

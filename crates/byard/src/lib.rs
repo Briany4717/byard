@@ -27,6 +27,8 @@ mod command;
 mod controllers;
 mod extensions;
 pub mod host;
+#[cfg(all(unix, feature = "inside"))]
+mod inside;
 #[cfg(feature = "inspect")]
 mod inspect;
 mod report;
@@ -60,6 +62,15 @@ pub use report::{ByardErrorExt, CompileReport, Fault};
 /// What a project failure holds (RFC-0043): [`ByardErrorExt::as_project`]
 /// gives one back from a [`ByardError::Project`].
 pub use byard_project::{ProjectError, ResolveError};
+
+/// Whether this process was started to be shown in a panel of another program
+/// (RFC-0097): [`App::run`] then opens no window.
+#[must_use]
+pub fn is_inside() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == byard_project::extension::INSIDE)
+}
 
 /// What [`App::with`] takes, and what it is given of the app it extends.
 pub use byard_project::extension::{Extension, Setup};

@@ -1082,6 +1082,20 @@ impl Relay {
         self.slot(id)?.latest.load_full()
     }
 
+    /// The latest frame of `id`, when it is another than the one that was drawn
+    /// last.
+    #[cfg(feature = "scene")]
+    pub(crate) fn undrawn(&self, id: SurfaceId) -> Option<Arc<RenderFrame>> {
+        let of = |slot: &FrameSlot| {
+            let frame = slot.latest.load_full()?;
+            (frame.version() != slot.rendered_version.load(Ordering::Relaxed)).then_some(frame)
+        };
+        if id.is_main() {
+            return of(&self.main);
+        }
+        of(&*self.slot(id)?)
+    }
+
     /// The slot of a surface other than `MAIN`, if it has one.
     fn slot(&self, id: SurfaceId) -> Option<Arc<FrameSlot>> {
         self.others

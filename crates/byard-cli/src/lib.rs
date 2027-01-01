@@ -665,6 +665,19 @@ pub type Runner = fn(Run) -> Result<(), String>;
 /// does.
 #[allow(clippy::too_many_lines)]
 pub fn main(runner: Runner) {
+    // What an `AppView` starts is no command of a person's (RFC-0097).
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|arg| arg == byard_project::extension::INSIDE)
+    {
+        let project = args.next().map(std::path::PathBuf::from);
+        if let Err(message) = commands::run::run(project.as_deref(), false, None, runner) {
+            eprintln!("byard: {message}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());

@@ -517,6 +517,16 @@ impl OwnedTextureSource {
     ///
     /// One-frame uploads are not owed: they are asked again every frame by
     /// definition, which is what one frame means.
+    /// The same, asked by `view`: for a guest, which does not know which view it
+    /// is drawn in.
+    #[cfg(feature = "scene")]
+    pub(crate) fn of_view(mut self, view: NativeViewId) -> Self {
+        if let Self::Write { view: of, .. } | Self::Release { view: of, .. } = &mut self {
+            *of = view;
+        }
+        self
+    }
+
     pub(crate) fn carried_over(&self) -> Option<Self> {
         match self {
             Self::Layer {
@@ -664,6 +674,10 @@ pub struct NativeHost<'a> {
     /// How many pixels of the sharpest of the program's screens a logical one
     /// takes.
     pub scale: f32,
+    /// Whether the program is in its dark scheme.
+    pub dark: bool,
+    /// Whether the person asked for less motion.
+    pub reduced_motion: bool,
 }
 
 impl Default for NativeHost<'_> {
@@ -672,6 +686,8 @@ impl Default for NativeHost<'_> {
             measurer: None,
             focused: false,
             scale: 1.0,
+            dark: false,
+            reduced_motion: false,
         }
     }
 }
@@ -726,8 +742,8 @@ pub struct RenderCtx<'frame> {
     ime_area: Option<[f32; 4]>,
     /// The text half, which a context made by hand does not have.
     writing: Option<Writing<'frame>>,
-    focused: bool,
-    scale: f32,
+    /// The surface it is drawn in, without what measures.
+    host: NativeHost<'static>,
     /// What the view told its element this frame.
     raised: Vec<super::Raised>,
     #[cfg(feature = "external-textures")]
@@ -762,8 +778,7 @@ impl<'frame> RenderCtx<'frame> {
             repaint: false,
             ime_area: None,
             writing: None,
-            focused: false,
-            scale: 1.0,
+            host: NativeHost::default(),
             raised: Vec::new(),
             #[cfg(feature = "external-textures")]
             external_support: None,
@@ -774,8 +789,23 @@ impl<'frame> RenderCtx<'frame> {
     /// Lets the view write, into `writing`, in a surface that is `host` to it.
     pub(crate) fn set_host(&mut self, writing: Writing<'frame>, host: NativeHost<'_>) {
         self.writing = Some(writing);
-        self.focused = host.focused;
-        self.scale = host.scale;
+        self.host = NativeHost {
+            measurer: None,
+            ..host
+        };
+    }
+
+    /// Whether the program is in its dark scheme, for a view whose colours are
+    /// its own.
+    #[must_use]
+    pub const fn is_dark(&self) -> bool {
+        self.host.dark
+    }
+
+    /// Whether the person asked the system for less motion.
+    #[must_use]
+    pub const fn reduced_motion(&self) -> bool {
+        self.host.reduced_motion
     }
 
     /// How many pixels a logical one takes on the sharpest of the program's
@@ -783,14 +813,14 @@ impl<'frame> RenderCtx<'frame> {
     /// where the host has not said.
     #[must_use]
     pub const fn scale(&self) -> f32 {
-        self.scale
+        self.host.scale
     }
 
     /// Whether the keyboard is the view's, for one that shows it: a caret that
     /// is filled, a ring (RFC-0069 §10c).
     #[must_use]
     pub const fn focused(&self) -> bool {
-        self.focused
+        self.host.focused
     }
 
     /// Takes what the view raised, in order.

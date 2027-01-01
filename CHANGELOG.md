@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **An app in a panel (RFC-0097).** `AppView #[src: "apps/notes"]` shows another app in a view, in a process of its own: one that hangs or fails takes nothing with it. It has no window and no graphics card, and what it draws is drawn by the program around it. An app that was built can be shown with the feature `inside`. Also, the picture of an icon goes to the graphics card once and not in every frame.
 - **Films and cameras (RFC-0096).** `Video #[src: path]` plays a file, an address of the web or `/dev/video0` in a view, with the library of the mpv that is installed. It draws a frame as large as it is shown, when there is another, and none while it is out of sight. `seek` and `save` are its commands.
 - **A terminal (RFC-0095).** `TerminalView #[command: ["vim", path]]` runs a program in a terminal and draws its screen, for `vim`, `htop` or a shell, with its colours, its scrollback, selection and the pointer. It runs what `[desktop.processes] allow` lets. It has no thread of its own, and costs nothing while the program is quiet.
 - **Text and events from a native view (RFC-0039).** `cx.text` writes a line in `render`, in the pass a `Text` is drawn in, `cx.measure_text` says how big it is, and `cx.raise` runs the element's handler for one of the view's `#[event]`s, which could be declared and never raised.

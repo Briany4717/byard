@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use byard_core::encoder::vector_msdf::{ATLAS_LAYERS, ATLAS_SIZE};
+use byard_core::encoder::vector_msdf::{ATLAS_LAYERS, ATLAS_SIZE, GUEST_ROWS};
 use byard_core::frame::{AtlasUpload, Rect};
 use crossbeam_channel::{Receiver, Sender};
 
@@ -146,9 +146,12 @@ impl Default for VectorJit {
         let (sender, receiver) = crossbeam_channel::unbounded();
         // Pre-populate the free-cell stack with every cell, last-to-first so
         // the first `pop()` yields cell (0, 0, 0), the natural fill order.
-        let mut free_cells = Vec::with_capacity(TOTAL_CELLS as usize);
+        let mut free_cells =
+            Vec::with_capacity((TOTAL_CELLS - GUEST_ROWS * CELLS_PER_ROW) as usize);
         for layer in (0..MAX_LAYERS).rev() {
-            for cy in (0..CELLS_PER_ROW).rev() {
+            let last = layer == MAX_LAYERS - 1;
+            let rows = CELLS_PER_ROW - if last { GUEST_ROWS } else { 0 };
+            for cy in (0..rows).rev() {
                 for cx in (0..CELLS_PER_ROW).rev() {
                     free_cells.push((cx * GRID_SIZE, cy * GRID_SIZE, layer));
                 }
@@ -1008,7 +1011,8 @@ mod tests {
     #[test]
     fn free_cells_are_consumed_and_correct() {
         let jit = VectorJit::new();
-        assert_eq!(jit.free_cell_count(), TOTAL_CELLS as usize);
+        let for_apps = GUEST_ROWS * CELLS_PER_ROW;
+        assert_eq!(jit.free_cell_count(), (TOTAL_CELLS - for_apps) as usize);
     }
 
     /// Number of cells for the tiny test atlas, small enough to fill with

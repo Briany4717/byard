@@ -13,6 +13,11 @@ use byard_core::render::Shared;
 
 use crate::desktop::DesktopConfig;
 
+/// The first argument of a program that is started to be shown in a panel of
+/// another (RFC-0097). The second, if there is one, is the project to run in
+/// place of its own. Its standard input leads to the program around it.
+pub const INSIDE: &str = "--byard-inside";
+
 /// Something an app takes with `App::with`.
 pub trait Extension {
     /// Answers `args`, what the program was started with, when they ask for

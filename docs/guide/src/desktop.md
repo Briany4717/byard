@@ -400,6 +400,54 @@ one thread of the pool, and not at all while nobody sees it. A panel of 640 by 3
 few hundredths of a processor. A film over a whole 4K screen is better in a player with a
 window of its own, which does not take its pictures back from the card.
 
+## An app in a panel
+
+`AppView` shows another Byard app where the element is. The app runs in a process of its own,
+so one that fails or hangs leaves the rest as it is.
+
+```byld
+View Main() {
+    var open = true
+    var name = "Notes"
+    when open {
+        Column #[width: 420, height: 560, bg: 0xFF15181E, p: 10, gap: 8] {
+            Text(name) #[color: 0xFFFFFFFF]
+            AppView #[grow: 1, src: "apps/notes", autofocus: true, title(t) => name = t, ended(code) => open = false] as notes
+            Button("Start it again") => notes.restart()
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Processes"]
+```
+
+`src` is the folder of a project, from the one of yours. One inside your project needs no
+more. One from elsewhere has to be in the `allow` list of [Processes](#processes), and so has
+an app that was built: `src` is its program then, and it needs the feature `inside` of
+`byard`.
+
+The app is written as any other and runs by itself too, with `byard run apps/notes`. Here its
+first window is as large as the element, whatever size it asks for, and the others are not
+shown. It looks dark when yours does.
+
+`title(t)` is told the title of its window, and `ended(code)` that it closed it, with 0, or
+ended some other way. What it drew last stays until the element goes. `failed(why)` says why
+it cannot be shown. Another `src` ends the app and starts that one, and `restart()` the same
+one, which is also the way out of one that hangs.
+
+It has the keyboard while the element does, except for the keys with `Super`, and copies and
+pastes as if it were yours. `focusable: false` keeps the keyboard from it.
+
+It costs much less than a window of its own, because your program draws for it: an app in a
+panel has no graphics card to talk to. It ends with the element. To keep it while a panel is
+closed, keep the element and hide it.
+
+A web view, a view with a shader of its own and a menu that leaves the window are not shown
+in a panel yet, and a screen reader is told only the title. It works on Linux and macOS.
+
 ## Sockets
 
 ```byld

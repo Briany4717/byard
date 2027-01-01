@@ -18,6 +18,7 @@ default = [
     "clock",
     "commands",
     "files",
+    "guest",
     "login",
     "media",
     "network",
@@ -35,6 +36,8 @@ audio = ["dep:pulseaudio"]
 clock = []
 commands = ["dep:byard-shared", "dep:serde"]
 files = []
+# A view that shows an app which runs in a process of its own.
+guest = ["processes", "byard-core/scene"]
 # Whether a password is the one of the person who is here, asked of PAM.
 login = ["dep:libc", "dep:libloading", "dep:zeroize"]
 notifications = ["byard-core/wayland", "icons", "dep:byard-dbus"]

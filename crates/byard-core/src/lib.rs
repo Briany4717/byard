@@ -48,6 +48,8 @@ pub mod menu;
 pub mod platform;
 pub mod relay;
 pub mod render;
+#[cfg(feature = "scene")]
+pub mod scene;
 pub mod surface;
 pub mod task;
 pub mod telemetry;

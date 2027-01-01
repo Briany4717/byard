@@ -392,6 +392,21 @@ pub trait NativeView: NativeProps + 'static {
     /// the same path a core intrinsic's instances do.
     fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>);
 
+    /// Draws more, over what [`render`](Self::render) did and with all that an
+    /// app draws with: for a view that shows the drawing of another program
+    /// (RFC-0097). `id` is the view's own, which its textures are kept under.
+    ///
+    /// What is pushed has to stay in `layout`, and what is opened, closed.
+    #[cfg(feature = "scene")]
+    fn draw_over(
+        &mut self,
+        id: super::NativeViewId,
+        layout: Layout,
+        frame: &mut crate::frame::RenderFrame,
+    ) {
+        let _ = (id, layout, frame);
+    }
+
     /// Handles one routed input event.
     ///
     /// The default declines everything, so a purely visual view is not

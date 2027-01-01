@@ -127,7 +127,7 @@ impl Leader {
     }
 
     /// Its group, which has its number when it leads one.
-    #[cfg(feature = "terminal")]
+    #[cfg(any(feature = "terminal", feature = "guest"))]
     pub fn group(&self) -> io::Result<Pid> {
         pid(&self.child)
     }

@@ -654,6 +654,7 @@ dependencies = [
  "crossbeam-channel",
  "image",
  "pollster 0.4.0",
+ "rustix 1.1.4",
  "wgpu",
 ]
 

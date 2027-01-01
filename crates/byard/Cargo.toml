@@ -36,6 +36,9 @@ pollster.workspace = true
 crossbeam-channel.workspace = true
 # `App::shot` writes a PNG.
 image = { workspace = true, features = ["png"] }
+# RFC-0097: an app in a panel of another waits for it and for its own frames at
+# once. Behind the `inside` feature.
+rustix = { workspace = true, features = ["event", "net"], optional = true }
 # RFC-0077: the inspect server, behind the `inspect` feature.
 byard-inspect = { workspace = true, optional = true }
 # The `byard` command (`cli` feature). Never linked into an app: only the
@@ -51,7 +54,7 @@ wayland = ["byard-platform/wayland"]
 # that depends on `byard` does not link it either way; `default-features =
 # false` only saves compiling it.
 default = ["cli"]
-cli = ["dep:byard-cli", "dep:byard-desktop", "byard-cli/wayland-shell"]
+cli = ["dep:byard-cli", "dep:byard-desktop", "byard-cli/wayland-shell", "inside"]
 # RFC-0042 Q4: hands the accessibility tree to the platform's screen reader
 # through AccessKit. Opt-in: `byard = { ..., features = ["a11y"] }`.
 a11y = ["byard-platform/a11y", "byard-cli?/a11y"]
@@ -61,6 +64,10 @@ a11y = ["byard-platform/a11y", "byard-cli?/a11y"]
 # xdg_popups), so this feature no longer switches anything on. Removing it
 # would break manifests that list it, which is why it stays.
 wayland-shell = []
+# RFC-0097: an app that can be shown in a panel of another, in a process of its
+# own and with no graphics card: what an `AppView` starts. The `byard` command
+# has it, for the projects it runs.
+inside = ["dep:rustix", "byard-core/scene"]
 # RFC-0073 §5, §6: the parts of the `System` capability that carry code or
 # dependencies: the native open and save panels (`rfd`), notifications (the XDG
 # portal client on Linux, `UNUserNotificationCenter` on macOS, toasts on

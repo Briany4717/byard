@@ -1815,6 +1815,13 @@ pub struct AtlasUpload {
     pub id: u64,
 }
 
+impl AtlasUpload {
+    /// In the [`id`](Self::id) of an icon that a program in a panel of this one
+    /// shows. Nobody sends it again, so a frame that was not drawn leaves it to
+    /// the next.
+    pub const GUEST: u64 = 1 << 63;
+}
+
 /// A line's variation-axis settings: four-byte tags and their values, sorted
 /// by tag (RFC-0054).
 pub type Variations = std::sync::Arc<[([u8; 4], f32)]>;
@@ -3800,6 +3807,8 @@ impl RenderFrame {
             raised: cx.take_raised(),
         };
         self.write_native(layout);
+        #[cfg(feature = "scene")]
+        view.draw_over(id, layout, self);
         outcome
     }
 
@@ -3937,13 +3946,18 @@ impl RenderFrame {
     /// # Panics
     ///
     /// Debug builds panic if `members` exceeds [`MAX_GROUP_MEMBERS`].
-    pub fn push_shape_group(&mut self, mut head: CanvasShape, members: &[ShapeRecord]) {
+    pub fn push_shape_group(&mut self, head: CanvasShape, members: &[ShapeRecord]) {
         debug_assert!(
             members.len() <= MAX_GROUP_MEMBERS,
             "a shape group may carry at most {MAX_GROUP_MEMBERS} members, got {}",
             members.len()
         );
-        let members = &members[..members.len().min(MAX_GROUP_MEMBERS)];
+        self.push_shapes(head, &members[..members.len().min(MAX_GROUP_MEMBERS)]);
+    }
+
+    /// The body of [`push_shape_group`](Self::push_shape_group), for a group
+    /// that may be a fused one.
+    pub(crate) fn push_shapes(&mut self, mut head: CanvasShape, members: &[ShapeRecord]) {
         head.group_first = u32::try_from(self.shape_records.len()).unwrap_or(u32::MAX);
         head.group_count = u32::try_from(members.len()).unwrap_or(0);
         head.member_hash = shape_record_hash(members);
@@ -4043,6 +4057,60 @@ impl RenderFrame {
     /// many megabytes of font bytes it holds.
     pub fn set_fonts(&mut self, fonts: std::sync::Arc<FontTable>) {
         self.fonts = fonts;
+    }
+
+    /// The font table, shared, for who keeps it past the frame.
+    #[cfg(feature = "scene")]
+    pub(crate) const fn shared_fonts(&self) -> &std::sync::Arc<FontTable> {
+        &self.fonts
+    }
+
+    /// Asks for a texture as a native view does, for a program that is drawn in
+    /// one.
+    #[cfg(feature = "scene")]
+    pub(crate) fn request_texture(&mut self, source: crate::render::OwnedTextureSource) {
+        self.native_textures
+            .push(crate::render::TextureRequest { id: 0, source });
+    }
+
+    /// Draws boxes as a native view does, all of them at one depth.
+    #[cfg(feature = "scene")]
+    pub(crate) fn push_native_boxes(
+        &mut self,
+        clip: Option<crate::render::ClipShape>,
+        boxes: &[BoxInstance],
+    ) {
+        let key = crate::render::PipelineKey::of::<crate::encoder::SolidBoxPipeline>();
+        self.push_native(key, clip, boxes);
+    }
+
+    /// Draws a texture a native view keeps.
+    #[cfg(feature = "scene")]
+    pub(crate) fn push_native_quads(
+        &mut self,
+        clip: Option<crate::render::ClipShape>,
+        (view, key): (crate::render::NativeViewId, crate::render::TextureKey),
+        quads: &[crate::encoder::texture_quad::TextureQuadInstance],
+    ) {
+        let texture = crate::render::PersistentTextureId { view, key };
+        let key =
+            crate::render::PipelineKey::of::<crate::encoder::texture_quad::TextureQuadPipeline>();
+        self.push_native(key, clip, quads);
+        self.native.set_last_texture(texture);
+    }
+
+    #[cfg(feature = "scene")]
+    fn push_native<T: bytemuck::Pod>(
+        &mut self,
+        pipeline: crate::render::PipelineKey,
+        clip: Option<crate::render::ClipShape>,
+        instances: &[T],
+    ) {
+        let depth = self.next_depth();
+        let count = u32::try_from(instances.len()).unwrap_or(u32::MAX);
+        let write = |bytes: &mut Vec<u8>| bytes.extend_from_slice(bytemuck::cast_slice(instances));
+        self.native
+            .push_with(pipeline, size_of::<T>(), count, clip, depth, write);
     }
 
     /// Opens an opacity group (RFC-0011 T4) and returns whether it did.
@@ -4569,6 +4637,13 @@ impl RenderFrame {
             .collect();
         if !owed.is_empty() {
             self.native_textures.splice(0..0, owed);
+        }
+        // The icon of a guest is sent once too.
+        let owed = previous.atlas_uploads.iter();
+        for upload in owed.filter(|up| up.id & AtlasUpload::GUEST != 0) {
+            if self.atlas_uploads.iter().all(|new| new.id != upload.id) {
+                self.atlas_uploads.push(AtlasUpload::clone(upload));
+            }
         }
         // A placement is sent once, when it changes (RFC-0069 §3). One in a
         // frame that was never rendered is still owed, or the OS view stays

@@ -28,6 +28,8 @@ pub fn link() {
     desktop::link(offered());
     #[cfg(feature = "terminal")]
     byard_core::render::registry::announce::<crate::TerminalView>();
+    #[cfg(all(unix, feature = "guest"))]
+    byard_core::render::registry::announce::<crate::AppView>();
     #[cfg(feature = "video")]
     byard_core::render::registry::announce::<crate::Video>();
 }
@@ -201,6 +203,8 @@ impl Extension for Desktop {
         };
         #[cfg(feature = "terminal")]
         crate::terminal::bring(config, setup);
+        #[cfg(all(unix, feature = "guest"))]
+        crate::guest::bring(config, setup);
         #[cfg(feature = "video")]
         crate::video::bring(config, setup);
         for name in &config.services {

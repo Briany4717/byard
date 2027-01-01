@@ -242,6 +242,9 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Commands of a view inside a `Window` or a `Panel`.** `name.cmd()` answered `not_mounted` there, and also for an element a `when` showed after the action was first read. Both reach the view now.
+- **A shell stays when its last screen goes and comes back.** The first surface after none was made on another graphics instance than the engine's, and a program drawn by software ended there.
+
 - **A view sees its own names and the file's, and none of its caller's.** A `var` or a `let` of a view hid a function or a constant of the same name from every view it used, which then read the wrong thing with no error. What a slot holds still sees the names of the view it is written in.
 
 - **A choice of a list and an empty one is that list.** `let some = on ? rows : []` was of no known type to `byard check`, so `some.get(0) != none` was refused as never absent and a wrong field of a row was not told.

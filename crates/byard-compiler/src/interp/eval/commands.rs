@@ -58,9 +58,10 @@ pub(super) struct CommandTarget {
 
 /// A command raised by an action and not yet run.
 pub(super) struct PendingCommand {
-    /// The target's slot, or `None` when its element never lowered.
-    pub(super) slot: Option<usize>,
-    /// The generation the slot belonged to.
+    /// The named element, whose slot is looked up as the command runs: a branch
+    /// may have shown it since the action was lowered.
+    pub(super) uid: u32,
+    /// The generation the element belonged to.
     pub(super) generation: u64,
     /// The element's name, for the `not_mounted` message.
     pub(super) view: Symbol,
@@ -203,7 +204,6 @@ impl Interpreter {
         let queue = Rc::clone(&self.command_queue);
         let diagnostics = Rc::clone(&self.bridge.diagnostics);
         let running_effect = Rc::clone(&self.bridge.running_effect);
-        let slot = target.slot;
         let generation = target.generation;
         let target_view = target.view;
         Some(Box::new(move |ctx| {
@@ -226,7 +226,7 @@ impl Interpreter {
             }
             let captured = capture_arm_values(ctx, &capture);
             queue.borrow_mut().push(PendingCommand {
-                slot,
+                uid,
                 generation,
                 view: target_view.clone(),
                 method: method.clone(),
@@ -269,29 +269,38 @@ impl Interpreter {
                         command.captured.clone(),
                     )
                 });
-                let answer = match command.slot {
-                    Some(slot)
-                        if self.native_generation == command.generation
-                            && self.native_views.get(slot).is_some_and(Option::is_some)
-                            && self.native_targets.iter().any(|t| t.slot == slot) =>
-                    {
-                        match self.native_views.get_mut(slot).and_then(Option::as_mut) {
-                            // Between frames the view is idle and owned, so
-                            // `&mut self` is sound without a lock.
-                            Some(entry) => entry.view.invoke_command(&command.method, command.args),
-                            None => Err(not_mounted(&command.view, &command.method)),
-                        }
-                    }
+                let answer = match self.mounted_view(command.uid, command.generation) {
+                    // Between frames the view is idle and owned, so `&mut self`
+                    // is sound without a lock.
+                    Some(entry) => entry.view.invoke_command(&command.method, command.args),
                     // Its `when` turned it off, it never lowered, or the tree
                     // was lowered again under the name: an ordinary answer the
                     // `err` arm reads, never a panic.
-                    _ => Err(not_mounted(&command.view, &command.method)),
+                    None => Err(not_mounted(&command.view, &command.method)),
                 };
                 if let Some(id) = continuation {
                     self.resume(id, answer);
                 }
             }
         }
+    }
+
+    /// The live view of the element `uid`, when a surface drew it last.
+    fn mounted_view(&mut self, uid: u32, generation: u64) -> Option<&mut super::NativeEntry> {
+        if self.native_generation != generation {
+            return None;
+        }
+        let slot = self.command_targets.get(&uid)?.slot?;
+        let drawn =
+            |targets: &[super::wiring::NativeTarget]| targets.iter().any(|t| t.slot == slot);
+        // Between frames every window's targets are its own, and the ones here
+        // are those of the window of a program that opens none.
+        let shown = drawn(&self.native_targets)
+            || self.surfaces.as_ref().is_some_and(|surfaces| {
+                let states = surfaces.live.iter().filter_map(|live| live.state.as_ref());
+                states.into_iter().any(|state| drawn(&state.native_targets))
+            });
+        self.native_views.get_mut(slot)?.as_mut().filter(|_| shown)
     }
 }
 

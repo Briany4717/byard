@@ -119,7 +119,8 @@ fn tap(source: &str, at: (f32, f32)) -> (Interpreter, Vec<String>) {
     send(source, &[byard_core::platform::EventKind::Tap], at)
 }
 
-/// [`tap`] with the events of `kinds` sent at `at` in place of one tap.
+/// [`tap`] with the events of `kinds` sent at `at`, one by one, in place of one
+/// tap.
 fn send(
     source: &str,
     kinds: &[byard_core::platform::EventKind],
@@ -139,24 +140,17 @@ fn send(
     let mut frame = RenderFrame::new();
     rendered(&mut interp, &tree, &mut frame);
 
-    let events: Vec<byard_core::InputEvent> = kinds
-        .iter()
-        .zip(1..)
-        .map(|(kind, time_ms)| byard_core::InputEvent {
-            surface: byard_core::SurfaceId::MAIN,
+    for (kind, time_ms) in kinds.iter().zip(1..) {
+        interp.dispatch_events(&[byard_core::InputEvent {
             kind: *kind,
             pos: at,
-            delta: (0.0, 0.0),
-            payload: None,
             time_ms,
-            mods: byard_core::KeyModifiers::default(),
             ..byard_core::InputEvent::default()
-        })
-        .collect();
-    interp.dispatch_events(&events);
-    interp.tick();
-    let mut frame = RenderFrame::new();
-    rendered(&mut interp, &tree, &mut frame);
+        }]);
+        interp.tick();
+        frame = RenderFrame::new();
+        rendered(&mut interp, &tree, &mut frame);
+    }
     let texts = frame.texts().iter().map(|t| t.text.clone()).collect();
     (interp, texts)
 }
@@ -257,6 +251,61 @@ fn a_command_on_an_element_that_is_not_mounted_is_an_err_reply() {
     ));
     // The `when` branch never lowered, so the name has no instance.
     assert_eq!(found, ["not_mounted"]);
+}
+
+#[test]
+fn a_command_reaches_an_element_shown_after_its_action_was_read() {
+    let source = program(
+        r#"    var shown = false
+    var answer = """#,
+        r#"        Box #[width: 100, height: 40, bg: 0x333333] => {
+            if shown { panel.ping() ok s => { answer = s } err e => { answer = e.kind } }
+            shown = true
+        }
+        when shown { CommandPanel #[width: 100, height: 50] as panel }
+        Text("{answer}")"#,
+    );
+    let tap = byard_core::platform::EventKind::Tap;
+    let (_, found) = send(&source, &[tap, tap], ON_BUTTON);
+    assert_eq!(found, ["pong"]);
+}
+
+#[test]
+fn a_command_reaches_an_element_of_a_window() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    registered();
+    let source = r#"View Main() {
+    var answer = ""
+    Window #[title: answer, width: 300, height: 200] {
+        Column {
+            Box #[width: 100, height: 40, bg: 0x333333] =>
+                panel.ping() ok s => { answer = s } err e => { answer = e.kind }
+            CommandPanel #[width: 100, height: 50] as panel
+        }
+    }
+}"#;
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let relay = byard_core::relay::Relay::new().expect("relay");
+    let mut interp = Interpreter::new();
+    interp.enable_surfaces();
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    interp.tick();
+    interp.render_surfaces_to(&tree, &relay);
+    let window = interp.surface_ids()[0];
+    interp.dispatch_events(&[byard_core::InputEvent {
+        surface: window,
+        kind: byard_core::platform::EventKind::Tap,
+        pos: ON_BUTTON,
+        ..byard_core::InputEvent::default()
+    }]);
+    interp.tick();
+    interp.render_surfaces_to(&tree, &relay);
+    let title = interp.surface_spec(window).map(|spec| spec.title.as_str());
+    assert_eq!(title, Some("pong"));
 }
 
 #[test]

@@ -83,7 +83,7 @@ pub(super) struct SurfaceState {
     placed: Vec<super::reach::Placed>,
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, super::editing::FieldHandle)>,
     wheel_code: Vec<(crate::interp::intrinsics::Rect, super::WheelHandler)>,
-    native_targets: Vec<super::wiring::NativeTarget>,
+    pub(super) native_targets: Vec<super::wiring::NativeTarget>,
     nav_targets: Vec<(crate::interp::intrinsics::Rect, usize)>,
     nav_swipe: Option<(usize, f32)>,
     scroll_item_bounds: std::collections::HashMap<u32, Vec<f32>>,

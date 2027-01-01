@@ -466,8 +466,9 @@ pub enum OwnedTextureSource {
         key: TextureKey,
         /// `[x, y, width, height]` in physical pixels.
         rect: (u32, u32, u32, u32),
-        /// Tightly packed pixels for that rectangle, row-major.
-        pixels: Vec<u8>,
+        /// Tightly packed pixels for that rectangle, row-major. Shared with the
+        /// frames after it while none of them is drawn.
+        pixels: std::sync::Arc<Vec<u8>>,
     },
     /// Draw `frame` into the persistent texture `key` of `view`, made at
     /// `size` in the surface's own format (RFC-0077 §7): the encoder runs on
@@ -539,6 +540,40 @@ pub enum OwnedTextureSource {
 }
 
 impl OwnedTextureSource {
+    /// Whether nothing of this is left to see once `later` is done too: a write
+    /// that a later one covers, or that was to a texture let go of since.
+    pub(crate) fn is_undone_by(&self, later: &Self) -> bool {
+        let Self::Write {
+            view,
+            key,
+            rect: (x, y, w, h),
+            ..
+        } = self
+        else {
+            return false;
+        };
+        match later {
+            Self::Write {
+                view: in_view,
+                key: to,
+                rect: (left, top, width, height),
+                ..
+            } => {
+                (in_view, to) == (view, key)
+                    && left <= x
+                    && top <= y
+                    && u64::from(*x) + u64::from(*w) <= u64::from(*left) + u64::from(*width)
+                    && u64::from(*y) + u64::from(*h) <= u64::from(*top) + u64::from(*height)
+            }
+            Self::Release {
+                view: in_view,
+                key: gone,
+            } => (in_view, gone) == (view, key),
+            Self::ReleaseView { view: gone } => gone == view,
+            _ => false,
+        }
+    }
+
     /// A clone of what a later frame still owes when this frame is dropped:
     /// the relay is latest-wins, and a texture made once, a write and a
     /// release are not repeated by the next frame.
@@ -574,7 +609,7 @@ impl OwnedTextureSource {
                 view: *view,
                 key: *key,
                 rect: *rect,
-                pixels: pixels.clone(),
+                pixels: std::sync::Arc::clone(pixels),
             }),
             Self::Frame {
                 view,
@@ -1052,7 +1087,7 @@ impl<'frame> RenderCtx<'frame> {
                 view: self.view,
                 key,
                 rect,
-                pixels: pixels.into(),
+                pixels: std::sync::Arc::new(pixels.into()),
             },
         });
     }
@@ -1479,7 +1514,7 @@ mod tests {
             view,
             key,
             rect: (1, 2, 3, 4),
-            pixels: vec![5; 3 * 4 * 4],
+            pixels: std::sync::Arc::new(vec![5; 3 * 4 * 4]),
         };
         match write.carried_over() {
             Some(OwnedTextureSource::Write {
@@ -1489,7 +1524,7 @@ mod tests {
                 pixels,
             }) => {
                 assert_eq!((v, k, rect), (view, key, (1, 2, 3, 4)));
-                assert_eq!(pixels, vec![5; 3 * 4 * 4], "the pixels moved, not aliased");
+                assert_eq!(*pixels, vec![5; 3 * 4 * 4]);
             }
             _ => panic!("a write the frame never rendered is owed to the next one"),
         }

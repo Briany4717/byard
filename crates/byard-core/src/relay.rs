@@ -1009,8 +1009,9 @@ impl Relay {
         // why the union is the correct operation and why the alternative
         // (detect the skip, redraw everything) gives the whole win back.
         if let Some(previous) = slot.latest.load_full() {
-            if previous.version() != slot.rendered_version.load(Ordering::Relaxed) {
-                frame.merge_dirty_from(&previous);
+            let rendered = slot.rendered_version.load(Ordering::Relaxed);
+            if previous.version() != rendered {
+                frame.merge_dirty_from(&previous, rendered);
             }
         }
         let previous = slot.latest.swap(Some(Arc::new(frame)));
@@ -1886,6 +1887,80 @@ mod tests {
         relay.mark_rendered(latest.version());
         relay.publish(relay.acquire_recycled());
         assert_eq!(relay.current().unwrap().placements(), []);
+    }
+
+    /// A frame in which a view writes `rects` of its texture with `mark`.
+    fn writing(relay: &Relay, rects: &[(u32, u32, u32, u32)], mark: u8) -> RenderFrame {
+        use crate::render::{Layout, NativeView, NativeViewId, RenderCtx, TextureKey};
+        struct Writes(Vec<(u32, u32, u32, u32)>, u8);
+        impl crate::render::NativeProps for Writes {}
+        impl NativeView for Writes {
+            fn render(&mut self, _: Layout, cx: &mut RenderCtx<'_>) {
+                for rect in &self.0 {
+                    let pixels = vec![self.1; (rect.2 * rect.3 * 4) as usize];
+                    cx.write_texture(TextureKey::new(7), *rect, pixels);
+                }
+            }
+        }
+        let mut frame = relay.acquire_recycled();
+        frame.render_native(
+            NativeViewId::new(1),
+            &mut Writes(rects.to_vec(), mark),
+            Layout::new([0.0, 0.0, 8.0, 8.0]),
+        );
+        frame
+    }
+
+    /// The mark of each write that the frame in the slot asks for.
+    fn writes(relay: &Relay) -> Vec<u8> {
+        use crate::render::OwnedTextureSource::Write;
+        let latest = relay.current().unwrap();
+        latest
+            .native_textures()
+            .iter()
+            .filter_map(|request| match &request.source {
+                Write { pixels, .. } => Some(pixels[0]),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A view that writes all of its texture each frame, a video or another
+    /// program's window, owes the last one only however many were skipped.
+    #[test]
+    fn a_write_a_newer_one_covers_is_not_owed() {
+        let relay = Relay::new().unwrap();
+        relay.publish(writing(&relay, &[(0, 0, 8, 8)], 1));
+        relay.publish(writing(&relay, &[(0, 0, 4, 4)], 2));
+        relay.publish(writing(&relay, &[(2, 2, 4, 4)], 3));
+        assert_eq!(writes(&relay), [1, 2, 3], "each has something to show");
+        relay.publish(writing(&relay, &[(0, 0, 6, 6)], 4));
+        assert_eq!(writes(&relay), [1, 4]);
+        relay.publish(writing(&relay, &[(0, 0, 8, 8)], 5));
+        assert_eq!(writes(&relay), [5]);
+
+        let mut gone = relay.acquire_recycled();
+        gone.release_native_textures(crate::render::NativeViewId::new(1));
+        relay.publish(gone);
+        assert!(writes(&relay).is_empty(), "its texture was let go of");
+    }
+
+    /// A GPU that is always a frame behind never draws the one in the slot. What
+    /// it did draw is done all the same.
+    #[test]
+    fn what_a_drawn_frame_wrote_is_not_owed_again_by_the_ones_after_it() {
+        let relay = Relay::new().unwrap();
+        relay.publish(writing(&relay, &[(0, 0, 1, 1)], 0));
+        for turn in 1..20_u8 {
+            let drawing = relay.current().unwrap().version();
+            // Two come while that one is drawn.
+            let at = u32::from(turn) * 2;
+            relay.publish(writing(&relay, &[(at, 0, 1, 1)], turn));
+            relay.publish(writing(&relay, &[(at + 1, 0, 1, 1)], turn));
+            relay.mark_rendered(drawing);
+            relay.publish(relay.acquire_recycled());
+            assert_eq!(writes(&relay), [turn, turn]);
+        }
     }
 
     /// A surface's slot can be published to from the logic thread while the

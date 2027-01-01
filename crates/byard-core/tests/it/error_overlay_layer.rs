@@ -259,7 +259,7 @@ fn a_full_redraw_request_survives_a_frame_that_was_never_rendered() {
 
     let mut next = RenderFrame::new();
     assert!(!next.wants_full_redraw());
-    next.merge_dirty_from(&mounted);
+    next.merge_dirty_from(&mounted, 0);
     assert!(
         next.wants_full_redraw(),
         "a skipped mount frame must hand its request to the frame that replaces it"

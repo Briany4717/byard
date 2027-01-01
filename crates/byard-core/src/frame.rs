@@ -2305,6 +2305,9 @@ pub struct RenderFrame {
     /// Textures this frame's native views asked the engine to make available,
     /// drained by the encoder (RFC-0039).
     native_textures: Vec<crate::render::TextureRequest>,
+    /// For each of those that are first, which frames before this one asked for,
+    /// the [`version`](Self::version) it was asked in.
+    native_owed: Vec<u64>,
 
     /// External-texture backend capabilities stamped by the relay so
     /// [`RenderCtx::import_texture`](crate::render::RenderCtx::import_texture)
@@ -2925,6 +2928,7 @@ impl RenderFrame {
         self.text_size.clear();
         self.native.begin_frame();
         self.native_textures.clear();
+        self.native_owed.clear();
         self.native_calls.clear();
         self.placements.clear();
         self.promoted.clear();
@@ -4508,7 +4512,9 @@ impl RenderFrame {
     ///
     /// A pool whose length differs is marked dirty in full: positions no
     /// longer mean the same thing, so there is nothing to merge index-wise.
-    pub fn merge_dirty_from(&mut self, previous: &Self) {
+    ///
+    /// `rendered` is the version of the frame that was drawn last.
+    pub fn merge_dirty_from(&mut self, previous: &Self, rendered: u64) {
         // A full-redraw request is monotone in exactly the same way a dirty
         // bit is: if the frame that mounted an overlay was published and never
         // rendered, its request is still owed. Dropping it here would make the
@@ -4524,18 +4530,36 @@ impl RenderFrame {
         // own so a newer write to the same layer wins. The same holds for a
         // persistent texture's creation, write and release (RFC-0069 §10a):
         // the view asked once, and the next frame may only draw it.
-        let owed: Vec<crate::render::TextureRequest> = previous
-            .native_textures
-            .iter()
-            .filter_map(|request| {
-                Some(crate::render::TextureRequest {
-                    id: request.id,
-                    source: request.source.carried_over()?,
-                })
-            })
-            .collect();
+        //
+        // `previous` has in it what it was owed itself. What was asked in a frame
+        // up to the one that was drawn is done: on a GPU that is always a frame
+        // behind it would go from each frame to the next for ever. So would a
+        // write that a newer one covers, with its pixels.
+        let mut owed: Vec<(u64, crate::render::TextureRequest)> = Vec::new();
+        for (i, request) in previous.native_textures.iter().enumerate().rev() {
+            let asked = previous
+                .native_owed
+                .get(i)
+                .copied()
+                .unwrap_or(previous.version);
+            let undone = owed
+                .iter()
+                .map(|(_, later)| later)
+                .chain(&self.native_textures)
+                .any(|later| request.source.is_undone_by(&later.source));
+            if asked > rendered
+                && !undone
+                && let Some(source) = request.source.carried_over()
+            {
+                let id = request.id;
+                owed.push((asked, crate::render::TextureRequest { id, source }));
+            }
+        }
         if !owed.is_empty() {
-            self.native_textures.splice(0..0, owed);
+            self.native_owed
+                .splice(0..0, owed.iter().rev().map(|(asked, _)| *asked));
+            self.native_textures
+                .splice(0..0, owed.into_iter().rev().map(|(_, request)| request));
         }
         // A placement is sent once, when it changes (RFC-0069 §3). One in a
         // frame that was never rendered is still owed, or the OS view stays

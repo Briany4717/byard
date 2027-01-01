@@ -256,6 +256,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A drag over a native view goes on.** A press that no native view took is of the element it was made on until it ends. The views it went over had its moves and its release, so a panel that is pulled over a map stopped there.
 
+- **The memory of a view that writes its texture on each frame.** A frame that was not drawn in time leaves what it wrote to the next one. On a GPU that was always a frame behind that went on for ever, with all the pixels of each frame, and the app grew by hundreds of megabytes. What was drawn is left behind now, and so is a write that a newer one covers.
+
 - **`screens` in a program of one window on Wayland.** It was empty until a screen was connected or taken away.
 
 - **An app with a page and a Wayland extension opens its window.** What an extension or an embedded view read from the compositor could leave the window's own first size waiting for the next thing to happen, and on some starts nothing did.

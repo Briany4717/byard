@@ -141,6 +141,14 @@ impl Session {
 
     /// [`open`](Self::open) with the project's own theme.
     pub(super) fn open_with(program: &ResolvedProgram, theme: Theme) -> Self {
+        Self::open_at(program, theme, None)
+    }
+
+    pub(super) fn open_at(
+        program: &ResolvedProgram,
+        theme: Theme,
+        preview: Option<&byard_compiler::preview::Preview>,
+    ) -> Self {
         let mut interp = Interpreter::new();
         interp.use_virtual_timers();
         interp.set_caret_blink(false);
@@ -163,8 +171,11 @@ impl Session {
         controllers.dedup();
         interp.declare_controllers(&controllers);
         let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
-        let Some(root) = root_view(&program.views) else {
-            panic!("the program has no view");
+        let root = if let Some(preview) = preview {
+            interp.use_preview(preview);
+            &preview.root
+        } else {
+            root_view(&program.views).unwrap_or_else(|| panic!("the program has no view"))
         };
         let tree = interp.lower_view(root, &known);
         Self {

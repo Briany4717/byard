@@ -185,6 +185,10 @@ impl Case {
         self.errors.is_empty()
     }
 
+    pub(crate) fn wait_ms(&self) -> u64 {
+        u64::from(self.wait)
+    }
+
     pub(crate) fn preview(&self) -> Option<&str> {
         self.preview.as_deref()
     }

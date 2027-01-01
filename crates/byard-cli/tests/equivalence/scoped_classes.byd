@@ -1,0 +1,12 @@
+View Child() {
+    style { .title #[size: 12, color: 0x00FF00] }
+    Text("small") #[style: .title]
+}
+View Main() {
+    style { .title #[size: 24, color: 0xFF0000] }
+    Column {
+        Text("big") #[style: .title]
+        Child()
+        Text("override") #[size: 16, style: .title]
+    }
+}

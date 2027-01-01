@@ -176,20 +176,30 @@ impl<'a> Expressions<'a> {
         params: &'a [Param],
         ret: Option<&'a Type>,
         body: &'a Expr,
+        generic: bool,
     ) -> Result<Runs, Failure> {
         let mut types = Vec::with_capacity(params.len());
         for param in params {
             if param.bind {
                 return Err((param.span, "a function of a view takes no `bind`"));
             }
-            let ty = param.ty.as_ref().map(|ty| self.val_type_from_type(ty));
+            // As for file-level generic helpers, specialize the body from
+            // the checked argument types at each call site.
+            let ty = param
+                .ty
+                .as_ref()
+                .filter(|_| !generic)
+                .map(|ty| self.val_type_from_type(ty));
             let mut ty = ty.transpose()?;
             if let Some(ty) = &mut ty {
                 ty.optional |= param.optional;
             }
             types.push(ty);
         }
-        let result = ret.map(|ty| self.val_type_from_type(ty)).transpose()?;
+        let result = ret
+            .filter(|_| !generic)
+            .map(|ty| self.val_type_from_type(ty))
+            .transpose()?;
         let id = self.add_callback(Callback {
             params: ParamNames::Fields(params),
             types,

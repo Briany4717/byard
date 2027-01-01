@@ -277,6 +277,10 @@ impl<'a> Scope<'a> {
         self.first_items.get(name).copied()
     }
 
+    pub(super) fn binding(&self, name: &Symbol) -> Option<(&&'a Symbol, &Value)> {
+        self.values.get_key_value(name)
+    }
+
     pub fn get(&self, name: &Symbol) -> Option<&Value> {
         self.values.get(name)
     }
@@ -443,6 +447,8 @@ pub(super) struct Expressions<'a> {
     active: HashSet<(bool, usize)>,
     records: Vec<RecordInfo<'a>>,
     synthetic_records: Vec<usize>,
+    /// Literal discriminants of immutable record bindings, keyed by value.
+    record_tags: HashMap<usize, &'a str>,
     pub(super) screens: Option<usize>,
     source_map: Option<&'a crate::resolve::SourceMap>,
     plain_strings: bool,
@@ -491,6 +497,7 @@ impl<'a> Expressions<'a> {
             active: HashSet::new(),
             records: Vec::new(),
             synthetic_records: Vec::new(),
+            record_tags: HashMap::new(),
             screens: None,
             source_map: None,
             plain_strings: false,
@@ -1593,6 +1600,12 @@ impl<'a> Expressions<'a> {
             Expr::Cast { value, ty, span } => {
                 let val = self.compile_in(value, scope, None)?;
                 let dst_ty = self.val_type_from_type(ty)?;
+                if let (Kind::Record(record), Kind::Enum(id)) = (val.kind, dst_ty.kind)
+                    && !val.optional
+                    && !dst_ty.optional
+                {
+                    return self.tagged_cast(val, record, id, *span);
+                }
                 if let Kind::Enum(id) = dst_ty.kind
                     && !dst_ty.optional
                     && let Expr::StrLit(parts, _) = value.as_ref()
@@ -1628,7 +1641,20 @@ impl<'a> Expressions<'a> {
             Expr::FloatLit(f, _) | Expr::AngleLit(f, _) => Ok(self
                 .value(Kind::Float, float_literal(*f))
                 .with_decimal(true)),
-            Expr::StrLit(parts, span) => self.text(parts, *span, scope),
+            Expr::StrLit(parts, span) => {
+                if self.root.editions.at(*span) < Edition::E2027
+                    && let Some(ValType {
+                        kind: Kind::Enum(id),
+                        ..
+                    }) = expected
+                    && let [StrPart::Text(name)] = parts.as_slice()
+                    && let Some(variant) = self.enum_variant_index(id, name)
+                    && self.enums[id].is_plain()
+                {
+                    return Ok(self.value(Kind::Enum(id), format!("ByldEnum{id}::V{variant}")));
+                }
+                self.text(parts, *span, scope)
+            }
             Expr::Array(items, span) => self.compile_array(items, *span, scope, expected),
             Expr::MapLit(pairs, span) => self.compile_map_lit(pairs, *span, scope, expected),
             Expr::Index { base, index, span } => self.compile_index(base, index, *span, scope),
@@ -1999,9 +2025,14 @@ impl<'a> Expressions<'a> {
                     let val = self.compile_in(&arg.value, scope, None)?;
                     return match val.kind {
                         Kind::Int => Ok(val),
-                        Kind::Float if !val.optional => {
+                        Kind::Float => {
                             self.helpers |= HELPER_FLOAT_TO_INT;
-                            let text = format!("byld_float_to_int(({}).round())", self.code(val));
+                            let input = self.code(val);
+                            let text = if val.optional {
+                                format!("({input}).and_then(|n| byld_float_to_int(n.round()))")
+                            } else {
+                                format!("byld_float_to_int(({input}).round())")
+                            };
                             Ok(self.value_opt(Kind::Int, text))
                         }
                         _ => Err(error),
@@ -4276,6 +4307,58 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    pub(super) fn remember_tag(&mut self, expr: &'a Expr, value: Value) {
+        if let Expr::Record {
+            fields,
+            spread: None,
+            ..
+        } = expr
+            && let Some((_, Expr::StrLit(parts, _))) =
+                fields.iter().find(|(name, _)| name.as_str() == "case")
+            && let [StrPart::Text(tag)] = parts.as_slice()
+        {
+            self.record_tags.insert(value.code, tag);
+        }
+    }
+
+    /// A literal tag fixes the variant. Read payloads from the bound record
+    /// rather than evaluating its initializer a second time.
+    fn tagged_cast(
+        &mut self,
+        value: Value,
+        record: usize,
+        id: usize,
+        span: Span,
+    ) -> Result<Value, Failure> {
+        let error = (
+            span,
+            "expected a known enum case and matching payload fields",
+        );
+        let tag = self.record_tags.get(&value.code).ok_or(error)?;
+        let variant = self.enum_variant_index(id, tag).ok_or(error)?;
+        let fields = &self.enums[id].variants[variant].fields;
+        if self.records[record].fields.len() != fields.len() + 1 {
+            return Err(error);
+        }
+        let mut code = format!("ByldEnum{id}::V{variant}");
+        if !fields.is_empty() {
+            let mut payload = String::new();
+            for (i, field) in fields.iter().enumerate() {
+                let (slot, ty) = self.record_field(record, field.name).ok_or(error)?;
+                if ty.kind != field.kind || ty.optional != field.optional {
+                    return Err(error);
+                }
+                let _ = write!(payload, "f{i}: ByldCopy::byld_copy(&_rec.f{slot}),");
+            }
+            self.mark_traits();
+            code = format!(
+                "{{ let _rec = &({}); {code} {{ {payload} }} }}",
+                self.code(value)
+            );
+        }
+        Ok(self.value(Kind::Enum(id), code))
+    }
+
     fn compile_enum_ctor(
         &mut self,
         name: &str,
@@ -4767,6 +4850,30 @@ impl<'a> Expressions<'a> {
             });
             return Ok(());
         }
+        // In 2026 a fallback could have a different scalar type. Convert
+        // only the selected arm to text, leaving the fallback lazy.
+        if !shows_collections
+            && spec.is_none()
+            && let Expr::Binary {
+                op: BinOp::Otherwise,
+                lhs,
+                rhs,
+                ..
+            } = expr
+            && matches!(rhs.as_ref(), Expr::StrLit(..))
+        {
+            let left = self.compile_token(lhs, scope, None)?;
+            if left.optional && matches!(left.kind, Kind::Int | Kind::Float | Kind::Bool) {
+                let right = self.compile_in(rhs, scope, None)?;
+                let _ = write!(
+                    out,
+                    "match &({}) {{ Some(n) => n.to_string(), None => ({}).to_string() }}",
+                    self.code(left),
+                    self.code(right)
+                );
+                return Ok(());
+            }
+        }
         let value = self.compile_token(expr, scope, None)?;
         if value.kind == Kind::None {
             let _ = write!(out, r#"{{ let _ = {}; "" }}"#, self.code(value));
@@ -5105,7 +5212,7 @@ pub(super) fn runs_action(expr: &Expr) -> bool {
 }
 
 /// Which arm of a direct comparison with none holds a nonempty local.
-fn optional_guard<'e>(cond: &'e Expr, scope: &Scope<'_>) -> Option<(&'e Symbol, bool)> {
+pub(super) fn optional_guard<'e>(cond: &'e Expr, scope: &Scope<'_>) -> Option<(&'e Symbol, bool)> {
     let Expr::Binary {
         op: op @ (BinOp::Eq | BinOp::Ne),
         lhs,

@@ -333,8 +333,12 @@ fn conformance_programs_match_natively() {
             name: case.corpus_name(),
             line: None,
             editions: vec![case.edition()],
+            steps: if case.wait_ms() == 0 {
+                Vec::new()
+            } else {
+                vec![super::compare::Step::Wait(case.wait_ms())]
+            },
             source: Source::Conformance(case),
-            steps: Vec::new(),
         })
         .collect();
     assert!(entries.len() >= 600, "the conformance corpus is incomplete");

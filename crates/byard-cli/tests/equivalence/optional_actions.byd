@@ -1,0 +1,16 @@
+//# edition: 2027
+type Held = { sure: Int }
+View Main() {
+    var current: Int? = 3
+    var xs = [1, 2]
+    on mount => {
+        xs.push(3)
+        if current != none { current += 2 }
+    }
+    Column {
+        when current != none {
+            let held: Held = { sure: current }
+            Text("{held.sure} {xs.len}")
+        }
+    }
+}

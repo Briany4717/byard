@@ -314,8 +314,13 @@ struct Reference<'a> {
 }
 
 impl<'a> Reference<'a> {
-    fn mount(program: &'a ResolvedProgram, theme: Theme, icons: Vec<(String, MsdfGlyph)>) -> Self {
-        let mut session = Session::open_with(program, theme);
+    fn mount(
+        program: &'a ResolvedProgram,
+        theme: Theme,
+        icons: Vec<(String, MsdfGlyph)>,
+        preview: Option<&byard_compiler::preview::Preview>,
+    ) -> Self {
+        let mut session = Session::open_at(program, theme, preview);
         // The AOT visitor already has resident fields. Seed the interpreter too,
         // so worker completion cannot race the frame scheduling comparison.
         for (name, field) in icons {
@@ -1139,20 +1144,35 @@ fn reason(program: &ResolvedProgram, refusal: &str) -> Option<String> {
 }
 
 fn outcome(entry: &Entry, edition: Edition) -> Outcome {
-    // The current comparison host mounts Main. A selected preview has its
-    // own root, answers and clock, so comparing Main would give a false pass.
-    if let Source::Conformance(case) = &entry.source
-        && let Some(preview) = case.preview()
-    {
-        return Outcome::Refused(format!("comparison host cannot mount preview `{preview}`"));
-    }
     let (program, theme) = entry.resolve(edition);
+    let preview = match &entry.source {
+        Source::Conformance(case) => case.preview(),
+        _ => None,
+    };
+    let preview = match preview {
+        None => None,
+        Some(address) => match byard_compiler::preview::find(&program.previews, address) {
+            Err(error) => return Outcome::Failed(error.to_string()),
+            Ok(selected) if !selected.answers.is_empty() => {
+                return Outcome::Refused(format!(
+                    "preview host needs scripted answers for `{address}`"
+                ));
+            }
+            Ok(selected) => Some(selected),
+        },
+    };
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        compile_with_vectors(&program, &theme, |name| match &entry.source {
+        let read = |name: &str| match &entry.source {
             Source::Path(root) => std::fs::read(root.join(name)).map_err(|error| error.to_string()),
             // Guide snippets are self-contained apart from their example assets.
             _ => Ok(include_bytes!("../../../examples/dev_loop/src/icon.svg").to_vec()),
-        })
+        };
+        match preview {
+            Some(selected) => {
+                byard_compiler::aot::compile_preview_with_vectors(&program, &theme, selected, read)
+            }
+            None => compile_with_vectors(&program, &theme, read),
+        }
         .map(|view| (view.has_windows(), view.module(), view.into_vector_fields()))
     }));
     let (windows, module, icons) = match made {
@@ -1174,7 +1194,7 @@ fn outcome(entry: &Entry, edition: Edition) -> Outcome {
             }
             return window_frames(&program, theme, icons);
         }
-        let mut reference = Reference::mount(&program, theme, icons);
+        let mut reference = Reference::mount(&program, theme, icons, preview);
         for step in &entry.steps {
             reference.run(step)?;
         }

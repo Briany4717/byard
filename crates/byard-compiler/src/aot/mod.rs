@@ -446,7 +446,7 @@ pub fn compile<'a>(
     theme: &'a Theme,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate_path};
-    let mut lower = lower_with_scopes(program, theme, &[], false, false, HashSet::new())?;
+    let mut lower = lower_with_scopes(program, theme, &[], None, false, false, HashSet::new())?;
     for source in &lower.vectors {
         match source {
             VectorSource::Asset(_, span) => {
@@ -487,7 +487,7 @@ pub fn compile_project_with_includes<'a>(
     root: &std::path::Path,
     includes: &'a [String],
 ) -> Result<CompiledView<'a>, String> {
-    compile_assets(program, theme, includes, |name| {
+    compile_assets(program, theme, includes, None, |name| {
         std::fs::read(root.join(name)).map_err(|e| format!("cannot read vector asset {name}: {e}"))
     })
 }
@@ -499,7 +499,20 @@ pub fn compile_with_vectors<'a>(
     theme: &'a Theme,
     read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<CompiledView<'a>, String> {
-    compile_assets(program, theme, &[], read)
+    compile_assets(program, theme, &[], None, read)
+}
+
+/// Compile the selected preview's call instead of the application entry point.
+/// A preview host must supply the virtual clock and isolate controller orders
+/// from live services. The returned module does not dispatch orders itself.
+#[cfg(not(target_family = "wasm"))]
+pub fn compile_preview_with_vectors<'a>(
+    program: &'a ResolvedProgram,
+    theme: &'a Theme,
+    preview: &'a crate::preview::Preview,
+    read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<CompiledView<'a>, String> {
+    compile_assets(program, theme, &[], Some(&preview.root), read)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -507,10 +520,12 @@ fn compile_assets<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
     includes: &'a [String],
+    entry: Option<&'a ViewDecl>,
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<CompiledView<'a>, String> {
     use crate::vector::{GRID_SIZE, PX_RANGE, generate, generate_path};
-    let mut lower = lower_with_scopes(program, theme, includes, false, true, HashSet::new())?;
+    let mut lower =
+        lower_with_scopes(program, theme, includes, entry, false, true, HashSet::new())?;
     for source in &lower.vectors {
         let field = match source {
             VectorSource::Asset(name, span) => {
@@ -624,6 +639,7 @@ fn lower_with_scopes<'a>(
     program: &'a ResolvedProgram,
     theme: &'a Theme,
     includes: &'a [String],
+    entry: Option<&'a ViewDecl>,
     controller_scopes: bool,
     translatable: bool,
     empty: HashSet<Span>,
@@ -643,7 +659,9 @@ fn lower_with_scopes<'a>(
         };
         return Err(program.source_map.render_line(&error));
     }
-    let root = root_view(&program.views).ok_or("project: error[aot]: missing entry view")?;
+    let root = entry
+        .or_else(|| root_view(&program.views))
+        .ok_or("project: error[aot]: missing entry view")?;
     let calls = controller::Calls::new(program);
     let anywhere = |counts: &dyn Fn(&Member) -> bool| {
         let mut seen = HashSet::new();
@@ -782,6 +800,7 @@ fn lower_with_scopes<'a>(
                 program,
                 theme,
                 includes,
+                entry,
                 controller_scopes,
                 translatable,
                 lower.empty,
@@ -795,7 +814,15 @@ fn lower_with_scopes<'a>(
     // effect after its parent's sync arguments have already been emitted.
     // Regenerate those calls with the effect counter from the start.
     if !has_effects && !lower.model.effects.is_empty() {
-        return lower_with_scopes(program, theme, includes, true, translatable, lower.empty);
+        return lower_with_scopes(
+            program,
+            theme,
+            includes,
+            entry,
+            true,
+            translatable,
+            lower.empty,
+        );
     }
     if theme.follows_system {
         // Its window takes the system's scheme, whatever the program reads.
@@ -1994,8 +2021,13 @@ impl<'a> Lower<'a> {
                     ret,
                     body,
                     ..
-                } if type_params.is_empty() => {
-                    let action = self.expressions.view_fn(params, ret.as_ref(), body)?;
+                } => {
+                    let action = self.expressions.view_fn(
+                        params,
+                        ret.as_ref(),
+                        body,
+                        !type_params.is_empty(),
+                    )?;
                     env.writable.remove(name);
                     env.styles.remove(name);
                     env.shadows.remove(name);
@@ -2053,6 +2085,7 @@ impl<'a> Lower<'a> {
                 } | Member::Var { .. }
                     | Member::Let { .. }
                     | Member::Fn { .. }
+                    | Member::Style { .. }
                     | Member::Provide {
                         ty: Type::Named { .. },
                         ..
@@ -2289,6 +2322,7 @@ impl<'a> Lower<'a> {
             return Err((init.span(), "none binding requires an optional type"));
         }
         let (let_id, live_val) = self.hold_let(value, readers);
+        self.expressions.remember_tag(init, live_val);
         let readers = match readers {
             Readers::Once(_) if live_val.place => Readers::Any,
             readers => readers,
@@ -2305,6 +2339,7 @@ impl<'a> Lower<'a> {
                 .compile_in(init, &env.init_values, expected)?;
             let init_val = self.expressions.coerce(init_val, expected);
             let init_place = self.hold_init(let_id, init_val, readers, env);
+            self.expressions.remember_tag(init, init_place);
             if expected.is_none_or(|ty| ty.kind == Kind::Int) {
                 self.expressions
                     .keep_bounds(init, &env.init_values, &[init_place]);
@@ -2947,6 +2982,17 @@ impl<'a> Lower<'a> {
         guard: Option<&Expr>,
     ) -> Result<(), Failure> {
         let mut local = env.child();
+        // A passive branch runs under its condition, with no writes between
+        // the test and its reads. A synthetic when-let already binds the item.
+        if let Some(cond) = guard
+            && !narrows(members, cond)
+            && let Some((name, true)) = expr::optional_guard(cond, &env.values)
+            && let Some((&symbol, &value)) = env.values.binding(name)
+        {
+            let (_, present) = self.hold_let(value, Readers::Narrowed);
+            local.values.insert(symbol, present);
+            local.init_values.insert(symbol, present);
+        }
         self.passive_depth += 1;
         let saved_anchors = self.anchors.len();
         let result = self.branch_members(members, &mut local, guard, false);

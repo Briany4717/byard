@@ -487,6 +487,17 @@ impl<'a> Lower<'a> {
                 }
                 match self.run_callback(expr, env, depth) {
                     Some(code) => code,
+                    // A persistent list operation used as a statement still
+                    // evaluates its arguments, but never writes the receiver.
+                    None if matches!(callee.as_ref(), Expr::Member { field, .. } if field.as_str() == "push") =>
+                    {
+                        let value = self.expressions.compile_in(expr, &env.values, None)?;
+                        if !matches!(value.kind, Kind::List(_)) {
+                            return Err(error);
+                        }
+                        let read = self.refresh_for(value, env, expr.span())?;
+                        Ok(format!("{read}let _ = {};\n", self.expressions.code(value)))
+                    }
                     None if self.in_callback => self.dropped_value(expr, env),
                     None => Err(error),
                 }
@@ -1014,6 +1025,29 @@ impl<'a> Lower<'a> {
     ) -> Result<String, Failure> {
         let span = expr.span();
         let error = (span, "expected a writable state slot of the same type");
+        if slot_kind.optional
+            && op != AssignOp::Assign
+            && slot_kind.kind.is_numeric()
+            && slot_kind.kind == rhs.kind
+            && !rhs.optional
+        {
+            // The guard was checked before this action. Read the current slot
+            // again so earlier statements in the block remain visible.
+            let inner = self.assign_place(
+                &Place::Field("_present_number".into()),
+                ValType::plain(slot_kind.kind),
+                op,
+                rhs,
+                expr,
+            )?;
+            let target = match place {
+                Place::Slot(value) => self.expressions.code(*value),
+                Place::Field(text) => text.as_str(),
+            };
+            return Ok(format!(
+                "if let Some(mut _present_number) = {target} {{ {inner} {target} = Some(_present_number); }}\n"
+            ));
+        }
         if slot_kind.kind == rhs.kind
             && rhs.optional
             && !slot_kind.optional

@@ -8,7 +8,7 @@ use crate::paths::{expand, resolve, shown};
 const LIST: &str = "[desktop.processes] allow";
 
 /// The programs that may be started.
-pub(super) struct Programs {
+pub(crate) struct Programs {
     entries: Vec<String>,
     project: PathBuf,
 }

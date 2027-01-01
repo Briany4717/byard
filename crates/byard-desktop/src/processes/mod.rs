@@ -12,9 +12,9 @@ use tokio::sync::watch;
 use crate::ServiceError;
 use crate::lines::Lines;
 
-mod allow;
+pub(crate) mod allow;
 mod output;
-mod program;
+pub(crate) mod program;
 #[cfg(all(feature = "apps", target_os = "linux"))]
 pub(crate) fn detached(
     words: &[String],

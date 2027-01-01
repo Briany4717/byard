@@ -106,13 +106,14 @@ pub(in crate::processes) fn launch(start: Start<'_>) -> io::Result<()> {
 }
 
 /// The process that was started, and what tells of its end.
-struct Leader {
+pub(crate) struct Leader {
     child: Child,
     ended: AsyncFd<OwnedFd>,
 }
 
 impl Leader {
-    fn new(mut child: Child) -> io::Result<Self> {
+    /// Called on the pool.
+    pub fn new(mut child: Child) -> io::Result<Self> {
         match ended(&child) {
             Ok(ended) => Ok(Self { child, ended }),
             Err(e) => {
@@ -125,7 +126,14 @@ impl Leader {
         }
     }
 
-    async fn wait(&mut self) -> io::Result<ExitStatus> {
+    /// Its group, which has its number when it leads one.
+    #[cfg(feature = "terminal")]
+    pub fn group(&self) -> io::Result<Pid> {
+        pid(&self.child)
+    }
+
+    /// Waits until it ends. Waiting again after that gives the same.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         loop {
             if let Some(status) = self.child.try_wait()? {
                 return Ok(status);
@@ -138,6 +146,13 @@ impl Leader {
             ready.clear_ready();
         }
     }
+}
+
+/// The exit code of a program: for one that a signal ended, 128 and the signal,
+/// as a shell has it.
+pub(crate) fn code(status: ExitStatus) -> i64 {
+    let signal = || status.signal().map_or(-1, |signal| 128 + signal);
+    i64::from(status.code().unwrap_or_else(signal))
 }
 
 /// What can be read once `child` has ended, which nobody has taken note of yet.
@@ -175,15 +190,12 @@ impl Running {
         })
     }
 
-    /// Waits until the program ends and gives its exit code: for one that a
-    /// signal ended, 128 and the signal, as a shell has it.
+    /// Waits until the program ends and gives its exit code.
     pub async fn wait(&mut self) -> io::Result<i64> {
         let Some(leader) = &mut self.leader else {
             return Err(io::Error::other("the program was let go"));
         };
-        let status = leader.wait().await?;
-        let signal = || status.signal().map_or(-1, |signal| 128 + signal);
-        Ok(i64::from(status.code().unwrap_or_else(signal)))
+        leader.wait().await.map(code)
     }
 
     /// Ends what is left of the group. For once the program itself has ended.

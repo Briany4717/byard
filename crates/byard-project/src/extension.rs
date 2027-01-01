@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use byard_compiler::interp::eval::StandIn;
 use byard_core::bridge::Controller;
+use byard_core::render::Shared;
 
 use crate::desktop::DesktopConfig;
 
@@ -41,6 +42,17 @@ pub struct Setup<'a> {
     pub desktop: Option<&'a DesktopConfig>,
     controllers: Vec<Arc<dyn Controller>>,
     stands_in: Option<StandsIn>,
+    shared: Shared,
+}
+
+/// What [`Setup::into_parts`] gives.
+pub struct Parts {
+    /// The controllers that were added.
+    pub controllers: Vec<Arc<dyn Controller>>,
+    /// What answers for controllers in their place, if anything does.
+    pub stands_in: Option<StandsIn>,
+    /// What was shared with the app's native views.
+    pub shared: Shared,
 }
 
 /// What answers for controllers in their place while the app runs.
@@ -60,18 +72,20 @@ pub type ReadAgain = Arc<dyn Fn() + Send + Sync>;
 impl<'a> Setup<'a> {
     /// The app `app_id`, whose project is in `project`.
     #[must_use]
-    pub const fn new(
-        app_id: &'a str,
-        project: &'a Path,
-        desktop: Option<&'a DesktopConfig>,
-    ) -> Self {
+    pub fn new(app_id: &'a str, project: &'a Path, desktop: Option<&'a DesktopConfig>) -> Self {
         Self {
             app_id,
             project,
             desktop,
             controllers: Vec::new(),
             stands_in: None,
+            shared: Shared::new(),
         }
+    }
+
+    /// Shares `value` with the app's native views, as `App::share` does.
+    pub fn share<T: std::any::Any + Send + Sync>(&mut self, value: Arc<T>) {
+        self.shared.insert(value);
     }
 
     /// Has the app's views find `controller` when they inject its name.
@@ -84,9 +98,13 @@ impl<'a> Setup<'a> {
         self.stands_in = Some(one);
     }
 
-    /// The controllers that were added, and what answers for others.
+    /// What the extensions added, for the host that runs the app.
     #[must_use]
-    pub fn into_parts(self) -> (Vec<Arc<dyn Controller>>, Option<StandsIn>) {
-        (self.controllers, self.stands_in)
+    pub fn into_parts(self) -> Parts {
+        Parts {
+            controllers: self.controllers,
+            stands_in: self.stands_in,
+            shared: self.shared,
+        }
     }
 }

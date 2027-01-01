@@ -26,6 +26,8 @@ pub fn services() -> Desktop {
 #[inline]
 pub fn link() {
     desktop::link(offered());
+    #[cfg(feature = "terminal")]
+    byard_core::render::registry::announce::<crate::TerminalView>();
 }
 
 /// What each service offers, by name. None is made to say it, so a program that
@@ -195,6 +197,8 @@ impl Extension for Desktop {
             keep(instance);
             return Ok(());
         };
+        #[cfg(feature = "terminal")]
+        crate::terminal::bring(config, setup);
         for name in &config.services {
             // What they start or call comes to the front with one.
             #[cfg(all(any(feature = "apps", feature = "notifications"), target_os = "linux"))]
@@ -240,6 +244,8 @@ fn keep(instance: Option<crate::Instance>) {
 mod tests {
     use std::path::Path;
 
+    use byard_project::extension::Parts;
+
     use super::*;
 
     #[test]
@@ -252,7 +258,11 @@ mod tests {
         };
         let mut setup = Setup::new("desk", Path::new("/"), Some(&config));
         Box::new(services()).extend(&mut setup).unwrap();
-        let (made, stands_in) = setup.into_parts();
+        let Parts {
+            controllers: made,
+            stands_in,
+            ..
+        } = setup.into_parts();
         assert!(stands_in.is_none());
         let made: Vec<&str> = made.iter().map(|service| service.type_name()).collect();
         assert_eq!(made, named);
@@ -263,7 +273,7 @@ mod tests {
         for config in [None, Some(&DesktopConfig::default())] {
             let mut setup = Setup::new("desk", Path::new("/"), config);
             Box::new(services()).extend(&mut setup).unwrap();
-            assert!(setup.into_parts().0.is_empty());
+            assert!(setup.into_parts().controllers.is_empty());
         }
     }
 
@@ -277,7 +287,11 @@ mod tests {
         let mut setup = Setup::new("desk", Path::new("/"), Some(&config));
         let services = services().playing(scene);
         Box::new(services).extend(&mut setup).unwrap();
-        let (made, stands_in) = setup.into_parts();
+        let Parts {
+            controllers: made,
+            stands_in,
+            ..
+        } = setup.into_parts();
         assert!(made.is_empty());
         let stands_in = stands_in.unwrap();
         assert!(stands_in.who.controllers().contains(&"Processes"));

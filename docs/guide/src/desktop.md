@@ -284,6 +284,67 @@ nothing out: when a view is behind, the program waits at its pipe. When a progra
 ends with a code other than 0, the stream ends with `exited`, which has the `code` and the end of what it
 wrote on `stderr`.
 
+## Terminal
+
+`TerminalView` is an element and not a service: it runs a program in a terminal and draws its
+screen, so `vim`, `htop` or your shell run inside the view.
+
+```byld
+View Main() {
+    var open = true
+    var name = "Terminal"
+    when open {
+        Column #[width: 640, height: 400, bg: 0xFF15181E, p: 10] {
+            Text(name) #[color: 0xFFFFFFFF]
+            TerminalView #[grow: 1, size: 13, autofocus: true, title(t) => name = t, exited(code) => open = false] as term
+            Button("Paste") => term.paste()
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Processes"]
+
+[desktop.processes]
+allow = ["fish", "vim", "htop"]
+```
+
+With no `command` it runs your shell, the one `SHELL` names, and `command: ["vim", path]`
+runs something else. Either has to be in the `allow` list of [Processes](#processes): a
+terminal with a shell in it is every program there is. What is not allowed, or not installed,
+says so on the screen and ends with the code a shell gives it, 126 or 127.
+
+| Property | What it is |
+|---|---|
+| `command` | The program and its words. Another one ends what runs and starts it |
+| `cwd` | The directory it starts in. Without it, your own |
+| `size`, `font` | The height of the letters and their family, which should be one whose letters are all as wide. Without it, the one the system writes code in |
+| `scrollback` | How many lines that went by can be gone back to, 1000 by default. They take memory once there are some: about 2 MB for a thousand of 80 letters |
+| `color`, `background`, `cursor`, `selection` | The colours of text, of what is behind it, of the cursor and over what is selected. With no `background` what is behind the element shows |
+| `black` to `white`, `bright_black` to `bright_white` | The sixteen colours programs call by name: `red`, `green`, `yellow`, `blue`, `magenta`, `cyan` and so on |
+| `focusable` | `false` for one that only shows |
+
+`title(t)` is told the title a program gives its window, `bell` that it rang, and `exited(code)`
+that it ended. Its screen stays until the element goes or `term.restart()` runs it again.
+`term.send(text)` types a text, `term.copy()` copies what is selected and says whether there
+was any, and `term.paste()` types what was copied.
+
+Every key is the program's while it has the keyboard, but `Ctrl+Shift+C` and `Ctrl+Shift+V`
+(`Cmd+C` and `Cmd+V` on a Mac), which copy and paste, `Shift` with `PageUp`, `PageDown`,
+`Home` or `End`, which go through what went by, and those with the `Super` key. The pointer
+selects, by words with two presses and by lines with three, and is the program's when it
+follows it, as `htop` does: with `Shift` it selects there too.
+
+The program ends with the element, as it does when you close the window of a terminal. To keep
+it while a panel is closed, keep the element and hide it. Each terminal waits for its program
+without a thread of its own and draws only when it writes.
+
+It is the terminal programs know as `xterm-256color`, with 24-bit colours. Letters in italics
+are drawn upright, there are no pictures, and the cursor does not blink. On Windows it is not
+there yet, and says so.
+
 ## Sockets
 
 ```byld

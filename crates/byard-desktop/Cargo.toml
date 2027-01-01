@@ -25,6 +25,7 @@ default = [
     "power",
     "processes",
     "sockets",
+    "terminal",
     "windows",
 ]
 apps = ["byard-core/wayland", "icons", "dep:byard-dbus"]
@@ -42,6 +43,8 @@ media = ["dep:byard-dbus", "dep:reqwest", "dep:sha2", "dep:url"]
 power = ["dep:byard-dbus"]
 processes = []
 sockets = []
+# A view that runs a program in a terminal.
+terminal = ["processes", "dep:alacritty_terminal", "dep:libc"]
 # The windows and the workspaces of the compositor.
 windows = [
     "dep:serde",
@@ -80,7 +83,11 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
+libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
+rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "pty", "termios", "time"] }
+# What the bytes a program writes to a terminal do to its screen. Only that: its
+# own way of running one has a thread and takes the signals of the program.
+alacritty_terminal = { version = "0.26", optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The messages of the PulseAudio protocol, which PipeWire speaks too (RFC-0083
@@ -88,7 +95,6 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
 pulseaudio = { version = "0.3.2", optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-tls-webpki-roots"] }
 url = { workspace = true, optional = true }
-libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
 # PAM is opened when a password is checked, so a system without it runs the rest.
 libloading = { version = "0.8.9", optional = true }
 zeroize = { version = "1", features = ["std"], optional = true }

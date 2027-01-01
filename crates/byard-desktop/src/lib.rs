@@ -29,6 +29,7 @@
         feature = "power",
         feature = "processes",
         feature = "sockets",
+        feature = "terminal",
         feature = "windows"
     )),
     allow(dead_code, unused_imports)
@@ -148,6 +149,8 @@ mod power;
 mod processes;
 #[cfg(feature = "sockets")]
 mod sockets;
+#[cfg(feature = "terminal")]
+mod terminal;
 #[cfg(feature = "windows")]
 mod windows;
 
@@ -179,6 +182,8 @@ pub use services::{Desktop, Played, link, offered, services};
 #[cfg(feature = "sockets")]
 pub use sockets::Sockets;
 pub use status::{ServiceState, ServiceStatus};
+#[cfg(feature = "terminal")]
+pub use terminal::TerminalView;
 #[cfg(feature = "windows")]
 pub use windows::{OpenWindow, OpenWindows, Workspace, Workspaces};
 

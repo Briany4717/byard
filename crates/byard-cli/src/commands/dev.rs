@@ -25,7 +25,7 @@ use byard_core::{
     ByardError, Engine, LogicRuntime, PlatformHost, PointerButton, PointerState, WindowSize,
 };
 use byard_platform::WinitHost;
-use byard_project::extension::{Extension as _, Setup};
+use byard_project::extension::{Extension as _, Parts, Setup};
 use byard_project::live::Reader;
 
 use crate::statusline::StatusLine;
@@ -177,6 +177,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         namespace: manifest.name.clone(),
         services: desktop.services,
         stands_in: desktop.stands_in,
+        shared: desktop.shared,
         system_bridge: None,
         asked: Asked::default(),
         early: None,
@@ -248,6 +249,7 @@ fn trace_to(path: &Path) -> Result<byard_core::telemetry::trace::TraceWriter, St
 struct Desktop {
     services: Vec<Arc<dyn Controller>>,
     stands_in: Option<Box<dyn StandIn>>,
+    shared: byard_core::render::Shared,
     sources: Reader,
     watch_files: Vec<PathBuf>,
 }
@@ -265,7 +267,11 @@ impl Desktop {
             Some(scene) => Box::new(services.playing(scene)).extend(&mut setup)?,
             None => Box::new(services).extend(&mut setup)?,
         }
-        let (services, stands_in) = setup.into_parts();
+        let Parts {
+            controllers: services,
+            stands_in,
+            shared,
+        } = setup.into_parts();
         let mut sources = Reader::new(file).since(manifest);
         let mut watch_files = Vec::from(&*manifest.watch_files);
         if let Some(one) = &stands_in {
@@ -275,6 +281,7 @@ impl Desktop {
         Ok(Self {
             services,
             stands_in: stands_in.map(|one| one.who),
+            shared,
             sources,
             watch_files,
         })
@@ -1363,6 +1370,8 @@ struct App {
     services: Vec<Arc<dyn Controller>>,
     /// The scene that answers for them, until the program starts.
     stands_in: Option<Box<dyn StandIn>>,
+    /// What the desktop's services share with its views, until then too.
+    shared: byard_core::render::Shared,
     /// The platform bridge for notifications, badges, progress and native
     /// panels, handed over by the window host before the program starts
     /// (RFC-0073 §5).
@@ -1530,6 +1539,7 @@ impl App {
         // the logic-thread factory below and cannot be built inside it.
         let dispatcher = engine.dispatcher(self.capabilities());
         let stands_in = self.stands_in.take();
+        let shared = std::mem::take(&mut self.shared);
         let image_reloader = engine.image_reloader();
         let (multi, panels, title) = (self.multi, self.panels, self.title.clone());
         let namespace = self.namespace.clone();
@@ -1548,6 +1558,7 @@ impl App {
                 if let Some(who) = stands_in {
                     interp.use_stand_in(who);
                 }
+                interp.set_native_shared(shared);
                 interp.set_theme(initial_theme);
                 asked.tell(&mut interp);
                 if multi {
@@ -1571,6 +1582,7 @@ impl App {
                 if let Some(who) = stands_in {
                     interp.use_stand_in(who);
                 }
+                interp.set_native_shared(shared);
                 interp.set_theme(initial_theme);
                 asked.tell(&mut interp);
                 interp.load_views(&initial_views);

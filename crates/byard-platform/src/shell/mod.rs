@@ -334,6 +334,10 @@ struct Waiting {
 }
 
 /// The whole state of the backend, which is also the toolkit's handler state.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per thing the loop has still to do or has done"
+)]
 pub struct Shell {
     // The host is first so that it drops first: its wgpu surfaces borrow
     // Wayland objects that must still be alive when they go. `views` is next
@@ -348,6 +352,9 @@ pub struct Shell {
     qh: QueueHandle<Shell>,
     loop_handle: LoopHandle<'static, Shell>,
     instance: wgpu::Instance,
+    /// Whether a surface was made with `instance`. The engine's GPU is one of
+    /// its own from then on, also while there is no surface.
+    instance_chosen: bool,
     registry: RegistryState,
     compositor: CompositorState,
     outputs: OutputState,
@@ -489,6 +496,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
         qh: qh.clone(),
         loop_handle: loop_handle.clone(),
         instance,
+        instance_chosen: false,
         registry: RegistryState::new(&globals),
         compositor,
         outputs: OutputState::new(&globals, &qh),
@@ -1308,7 +1316,6 @@ impl Shell {
     /// Makes the engine's surface for `id`, now that the compositor has said
     /// what size it is.
     fn make_drawable(&mut self, id: SurfaceId) -> Result<(), ByardError> {
-        let first = !self.surfs.iter().any(|(_, surf)| surf.drawable);
         let Some(surf) = self.surfs.get(id) else {
             return Ok(());
         };
@@ -1320,11 +1327,12 @@ impl Shell {
                 .create_surface(target)
                 .map_err(|e| platform_error(format!("a Wayland surface for wgpu: {e}")))
         };
-        let wgpu_surface = if first {
-            crate::graphics::first_surface(&mut self.instance, make)?
-        } else {
+        let wgpu_surface = if self.instance_chosen {
             make(&self.instance)?
+        } else {
+            crate::graphics::first_surface(&mut self.instance, make)?
         };
+        self.instance_chosen = true;
         let transparent = surf.spec.transparent;
         let Some(size) = self.window_size(id) else {
             return Ok(());
@@ -1846,6 +1854,7 @@ impl Shell {
             qh: qh.clone(),
             loop_handle,
             instance,
+            instance_chosen: false,
             registry: RegistryState::new(&globals),
             compositor,
             outputs: OutputState::new(&globals, &qh),

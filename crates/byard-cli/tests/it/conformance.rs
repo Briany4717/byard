@@ -196,7 +196,19 @@ impl Case {
     /// Resolve with the same packages and native declarations as conformance.
     pub(crate) fn resolved(&self) -> ResolvedProgram {
         register_probe();
-        resolve(&self.program(), &self.packages, self.edition)
+        if !self.warnings.contains("UncheckableInject") {
+            return resolve(&self.program(), &self.packages, self.edition);
+        }
+        // The diagnostics suite runs without descriptors. For the execution
+        // comparison give both engines the same typed host, with no replies.
+        resolve_program_in(
+            vec![SourceFile {
+                name: "main.byd".to_owned(),
+                source: self.program(),
+            }],
+            &mut CasePackages(&self.packages, web_view(), true),
+            self.edition,
+        )
     }
 
     pub(crate) fn program(&self) -> String {
@@ -343,9 +355,61 @@ fn file_name(path: &Path) -> String {
 
 /// The packages a case declares, by name; any other is not in its
 /// `[dependencies]`.
-struct CasePackages<'a>(&'a [Package], Vec<ViewDeclaration>);
+struct CasePackages<'a>(&'a [Package], Vec<ViewDeclaration>, bool);
 
 impl PackageProvider for CasePackages<'_> {
+    fn controllers(
+        &mut self,
+        package: &str,
+    ) -> Result<byard_compiler::resolve::Controllers, String> {
+        use byard_core::bridge::contract::{Answer, Field, Interface, Method, Mode, Range, Type};
+        let mut host = byard_compiler::resolve::Controllers::new();
+        if self.2 && package == byard_compiler::resolve::ROOT_PACKAGE {
+            let int = || Type::Int(Range::FULL);
+            let progress = Method {
+                name: "progress".into(),
+                doc: "".into(),
+                params: vec![Field {
+                    name: "id".into(),
+                    ty: int(),
+                }],
+                secret: Vec::new(),
+                answer: Answer::Each(int()),
+                err: Some(Type::Str),
+                mode: None,
+            };
+            let find = Method {
+                name: "find".into(),
+                doc: "".into(),
+                params: vec![Field {
+                    name: "query".into(),
+                    ty: Type::Str,
+                }],
+                secret: Vec::new(),
+                answer: Answer::Once(int()),
+                err: None,
+                mode: Some(Mode::Read),
+            };
+            for (name, methods) in [
+                ("Downloads", vec![progress]),
+                ("Search", vec![find]),
+                ("Greeter", Vec::new()),
+            ] {
+                host.insert(
+                    name.into(),
+                    Interface {
+                        name: name.into(),
+                        version: 1,
+                        needs: Vec::new(),
+                        types: Vec::new(),
+                        methods,
+                    },
+                );
+            }
+        }
+        Ok(host)
+    }
+
     fn contract_writer(&self) -> Option<byard_compiler::resolve::ContractWriter> {
         Some(byard_project::controllers::written)
     }
@@ -401,7 +465,7 @@ fn resolve(
             name: "main.byd".to_string(),
             source: source.to_string(),
         }],
-        &mut CasePackages(packages, web_view()),
+        &mut CasePackages(packages, web_view(), false),
         edition,
     )
 }

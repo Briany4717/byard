@@ -28,6 +28,8 @@ pub fn link() {
     desktop::link(offered());
     #[cfg(feature = "terminal")]
     byard_core::render::registry::announce::<crate::TerminalView>();
+    #[cfg(feature = "video")]
+    byard_core::render::registry::announce::<crate::Video>();
 }
 
 /// What each service offers, by name. None is made to say it, so a program that
@@ -199,6 +201,8 @@ impl Extension for Desktop {
         };
         #[cfg(feature = "terminal")]
         crate::terminal::bring(config, setup);
+        #[cfg(feature = "video")]
+        crate::video::bring(config, setup);
         for name in &config.services {
             // What they start or call comes to the front with one.
             #[cfg(all(any(feature = "apps", feature = "notifications"), target_os = "linux"))]

@@ -345,6 +345,61 @@ It is the terminal programs know as `xterm-256color`, with 24-bit colours. Lette
 are drawn upright, there are no pictures, and the cursor does not blink. On Windows it is not
 there yet, and says so.
 
+## Video
+
+`Video` is an element too. It plays a film, or shows a camera as it happens.
+
+```byld
+View Main() {
+    var going = true
+    var at = 0.0
+    var long = 0.0
+    var problem = ""
+    Column #[width: 640, gap: 8] {
+        Video #[height: 360, src: "~/Videos/trip.mkv", playing: going, time(t) => at = t, duration(d) => long = d, ended => going = false, failed(why) => problem = why] as film
+        Slider #[value: at, min: 0.0, max: long, change(v) => film.seek(v)]
+        Row #[gap: 8] {
+            Button("Play or stop") => going = !going
+            Button("Save the picture") => film.save("~/Pictures/trip.png")
+        }
+        Text(problem)
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Files"]
+
+[desktop.files]
+read = ["~/Videos/**", "/dev/video*"]
+write = ["~/Pictures/**"]
+```
+
+`src` is a file, a camera (`/dev/video0`) or an address that begins with `http://` or
+`https://`. Files and cameras are the ones `[desktop.files] read` allows, and `save(path)`
+writes where `write` does, as a PNG or a JPEG by its name.
+
+| Property | What it is |
+|---|---|
+| `src` | What it plays. With nothing there is no player, and no decoder in memory |
+| `playing`, `looping`, `speed` | Whether it goes, whether it begins again at its end, and how fast |
+| `volume`, `muted` | How loud, from `0` to `1`, and whether it is heard at all |
+| `fit` | `"contain"`, which is the whole picture, `"cover"`, which fills the box, or `"fill"`, which changes its shape |
+
+`time(t)` is told where it is four times a second, `duration(d)` how long it is, `ended` that
+it got to its end, where its last picture stays, and `failed(why)` what went wrong, in words.
+`film.seek(seconds)` goes somewhere else, and back to the beginning after the end.
+
+What plays it is the library of [mpv](https://mpv.io), `libmpv.so.2`, which comes with the
+player. It is opened the first time there is something to play. On a system without it
+`failed` says so. None of what you set up for mpv itself is read.
+
+The graphics card decodes what it can. Each picture is then drawn no larger than its box, on
+one thread of the pool, and not at all while nobody sees it. A panel of 640 by 360 costs a
+few hundredths of a processor. A film over a whole 4K screen is better in a player with a
+window of its own, which does not take its pictures back from the card.
+
 ## Sockets
 
 ```byld

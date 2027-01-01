@@ -30,6 +30,7 @@
         feature = "processes",
         feature = "sockets",
         feature = "terminal",
+        feature = "video",
         feature = "windows"
     )),
     allow(dead_code, unused_imports)
@@ -151,6 +152,8 @@ mod processes;
 mod sockets;
 #[cfg(feature = "terminal")]
 mod terminal;
+#[cfg(feature = "video")]
+mod video;
 #[cfg(feature = "windows")]
 mod windows;
 
@@ -184,6 +187,8 @@ pub use sockets::Sockets;
 pub use status::{ServiceState, ServiceStatus};
 #[cfg(feature = "terminal")]
 pub use terminal::TerminalView;
+#[cfg(feature = "video")]
+pub use video::Video;
 #[cfg(feature = "windows")]
 pub use windows::{OpenWindow, OpenWindows, Workspace, Workspaces};
 

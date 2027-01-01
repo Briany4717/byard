@@ -26,6 +26,7 @@ default = [
     "processes",
     "sockets",
     "terminal",
+    "video",
     "windows",
 ]
 apps = ["byard-core/wayland", "icons", "dep:byard-dbus"]
@@ -45,6 +46,8 @@ processes = []
 sockets = []
 # A view that runs a program in a terminal.
 terminal = ["processes", "dep:alacritty_terminal", "dep:libc"]
+# A view that plays a film or shows a camera, with the mpv of the system.
+video = ["files", "dep:libloading"]
 # The windows and the workspaces of the compositor.
 windows = [
     "dep:serde",
@@ -78,6 +81,9 @@ byard-shared = { workspace = true, optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { workspace = true, optional = true }
 serde_json.workspace = true
+# PAM and mpv are opened when a password is checked and when there is a film to
+# play, so a system without them runs the rest.
+libloading = { version = "0.8.9", optional = true }
 # On Unix without `process`, `signal` and `fs`: they start a signal driver with
 # the runtime of every program that links this crate.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
@@ -95,8 +101,6 @@ alacritty_terminal = { version = "0.26", optional = true }
 pulseaudio = { version = "0.3.2", optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-tls-webpki-roots"] }
 url = { workspace = true, optional = true }
-# PAM is opened when a password is checked, so a system without it runs the rest.
-libloading = { version = "0.8.9", optional = true }
 zeroize = { version = "1", features = ["std"], optional = true }
 # The protocols of a Wayland compositor, in Rust from end to end. Already in the
 # tree: the shell windows of byard-platform speak them.

@@ -118,6 +118,9 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `TerminalView`
     docs/guide/src/desktop.md#terminal
 
+expected a native element, when, lifecycle, timer or for item in [strings] key item: `Video`
+    docs/guide/src/desktop.md#video
+
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `WebView`
     docs/guide/src/foreign-content.md#a-platform-view
     docs/guide/src/rust-platform-views.md#using-it

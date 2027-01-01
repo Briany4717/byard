@@ -201,6 +201,8 @@ pub(super) struct Tree {
     pub layers: Vec<usize>,
     /// What is on its way out, by the numbers the view gives.
     pub leaving: Vec<usize>,
+    /// Inherited layout direction from the active translation table.
+    pub default_dir: byard_core::i18n::LayoutDirection,
     words: String,
 }
 
@@ -1092,6 +1094,7 @@ impl Scene {
     fn collect(&mut self, tall: f32, draw: impl FnOnce(&mut Column<'_>)) {
         self.meshes.trim(self.tree.paths.len());
         self.tree.clear();
+        self.tree.default_dir = super::words::current_direction();
         self.open.clear();
         self.offsets.begin();
         self.row_groups.clear();
@@ -1542,7 +1545,10 @@ impl Build<'_> {
                 continue;
             }
             let style = &self.tree.items[open].style;
-            let (mut base, inside) = (style.container(), &self.pending[first..]);
+            let (mut base, inside) = (
+                style.container_with_default(self.tree.default_dir),
+                &self.pending[first..],
+            );
             if style.is_strip() {
                 (base.width, base.grow, base.basis) = (Some(0.0), 1.0, None);
             }
@@ -2308,5 +2314,63 @@ mod tests {
                 "append jumped away from row 50: {after:?}"
             );
         }
+    }
+
+    #[test]
+    fn active_rtl_table_mirrors_row_unless_overridden_to_ltr() {
+        use byard_core::i18n::{LayoutDirection, Locale};
+        let ar = Locale::parse("ar-SA").unwrap();
+        let table = std::sync::Arc::new(super::super::words::Table::default().with_locale(ar));
+        let _guard = super::super::words::enter(Some(table));
+
+        let mut scene = Scene::default();
+        scene.update((200.0, 100.0), |c| {
+            c.open(&Style {
+                flow: super::super::style::Flow::Row,
+                width: Some(200.0),
+                height: Some(40.0),
+                ..Style::default()
+            });
+            c.open(&Style {
+                width: Some(40.0),
+                height: Some(40.0),
+                ..Style::default()
+            });
+            c.close();
+            c.open(&Style {
+                width: Some(60.0),
+                height: Some(40.0),
+                ..Style::default()
+            });
+            c.close();
+            c.close();
+
+            c.open(&Style {
+                flow: super::super::style::Flow::Row,
+                layout_dir: Some(LayoutDirection::Ltr),
+                width: Some(200.0),
+                height: Some(40.0),
+                ..Style::default()
+            });
+            c.open(&Style {
+                width: Some(40.0),
+                height: Some(40.0),
+                ..Style::default()
+            });
+            c.close();
+            c.open(&Style {
+                width: Some(60.0),
+                height: Some(40.0),
+                ..Style::default()
+            });
+            c.close();
+            c.close();
+        });
+        // Inherited RTL row puts first child (w=40) at x=160, second (w=60) at x=100.
+        assert!((scene.tree.items[1].rect[0] - 160.0).abs() < 0.5);
+        assert!((scene.tree.items[2].rect[0] - 100.0).abs() < 0.5);
+        // Explicit LTR override keeps first child at x=0, second at x=40.
+        assert!((scene.tree.items[4].rect[0] - 0.0).abs() < 0.5);
+        assert!((scene.tree.items[5].rect[0] - 40.0).abs() < 0.5);
     }
 }

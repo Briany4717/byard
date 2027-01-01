@@ -4,6 +4,7 @@
 
 use crate::clipboard::SystemClipboard;
 pub use byard_core::KeyModifiers;
+pub use byard_core::i18n::LayoutDirection;
 use byard_core::access::walk::Walk;
 use byard_core::access::{AccessAction, AccessId, AccessRequest, AccessText};
 use byard_core::edit::{EditStore, Keymap, access_runs};

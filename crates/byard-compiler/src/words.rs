@@ -80,6 +80,11 @@ impl Catalog {
         self.texts.iter().map(|(k, v)| (k.as_ref(), v.as_ref()))
     }
 
+    /// The registered plural form entries, in no order.
+    pub fn plurals(&self) -> impl Iterator<Item = (&str, &PluralForms)> {
+        self.plurals.iter().map(|(k, v)| (k.as_ref(), v))
+    }
+
     /// `source` with each text that is known in the other language. One inside the
     /// braces of another is looked for when the whole of that is not known.
     #[must_use]

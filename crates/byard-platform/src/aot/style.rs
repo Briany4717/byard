@@ -114,6 +114,8 @@ pub struct Style {
     pub labels: bool,
     /// Whether horizontal flow and spacing mirror right-to-left.
     pub rtl: bool,
+    /// Explicit `layout_dir` override; `None` inherits the active catalog direction.
+    pub layout_dir: Option<byard_core::i18n::LayoutDirection>,
     /// Whether the children of a row go on to another line.
     pub wrap: bool,
     /// Whether what is in it goes past its edge and is scrolled to, sideways
@@ -192,6 +194,7 @@ impl Default for Style {
             flow: Flow::Column,
             labels: false,
             rtl: false,
+            layout_dir: None,
             wrap: false,
             scrolls: [false; 2],
             width: None,
@@ -241,18 +244,26 @@ pub(super) const fn spacing([top, right, bottom, left]: [f32; 4]) -> Spacing {
 
 impl Style {
     pub(super) fn container(&self) -> ContainerStyle {
+        self.container_with_default(byard_core::i18n::LayoutDirection::Ltr)
+    }
+
+    pub(super) fn container_with_default(
+        &self,
+        default_dir: byard_core::i18n::LayoutDirection,
+    ) -> ContainerStyle {
         let row = self.flow == Flow::Row;
         let [scroll_x, scroll_y] = self.scrolls;
         // One that scrolls and grows is a window onto what is in it, and asks
         // for no room by how much of that there is.
         let window = (scroll_x || scroll_y) && self.grow > 0.0 && self.height.is_none();
+        let direction = self.layout_dir.unwrap_or(if self.rtl {
+            byard_core::i18n::LayoutDirection::Rtl
+        } else {
+            default_dir
+        });
         ContainerStyle::new(self.width, self.height)
             .with_direction(if row { FlexDir::Row } else { FlexDir::Column })
-            .with_layout_direction(if self.rtl {
-                byard_core::i18n::LayoutDirection::Rtl
-            } else {
-                byard_core::i18n::LayoutDirection::Ltr
-            })
+            .with_layout_direction(direction)
             .with_gap(self.gap)
             .with_wrap(self.wrap, self.row_gap)
             .with_padding(spacing(self.padding))

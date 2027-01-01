@@ -212,6 +212,21 @@ pub fn enter(table: Option<Arc<Table>>) -> Guard {
     }
 }
 
+/// Returns the layout direction of the active translation table, or LTR when
+/// none is active.
+#[inline]
+#[must_use]
+pub fn current_direction() -> LayoutDirection {
+    if !ACTIVE_SET.with(Cell::get) {
+        return LayoutDirection::Ltr;
+    }
+    ACTIVE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or(LayoutDirection::Ltr, |table| table.direction())
+    })
+}
+
 /// Runs `run` with translations suspended so literals nested inside a matched
 /// interpolated template keep their source text, matching `Catalog::put_in`.
 pub fn with_plain<R>(run: impl FnOnce() -> R) -> R {

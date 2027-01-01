@@ -1202,6 +1202,8 @@ pub struct Interpreter {
     /// Per-`ScrollView` measured row height metrics for windowed lists, keyed
     /// by element uid with the last `frame_seq` that visited it.
     row_metrics: std::collections::HashMap<u32, (byard_core::controls::scroll::RowMetrics, u64)>,
+    /// Inherited container layout direction from the active translation catalog.
+    default_layout_dir: byard_core::i18n::LayoutDirection,
     /// The code editors' views, measured widths and events to fire
     /// (RFC-0079).
     #[cfg(feature = "code-editor")]
@@ -1805,6 +1807,21 @@ impl Interpreter {
         enums.insert(mp.name.clone(), mp);
         interp.enums = std::rc::Rc::new(enums);
         interp
+    }
+
+    /// Sets the default container layout direction inherited by containers that
+    /// omit an explicit `layout_dir` attribute.
+    pub fn set_layout_direction(&mut self, dir: byard_core::i18n::LayoutDirection) {
+        if self.default_layout_dir != dir {
+            self.default_layout_dir = dir;
+            self.retained.invalidated = true;
+        }
+    }
+
+    /// Returns the default container layout direction.
+    #[must_use]
+    pub const fn layout_direction(&self) -> byard_core::i18n::LayoutDirection {
+        self.default_layout_dir
     }
 
     /// Installs the `App::on_memory_pressure` hook called after mounted

@@ -499,6 +499,7 @@ impl Interpreter {
         };
 
         let mut style = ContainerStyle::default();
+        style.layout_direction = self.default_layout_dir;
         style.direction = match element_name {
             // RFC-0071 §3: a drawn menu bar is a row of titles, and an item a
             // row of its label and its chord.

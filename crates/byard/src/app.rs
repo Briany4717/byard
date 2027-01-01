@@ -637,9 +637,33 @@ impl App {
     ) -> byard_core::render::Shared {
         fn table_from(words: &Words) -> Option<Arc<byard_platform::aot::words::Table>> {
             let catalog = words.catalog()?;
-            Some(Arc::new(byard_platform::aot::words::Table::from_entries(
-                catalog.iter(),
-            )))
+            let mut table = byard_platform::aot::words::Table::from_entries(catalog.iter());
+            if let Some(locale) = catalog
+                .locale()
+                .and_then(|l| byard_core::i18n::Locale::parse(&l.to_tag()))
+            {
+                table = table.with_locale(locale);
+            }
+            for (key, forms) in catalog.plurals() {
+                let mut rebuilt = byard_core::i18n::PluralForms::new(forms.other());
+                if let Some(t) = forms.zero() {
+                    rebuilt = rebuilt.with_zero(t);
+                }
+                if let Some(t) = forms.one() {
+                    rebuilt = rebuilt.with_one(t);
+                }
+                if let Some(t) = forms.two() {
+                    rebuilt = rebuilt.with_two(t);
+                }
+                if let Some(t) = forms.few() {
+                    rebuilt = rebuilt.with_few(t);
+                }
+                if let Some(t) = forms.many() {
+                    rebuilt = rebuilt.with_many(t);
+                }
+                table = table.with_plural(key, rebuilt);
+            }
+            Some(Arc::new(table))
         }
         if let Some(words) = words {
             let slot = Arc::new(byard_platform::aot::words::Slot::new(table_from(words)));
@@ -866,6 +890,7 @@ impl App {
             width_bits: Arc::new(AtomicU32::new(w0.to_bits())),
             height_bits: Arc::new(AtomicU32::new(h0.to_bits())),
             reloads,
+            words: self.words.as_ref().map(Arc::clone),
             trace,
             faults: FaultLog {
                 source_map,
@@ -1380,6 +1405,8 @@ struct Host {
     height_bits: Arc<AtomicU32>,
     /// Where a re-read program arrives, when the app follows its project.
     reloads: Option<Reloads>,
+    /// Active translation catalog shared with the logic thread for RTL direction.
+    words: Option<Arc<Words>>,
     /// The trace every frame is written to, when the app was asked for one.
     trace: Option<byard_core::telemetry::trace::TraceWriter>,
     /// What to do with the program's faults: taken by the logic thread when it
@@ -2134,6 +2161,7 @@ impl Host {
         let width_bits = Arc::clone(&self.width_bits);
         let height_bits = Arc::clone(&self.height_bits);
         let reloads = self.reloads.take();
+        let words = self.words.take();
         if let Some(queue) = &reloads {
             queue.wake_on_change(engine.input_sender());
         }
@@ -2192,6 +2220,13 @@ impl Host {
                 interp.set_system_dark(dark);
             }
             interp.set_reduced_motion(reduced_motion);
+            if let Some(words) = &words {
+                let dir = words.catalog().map_or(
+                    byard_core::i18n::LayoutDirection::Ltr,
+                    |catalog| catalog.direction(),
+                );
+                interp.set_layout_direction(dir);
+            }
             // RFC-0077 §2: before lowering, so every element lowered is noted.
             #[cfg(feature = "inspect")]
             let inspect_source_dir = inspected.map(|(channel, source_dir)| {
@@ -2237,6 +2272,7 @@ impl Host {
                 drawn: (0, 0),
                 views,
                 reloads,
+                words,
                 reloaded: std::cell::Cell::new(false),
                 errors_told,
                 faults,
@@ -2364,6 +2400,8 @@ struct AppRuntime {
     views: SharedViews,
     /// Where a re-read program arrives, when the app follows its project.
     reloads: Option<Reloads>,
+    /// Active translation catalog for refreshing RTL container direction on reload.
+    words: Option<Arc<Words>>,
     /// Whether a reload changed the frame since it was last asked for, with
     /// no input behind it to ask for the next one.
     reloaded: std::cell::Cell<bool>,
@@ -2448,6 +2486,13 @@ impl AppRuntime {
         #[cfg(feature = "inspect")]
         if let Some(dir) = &self.inspect_source_dir {
             self.interp.set_inspect_sources(&parsed.source_map, dir);
+        }
+        if let Some(words) = &self.words {
+            let dir = words.catalog().map_or(
+                byard_core::i18n::LayoutDirection::Ltr,
+                |catalog| catalog.direction(),
+            );
+            self.interp.set_layout_direction(dir);
         }
         let started = std::time::Instant::now();
         let views = SharedViews::from(parsed.views);
@@ -2924,6 +2969,7 @@ mod tests {
             drawn: (0, 0),
             views: views.into(),
             reloads: Some(Arc::clone(reloads)),
+            words: None,
             reloaded: std::cell::Cell::new(false),
             errors_told: 0,
             faults: FaultLog::default(),
@@ -3226,6 +3272,7 @@ mod tests {
             drawn: (0, 0),
             views: views.into(),
             reloads: Some(Arc::clone(reloads)),
+            words: None,
             reloaded: std::cell::Cell::new(false),
             errors_told: 0,
             faults: FaultLog::default(),
@@ -4151,5 +4198,32 @@ mod tests {
         }
         let app = App::new("src/main.byd").provide(Impostor);
         assert_eq!(app.reserved, vec!["Http"]);
+    }
+
+    #[test]
+    fn compiled_shared_words_preserves_locale_and_plurals() {
+        let ar = byard_core::i18n::Locale::parse("ar-SA").unwrap();
+        let forms = byard_core::i18n::PluralForms::new("{n} ملفات")
+            .with_zero("لا ملفات")
+            .with_one("ملف واحد")
+            .with_two("ملفان");
+        let catalog = Arc::new(
+            crate::Catalog::from_iter([("Save", "حفظ")])
+                .with_locale(ar)
+                .with_plural("files", forms),
+        );
+        let words = Arc::new(Words::new(Some(catalog)));
+        let shared =
+            App::compiled_shared_with_words(Some(&words), byard_core::render::Shared::new());
+        let slot = shared
+            .get::<byard_platform::aot::words::Slot>()
+            .unwrap();
+        let table = slot.table().unwrap();
+        assert_eq!(table.direction(), byard_core::i18n::LayoutDirection::Rtl);
+        assert_eq!(table.locale().map(|l| l.to_tag()), Some("ar-SA".to_string()));
+        assert_eq!(table.plural("files", 0).as_deref(), Some("لا ملفات"));
+        assert_eq!(table.plural("files", 1).as_deref(), Some("ملف واحد"));
+        assert_eq!(table.plural("files", 2).as_deref(), Some("ملفان"));
+        assert_eq!(table.plural("files", 5).as_deref(), Some("5 ملفات"));
     }
 }

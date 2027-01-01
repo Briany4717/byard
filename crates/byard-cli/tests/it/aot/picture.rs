@@ -592,6 +592,7 @@ impl Words<'_> {
             flow,
             labels,
             rtl,
+            layout_dir: None,
             wrap,
             scrolls,
             width,

@@ -372,7 +372,7 @@ const PLACE: Words = &[
     ("end", "Place::End"),
 ];
 const DIRECTION: Words = &[("row", "true"), ("column", "false")];
-const LAYOUT_DIR: Words = &[("ltr", "false"), ("rtl", "true")];
+const LAYOUT_DIR: Words = &[("ltr", "Some(false)"), ("rtl", "Some(true)")];
 const OVERFLOW: Words = &[("clip", "true"), ("ellipsis", "false")];
 const INDICATOR: Words = &[("line", "true"), ("none", "false")];
 const FIT: Words = &[

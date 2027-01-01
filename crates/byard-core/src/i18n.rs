@@ -80,15 +80,27 @@ impl Locale {
         })
     }
 
-    /// Parses a BCP-47 locale tag such as `"en"`, `"es-MX"`, `"ar_SA"`, or
-    /// `"zh-Hans-CN"`. Returns `None` for empty or malformed tags.
+    /// Parses a BCP-47 locale tag such as `"en"`, `"es-MX"`, `"ar_SA"`,
+    /// `"zh-Hans-CN"`, or `"en-US-u-nu-latn"`, as well as POSIX tags like
+    /// `"C"`, `"POSIX"`, and `"en_US.UTF-8"`. Returns `None` for empty or
+    /// malformed tags.
     #[must_use]
     pub fn parse(tag: &str) -> Option<Self> {
         let trimmed = tag.trim();
         if trimmed.is_empty() {
             return None;
         }
-        let mut parts = trimmed.split(['-', '_']);
+        // Strip POSIX `.codeset` and `@modifier` suffixes before subtag parsing.
+        let without_mod = trimmed.split('@').next().unwrap_or(trimmed);
+        let core = without_mod.split('.').next().unwrap_or(without_mod);
+        if core.eq_ignore_ascii_case("C") || core.eq_ignore_ascii_case("POSIX") {
+            return Some(Self {
+                language: Box::from("en"),
+                script: None,
+                region: None,
+            });
+        }
+        let mut parts = core.split(['-', '_']);
         let raw_lang = parts.next()?;
         if !(2..=3).contains(&raw_lang.len()) || !raw_lang.bytes().all(|b| b.is_ascii_alphabetic())
         {
@@ -101,12 +113,33 @@ impl Locale {
         let language: Box<str> = lang_buf.into_boxed_str();
         let mut script: Option<Box<str>> = None;
         let mut region: Option<Box<str>> = None;
+        let mut in_extension = false;
+        let mut ext_has_subtag = false;
+        let mut seen_variant = false;
 
         for part in parts {
-            if part.is_empty() {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 return None;
             }
-            if part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
+            if in_extension {
+                if part.len() == 1 {
+                    if !ext_has_subtag {
+                        return None;
+                    }
+                    ext_has_subtag = false;
+                } else if part.len() <= 8 {
+                    ext_has_subtag = true;
+                } else {
+                    return None;
+                }
+                continue;
+            }
+            if part.len() == 1 {
+                in_extension = true;
+                ext_has_subtag = false;
+                continue;
+            }
+            if !seen_variant && part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
                 if script.is_some() || region.is_some() {
                     return None;
                 }
@@ -120,8 +153,9 @@ impl Locale {
                     normalized.push(c as char);
                 }
                 script = Some(normalized.into_boxed_str());
-            } else if (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
-                || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
+            } else if !seen_variant
+                && ((part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
+                    || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit())))
             {
                 if region.is_some() {
                     return None;
@@ -131,9 +165,16 @@ impl Locale {
                     reg_buf.push(b.to_ascii_uppercase() as char);
                 }
                 region = Some(reg_buf.into_boxed_str());
+            } else if (5..=8).contains(&part.len())
+                || (part.len() == 4 && part.as_bytes()[0].is_ascii_digit())
+            {
+                seen_variant = true;
             } else {
                 return None;
             }
+        }
+        if in_extension && !ext_has_subtag {
+            return None;
         }
 
         Some(Self {
@@ -260,16 +301,46 @@ impl Locale {
         let lang = self.language.as_ref();
         let region = self.region.as_deref();
         match (lang, region) {
-            ("es", Some("MX" | "US" | "PR" | "GT" | "HN" | "NI" | "PA" | "SV" | "DO")) => {
-                NumberFormat {
-                    decimal: '.',
-                    grouping: ',',
-                    percent_sep: "",
-                    currency_suffix: false,
-                    currency_sep: "",
-                }
-            }
-            ("fr" | "ru" | "uk" | "pl" | "cs" | "sk" | "sv" | "fi", _) => NumberFormat {
+            (
+                "es",
+                Some("419" | "MX" | "US" | "PR" | "GT" | "HN" | "NI" | "PA" | "SV" | "DO" | "CR"),
+            ) => NumberFormat {
+                decimal: '.',
+                grouping: ',',
+                percent_sep: "",
+                currency_suffix: false,
+                currency_sep: "",
+            },
+            (
+                "es",
+                Some("AR" | "CL" | "CO" | "UY" | "PE" | "PY" | "BO" | "VE" | "EC"),
+            )
+            | ("pt", Some("BR")) => NumberFormat {
+                decimal: ',',
+                grouping: '.',
+                percent_sep: "",
+                currency_suffix: false,
+                currency_sep: "\u{a0}",
+            },
+            ("tr" | "id", _) => NumberFormat {
+                decimal: ',',
+                grouping: '.',
+                percent_sep: "",
+                currency_suffix: false,
+                currency_sep: "",
+            },
+            ("da" | "vi" | "el" | "ro" | "sl", _) => NumberFormat {
+                decimal: ',',
+                grouping: '.',
+                percent_sep: "\u{a0}",
+                currency_suffix: true,
+                currency_sep: "\u{a0}",
+            },
+            (
+                "fr" | "ru" | "uk" | "pl" | "cs" | "sk" | "sv" | "fi" | "no" | "nb" | "nn" | "hu"
+                | "bg" | "lt",
+                _,
+            ) => NumberFormat {
                 decimal: ',',
                 grouping: '\u{a0}',
                 percent_sep: "\u{a0}",
@@ -578,6 +649,42 @@ impl PluralForms {
         self
     }
 
+    /// Returns the `zero` template, if configured.
+    #[must_use]
+    pub fn zero(&self) -> Option<&str> {
+        self.zero.as_deref()
+    }
+
+    /// Returns the `one` template, if configured.
+    #[must_use]
+    pub fn one(&self) -> Option<&str> {
+        self.one.as_deref()
+    }
+
+    /// Returns the `two` template, if configured.
+    #[must_use]
+    pub fn two(&self) -> Option<&str> {
+        self.two.as_deref()
+    }
+
+    /// Returns the `few` template, if configured.
+    #[must_use]
+    pub fn few(&self) -> Option<&str> {
+        self.few.as_deref()
+    }
+
+    /// Returns the `many` template, if configured.
+    #[must_use]
+    pub fn many(&self) -> Option<&str> {
+        self.many.as_deref()
+    }
+
+    /// Returns the fallback `other` template.
+    #[must_use]
+    pub fn other(&self) -> &str {
+        &self.other
+    }
+
     /// Returns the template for `category`, falling back to `other`.
     #[must_use]
     pub fn select(&self, category: PluralCategory) -> &str {
@@ -766,6 +873,43 @@ mod tests {
         let ar = Locale::parse("ar-SA").unwrap();
         assert_eq!(ar.format_decimal(1234.5, 2), "1.234,50");
         assert_eq!(ar.format_currency(50.0, "ر.س", 2), "50,00\u{a0}ر.س");
+
+        let es_419 = Locale::parse("es-419").unwrap();
+        assert_eq!(es_419.format_decimal(1234.5, 2), "1,234.50");
+        assert_eq!(es_419.format_currency(12.5, "$", 2), "$12.50");
+
+        for tag in ["es-AR", "es-CL", "es-CO", "pt-BR"] {
+            let loc = Locale::parse(tag).unwrap();
+            assert_eq!(loc.format_decimal(1234.5, 2), "1.234,50", "{tag}");
+            assert_eq!(loc.format_currency(12.5, "$", 2), "$\u{a0}12,50", "{tag}");
+        }
+
+        for tag in ["tr-TR", "id-ID"] {
+            let loc = Locale::parse(tag).unwrap();
+            assert_eq!(loc.format_decimal(1234.5, 2), "1.234,50", "{tag}");
+            assert_eq!(loc.format_currency(12.5, "₺", 2), "₺12,50", "{tag}");
+        }
+
+        for tag in ["da-DK", "vi-VN", "el-GR", "ro-RO", "sl-SI"] {
+            let loc = Locale::parse(tag).unwrap();
+            assert_eq!(loc.format_decimal(1234.5, 2), "1.234,50", "{tag}");
+            assert_eq!(loc.format_currency(12.5, "€", 2), "12,50\u{a0}€", "{tag}");
+        }
+
+        for tag in ["nb-NO", "no", "nn", "hu-HU", "bg-BG", "lt-LT"] {
+            let loc = Locale::parse(tag).unwrap();
+            assert_eq!(loc.format_decimal(1234.5, 2), "1\u{a0}234,50", "{tag}");
+            assert_eq!(loc.format_currency(12.5, "kr", 2), "12,50\u{a0}kr", "{tag}");
+        }
+
+        let ext = Locale::parse("en-US-u-nu-latn").unwrap();
+        assert_eq!(ext.to_tag(), "en-US");
+        let posix = Locale::parse("C.UTF-8").unwrap();
+        assert_eq!(posix.to_tag(), "en");
+        let posix_es = Locale::parse("es_MX.UTF-8@euro").unwrap();
+        assert_eq!(posix_es.to_tag(), "es-MX");
+        assert!(Locale::parse("en-u").is_none());
+        assert!(Locale::parse("en-u-").is_none());
 
         let ja = Locale::parse("ja-JP").unwrap();
         assert_eq!(ja.format_currency(1500.0, "¥", 0), "¥1,500");

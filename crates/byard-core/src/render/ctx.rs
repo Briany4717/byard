@@ -26,6 +26,7 @@ use std::marker::PhantomData;
 use super::batch::{ClipShape, NativeBatches, PipelineKey};
 use super::view::Layout;
 use crate::encoder::pipeline::RenderPipeline;
+use crate::encoder::texture_quad::TextureAlpha;
 
 /// A handle to a registered pipeline, obtained from
 /// [`RenderCtx::pipeline`].
@@ -263,6 +264,33 @@ impl TextureDesc {
         (self.size.0 as u64)
             .saturating_mul(self.size.1 as u64)
             .saturating_mul(self.format.bytes_per_pixel() as u64)
+    }
+}
+
+/// How [`RenderCtx::draw_texture_part`] draws a texture. The default is all of
+/// it, opaque where it is opaque, with square corners.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureDraw {
+    /// The part that is drawn, `[x, y, width, height]`, where the whole texture
+    /// is `[0, 0, 1, 1]`.
+    pub source: [f32; 4],
+    /// How the fourth byte of each pixel is read.
+    pub alpha: TextureAlpha,
+    /// How opaque it is drawn, from 0 to 1.
+    pub opacity: f32,
+    /// A box it is cut to, `[x, y, width, height]` in the space of the view's
+    /// layout, and the radii of its corners, `[tl, tr, br, bl]`.
+    pub cut: Option<([f32; 4], [f32; 4])>,
+}
+
+impl Default for TextureDraw {
+    fn default() -> Self {
+        Self {
+            source: [0.0, 0.0, 1.0, 1.0],
+            alpha: TextureAlpha::Straight,
+            opacity: 1.0,
+            cut: None,
+        }
     }
 }
 
@@ -713,6 +741,16 @@ impl<'frame> RenderCtx<'frame> {
         self.external_support = support.map(std::sync::Arc::clone);
     }
 
+    /// What this device can import, once it is known (RFC-0069 §10b).
+    ///
+    /// A view that takes buffers from other programs tells them which formats
+    /// to make from here. It is `None` in a frame that no device will draw.
+    #[cfg(feature = "external-textures")]
+    #[must_use]
+    pub fn external_support(&self) -> Option<&super::external::ExternalSupport> {
+        self.external_support.as_deref()
+    }
+
     #[cfg(feature = "external-textures")]
     fn validate_external_source(
         &self,
@@ -1053,6 +1091,44 @@ impl<'frame> RenderCtx<'frame> {
                 dest.rect, uv,
             )],
         );
+        self.batches.set_last_texture(PersistentTextureId {
+            view: self.view,
+            key: texture.key(),
+        });
+    }
+
+    /// Draws a part of `texture` into `dest`, as `draw` says.
+    ///
+    /// What [`draw_texture`](Self::draw_texture) does for a picture, this does
+    /// for a surface that another program drew: which part of it is shown, how
+    /// its fourth byte is read, and the corners it is cut to.
+    pub fn draw_texture_part(
+        &mut self,
+        texture: PersistentTexture,
+        dest: Layout,
+        draw: &TextureDraw,
+    ) {
+        if draw.opacity <= 0.0 || dest.width() <= 0.0 || dest.height() <= 0.0 {
+            return;
+        }
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::Touch {
+                view: self.view,
+                key: texture.key(),
+            },
+        });
+        let [u, v, across, down] = draw.source;
+        let mut quad =
+            crate::encoder::texture_quad::TextureQuadInstance::new(dest.rect, [across, down, u, v])
+                .painted(draw.opacity.min(1.0), draw.alpha);
+        if let Some((rect, radii)) = draw.cut {
+            quad = quad.cut_to(rect, radii);
+        }
+        let handle = self.pipeline::<crate::encoder::texture_quad::TextureQuadPipeline>();
+        // Inside its own rectangle, which says where the batch is: what is beside
+        // it then needs no layer of its own.
+        self.clip(ClipShape::Rect(dest.rect), |cx| cx.emit(handle, &[quad]));
         self.batches.set_last_texture(PersistentTextureId {
             view: self.view,
             key: texture.key(),

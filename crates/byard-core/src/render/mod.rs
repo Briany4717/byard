@@ -52,9 +52,11 @@ pub use batch::{ClipShape, NativeBatch, NativeBatches, PipelineKey};
 pub use bytemuck;
 pub use ctx::{
     FrameSize, NativeCall, NativeViewId, OwnedTextureSource, PersistentTexture,
-    PersistentTextureId, PipelineHandle, RenderCtx, TextureDesc, TextureFormat, TextureHandle,
-    TextureKey, TextureLost, TextureRequest, TextureSource,
+    PersistentTextureId, PipelineHandle, RenderCtx, TextureDesc, TextureDraw, TextureFormat,
+    TextureHandle, TextureKey, TextureLost, TextureRequest, TextureSource,
 };
+#[cfg(all(target_os = "linux", feature = "platform-textures"))]
+pub use external::DmaBufSupport;
 #[cfg(all(target_os = "linux", feature = "external-textures"))]
 pub use external::{
     CompositorDmaBufFeedback, PlatformSubsurface, SubsurfaceBackend, SubsurfaceCallbacks,
@@ -109,9 +111,10 @@ pub use crate::encoder::canvas_shape::CanvasShapePipeline;
 /// The `DecoratedBox` pipeline, for a rectangle with a border, a shadow or a
 /// gradient.
 pub use crate::encoder::decorated_box::DecoratedBoxPipeline;
+pub use crate::encoder::pipeline::{BatchDraw, PipelineCtx, RenderPipeline, SegmentDraw};
 /// The trait a package implements to register a pipeline of its own, and the
 /// contexts its methods receive.
-pub use crate::encoder::pipeline::{BatchDraw, PipelineCtx, RenderPipeline, SegmentDraw};
+pub use crate::encoder::texture_quad::TextureAlpha;
 /// The instance records the core pipelines draw.
 pub use crate::frame::{BoxInstance, CanvasShape, DecoratedBox, Transform};
 /// The event vocabulary [`Event`] carries and the cursor shapes [`EventCtx`] takes,

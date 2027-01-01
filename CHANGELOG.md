@@ -16,6 +16,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`fuse` on a `ZStack`.** Children that share a place, a drawer over the bar it comes out of, can be one surface. It was an unknown attribute there.
 
+- **`RenderCtx::draw_texture_part` for a native view.** It draws a part of a texture, cut to rounded corners, and reads its fourth byte as what it is: straight, premultiplied, as another program's window arrives, or nothing at all. `RenderCtx::external_support` says what buffers the device can import.
+
 - **`EventCtx::capture_pointer` for a native view.** A view that asks for it on a `PointerDown` gets every move of that pointer and its release, over another element or out of the window, so a drag that leaves the view is not lost.
 
 - **Back and Forward from inside a text.** An arrow with `mod+alt` held is not one of a field's keys any more, nor of a `CodeEditor`'s, so a program's shortcut on it works with the caret in one.

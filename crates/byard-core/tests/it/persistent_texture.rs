@@ -16,8 +16,8 @@ use std::sync::Arc;
 use byard_core::encoder::EncoderSubsystem;
 use byard_core::frame::{ImageFit, RenderFrame, Viewport};
 use byard_core::render::{
-    Layout, NativeProps, NativeView, NativeViewId, PersistentTexture, RenderCtx, TextureDesc,
-    TextureFormat, TextureKey,
+    Layout, NativeProps, NativeView, NativeViewId, PersistentTexture, RenderCtx, TextureAlpha,
+    TextureDesc, TextureDraw, TextureFormat, TextureKey,
 };
 
 const SIZE: u32 = 128;
@@ -548,4 +548,133 @@ fn a_hidden_views_texture_is_evicted_under_pressure_and_reported() {
     assert_eq!(enc.persistent_texture_bytes(), bytes);
     assert_eq!(enc.persistent_texture_view_bytes(first_id), 0);
     assert_eq!(enc.persistent_texture_view_bytes(second_id), bytes);
+}
+
+/// A view that fills a texture with one colour and draws a part of it over
+/// white, as `draw` says.
+struct Part {
+    pixel: [u8; 4],
+    draw: TextureDraw,
+}
+
+impl NativeProps for Part {}
+
+impl NativeView for Part {
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        let white = cx.texture(
+            TextureKey::new(1),
+            TextureDesc::new((1, 1), TextureFormat::Rgba8Srgb),
+        );
+        cx.write_texture(white.key(), (0, 0, 1, 1), vec![255; 4]);
+        cx.draw_texture(white, layout, ImageFit::Fill);
+        // The right half is another colour, so a wrong part shows.
+        let texture = cx.texture(
+            TextureKey::new(2),
+            TextureDesc::new((8, 8), TextureFormat::Rgba8Srgb),
+        );
+        let row: Vec<u8> = [self.pixel; 4]
+            .into_iter()
+            .chain([[0, 255, 0, 255]; 4])
+            .flatten()
+            .collect();
+        cx.write_texture(texture.key(), (0, 0, 8, 8), row.repeat(8));
+        cx.draw_texture_part(texture, layout, &self.draw);
+    }
+}
+
+/// The pixel in the middle of the left half drawn over white, and the one at
+/// the very corner.
+fn part_over_white(pixel_in: [u8; 4], draw_as: TextureDraw) -> Option<([u8; 4], [u8; 4])> {
+    let (device, queue, _turn) = try_device()?;
+    let mut enc = encoder(&device, &queue);
+    let target = target(&device);
+    let mut view = Part {
+        pixel: pixel_in,
+        draw: TextureDraw {
+            source: [0.0, 0.0, 0.25, 1.0],
+            ..draw_as
+        },
+    };
+    let mut frame = RenderFrame::new();
+    frame.render_native(NativeViewId::new(9), &mut view, Layout::new(RECT));
+    frame.request_full_redraw();
+    let image = draw(&mut enc, &device, &queue, &target, &mut frame);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (x, y) = (RECT[0] as u32, RECT[1] as u32);
+    Some((pixel(&image, 64, 64), pixel(&image, x, y)))
+}
+
+fn close(got: [u8; 4], want: [u8; 4]) -> bool {
+    got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2)
+}
+
+#[test]
+fn premultiplied_pixels_are_not_multiplied_again() {
+    // Half transparent black, as a shadow in another program's window is kept,
+    // and half transparent red: 128 is the red times the alpha.
+    for (kept, want) in [
+        ([0, 0, 0, 128], [127, 127, 127, 255]),
+        ([128, 0, 0, 128], [255, 127, 127, 255]),
+    ] {
+        let Some((middle, _)) = part_over_white(
+            kept,
+            TextureDraw {
+                alpha: TextureAlpha::Premultiplied,
+                ..TextureDraw::default()
+            },
+        ) else {
+            eprintln!("no GPU adapter, skipping premultiplied readback");
+            return;
+        };
+        assert!(
+            close(middle, want),
+            "{kept:?} drew {middle:?}, not {want:?}"
+        );
+    }
+}
+
+#[test]
+fn an_opaque_texture_ignores_its_fourth_byte() {
+    let Some((middle, _)) = part_over_white(
+        [200, 10, 10, 0],
+        TextureDraw {
+            alpha: TextureAlpha::Opaque,
+            ..TextureDraw::default()
+        },
+    ) else {
+        eprintln!("no GPU adapter, skipping opaque readback");
+        return;
+    };
+    assert!(close(middle, [200, 10, 10, 255]), "drew {middle:?}");
+}
+
+#[test]
+fn a_cut_texture_keeps_its_middle_and_loses_its_corner() {
+    let Some((middle, corner)) = part_over_white(
+        [10, 10, 200, 255],
+        TextureDraw {
+            cut: Some((RECT, [24.0; 4])),
+            ..TextureDraw::default()
+        },
+    ) else {
+        eprintln!("no GPU adapter, skipping cut readback");
+        return;
+    };
+    assert!(close(middle, [10, 10, 200, 255]), "drew {middle:?}");
+    assert!(close(corner, [255; 4]), "the corner drew {corner:?}");
+}
+
+#[test]
+fn a_faded_texture_lets_what_is_under_it_through() {
+    let Some((middle, _)) = part_over_white(
+        [0, 0, 0, 255],
+        TextureDraw {
+            opacity: 0.5,
+            ..TextureDraw::default()
+        },
+    ) else {
+        eprintln!("no GPU adapter, skipping faded readback");
+        return;
+    };
+    assert!(close(middle, [127, 127, 127, 255]), "drew {middle:?}");
 }

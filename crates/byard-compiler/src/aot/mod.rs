@@ -4317,7 +4317,7 @@ impl<'a> Lower<'a> {
         };
         let parts = self.parts(el, env)?;
         let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
-        let (said, label) = self.format_text_arg(arg, env, error)?;
+        let (said, label) = self.format_text_arg(arg, env, error, true)?;
         let node = if role == layout::Role::Text {
             let row = self.rows_stack.last().map_or_else(
                 || "None".into(),
@@ -4355,6 +4355,7 @@ impl<'a> Lower<'a> {
         arg: &'a Arg,
         env: &Bindings<'a>,
         error: Failure,
+        label: bool,
     ) -> Result<(String, String), Failure> {
         let mut args = String::new();
         let mut count = 0usize;
@@ -4386,7 +4387,13 @@ impl<'a> Lower<'a> {
             }
         } else {
             let value = self.expressions.compile_in(&arg.value, &env.values, None)?;
-            if value.kind != Kind::Str {
+            // Legacy labels use Value::to_text for scalar content. Image
+            // sources still require strings.
+            let scalar_label = label
+                && self.expressions.root.editions.at(arg.value.span()) < Edition::E2027
+                && !value.optional
+                && matches!(value.kind, Kind::Bool | Kind::Int | Kind::Float);
+            if value.kind != Kind::Str && !scalar_label {
                 return Err(error);
             }
             if value.optional {
@@ -4425,7 +4432,7 @@ impl<'a> Lower<'a> {
         }
         let parts = self.parts(el, env)?;
         let props = self.props_in(&parts.rest, &parts.states, layout::Role::Image, el, env)?;
-        let (said, src) = self.format_text_arg(arg, env, error)?;
+        let (said, src) = self.format_text_arg(arg, env, error, false)?;
         let node =
             props.sent(|props| format!("send(Node::Image {{ src: {src}, props: {props} }});"));
         let visit = &mut self.scopes[self.cur_scope].visit_body;

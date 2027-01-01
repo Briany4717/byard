@@ -2500,6 +2500,24 @@ impl<'a> Expressions<'a> {
                 .then(|| ValType::plain(left.kind));
             let right = self.compile_token(rhs, scope, rhs_type)?;
             let plain = |side: Value| side.kind == Kind::Bool && !side.optional;
+            if logical
+                && !(plain(left) && plain(right))
+                && self.root.editions.at(span) < Edition::E2027
+            {
+                // Legacy precedence can put a non-boolean ternary on either
+                // side. Evaluate it in place to preserve short-circuit reads.
+                let boolean = |v: Value| {
+                    let code = self.code(v);
+                    match (v.kind, v.optional) {
+                        (Kind::Bool, false) => format!("({code})"),
+                        (Kind::Bool, true) => format!("({code}).unwrap_or(false)"),
+                        _ => format!("{{ let _ = &({code}); false }}"),
+                    }
+                };
+                let operator = if op == BinOp::And { "&&" } else { "||" };
+                let code = format!("(({}) {operator} ({}))", boolean(left), boolean(right));
+                return Ok(self.value(Kind::Bool, code));
+            }
             if logical && plain(left) && plain(right) {
                 match (known, self.known(right)) {
                     (Some(_), _) => return Ok(right),
@@ -5254,7 +5272,29 @@ impl<'a> Expressions<'a> {
             }
             (&decl.body, if generic { None } else { decl.ret.as_ref() })
         };
-        let expected = ret.map(|ty| self.val_type_from_type(ty)).transpose()?;
+        let mut expected = ret.map(|ty| self.val_type_from_type(ty)).transpose()?;
+        // Legacy helpers may return fewer fields than their signature names.
+        // Preserve the actual shape instead of inventing missing field values.
+        if !constant
+            && self.root.editions.at(body.span()) < Edition::E2027
+            && let Some(ValType {
+                kind: Kind::Record(id),
+                optional: false,
+            }) = expected
+            && let Expr::Record {
+                fields,
+                spread: None,
+                ..
+            } = body
+            && self.records[id].fields.iter().any(|field| {
+                !field.optional
+                    && !fields
+                        .iter()
+                        .any(|(name, _)| name.as_str() == field.name.as_ref())
+            })
+        {
+            expected = None;
+        }
         let value = self.compile_in(body, &scope, expected)?;
         let value = self.coerce(value, expected);
         if let Some(expected_kind) = expected

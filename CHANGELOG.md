@@ -14,6 +14,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Refraction Shell, a shell whose apps have no windows.** `examples/refraction_shell` draws the frame, the bar, the launcher and its apps in one surface a screen. What an app shows is loose pieces over the other programs, with nothing behind them, and what it is worked with comes out of the frame. It has the 21 apps of a desktop, from files, a browser and settings to a terminal, a calendar and Little Iris, a light text editor. Any of them can fill the screen and stay in loose pieces. The launcher is the sun of glass of its wallpaper with every app round it, larger the nearer they are to the pointer. Super shows the letter of everything that is pressed, each app is worked with from the keyboard or by gestures of the touchpad, and every part goes on the side one wants. It says hello the first time, its wallpapers follow the hour, and its settings reach the network, the sound and the windows of Hyprland.
 
+- **`refract`, glass with a thick edge.** What is behind an element is bent at its edge, by as many pixels as you say, and less and less towards the middle. It goes with `blur` and `backdrop_tint`, or alone as clear glass, and follows the element's corners, its turns and its animations.
+
 - **`fuse` on a `ZStack`.** Children that share a place, a drawer over the bar it comes out of, can be one surface. It was an unknown attribute there.
 
 - **`RenderCtx::draw_texture_part` for a native view.** It draws a part of a texture, cut to rounded corners, and reads its fourth byte as what it is: straight, premultiplied, as another program's window arrives, or nothing at all. `RenderCtx::external_support` says what buffers the device can import.

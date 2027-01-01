@@ -16,8 +16,11 @@
 //!    (and auto on software adapters) 0.25×, which is halved until the taps
 //!    are at most a texel apart (see `blur.wgsl`),
 //! 3. composite the result back inside the resumed main pass, clipped to
-//!    the element's rounded rect, saturation-boosted and tinted
-//!    (`backdrop.wgsl`).
+//!    the element's rounded rect, bent at its edge, saturation-boosted and
+//!    tinted (`backdrop.wgsl`).
+//!
+//! A pane that only bends what is behind it, with no `blur`, skips step 2 and
+//! composites the copy itself, so it is as sharp as the scene.
 //!
 //! Scratch textures are cached per backdrop slot and only recreated when
 //! the region size changes, so a steady frosted nav-bar allocates nothing
@@ -37,7 +40,7 @@ struct CompositeQuad {
     radii: [f32; 4],
     /// `backdrop_tint` colour.
     tint: [f32; 4],
-    /// `(saturation, opacity, depth, 0)`.
+    /// `(saturation, opacity, depth, smooth)`.
     params: [f32; 4],
     /// Copied-region mapping `(origin_x, origin_y, 1/w, 1/h)` in physical px.
     region: [f32; 4],
@@ -46,6 +49,8 @@ struct CompositeQuad {
     t_scale: [f32; 2],
     t_rotate: f32,
     t_origin: [f32; 2],
+    /// How far the edge bends what is behind, in logical px.
+    refract: f32,
 }
 
 impl CompositeQuad {
@@ -60,6 +65,7 @@ impl CompositeQuad {
             7 => Float32x2, // transform.scale
             8 => Float32,   // transform.rotate
             9 => Float32x2, // transform.origin
+            10 => Float32,  // refract
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<CompositeQuad>() as wgpu::BufferAddress,
@@ -150,13 +156,15 @@ pub struct BlurScratch {
     src_size: (u32, u32),
     src: crate::gpu::Tracked<wgpu::Texture>,
     src_view: wgpu::TextureView,
-    /// Downsampled ping/pong targets for the blur passes.
-    scaled_size: (u32, u32),
+    /// Downsampled ping/pong targets for the blur passes, or `None` in one that
+    /// has no blur: they are of one pixel there, and nothing draws in them.
+    scaled_size: Option<(u32, u32)>,
     a_view: wgpu::TextureView,
     b_view: wgpu::TextureView,
     /// Format the textures were created in.
     format: wgpu::TextureFormat,
-    /// Group 1 of the composite: the blurred texture (`a_view`) and the
+    /// Group 1 of the composite: the blurred texture (`a_view`), or the copy
+    /// (`src_view`) where nothing is blurred, and the
     /// sampler. Depends on nothing but the textures, so it lives and dies
     /// with them.
     composite_bg: wgpu::BindGroup,
@@ -471,22 +479,28 @@ fn ensure_scratch(
     regions: BackdropRegions,
     format: wgpu::TextureFormat,
     src_size: (u32, u32),
-    scaled_size: (u32, u32),
+    scaled_size: Option<(u32, u32)>,
 ) {
     let stale_textures = scratch.get(&slot).is_none_or(|s| {
         s.src_size != src_size || s.scaled_size != scaled_size || s.format != format
     });
     if stale_textures {
         let (src, src_view) = scratch_texture(device, format, src_size, "ByardCore - Backdrop Src");
-        let (a, a_view) = scratch_texture(device, format, scaled_size, "ByardCore - Backdrop A");
-        let (b, b_view) = scratch_texture(device, format, scaled_size, "ByardCore - Backdrop B");
+        let small = scaled_size.unwrap_or((1, 1));
+        let (a, a_view) = scratch_texture(device, format, small, "ByardCore - Backdrop A");
+        let (b, b_view) = scratch_texture(device, format, small, "ByardCore - Backdrop B");
+        let shown = if scaled_size.is_some() {
+            &a_view
+        } else {
+            &src_view
+        };
         let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ByardCore - Backdrop Composite BG"),
             layout: &pipes.composite_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&a_view),
+                    resource: wgpu::BindingResource::TextureView(shown),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -513,6 +527,9 @@ fn ensure_scratch(
         );
     }
 
+    if scaled_size.is_none() {
+        return;
+    }
     let s = scratch
         .get_mut(&slot)
         .expect("the scratch slot was just inserted");
@@ -682,6 +699,7 @@ fn blur_region(
     regions: BackdropRegions,
     pipes: &BackdropPipelines,
     s: &BlurScratch,
+    scaled_size: (u32, u32),
     ds: f32,
     sigma: f32,
 ) {
@@ -690,7 +708,7 @@ fn blur_region(
         .as_ref()
         .expect("ensure_scratch always leaves the blur bind groups built");
     let params = BlurParams {
-        texel: [1.0 / s.scaled_size.0 as f32, 1.0 / s.scaled_size.1 as f32],
+        texel: [1.0 / scaled_size.0 as f32, 1.0 / scaled_size.1 as f32],
         dir: [0.0, 0.0],
         sigma,
         reads: (0.5 / ds).ceil(),
@@ -781,10 +799,12 @@ pub fn prepare(
     }
     let ds = ds.max(SMALLEST);
     let sigma_scaled = (sigma_phys * ds).min(SIGMA_CAP);
-    let scaled_size = (
-        ((src_size.0 as f32) * ds).ceil().max(1.0) as u32,
-        ((src_size.1 as f32) * ds).ceil().max(1.0) as u32,
-    );
+    let scaled_size = (sigma_phys > 0.0).then(|| {
+        (
+            ((src_size.0 as f32) * ds).ceil().max(1.0) as u32,
+            ((src_size.1 as f32) * ds).ceil().max(1.0) as u32,
+        )
+    });
     ensure_scratch(
         scratch,
         slot,
@@ -820,7 +840,19 @@ pub fn prepare(
     );
 
     // 2. Blur it into `a`.
-    blur_region(encoder, queue, arena, regions, pipes, s, ds, sigma_scaled);
+    if let Some(size) = scaled_size {
+        blur_region(
+            encoder,
+            queue,
+            arena,
+            regions,
+            pipes,
+            s,
+            size,
+            ds,
+            sigma_scaled,
+        );
+    }
 
     // 3. Everything the resumed main pass needs to composite.
     Some(composite_resources(
@@ -859,6 +891,7 @@ fn composite_resources(
         t_scale: b.transform.scale,
         t_rotate: b.transform.rotate,
         t_origin: b.transform.origin,
+        refract: b.refract,
     };
     arena.write_region(queue, regions.instance, bytemuck::bytes_of(&quad));
     PreparedBackdrop {

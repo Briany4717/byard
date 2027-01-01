@@ -130,6 +130,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/layout.md#zstack-2
     docs/guide/src/motion.md#colours-and-gradients
     docs/guide/src/styling.md#frosted-glass-and-ripple
+    docs/guide/src/styling.md#frosted-glass-and-ripple-2
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `fn`
     docs/guide/src/state.md#fn-a-function-inside-a-view
@@ -361,7 +362,7 @@ unsupported native expression: `style`
     docs/guide/src/motion.md#transforms
     docs/guide/src/motion.md#transforms-2
     docs/guide/src/navigation.md#tabs-with-navhost
-    docs/guide/src/styling.md#frosted-glass-and-ripple-2
+    docs/guide/src/styling.md#frosted-glass-and-ripple-3
     docs/guide/src/styling.md#responsive-styles
     docs/guide/src/styling.md#states
     docs/guide/src/styling.md#states-2

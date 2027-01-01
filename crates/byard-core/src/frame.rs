@@ -1274,10 +1274,14 @@ pub struct BackdropInstance {
     pub radii: [f32; 4],
     /// Gaussian blur σ in logical pixels, the CSS `backdrop-filter:
     /// blur(N)` convention the RFC cites as its inspiration, already
-    /// clamped to [`BLUR_MAX_RADIUS`] by the evaluator; always `> 0` (a
-    /// blur-less tint never becomes a backdrop, the evaluator lowers it to
-    /// a plain translucent fill instead).
+    /// clamped to [`BLUR_MAX_RADIUS`] by the evaluator. `0` shows what is
+    /// behind as sharp as it is, which only a pane that bends it has a use for:
+    /// with neither, a tint is lowered to a plain translucent fill instead.
     pub blur: f32,
+    /// How far the edge of the glass bends what is behind it, in logical pixels:
+    /// what shows at the very edge is from that much further in, and less of it
+    /// over twice the distance, down to nothing. `0` is flat glass.
+    pub refract: f32,
     /// `backdrop_tint` colour `[r, g, b, a]`, blended over the blurred
     /// sample (`a = 0` disables the tint).
     pub tint: [f32; 4],
@@ -6309,6 +6313,7 @@ mod motion_tests {
             rect: [0.0, 0.0, 80.0, 40.0],
             radii: [8.0; 4],
             blur: 20.0,
+            refract: 0.0,
             tint: [1.0, 1.0, 1.0, 0.5],
             saturation: 1.8,
             quality: BLUR_QUALITY_AUTO,
@@ -7261,6 +7266,7 @@ mod paint_digest_tests {
             rect: [80.0, 80.0, 40.0, 40.0],
             radii: [0.0; 4],
             blur: 8.0,
+            refract: 0.0,
             tint: [0.0; 4],
             saturation: 1.0,
             quality: BLUR_QUALITY_AUTO,

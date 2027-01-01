@@ -159,6 +159,7 @@ fn push_overlay(f: &mut RenderFrame) {
         rect: [0.0, 0.0, SIZE as f32, SIZE as f32],
         radii: [0.0; 4],
         blur: 18.0,
+        refract: 0.0,
         tint: [0.05, 0.05, 0.07, 0.82],
         saturation: 0.35,
         quality: BLUR_QUALITY_HIGH,

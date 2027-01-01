@@ -2713,12 +2713,15 @@ impl Interpreter {
         let blur = self
             .eval_float_prop(attrs, "blur")
             .map_or(0.0, |v| (v as f32).clamp(0.0, BLUR_MAX_RADIUS));
+        let refract = self
+            .eval_float_prop(attrs, "refract")
+            .map_or(0.0, |v| (v as f32).max(0.0));
         let tint = self.eval_color_prop(attrs, "backdrop_tint");
         // Alpha auto-detect (lexer tag or magnitude, RFC-0011): a tint is
         // translucent by nature, `0x00FFFFFF` included.
         let tint_rgba = tint.map_or([0.0; 4], super::intrinsics::color_rgba_auto);
 
-        if blur <= 0.0 {
+        if blur <= 0.0 && refract <= 0.0 {
             // Tint-only: a translucent wash over the (unblurred) content
             // behind, a plain alpha-blended fill composites identically.
             if tint_rgba[3] > 0.0 {
@@ -2738,9 +2741,16 @@ impl Interpreter {
             return;
         }
 
+        // The boost makes up for what a blur washes out, and clear glass washes
+        // nothing out.
+        let usual = if blur > 0.0 {
+            BLUR_DEFAULT_SATURATION
+        } else {
+            1.0
+        };
         let saturation = self
             .eval_float_prop(attrs, "blur_saturation")
-            .map_or(BLUR_DEFAULT_SATURATION, |v| (v as f32).max(0.0));
+            .map_or(usual, |v| (v as f32).max(0.0));
         let quality = attrs
             .iter()
             .find(|a| a.name.as_str() == "blur_quality")
@@ -2759,6 +2769,7 @@ impl Interpreter {
             radii,
             smooth,
             blur,
+            refract,
             tint: tint_rgba,
             saturation,
             quality,

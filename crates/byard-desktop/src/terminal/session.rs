@@ -228,7 +228,8 @@ impl Attended {
         } else {
             127
         };
-        Processor::new().advance(
+        let mut parser: Processor = Processor::new();
+        parser.advance(
             &mut *self.session.screen.lock(),
             format!("\x1b[31m{error}\x1b[0m").as_bytes(),
         );

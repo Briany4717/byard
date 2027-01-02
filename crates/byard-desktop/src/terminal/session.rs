@@ -155,7 +155,7 @@ impl Live {
         #[cfg(unix)]
         let _ = self.orders.send(Order::Type(bytes));
         #[cfg(not(unix))]
-        drop(bytes);
+        let _ = (self, bytes);
     }
 
     /// Gives the program another `size`.

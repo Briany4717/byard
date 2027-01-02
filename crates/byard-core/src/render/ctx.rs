@@ -1441,7 +1441,7 @@ impl<'frame> RenderCtx<'frame> {
     }
 
     /// Writes `text` on one line, its top left corner at `at`, in the space
-    /// [`Layout`](super::Layout) is in.
+    /// [`Layout`] is in.
     ///
     /// Shaped and drawn as a `Text` is, by the same pipeline, and kept between
     /// frames by it: a line that says what it said costs no shaping. It is cut

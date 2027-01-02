@@ -41,6 +41,7 @@ with Byard, in the `byard-desktop` crate, and that a project turns on by naming 
 | [`Network`](#network) | The connection, Wi-Fi networks, and radio control |
 | [`Bluetooth`](#bluetooth) | The adapter radio, paired or nearby devices, and battery |
 | [`Login`](#login) | Whether a password is the one of the person who is here |
+| [`Mail`](#mail) | The inbox of your accounts, and what arrives |
 | [`Media`](#media) | What is playing, where it is, and play, pause and skip |
 | [`Power`](#power) | Batteries, power profiles, screen brightness, and lock, sleep and shut down |
 | [`OpenWindows`](#windows-and-workspaces) | The windows of every program, and what to do with one |
@@ -811,6 +812,78 @@ of `login`, which every system has. Write the first to ask for something else, s
 answer to a wrong password comes late, a couple of seconds on most systems: it is PAM that waits, so that
 nobody tries many. The panel that locks the session is in [panels](panels.md#locking-the-session).
 
+## Mail
+
+```byld
+type MailItem = { id: Str, from: Str, subject: Str, unread: Bool }
+
+View Main() {
+    inject Mail as mail
+    var letters: List<MailItem> = []
+    var words = ""
+    var notice = ""
+    on mount => mail.inbox() each now => letters = now
+    on mount => mail.arrivals() each m => notice = "{m.from}: {m.subject}"
+    Column #[gap: 6] {
+        Text(notice)
+        for m in letters key m.id {
+            Row #[gap: 8] {
+                Text(m.from) #[width: 120, color: if m.unread { 0xFFFFFF } else { 0x8A93A3 }]
+                Button(m.subject) => mail.read(m.id)
+                    ok letter => { words = letter.text mail.markRead(m.id, true) }
+                    err e => { words = e.message }
+            }
+        }
+        Text(words) #[selectable: true]
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Mail"]
+```
+
+The accounts are yours and not the project's. They are in `~/.config/byard/mail.toml`, where every
+Byard program that has `Mail` finds them:
+
+```toml
+[[account]]
+name = "Home"
+address = "ana@example.com"
+server = "imap.example.com"
+password = ["pass", "mail/home"]
+
+[[account]]
+name = "Work"
+address = "ana@work.example"
+server = "imap.work.example"
+password = ["secret-tool", "lookup", "mail", "work"]
+```
+
+`password` is a program that writes it, so it is never in the file. `user` is who you are to the
+server when it is not the address, and `port` another than 993. With `oauth = true` what the program
+writes is a token. Gmail and others that ask for two steps want either a token or a password made for
+one app. `tls = false` is only for a server on your computer.
+
+| Method | Gives |
+|--------|-------|
+| `status()` | `ServiceStatus` stream: `missing` while there is no file of accounts, `denied` and why when it cannot be read |
+| `accounts()` | `List<MailAccount>` (`{ name, address, unread, status }`), with the `status` of each server |
+| `inbox()` | `List<MailItem>` (`{ id, account, from, address, subject, date, unread, starred, files }`): the newest hundred of each account, the newest first. `files` says that it seems to have some |
+| `arrivals()` | Each letter that arrives from then on, in the same shape |
+| `read(id)` | `{ id, from, address, to, cc, subject, date, text, files }`. Of a letter that is a page, the text |
+| `markRead(id, on)`, `star(id, on)` | Nothing. The list says what came of it |
+| `archive(id)`, `trash(id)` | Nothing. The letter goes to the folder the server has for it |
+| `save(id, file)` | The path. Saves a file of the letter, by its `id` in `files`, with what you download |
+| `retry()` | Nothing. Tries the servers that are not there, now |
+
+The server tells of each letter as it arrives, and nothing is asked again and again. A letter is read
+without its pictures and nothing in it is fetched, so who sent it is not told. The name in `from` is the
+one its sender wrote, and anyone can write any: show `address` beside it where it matters.
+
+`Mail` does not write letters, and knows only the inbox.
+
 ## Media
 
 ```byld
@@ -1130,6 +1203,7 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `Audio` | Yes | `unsupported` | `unsupported` |
 | `Network` | Yes | `unsupported` | `unsupported` |
 | `Bluetooth` | Yes | `unsupported` | `unsupported` |
+| `Mail` | Yes | Yes | Yes |
 | `Login`, `Media`, `Power` | Yes | `unsupported` | `unsupported` |
 | `OpenWindows`, `Workspaces` | Where the compositor tells | `unsupported` | `unsupported` |
 | `byard run --replace` | Yes | Yes | No |

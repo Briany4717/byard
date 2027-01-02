@@ -54,6 +54,7 @@ async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateB
         vec![HostValue::List(words.into())]
     };
     let (open_windows, workspaces) = windows::Compositor::new(windows::BOTH).services();
+    let mail = crate::mail::tests::served(&project.join("mail.toml")).await;
     let mut all = vec![
         #[cfg(feature = "apps")]
         open(
@@ -74,6 +75,8 @@ async fn everything(project: &Path, daemon: &UnixListener, bus: Option<&PrivateB
         open(&open_windows, "list", Vec::new()),
         open(&open_windows, "active", Vec::new()),
         open(&workspaces, "list", Vec::new()),
+        open(&mail, "inbox", Vec::new()),
+        open(&mail, "accounts", Vec::new()),
     ];
     if let Some(bus) = bus {
         let network = Network::on_address(bus.address(), Duration::from_secs(30));

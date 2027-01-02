@@ -26,6 +26,7 @@
         feature = "guest",
         feature = "network",
         feature = "notifications",
+        feature = "mail",
         feature = "media",
         feature = "power",
         feature = "processes",
@@ -52,6 +53,7 @@ mod error;
     feature = "files",
     feature = "network",
     feature = "notifications",
+    feature = "mail",
     feature = "media",
     feature = "power",
     feature = "processes",
@@ -141,6 +143,8 @@ mod files;
 mod guest;
 #[cfg(feature = "login")]
 mod login;
+#[cfg(feature = "mail")]
+mod mail;
 #[cfg(feature = "media")]
 mod media;
 #[cfg(feature = "network")]
@@ -175,6 +179,8 @@ pub use files::{Entry, Files, JsonFile};
 pub use guest::AppView;
 #[cfg(feature = "login")]
 pub use login::Login;
+#[cfg(feature = "mail")]
+pub use mail::{Letter, LetterFile, Mail, MailAccount, MailItem};
 #[cfg(feature = "media")]
 pub use media::{Media, Playback, Player};
 #[cfg(feature = "network")]
@@ -201,7 +207,7 @@ pub use windows::{OpenWindow, OpenWindows, Workspace, Workspaces};
 mod apps;
 #[cfg(feature = "apps")]
 pub use apps::{App, AppAction, Apps};
-#[cfg(feature = "icons")]
+#[cfg(any(feature = "icons", feature = "mail"))]
 mod xdg;
 
 #[cfg(feature = "icons")]

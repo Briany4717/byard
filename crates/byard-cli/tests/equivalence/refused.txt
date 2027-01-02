@@ -252,6 +252,9 @@ native controller calls require edition 2027: `files`
 native controller calls require edition 2027: `history`
     examples/aot_counter (2026)
 
+native controller calls require edition 2027: `mail`
+    docs/guide/src/desktop.md#mail (2026)
+
 native controller calls require edition 2027: `media`
     docs/guide/src/desktop.md#media (2026)
 
@@ -285,6 +288,9 @@ package cannot serialize controller descriptors: `bluetooth`
 
 package cannot serialize controller descriptors: `clock`
     docs/guide/src/desktop.md#desktop-services (2027)
+
+package cannot serialize controller descriptors: `mail`
+    docs/guide/src/desktop.md#mail (2027)
 
 package cannot serialize controller descriptors: `spaces`
     docs/guide/src/desktop.md#windows-and-workspaces (2027)

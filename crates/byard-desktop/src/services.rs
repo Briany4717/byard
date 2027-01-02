@@ -51,6 +51,8 @@ const OFFERED: &[&Descriptor] = &[
     crate::Files::DESCRIPTOR,
     #[cfg(feature = "login")]
     crate::Login::DESCRIPTOR,
+    #[cfg(feature = "mail")]
+    crate::Mail::DESCRIPTOR,
     #[cfg(feature = "media")]
     crate::Media::DESCRIPTOR,
     #[cfg(feature = "network")]
@@ -106,6 +108,8 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
         )),
         #[cfg(feature = "login")]
         "Login" => Arc::new(crate::Login),
+        #[cfg(feature = "mail")]
+        "Mail" => Arc::new(crate::Mail::default()),
         #[cfg(feature = "media")]
         "Media" => Arc::new(crate::Media::new(config)),
         #[cfg(feature = "power")]

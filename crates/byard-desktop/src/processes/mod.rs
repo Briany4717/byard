@@ -82,7 +82,7 @@ struct Shared {
 #[byard_controller(needs("processes"))]
 impl Processes {
     /// Runs a program to its end and gives what it wrote.
-    async fn run(
+    pub(crate) async fn run(
         &self,
         command: Vec<String>,
         options: Option<Run>,

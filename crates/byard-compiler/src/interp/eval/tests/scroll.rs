@@ -1735,6 +1735,53 @@ fn hit_targets_follow_the_scroll_offset() {
     assert_eq!(taps(&interp), 1, "the stale laid-out position is inert");
 }
 
+/// A list in a card that is moved, and drawn at another size, is pressed over
+/// all of what shows of it, and nowhere past its edges.
+#[test]
+fn a_scroll_view_in_a_moved_card_is_pressed_where_it_is_drawn() {
+    use byard_core::platform::EventKind as K;
+    let taps_at = |card: &str, points: &[(f32, f32)]| {
+        let src = format!(
+            "View V() {{ var n = 0 var off = 0
+                ZStack #[width: 400, height: 300, alignment: top_start] {{
+                    Column #[origin: top_left, {card}] {{
+                        ScrollView #[width: 100, height: 60, offset: (0, off)] {{
+                            Box #[width: 100, height: 200, tap => n = n + 1] {{}}
+                        }}
+                    }}
+                }}
+            }}"
+        );
+        let (mut interp, tree) = lower_named(&src, "V");
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        let n = interp.var_signal(&Symbol::intern("n")).unwrap();
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let t = 1000 * (i as u64 + 1);
+            interp.dispatch_events(&[pointer(K::PointerDown, x, y, t)]);
+            interp.dispatch_events(&[pointer(K::PointerUp, x, y, t + 20)]);
+        }
+        match interp.peek(n) {
+            Value::Int(v) => v,
+            other => panic!("n must be an Int, got {other:?}"),
+        }
+    };
+
+    // Drawn at 150..250 by 100..160.
+    let moved = "translate.x: 150, translate.y: 100";
+    assert_eq!(taps_at(moved, &[(152.0, 102.0), (248.0, 158.0)]), 2);
+    assert_eq!(
+        taps_at(moved, &[(148.0, 102.0), (252.0, 130.0), (200.0, 162.0)]),
+        0
+    );
+    // Drawn at 150..350 by 100..220.
+    let grown = "translate.x: 150, translate.y: 100, scale: 2.0";
+    assert_eq!(taps_at(grown, &[(152.0, 102.0), (348.0, 218.0)]), 2);
+    assert_eq!(taps_at(grown, &[(352.0, 130.0), (200.0, 224.0)]), 0);
+}
+
 /// A windowed `ScrollView` is as tall as layout makes it, not only as tall as
 /// its own `height`: with `grow`, a parent's size, or a `max`, the rows that
 /// fit are all built.

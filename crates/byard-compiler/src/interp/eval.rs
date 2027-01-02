@@ -73,6 +73,7 @@ mod popups;
 mod preview;
 mod props;
 mod reach;
+mod reading;
 mod record;
 mod retire;
 mod scroll;
@@ -1052,8 +1053,9 @@ pub struct Interpreter {
     /// a second walk would have to re-derive that pairing and could disagree
     /// with it.
     measure_targets: Vec<(byard_core::atlas::layout::AtlasNodeId, u32)>,
-    /// Whether an `on measure` ran during the last [`render`](Self::render).
-    /// Its writes land after layout, so only the next frame shows them.
+    /// Whether an `on measure`, or the handler of an event a view raised as it
+    /// was drawn, ran during the last [`render`](Self::render). What it writes
+    /// lands after layout, so only the next frame shows it.
     measure_fired: bool,
     /// The [`frame_seq`](Self::frame_seq) on which an `on measure` fired for
     /// the first time for its element, `0` before any. What it wrote is drawn
@@ -1187,6 +1189,12 @@ pub struct Interpreter {
     /// reads this to convert a wheel into a clamped scroll, the same
     /// render-then-dispatch handshake the router's hit rects use.
     scroll_targets: Vec<ScrollTarget>,
+    /// What the views with `input: content` hold, where they were drawn: the
+    /// only places such a view takes the pointer. Each with its target.
+    scroll_pieces: Vec<(usize, super::intrinsics::Rect)>,
+    /// The target of the `input: content` view whose pieces the walk is among,
+    /// until it is inside one.
+    piece_of: Option<usize>,
     /// Where the elements inside those views were drawn, for focus and an
     /// assistive technology to bring one into view.
     placed: Vec<reach::Placed>,
@@ -1287,7 +1295,7 @@ pub struct Interpreter {
     edit: std::rc::Rc<std::cell::RefCell<super::edit::EditStore>>,
     /// The clipboard copy, cut and paste use (RFC-0041 §3); in memory unless
     /// the host supplies the system's through [`set_clipboard`](Self::set_clipboard).
-    clipboard: editing::SharedClipboard,
+    clipboard: byard_core::SharedClipboard,
     /// Whether the last key pressed ran a `shortcut` or a menu's command.
     shortcut_ran: bool,
     /// Whether the caret is in the off half of its blink (RFC-0041 §6).
@@ -1308,6 +1316,9 @@ pub struct Interpreter {
     /// answer has to come back to the view that asked and a `RenderCtx` is
     /// deliberately not told which view it belongs to.
     native_call_owners: Vec<(usize, std::ops::Range<usize>)>,
+    /// The handlers of what native views raised this frame, each with what it
+    /// is given, until the walk is over.
+    native_raised: Vec<(events::Action, Value)>,
     /// A native view's outstanding requests, by continuation id: which view
     /// asked, under which key, and which generation of the view table it
     /// belonged to (RFC-0039).
@@ -1329,6 +1340,11 @@ pub struct Interpreter {
     /// The view that keeps each pressed pointer until it is let go, by slot
     /// (`EventCtx::capture_pointer`). A finger or a mouse, so a few at most.
     native_captures: Vec<(byard_core::PointerId, usize)>,
+    /// The views each pointer was last offered to, by slot, so that they are
+    /// told when it leaves them.
+    native_hovers: Vec<(byard_core::PointerId, Vec<usize>)>,
+    /// The pointers whose press no view took, until they are let go.
+    native_strangers: Vec<byard_core::PointerId>,
     /// What each `as` name's element is, by element identity, so a command
     /// call (`page.goBack()`) resolves the name to the view it means
     /// (RFC-0070 §4). Cleared with the tree it describes.
@@ -1528,6 +1544,8 @@ pub(super) struct NativeEntry {
     /// that took an old slot.
     pub(super) id: byard_core::render::NativeViewId,
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+    /// What it raised while it took events, for the next walk to queue.
+    pub(super) raised: Vec<byard_core::render::Raised>,
 }
 
 /// Platform-view runtime state on [`Interpreter`], boxed so programs without
@@ -2906,6 +2924,8 @@ impl Interpreter {
         // router's hit rects. RFC-0021 `snap: item` boundaries follow the same
         // lifecycle (settle above read the previous frame's; emit rebuilds them).
         self.scroll_targets.clear();
+        self.scroll_pieces.clear();
+        self.piece_of = None;
         self.placed.clear();
         self.scroll_parent = None;
         self.wheel_stops.clear();
@@ -3280,6 +3300,7 @@ impl Interpreter {
         // widget that asked for a tile on the frame it mounted has its request
         // in flight rather than waiting a frame for nothing.
         self.dispatch_native_calls(frame);
+        self.run_raised();
         // RFC-0069 §4: a platform view that was not drawn this frame (a
         // `NavStack` screen underneath, a branch a `when` stopped taking) is
         // hidden, not destroyed, so it keeps its state.
@@ -3500,6 +3521,8 @@ impl Interpreter {
         self.clear_rendered_platform_slots();
         self.native_cursors.clear();
         self.native_captures.clear();
+        self.native_hovers.clear();
+        self.native_strangers.clear();
         self.native_call_owners.clear();
         // The names and queued commands of the old tree go with it: a command
         // still queued would run against a view that no longer exists, and its

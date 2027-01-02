@@ -11,6 +11,7 @@
 
 use std::sync::Mutex;
 
+use byard_core::frame::TextInputState;
 use byard_core::{ImeEvent, SurfaceId};
 use smithay_client_toolkit::reexports::client::globals::GlobalList;
 use smithay_client_toolkit::reexports::client::protocol::wl_seat::WlSeat;
@@ -107,6 +108,32 @@ fn cursor_rectangle(caret: byard_core::frame::Rect) -> (i32, i32, i32, i32) {
     )
 }
 
+/// What kind of text `field` takes, and what an input method may do with it: a
+/// password is not learned, and nothing is suggested for it.
+fn content_type(field: TextInputState) -> (ContentHint, ContentPurpose) {
+    if field.secret {
+        (
+            ContentHint::HiddenText | ContentHint::SensitiveData,
+            ContentPurpose::Password,
+        )
+    } else {
+        (ContentHint::None, ContentPurpose::Normal)
+    }
+}
+
+/// Tells the compositor about `field`, pending the commit.
+fn send_field(
+    input: &ZwpTextInputV3,
+    field: TextInputState,
+    context: Option<&byard_core::frame::SurroundingText>,
+) {
+    let (hint, purpose) = content_type(field);
+    input.set_content_type(hint, purpose);
+    send_context(input, context);
+    let (x, y, w, h) = cursor_rectangle(field.caret);
+    input.set_cursor_rectangle(x, y, w, h);
+}
+
 fn send_context(input: &ZwpTextInputV3, context: Option<&byard_core::frame::SurroundingText>) {
     if let Some(c) = context {
         input.set_surrounding_text(c.text.clone(), c.cursor, c.anchor);
@@ -152,12 +179,9 @@ impl Shell {
         }
         if allowed {
             input.enable();
-            input.set_content_type(ContentHint::None, ContentPurpose::Normal);
             if let Some(surf) = self.surfs.get(id) {
-                if let Some(rect) = surf.ime {
-                    send_context(input, surf.surrounding.as_deref());
-                    let (x, y, w, h) = cursor_rectangle(rect);
-                    input.set_cursor_rectangle(x, y, w, h);
+                if let Some(field) = surf.ime {
+                    send_field(input, field, surf.surrounding.as_deref());
                 }
             }
             input.commit();
@@ -210,7 +234,7 @@ impl Shell {
     /// report it (RFC-0040 §4). Called after each round of presented frames.
     pub(crate) fn sync_ime(&mut self, ids: &[SurfaceId]) {
         for &id in ids {
-            let want = self.host.text_input(id).map(|t| t.caret);
+            let want = self.host.text_input(id);
             let Some(surf) = self.surfs.get_mut(id) else {
                 continue;
             };
@@ -223,22 +247,15 @@ impl Shell {
             let inputs: Vec<ZwpTextInputV3> = surf.text_inputs.clone();
             for input in inputs {
                 match (prev, want) {
-                    (None, Some(rect)) => {
-                        input.enable();
-                        input.set_content_type(ContentHint::None, ContentPurpose::Normal);
-                        send_context(&input, surf.surrounding.as_deref());
-                        let (x, y, w, h) = cursor_rectangle(rect);
-                        input.set_cursor_rectangle(x, y, w, h);
+                    (was, Some(field)) => {
+                        if was.is_none() {
+                            input.enable();
+                        }
+                        send_field(&input, field, surf.surrounding.as_deref());
                         input.commit();
                     }
                     (Some(_), None) => {
                         input.disable();
-                        input.commit();
-                    }
-                    (Some(_), Some(rect)) => {
-                        send_context(&input, surf.surrounding.as_deref());
-                        let (x, y, w, h) = cursor_rectangle(rect);
-                        input.set_cursor_rectangle(x, y, w, h);
                         input.commit();
                     }
                     (None, None) => {}

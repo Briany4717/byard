@@ -11,9 +11,12 @@ pub use {wayland_client, wayland_protocols};
 use super::{Role, Shell, Surf, outputs};
 
 use calloop::LoopHandle;
-use sctk::shell::{
-    wlr_layer::LayerSurface,
-    xdg::{popup::Popup, window::Window},
+use sctk::{
+    session_lock::SessionLockSurface,
+    shell::{
+        wlr_layer::LayerSurface,
+        xdg::{popup::Popup, window::Window},
+    },
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -63,6 +66,8 @@ pub enum SurfaceKind<'a> {
     Window(&'a Window),
     /// An xdg popup.
     Popup(&'a Popup),
+    /// What covers a screen while the session is locked.
+    Lock(&'a SessionLockSurface),
 }
 /// Dereferences to the raw surface for generated protocol requests.
 /// Direct buffer attachment through this handle is rejected. Raw protocol
@@ -139,6 +144,7 @@ impl SurfaceHandle<'_> {
             Role::Layer(l) => SurfaceKind::Layer(l),
             Role::Window(w) => SurfaceKind::Window(w),
             Role::Popup(p) => SurfaceKind::Popup(p),
+            Role::Lock(l) => SurfaceKind::Lock(l.role()),
         }
     }
 }

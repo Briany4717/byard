@@ -1811,6 +1811,23 @@ pub trait PlatformHost {
     ) {
     }
 
+    /// Called when a key that has no name goes down or up in `surface`: a
+    /// modifier by itself, a dead key, one of the system's.
+    ///
+    /// [`on_key`](Self::on_key) is not called for it, since nothing of the
+    /// program's is written for it. It is for what forwards the keyboard whole,
+    /// as a native view that shows another program does.
+    ///
+    /// Defaults to a no-op.
+    fn on_unnamed_key(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _pressed: bool,
+        _physical: PhysicalKey,
+        _repeat: bool,
+    ) {
+    }
+
     /// Called before [`on_key`](Self::on_key) with the modifier state, so a
     /// host can claim a chord for itself.
     ///

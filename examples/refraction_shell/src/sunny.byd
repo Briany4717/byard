@@ -1,0 +1,147 @@
+// The shape of the shell: a sun of eight round points, in glass. It is in the wallpaper, and the
+// launcher is the same one, come nearer and turned to what is chosen.
+
+// A corner of the sun: where its curve starts, what pulls it, and where it ends.
+type Bend = { ax: Float, ay: Float, x: Float, y: Float, bx: Float, by: Float }
+
+let points = 8
+// How far in what is between two points goes, as a share of them, and how much of each side the
+// curve of a point takes, and the one of a valley.
+let inner = 0.8
+let soft = 0.34
+let calm = 0.14
+// The curve of a point stops short of its corner, so the corner is a little further out.
+let corner = 1.046
+
+// Where each corner is from the middle, the first one at the top.
+fn across(k: Int) -> Float =>
+    ((k * 1.0 / points - 0.5) * 3.14159265).cos() * (k % 2 == 0 ? corner : corner * inner)
+
+fn down(k: Int) -> Float =>
+    ((k * 1.0 / points - 0.5) * 3.14159265).sin() * (k % 2 == 0 ? corner : corner * inner)
+
+fn bendOf(i: Int) -> Bend => {
+    let cut = i % 2 == 0 ? soft : calm
+    {
+        ax: across(i) + (across(i - 1) - across(i)) * cut,
+        ay: down(i) + (down(i - 1) - down(i)) * cut,
+        x: across(i),
+        y: down(i),
+        bx: across(i) + (across(i + 1) - across(i)) * cut,
+        by: down(i) + (down(i + 1) - down(i)) * cut,
+    }
+}
+
+let bends: List<Bend> = (0..points * 2).map(i => bendOf(i))
+
+// The glass, `d` from point to point. What is seen through it stays as it is while it turns.
+View Sunny(d: Float, turn: Float = 0.0, dark: Bool = true, near: Bool = false, lean: Float = 17.0) {
+    inject Theme as t
+
+    let r = d / 2.0
+
+    ZStack #[
+        width: d,
+        height: d,
+        alignment: top_start,
+        interactive: false,
+        rotate: turn * 1deg with t.springBecome,
+    ] {
+        Canvas #[width: d, height: d] {
+            path(fill: dark ? 0xFF1A212C : 0xFFEFF3F9) {
+                move(r + bends[0].ax * r, r + bends[0].ay * r)
+                for b in bends {
+                    line(r + b.ax * r, r + b.ay * r)
+                    quad(r + b.x * r, r + b.y * r, r + b.bx * r, r + b.by * r)
+                }
+                close()
+            }
+        }
+        Clip #[width: d, height: d] {
+            path {
+                move(r + bends[0].ax * r, r + bends[0].ay * r)
+                for b in bends {
+                    line(r + b.ax * r, r + b.ay * r)
+                    quad(r + b.x * r, r + b.y * r, r + b.bx * r, r + b.by * r)
+                }
+                close()
+            }
+            ZStack #[
+                width: d,
+                height: d,
+                alignment: top_start,
+                rotate: -turn * 1deg with t.springBecome,
+            ] {
+                Ray(
+                    cx: r * 0.88,
+                    cy: r * 0.64,
+                    long: d * 2.4,
+                    wide: d * 0.5,
+                    turn: lean,
+                    dark: dark,
+                    faint: near ? 0.3 : 1.0,
+                )
+                Box #[
+                    width: d,
+                    height: d,
+                    gradient: (
+                        kind: radial, center: (0.42, 0.26), radius: 0.62,
+                        from: dark ? 0x40FFFFFF : 0x99FFFFFF, to: 0x00FFFFFF,
+                    ),
+                ]
+            }
+        }
+        Canvas #[width: d, height: d] {
+            path(
+                stroke: dark ? 0x6BFFFFFF : 0xE6FFFFFF,
+                stroke_width: (d * 0.007).max(1.0),
+                join: round,
+            ) {
+                move(r + bends[0].ax * r, r + bends[0].ay * r)
+                for b in bends {
+                    line(r + b.ax * r, r + b.ay * r)
+                    quad(r + b.x * r, r + b.y * r, r + b.bx * r, r + b.by * r)
+                }
+                close()
+            }
+        }
+    }
+}
+
+// The light that leaves the glass towards what is chosen: of the five lights for an app, and
+// white, as it came, for what an app opens.
+View Shine(
+    x: Float,
+    y: Float,
+    turn: Float,
+    long: Float,
+    room: Float,
+    dark: Bool,
+    white: Bool,
+    on: Bool,
+) {
+    inject Theme as t
+
+    let high = room * (white ? 0.16 : 0.273)
+
+    Box #[
+        width: long * 2.0,
+        height: high,
+        direction: row,
+        justify: end,
+        interactive: false,
+        translate: (x - long, y - high / 2.0),
+        rotate: turn * 1deg with t.springBecome,
+        opacity: on ? 1.0 : 0.0 with t.springPress,
+    ] {
+        on enter { opacity: 0.0 }
+        on leave { opacity: 0.0 with anim.ease(80ms) }
+        Image(white ? "art/beam-white.png" : dark ? "art/beam.png" : "art/beam-day.png") #[
+            width: long,
+            height: high,
+            fit: fill,
+            shrink: 0,
+            a11y_hidden: true,
+        ]
+    }
+}

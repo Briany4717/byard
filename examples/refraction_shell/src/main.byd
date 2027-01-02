@@ -1,0 +1,296 @@
+// A shell whose apps are made of the shell. There is one surface a screen, and in it the
+// frame, the bar, the launcher and every app. An app has no window and no ground: what one
+// looks at is loose pieces over the other programs, and what one works with is a tab of
+// the frame.
+//
+// Look for it:
+//   1. Press the folder. Each thing in it is a piece, and its path comes out of the frame.
+//   2. Pull the name. The pieces follow it, and what gets in their way withdraws.
+//   3. Open another over it. What they both would cover, the one behind leaves.
+//   4. Press the mark: all the apps. Write something and Enter.
+//   5. Press the layers button: the app goes under the windows, onto the desktop.
+//   6. Press anywhere the shell draws nothing. The program below gets it.
+
+View Main() {
+    inject Theme as t
+    inject Desk as desk
+    inject Look as look
+    inject Places as places
+    inject Clock as clock
+    inject Commands as commands
+    inject Keys as keys
+
+    on mount => {
+        desk.dock = redocked(desk.dock, look.pinned, desk.bodies)
+        clock.minute() each now => desk.time = now
+        // `refraction-shell --call launcher`, for a key of the compositor.
+        commands.on("launcher") each call => {
+            desk.panel = ""
+            desk.asking = desk.asking == "" ? (screens.first()?.name ?? "") : ""
+            commands.reply(call.id, desk.asking == "" ? "closed" : "open")
+        }
+        // `refraction-shell --call keys`, for Super: the letter of everything on the screen.
+        // With `hold` they are there until the `tap` of letting it go.
+        commands.on("keys") each call => {
+            if keys.spent {
+                keys.spent = false
+            } else if (call.args.first() ?? "") == "hold" {
+                keys.held = true
+                keys.on = true
+            } else {
+                keys.on = !keys.on && !keys.held
+                keys.held = false
+            }
+            commands.reply(call.id, keys.on ? "shown" : "put away")
+        }
+        // `refraction-shell --call away`: every app into the bar, and out again the next time.
+        commands.on("away") each call => {
+            let out = desk.bodies.filter(b => !b.low)
+            desk.asking = ""
+            desk.panel = ""
+            desk.bodies = desk.bodies.filter(b => b.low) + (out.len > 0 ? [] : desk.away)
+            desk.away = out
+            commands.reply(call.id, out.len > 0 ? "put away" : "out")
+        }
+        // `refraction-shell --call open files`, for one that opens an app.
+        commands.on("open") each call => {
+            let id = call.args.first() ?? ""
+            let s = screens.first()
+            if kinds.any(k => k.id == id) && s != none {
+                desk.bodies = opened(desk.bodies, desk.lay,
+                    id,
+                    s?.name ?? "",
+                    (s?.width ?? 1280) * 1.0,
+                    none,
+                )
+                desk.dock = docked(desk.dock, id)
+                commands.reply(call.id, kindOf(id).name)
+            } else {
+                commands.reply(
+                    call.id,
+                    "No app called {id}. There are {kinds.map(k => k.id).join(", ")}",
+                )
+            }
+        }
+    }
+    let dark = look.mode == "system"
+        ? window.system_dark
+        : look.mode == "hours"
+        ? darkAt(desk.time)
+        : look.mode == "dark"
+    on mount => t.dark = dark
+    on change(dark) => t.dark = dark
+
+    // Another wallpaper on each hour or each day, when it was asked for.
+    let turn = desk.time.slice(0, look.turns == "day" ? 10 : 13)
+    on change(turn) => {
+        if look.turns != "never" && landOf(look.wall) != none {
+            let list = ofSet(look.pool == "yours" ? "all" : look.pool)
+            let n = anySeed(desk.time, seedOf(look.wall))
+            let next = nextTo(list, "{landOf(look.wall)?.id ?? ""}/3", 1)
+            look.wall = "{landOf(next)?.id ?? "coast"}/{n}"
+        }
+    }
+
+    // Desk has its own copy of where everything is, for what has no more than Desk.
+    let lay: Lay = {
+        bar: places.bar,
+        tools: places.tools,
+        list: places.list,
+        opens: places.opens,
+    }
+    let edge = edgesOf(desk.lay.bar)
+
+    on mount => desk.lay = lay
+    on change(lay) => desk.lay = lay
+    for s in screens key s.name {
+        Room(edge: "left", s: s, size: edge.left)
+        Room(edge: "top", s: s, size: edge.top)
+        Room(edge: "right", s: s, size: edge.right)
+        Room(edge: "bottom", s: s, size: edge.bottom)
+        Wall(s: s)
+        Below(s: s)
+        Above(s: s)
+    }
+}
+
+// Nothing but the room a side of the frame takes, so that windows start inside it. The
+// frame is drawn by `Above`, which covers the whole screen and can reserve nothing.
+private View Room(edge: Str, s: Screen, size: Float) {
+    match edge {
+        "left" => {
+            Panel #[screen: s, edge: left, width: size, input: none, namespace: "shell-room"]
+        }
+        "top" => {
+            Panel #[screen: s, edge: top, height: size, input: none, namespace: "shell-room"]
+        }
+        "right" => {
+            Panel #[screen: s, edge: right, width: size, input: none, namespace: "shell-room"]
+        }
+        else => {
+            Panel #[screen: s, edge: bottom, height: size, input: none, namespace: "shell-room"]
+        }
+    }
+}
+
+// The picture behind everything, when the shell has one of its own.
+private View Wall(s: Screen) {
+    inject Look as look
+
+    when look.wall != "" {
+        Panel #[
+            screen: s,
+            anchor: (top, bottom, left, right),
+            exclusive: ignore,
+            layer: background,
+            input: none,
+            namespace: "shell-wall",
+        ] as wall {
+            ZStack #[grow: 1, align_self: stretch, alignment: top_start] { Changing(s: s) }
+        }
+    }
+}
+
+// The wallpaper, which comes over the one before as if it came nearer.
+private View Changing(s: Screen) {
+    inject Look as look
+
+    for now in look.wall == "" ? [] : [look.wall] key landOf(now)?.id ?? now {
+        ZStack #[
+            width: s.width,
+            height: s.height,
+            alignment: top_start,
+            opacity: 1.0 with anim.ease(420ms),
+            scale: 1.0 with anim.easeOut(620ms),
+        ] {
+            on enter { opacity: 0.0, scale: 1.06 }
+            on leave { opacity: 1.0 }
+            Backdrop(name: now, w: s.width * 1.0, h: s.height * 1.0)
+        }
+    }
+}
+
+// The apps that float over the windows, the frame, and what comes out of it.
+private View Above(s: Screen) {
+    inject Desk as desk
+    inject Hello as hello
+    inject Keys as keys
+
+    let width = s.width * 1.0
+    let height = s.height * 1.0
+    let here = desk.bodies.filter(b => b.screen == s.name && !b.low)
+
+    Panel #[
+        screen: s,
+        anchor: (top, bottom, left, right),
+        exclusive: ignore,
+        layer: top,
+        keyboard: (desk.asking == s.name
+                || (keys.on && s.name == (screens.first()?.name ?? ""))
+                || (!hello.done && s.name == (screens.first()?.name ?? "")))
+            ? exclusive
+            : on_demand,
+        namespace: "shell",
+    ] as shell {
+        ZStack #[grow: 1, align_self: stretch, alignment: top_start] {
+            // One of the screens hears the system for all of them.
+            when s.name == (screens.first()?.name ?? "") {
+                Listener()
+                Hearing()
+                Ringer()
+                Voicing()
+                Shutter()
+                TerminalFinder()
+                Keeping(s: s)
+                KeyReader()
+            }
+            when here.any(b => b.full) { Behind(s: s) }
+            for b in here key b.id { App(b: b, width: width, height: height) }
+            when desk.panelOn == s.name && desk.panel != "" {
+                // A press out of what is waiting for an answer puts it away.
+                Box #[grow: 1, align_self: stretch, pointer_down => desk.panel = ""]
+            }
+            when desk.asking == s.name { Hush(s: s) }
+            Frame(s: s)
+            when desk.asking == s.name { Launcher(s: s) }
+            Bar(s: s)
+            when hello.done { Notes(s: s) }
+            Menus(s: s)
+            when !hello.done { Welcome(s: s) }
+            Greeting(s: s)
+        }
+    }
+}
+
+// What is behind an app that fills the screen, over the windows, so its pieces float on
+// something quiet.
+private View Behind(s: Screen) {
+    inject Theme as t
+    inject Look as look
+    inject Desk as desk
+    inject Keys as keys
+    var far = 1.0
+
+    let w = s.width * 1.0
+    let h = s.height * 1.0
+    // The one that chooses the wallpaper shows it.
+    let shows = (front(desk.bodies, s.name)?.id ?? "") == "walls"
+
+    when look.behind != "clear" || shows {
+        ZStack #[
+            width: w,
+            height: h,
+            alignment: top_start,
+            opacity: 1.0 with anim.ease(320ms),
+            pointer_down => {},
+            pinch(e) => {
+                far = (e.phase == "began" ? 1.0 : far) * e.scale
+                if e.phase == "ended" && far < 0.8 {
+                    desk.bodies = smaller(desk.bodies, front(desk.bodies, s.name)?.id ?? "")
+                }
+            },
+            swipe(e) => {
+                if e.phase == "ended" && e.progress > 0.03 {
+                    let id = front(desk.bodies, s.name)?.id ?? ""
+                    if e.direction == "down" { desk.bodies = smaller(desk.bodies, id) }
+                    if e.direction == "left" { keys.stroke = "]" }
+                    if e.direction == "right" { keys.stroke = "[" }
+                }
+            },
+        ] {
+            on enter { opacity: 0.0 }
+            on leave { opacity: 0.0 with anim.ease(240ms) }
+            when look.behind == "veil" && !shows {
+                Box #[width: w, height: h, bg: t.surface3.alpha(0.86)]
+            } else when look.wall == "" {
+                Box #[width: w, height: h, bg: t.surface3]
+            } else {
+                Changing(s: s)
+            }
+        }
+    }
+}
+
+// The apps left on the desktop, under every window.
+private View Below(s: Screen) {
+    inject Desk as desk
+
+    let here = desk.bodies.filter(b => b.screen == s.name && b.low)
+
+    when here.len > 0 {
+        Panel #[
+            screen: s,
+            anchor: (top, bottom, left, right),
+            exclusive: ignore,
+            layer: bottom,
+            keyboard: on_demand,
+            namespace: "shell-desktop",
+        ] as desktop {
+            ZStack #[grow: 1, align_self: stretch, alignment: top_start] {
+                for b in here key b.id {
+                    App(b: b, width: s.width * 1.0, height: s.height * 1.0)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,309 @@
+// What is on the bar. It is drawn over the frame, and the apps come out from behind it. Pulled
+// by where it has nothing, it goes to the side of the screen it is left at.
+View Bar(s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    inject Hello as hello
+    inject Places as places
+
+    let bar = desk.lay.bar
+    let flat = isFlat(bar)
+    let width = s.width * 1.0
+    let height = s.height * 1.0
+    let away = hello.done ? 0.0 : barW + 64.0
+    let shown = places.parts.filter(p => !places.hidden.contains(p))
+    // With the apps in the middle, what is before them stays at the start.
+    let rest = shown.filter(p => p != "apps")
+    let cut = rest.indexOf("space").max(0)
+    let parts = places.middle && shown.contains("apps")
+        ? rest.slice(0, cut) + ["space", "apps", "space2"] + rest.slice(cut, rest.len).filter(
+            p => p != "space",
+        )
+        : shown
+
+    Box #[
+        width: flat ? width : barW,
+        height: flat ? barW : height,
+        direction: flat ? row : column,
+        p: flat ? (6, 10) : (10, 6),
+        gap: 4,
+        align: center,
+        interactive: true,
+        translate.x: bar == "right" ? width - barW + away : bar == "left" ? -away : 0.0
+            with t.springBecome,
+        translate.y: bar == "bottom" ? height - barW + away : bar == "top" ? -away : 0.0
+            with t.springBecome,
+        a11y_hidden: !hello.done,
+    ] {
+        for part in parts key part {
+            Seating(part: part, s: s, flat: flat)
+        }
+    }
+}
+
+// One part of the bar. It tells the rest of the shell where it is.
+private View Seating(part: Str, s: Screen, flat: Bool) {
+    inject Theme as t
+    inject Desk as desk
+    inject Heard as heard
+    inject Habit as habit
+
+    let asking = desk.asking == s.name
+    let shown = desk.panelOn == s.name ? desk.panel : ""
+    let flip = (name: Str) => {
+        desk.panel = shown == name ? "" : name
+        desk.panelOn = s.name
+        desk.asking = ""
+    }
+    // What fits with the rest. The others are in the launcher.
+    let most = (((flat ? s.width - 420.0 : s.height - (habit.date ? 368.0 : 340.0)) / 48.0)
+        .floor()).max(3)
+    let space = part == "space" || part == "space2"
+
+    Box #[
+        grow: space ? 1 : 0,
+        shrink: 0,
+        align_self: space ? stretch : center,
+        m: part == "apps" ? (flat ? (0, 12) : (12, 0)) : 0,
+    ] {
+        on measure => {
+            let start = flat ? it.x : it.y
+            desk.seats = desk.seats.set(
+                "{s.name}:{part}",
+                part == "apps" ? start : start + (flat ? it.w : it.h) / 2.0,
+            )
+        }
+        match part {
+            "mark" => {
+                Seat(label: "Open something", key: " ", on: asking, on_tap: {
+                    desk.panel = ""
+                    desk.asking = asking ? "" : s.name
+                }) { Art(name: "refraction", size: 34.0) }
+            }
+            "apps" => {
+                Box #[direction: flat ? row : column, gap: 4] {
+                    for i, id in desk.dock.slice(
+                        (desk.dock.len - most).max(0),
+                        desk.dock.len,
+                    ) key id { AppSeat(id: id, s: s, at: i + 1) }
+                }
+            }
+            "bell" => {
+                Seat(
+                    label: "Notifications",
+                    key: "i",
+                    on: shown == "notes",
+                    on_tap: { flip("notes") },
+                ) {
+                    ZStack #[width: 44, height: 44, alignment: center] {
+                        Glyph(name: "bell")
+                        when heard.notes.len > 0 {
+                            Box #[translate: (11, -11), scale: 0.9] { Count(n: heard.notes.len) }
+                        }
+                    }
+                }
+            }
+            "controls" => {
+                Seat(
+                    wide: flat ? (heard.battery >= 0.0 ? 92.0 : 68.0) : 44.0,
+                    tall: flat ? 44.0 : 84.0,
+                    label: "Controls",
+                    key: "u",
+                    on: shown == "controls",
+                    on_tap: { flip("controls") },
+                ) {
+                    Box #[direction: flat ? row : column, gap: 6, align: center] {
+                        Glyph(name: (heard.wired || heard.wifi) ? "wifi" : "block", size: 19.0)
+                        Glyph(name: heard.muted ? "mute" : "volume", size: 19.0)
+                        when heard.battery >= 0.0 {
+                            when habit.percent {
+                                Text("{(heard.battery * 100).round()}") #[
+                                    typo: t.labelMd,
+                                    color: t.ink200,
+                                ]
+                            } else {
+                                Glyph(name: "battery", size: 19.0)
+                            }
+                        }
+                    }
+                }
+            }
+            "clock" => {
+                Seat(
+                    wide: flat ? (habit.date ? 122.0 : 68.0) : 44.0,
+                    tall: flat ? 44.0 : habit.date ? 82.0 : 54.0,
+                    label: "The date",
+                    key: "y",
+                    on: shown == "calendar",
+                    on_tap: { flip("calendar") },
+                ) { Hour(flat: flat) }
+            }
+            "power" => {
+                Seat(label: "Turn off", key: "q", on: shown == "power", on_tap: { flip("power") }) {
+                    Glyph(name: "power")
+                }
+            }
+            else => { Pull(s: s, part: part) }
+        }
+    }
+}
+
+// The time, in two lines on a bar that stands and in one on a bar that lies down.
+private View Hour(flat: Bool) {
+    inject Theme as t
+    inject Desk as desk
+    inject Habit as habit
+
+    Box #[direction: flat ? row : column, align: center, gap: flat ? 2 : 0] {
+        Text(hourOf(desk.time, habit.twelve)) #[typo: t.hour, color: t.ink100, wrap: false]
+        Text(desk.time.slice(14, 16)) #[typo: t.hour, color: t.ink200, wrap: false]
+        when habit.date {
+            Text(desk.time.formatDate(flat ? "ddd D" : "ddd") ?? "") #[
+                typo: t.labelMd,
+                color: t.ink200,
+                mt: flat ? 0 : 3,
+                ml: flat ? 8 : 0,
+                wrap: false,
+            ]
+            when !flat {
+                Text(desk.time.formatDate("D") ?? "") #[typo: t.labelMd, color: t.ink100]
+            }
+        }
+    }
+}
+
+// Where the bar has nothing: it is pulled by this.
+private View Pull(s: Screen, part: Str) {
+    inject Desk as desk
+    inject Places as places
+
+    let bar = desk.lay.bar
+    let width = s.width * 1.0
+    let height = s.height * 1.0
+    // Where the pointer is on the screen, from where it is here.
+    let middle = desk.seats["{s.name}:{part}"] ?? 0.0
+
+    Box #[
+        grow: 1,
+        align_self: stretch,
+        min_width: 24,
+        min_height: 24,
+        cursor: grab,
+        a11y_hidden: true,
+        drag(e) => {
+            let flat = isFlat(bar)
+            let x = (flat ? middle : bar == "left" ? 28.0 : width - 28.0) + e.dx
+            let y = (flat ? (bar == "top" ? 28.0 : height - 28.0) : middle) + e.dy
+            desk.aim = e.dx.abs() + e.dy.abs() > 60.0 ? nearestSide(x, y, width, height) : ""
+        },
+        drag_end => {
+            if desk.aim != "" {
+                places.bar = desk.aim
+                desk.panel = ""
+            }
+            desk.aim = ""
+        },
+    ] { on dragging { cursor: grabbing } }
+}
+
+private View Seat(
+    wide: Float = 44.0,
+    tall: Float = 44.0,
+    label: Str,
+    // The letter it always has.
+    key: Str = "",
+    on: Bool,
+    lit: Bool = false,
+    on_tap: Fn(),
+    content,
+) {
+    inject Theme as t
+    inject Keys as keys
+    inject Desk as desk
+    inject Layer as layer
+    inject Tint as tint
+
+    Box #[
+        width: wide,
+        height: tall,
+        shrink: 0,
+        radius: on ? 15 : 22 with t.springForm,
+        align: center,
+        justify: center,
+        bg: lit ? (tint.tone ?? t.tone1) : on ? t.paper200 : t.paper000 with t.springPress,
+        hand_light: true,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] as me {
+        on hover { bg: lit ? (tint.tone ?? t.tone1) : t.paper200 }
+        on pressed { scale: 0.94 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2 }
+        when keys.on && keys.shown.contains(layer.name) {
+            when isFlat(desk.lay.bar) {
+                Overlay #[modal: false] {
+                    Box #[
+                        anchor_to: me,
+                        anchor_edge: below,
+                        anchor_align: center,
+                        anchor_gap: -9,
+                        interactive: false,
+                    ] { Mark(word: label, key: key, quick: false, on_press: { on_tap() }) }
+                }
+            } else {
+                Overlay #[modal: false] {
+                    Box #[
+                        anchor_to: me,
+                        anchor_edge: before,
+                        anchor_align: center,
+                        anchor_gap: -9,
+                        interactive: false,
+                    ] { Mark(word: label, key: key, quick: false, on_press: { on_tap() }) }
+                }
+            }
+        }
+        content
+    }
+}
+
+// An app's button. Its pieces come out of here and go back in here.
+private View AppSeat(id: Str, s: Screen, at: Int) {
+    inject Theme as t
+    inject Look as look
+    inject Desk as desk
+    inject Tint as tint
+
+    let out = desk.bodies.any(b => b.id == id)
+    let first = (front(desk.bodies, s.name)?.id ?? "") == id
+    let bar = desk.lay.bar
+    let flat = isFlat(bar)
+    let mark = first ? 20.0 : 6.0
+
+    Lit(hue: hueOf(id, look.light)) {
+        Seat(label: kindOf(id).name, key: at < 10 ? "{at}" : "", on: out, lit: first, on_tap: {
+            desk.panel = ""
+            desk.asking = ""
+            if first {
+                desk.bodies = without(desk.bodies, id)
+                desk.dock = undocked(desk.dock, id, look.pinned)
+            } else {
+                desk.bodies = opened(desk.bodies, desk.lay, id, s.name, s.width * 1.0, none)
+            }
+        }) {
+            ZStack #[width: 44, height: 44, alignment: center] {
+                Art(name: id, size: 30.0)
+                // Open, and the one in front.
+                Box #[
+                    width: flat ? mark : 4.0 with t.springForm,
+                    height: flat ? 4.0 : mark with t.springForm,
+                    opacity: out ? 1.0 : 0.0 with t.springPress,
+                    radius: 2,
+                    translate.x: bar == "left" ? -20 : bar == "right" ? 20 : 0,
+                    translate.y: bar == "top" ? -20 : bar == "bottom" ? 20 : 0,
+                    bg: tint.glow ?? t.glowText1,
+                    interactive: false,
+                ]
+            }
+        }
+    }
+}

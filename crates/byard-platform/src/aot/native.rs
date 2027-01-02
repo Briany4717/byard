@@ -238,6 +238,7 @@ impl Views {
         );
         if focused && let Some([x, y, width, height]) = outcome.ime_area {
             frame.set_text_input(byard_core::frame::TextInputState {
+                secret: false,
                 caret: Rect::new(rect.x + x, rect.y + y, width, height),
             });
         }

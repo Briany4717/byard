@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="hyprland_toplevel_mapping_v1">
+  <copyright>
+    Copyright © 2025 WhySoBad
+
+    The messages of hyprland-toplevel-mapping-v1, of hyprland-protocols, which
+    is under the BSD 3-Clause licence.
+  </copyright>
+
+  <interface name="hyprland_toplevel_mapping_manager_v1" version="1">
+    <description summary="says which window of Hyprland a toplevel is"/>
+    <request name="get_window_for_toplevel">
+      <description summary="asks it of an ext toplevel"/>
+      <arg name="handle" type="new_id" interface="hyprland_toplevel_window_mapping_handle_v1"/>
+      <arg name="toplevel" type="object" interface="ext_foreign_toplevel_handle_v1"/>
+    </request>
+    <request name="get_window_for_toplevel_wlr">
+      <description summary="asks it of a wlr toplevel"/>
+      <arg name="handle" type="new_id" interface="hyprland_toplevel_window_mapping_handle_v1"/>
+      <arg name="toplevel" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+    </request>
+    <request name="destroy" type="destructor">
+      <description summary="ends it, and not what it was asked"/>
+    </request>
+  </interface>
+
+  <interface name="hyprland_toplevel_window_mapping_handle_v1" version="1">
+    <description summary="the answer to one question"/>
+    <request name="destroy" type="destructor">
+      <description summary="ends it"/>
+    </request>
+    <event name="window_address">
+      <description summary="the window's address"/>
+      <arg name="address_hi" type="uint" summary="the upper 32 bits"/>
+      <arg name="address" type="uint" summary="the lower 32 bits"/>
+    </event>
+    <event name="failed">
+      <description summary="there is no such window any more"/>
+    </event>
+  </interface>
+</protocol>

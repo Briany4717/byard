@@ -47,9 +47,13 @@ pub trait Mounted {
     fn look(&self) -> Said;
     fn fonts(&self) -> Said;
     fn act(&mut self, act: Act<'_>) -> Answer;
-    fn commands(&mut self) -> String { String::new() }
-    fn has_commands(&self) -> bool { false }
-    fn reply(&mut self, _id: usize, _words: std::str::Split<'_,char>) -> Result<Answer,String> {
+    fn commands(&mut self) -> String {
+        String::new()
+    }
+    fn has_commands(&self) -> bool {
+        false
+    }
+    fn reply(&mut self, _id: usize, _words: std::str::Split<'_, char>) -> Result<Answer, String> {
         Err("this view has no command handlers".into())
     }
     fn advance(&mut self, now_ms: u64) -> Answer;
@@ -597,13 +601,13 @@ macro_rules! mounted {
                     Node::Effects(effects) => {
                         let Effects {
                             translate, scale, rotate, origin, gradient, gradient_offset, overlay,
-                            veil, outline, outline_width, outline_offset, blur, backdrop_tint, blur_saturation, blur_quality, cursor, ripple, ripple_active, ripple_radius, ripple_duration,
+                            veil, outline, outline_width, outline_offset, blur, refract, backdrop_tint, blur_saturation, blur_quality, cursor, ripple, ripple_active, ripple_radius, ripple_duration,
                         } = effects;
                         let said = none().say(*translate).say(*scale).say(*rotate).say(*origin);
                         let said = ramp(said, gradient.as_ref()).say(*gradient_offset);
                         let said = ramp(said.say(*overlay), veil.as_ref());
                         let said = said.say(*outline).say(*outline_width).say(*outline_offset);
-                        let said = said.say(*blur).say(*backdrop_tint).say(*blur_saturation).say(*blur_quality);
+                        let said = said.say(*blur).say(*refract).say(*backdrop_tint).say(*blur_saturation).say(*blur_quality);
                         let said = said.word(*cursor).say(*ripple).say(*ripple_active).say(*ripple_radius).say(*ripple_duration);
                         screen.sent("effects", &said);
                     }
@@ -1011,16 +1015,20 @@ fn asked(entries: &[Entry], open_view: &mut Option<Open>, line: &str) -> Result<
     let mut words = line.split(' ');
     let verb = words.next().unwrap_or("");
     if verb == "open" {
-        let opened=open(entries,words)?;
-        let commands=opened.view.has_commands();
+        let opened = open(entries, words)?;
+        let commands = opened.view.has_commands();
         *open_view = Some(opened);
-        return Ok(if commands { "commands".into() } else { String::new() });
+        return Ok(if commands {
+            "commands".into()
+        } else {
+            String::new()
+        });
     }
     let open = open_view.as_mut().ok_or("no view is open")?;
     let view = &mut open.view;
     Ok(match verb {
         "commands" => view.commands(),
-        "reply" => answered(view.reply(number(words.next())?,words)?),
+        "reply" => answered(view.reply(number(words.next())?, words)?),
         "draw" => open.draw(),
         "surfaces" => view.surfaces(),
         "select" => {

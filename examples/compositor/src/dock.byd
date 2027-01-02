@@ -1,0 +1,157 @@
+// What is of the desktop and of no window: a panel of glass over them, and the panels that
+// are programs of their own.
+
+type WayOf = { id: Str, icon: Str, says: Str }
+
+// How the windows can share the screen.
+let ways: List<WayOf> = [
+    { id: "float", icon: "layers", says: "Let them float" },
+    { id: "tile", icon: "grid", says: "Split the screen" },
+    { id: "stage", icon: "panel-left", says: "Keep the others at a side" },
+]
+
+View Dock(name: Str) {
+    inject Theme as t
+    inject Space as space
+    inject Keys as keys
+    inject ClientWindows as windows
+    inject Desk as desk
+    inject Page as page
+
+    on mount => { if space.dress == "bare" { windows.reserve(0, 0, 0, dockH) } }
+
+    // An app of the shell puts its tools at this side, and they have it while it is in front.
+    let on = mine(screens, name).first()?.name ?? ""
+    let app = space.dress == "shell" ? front(desk.bodies, on)?.id ?? "" : ""
+    let away = app != "" && (desk.lay.tools == "bottom" || hasFoot(app, page.place))
+
+    Row #[
+        grow: 1,
+        align_self: stretch,
+        justify: center,
+        align: end,
+        interactive: !away,
+        a11y_hidden: away,
+        translate.y: away ? 120.0 + space.edge.bottom : 0.0 with t.springBecome,
+        p: (
+            14,
+            space.edge.right + 14.0,
+            space.edge.bottom + 14.0,
+            space.edge.left + 14.0,
+        ),
+    ] {
+        Row #[
+            p: 7,
+            gap: 6,
+            align: center,
+            radius: 26,
+            refract: 14,
+            backdrop_tint: t.paper000.alpha(0.42),
+            border: t.paper000.alpha(0.6),
+            border_width: 1,
+        ] {
+            Press(
+                icon: "terminal",
+                label: "Terminal",
+                size: 38.0,
+                lettered: true,
+                on_tap: { windows.run("foot") err e => space.failed = e.message },
+            )
+            for way in ways key way.id {
+                Press(
+                    icon: way.icon,
+                    label: way.says,
+                    size: 38.0,
+                    lettered: true,
+                    on: space.sharing == way.id,
+                    on_tap: { windows.share(way.id) err e => space.failed = e.message },
+                )
+            }
+            Press(
+                icon: "eye",
+                label: "See all the windows",
+                size: 38.0,
+                lettered: true,
+                on: space.spread,
+                on_tap: { windows.spread(!space.spread) },
+            )
+            for p in space.panes.sortBy(p => p.id) key p.id {
+                Box #[
+                    height: 38,
+                    max_width: 190,
+                    p: (0, 14),
+                    radius: 19,
+                    align: center,
+                    justify: center,
+                    bg: p.active ? t.paper000 : t.paper000.alpha(0.0) with t.springPress,
+                    a11y_role: button,
+                    a11y_label: p.title,
+                    opacity: p.hidden ? 0.5 : 1.0 with anim.ease(160ms),
+                    tap => windows.focus(p.id),
+                ] as chip {
+                    on enter { opacity: 0.0, scale: 0.8 }
+                    on leave { opacity: 0.0 with anim.easeIn(120ms) }
+                    when keys.on && keys.shown.contains("") {
+                        Overlay #[modal: false] {
+                            Box #[
+                                anchor_to: chip,
+                                anchor_edge: above,
+                                anchor_align: center,
+                                anchor_gap: -9,
+                                interactive: false,
+                            ] { Mark(word: p.app, quick: false, on_press: { windows.focus(p.id) }) }
+                        }
+                    }
+                    Text(p.title == "" ? p.app : p.title) #[
+                        typo: t.label,
+                        color: t.ink100,
+                        max_lines: 1,
+                    ]
+                }
+            }
+            when space.failed != "" {
+                Text(space.failed) #[
+                    typo: t.label,
+                    color: t.lit4,
+                    p: (0, 10),
+                    tap => space.failed = "",
+                ]
+            }
+        }
+    }
+}
+
+// The panels of other programs, under the windows or over them.
+View ClientPanels(name: Str, left: Float, top: Float, under: Bool) {
+    inject Space as space
+
+    let here = space.panels.filter(
+        l => l.screen == name
+            && l.layer != "lock"
+            && (l.layer == "background" || l.layer == "bottom") == under,
+    )
+
+    ZStack #[grow: 1, align_self: stretch, alignment: top_start] {
+        for l in here key l.id {
+            SurfaceAt(id: l.id, on: name, x: l.x - left, y: l.y - top, w: l.width, h: l.height)
+        }
+    }
+}
+
+// What covers a screen that is locked. Where the program that locked it draws nothing, or
+// ended, it is black: nothing of the session is seen until it is open again.
+View Covered(name: Str, left: Float, top: Float) {
+    inject Space as space
+
+    Box #[width: window.width, height: window.height, bg: 0xFF000000, pointer_down => {}]
+    for l in space.panels.filter(l => l.layer == "lock" && l.screen == name) key l.id {
+        SurfaceAt(id: l.id, on: name, x: l.x - left, y: l.y - top, w: l.width, h: l.height)
+    }
+}
+
+// What a program shows and its place, with nothing of the desktop round it.
+View SurfaceAt(id: Int, on: Str, x: Float, y: Float, w: Int, h: Int) {
+    Box #[width: w, height: h, translate.x: x, translate.y: y] {
+        ClientSurface #[surface: id, screen: on, grow: 1, align_self: stretch, focusable: true]
+    }
+}

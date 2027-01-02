@@ -1,0 +1,16 @@
+View Main() {
+    var items = ["Leche", "Pan", "Llamar a la imprenta"]
+    var draft = ""
+    Window #[title: "Notas ({items.len})", width: 500, height: 600] {
+        Column #[grow: 1, p: 18, gap: 10, bg: 0xFF1B2029] {
+            Row { TextField #[grow: 1, bind: draft, autofocus: true, height: 42, radius: 12, color: 0xFFFFFFFF, bg: 0xFF262B35, placeholder: "Una nota y Enter", submit(text) => { items = items.push(text) draft = "" }] }
+            ScrollView #[grow: 1, basis: 0] {
+                Column #[gap: 6] {
+                    for item in items key item {
+                        Row #[bg: 0xFF262B35, radius: 12, p: 12] { Text(item) #[color: 0xFFE6E9EF, selectable: true] }
+                    }
+                }
+            }
+        }
+    }
+}

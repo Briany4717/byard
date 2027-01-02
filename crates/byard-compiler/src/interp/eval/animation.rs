@@ -277,7 +277,55 @@ pub(super) fn pack_curve(curve: crate::interp::anim::Curve) -> byard_core::frame
     }
 }
 
+/// The numbers of a curve that were worked out, by where they are written.
+type CurveValues = smallvec::SmallVec<[(Span, f64); 4]>;
+
 impl Interpreter {
+    /// What the curve `anim` is now: its words, the theme's tokens and the
+    /// numbers the program works out, which may be others than last frame.
+    pub(super) fn motion_spec<'e>(
+        &mut self,
+        anim: &'e Expr,
+    ) -> Result<crate::interp::anim::MotionSpec<'e>, crate::diagnostics::CompileError> {
+        let values = self.curve_values(anim);
+        crate::interp::anim::resolve_motion_in(anim, self.known(&values))
+    }
+
+    /// Works out the numbers of `anim` that are not written out. Nothing is
+    /// evaluated, or allocated, for a curve of literals.
+    fn curve_values(&mut self, anim: &Expr) -> CurveValues {
+        let mut unwritten: smallvec::SmallVec<[&Expr; 4]> = smallvec::SmallVec::new();
+        crate::interp::anim::unwritten_numbers(anim, &self.env, &mut |e| unwritten.push(e));
+        let mut values = CurveValues::new();
+        for expr in unwritten {
+            #[allow(clippy::cast_precision_loss)]
+            let value = match self.eval_pure(expr) {
+                Value::Int(n) => n as f64,
+                Value::Float(f) => f,
+                _ => continue,
+            };
+            values.push((expr.span(), value));
+        }
+        values
+    }
+
+    /// What a curve is resolved with while the program runs.
+    fn known<'a>(&'a self, values: &'a CurveValues) -> crate::interp::anim::Known<'a> {
+        crate::interp::anim::Known {
+            values: Some(values),
+            ..self.known_to_checks()
+        }
+    }
+
+    /// What a curve is checked with before its numbers are known.
+    pub(super) fn known_to_checks(&self) -> crate::interp::anim::Known<'_> {
+        crate::interp::anim::Known {
+            theme: Some(&self.theme),
+            scope: Some(&self.env),
+            values: None,
+        }
+    }
+
     /// Samples a keyframed colour sequence (RFC-0025 §3 × RFC-0010 A3): the two
     /// steps surrounding "now", mixed in OKLab so the sweep has no muddy
     /// mid-points. Returns `None` only if the sequence is malformed (already
@@ -308,7 +356,7 @@ impl Interpreter {
         if !self.clock_set {
             return target_int;
         }
-        let Ok(spec) = crate::interp::anim::resolve_motion_in(anim, Some(&self.theme)) else {
+        let Ok(spec) = self.motion_spec(anim) else {
             return target_int;
         };
         let packed = pack_curve(spec.curve);
@@ -354,7 +402,7 @@ impl Interpreter {
         if !self.clock_set {
             return Some(goal);
         }
-        let Ok(spec) = crate::interp::anim::resolve_motion_in(anim, Some(&self.theme)) else {
+        let Ok(spec) = self.motion_spec(anim) else {
             return Some(goal);
         };
         let stops = gradient_stop_count(leaf);
@@ -405,7 +453,7 @@ impl Interpreter {
         if !self.clock_set {
             return goal;
         }
-        let Ok(spec) = crate::interp::anim::resolve_motion_in(anim, Some(&self.theme)) else {
+        let Ok(spec) = self.motion_spec(anim) else {
             return goal;
         };
         let (now, curve) = (self.now_ms, pack_curve(spec.curve));
@@ -496,7 +544,7 @@ impl Interpreter {
         if !self.moves() {
             return target_value;
         }
-        let Ok(spec) = crate::interp::anim::resolve_motion_in(anim, Some(&self.theme)) else {
+        let Ok(spec) = self.motion_spec(anim) else {
             // The checker already reported this; render the target inertly.
             return target_value;
         };
@@ -605,7 +653,7 @@ impl Interpreter {
         if !self.moves() {
             return target;
         }
-        let Ok(spec) = crate::interp::anim::resolve_motion_in(anim, Some(&self.theme)) else {
+        let Ok(spec) = self.motion_spec(anim) else {
             return target;
         };
         let key = self.anim_key(span);
@@ -810,7 +858,9 @@ impl Interpreter {
     fn keyframe_blend<'a>(&mut self, expr: &'a Expr) -> Option<KeyframeBlend<'a>> {
         use byard_core::frame::{MAX_KEYFRAME_STEPS, MotionCurve, keyframe_cursor, loop_phase};
 
-        let track = match crate::interp::anim::resolve_keyframes_in(expr, Some(&self.theme))? {
+        let values = self.curve_values(expr);
+        let known = self.known(&values);
+        let track = match crate::interp::anim::resolve_keyframes_in(expr, known)? {
             Ok(track) => track,
             // A sequence the attribute checker never sees (a coordinate in a
             // path body, an argument of a shape) is reported here, once, so it

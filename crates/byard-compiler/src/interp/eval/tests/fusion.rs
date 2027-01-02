@@ -58,6 +58,25 @@ fn a_fuse_container_draws_its_childrens_backgrounds_as_one_group() {
 }
 
 #[test]
+fn a_stack_fuses_the_children_that_share_its_place() {
+    let (_, frame) = frame_of(
+        "View App() { ZStack #[fuse: 12, width: 200, height: 100, alignment: top_start] { \
+             Box #[bg: 0xF3F1EC, width: 40, height: 100] {} \
+             Box #[bg: 0xF3F1EC, width: 90, height: 60, translate.x: 40] {} \
+         } }",
+    );
+    let heads = fusions(&frame);
+    assert_eq!(heads.len(), 1);
+    let records = &frame.shape_records()[heads[0].group_first as usize..];
+    assert_eq!(heads[0].group_count, 2);
+    assert!(
+        (records[1].params0[0] - 40.0).abs() < 0.5,
+        "a member is where its `translate` puts it: {:?}",
+        records[1].params0
+    );
+}
+
+#[test]
 fn a_box_without_fuse_draws_its_childrens_backgrounds_as_before() {
     let (_, frame) = frame_of(
         "View App() { Row #[gap: 8] { \

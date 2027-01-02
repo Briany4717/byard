@@ -6,13 +6,13 @@ use std::process::{Command, Output};
 use byard_desktop::Instance;
 
 /// A project on disk, gone with the test.
-struct Project {
-    dir: PathBuf,
+pub(crate) struct Project {
+    pub(crate) dir: PathBuf,
     name: String,
 }
 
 impl Project {
-    fn new(name: &str, view: &str) -> Self {
+    pub(crate) fn new(name: &str, view: &str) -> Self {
         let name = format!("byard-run-{name}-{}", std::process::id());
         let dir = std::env::temp_dir().join(&name);
         std::fs::create_dir_all(&dir).unwrap();

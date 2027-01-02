@@ -248,6 +248,24 @@ fn blur_clamps_to_the_max_radius_and_defaults_saturation() {
 }
 
 #[test]
+fn refract_bends_what_is_behind_with_a_blur_or_without_one() {
+    let (_interp, frame) = rendered_frame(
+        "View V() { Column {
+            Box #[width: 100, height: 50, blur: 6, refract: 12] {}
+            Box #[width: 100, height: 50, refract: 8] {}
+            Box #[width: 100, height: 50, refract: -3] {}
+        } }",
+    );
+    let panes: Vec<_> = frame
+        .backdrops()
+        .iter()
+        .map(|b| (b.blur, b.refract, b.saturation))
+        .collect();
+    // Clear glass keeps the colours as they are, and none can bend outwards.
+    assert_eq!(panes, [(6.0, 12.0, 1.8), (0.0, 8.0, 1.0)]);
+}
+
+#[test]
 fn a_tint_without_blur_lowers_to_a_plain_translucent_fill() {
     // No blur → no barrier, no off-screen work: the identical composite
     // is a translucent fill over the content behind.

@@ -18,12 +18,18 @@ default = [
     "clock",
     "commands",
     "files",
+    "guest",
+    "login",
+    "mail",
     "media",
     "network",
     "notifications",
     "power",
     "processes",
     "sockets",
+    "terminal",
+    "video",
+    "windows",
 ]
 apps = ["byard-core/wayland", "icons", "dep:byard-dbus"]
 icons = ["dep:bytes", "dep:resvg", "dep:sha2", "dep:image"]
@@ -31,6 +37,22 @@ audio = ["dep:pulseaudio"]
 clock = []
 commands = ["dep:byard-shared", "dep:serde"]
 files = []
+# A view that shows an app which runs in a process of its own.
+guest = ["processes", "byard-core/scene"]
+# Whether a password is the one of the person who is here, asked of PAM.
+login = ["dep:libc", "dep:libloading", "dep:zeroize"]
+# The inbox of the person's accounts, from their servers.
+mail = [
+    "files",
+    "processes",
+    "dep:mail-parser",
+    "dep:serde",
+    "serde/rc",
+    "dep:tokio-rustls",
+    "dep:toml",
+    "dep:webpki-roots",
+    "dep:zeroize",
+]
 notifications = ["byard-core/wayland", "icons", "dep:byard-dbus"]
 bluetooth = ["dep:byard-dbus"]
 network = ["dep:byard-dbus"]
@@ -38,6 +60,19 @@ media = ["dep:byard-dbus", "dep:reqwest", "dep:sha2", "dep:url"]
 power = ["dep:byard-dbus"]
 processes = []
 sockets = []
+# A view that runs a program in a terminal.
+terminal = ["processes", "dep:alacritty_terminal", "dep:libc"]
+# A view that plays a film or shows a camera, with the mpv of the system.
+video = ["files", "dep:libloading"]
+# The windows and the workspaces of the compositor.
+windows = [
+    "dep:serde",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
+    "dep:wayland-protocols-wlr",
+    "dep:wayland-scanner",
+]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
@@ -61,13 +96,28 @@ byard-shared = { workspace = true, optional = true }
 # The local time, as `now()` gives it. Already in the tree (byard-compiler).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+# The words of a letter: how its head is written, and the letters of each
+# language. 1.0 asks for Rust 1.98, which nothing else here does.
+mail-parser = { version = "0.11.4", default-features = false, features = ["full_encoding"], optional = true }
+# The one reqwest speaks through, with the same roots.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
 serde_json.workspace = true
+zeroize = { version = "1", features = ["std"], optional = true }
+# PAM and mpv are opened when a password is checked and when there is a film to
+# play, so a system without them runs the rest.
+libloading = { version = "0.8.9", optional = true }
 # On Unix without `process`, `signal` and `fs`: they start a signal driver with
 # the runtime of every program that links this crate.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
+libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
+rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "pty", "stdio", "termios", "time"] }
+# What the bytes a program writes to a terminal do to its screen. Only that: its
+# own way of running one has a thread and takes the signals of the program.
+alacritty_terminal = { version = "0.26", optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The messages of the PulseAudio protocol, which PipeWire speaks too (RFC-0083
@@ -75,6 +125,15 @@ rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
 pulseaudio = { version = "0.3.2", optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-tls-webpki-roots"] }
 url = { workspace = true, optional = true }
+# The protocols of a Wayland compositor, in Rust from end to end. Already in the
+# tree: the shell windows of byard-platform speak them.
+wayland-backend = { version = "0.3", optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging"], optional = true }
+wayland-protocols-wlr = { version = "0.3", features = ["client"], optional = true }
+# What writes the code of a protocol when this is compiled. It is how the crates
+# above are written, and here it does the one of Hyprland's that they leave out.
+wayland-scanner = { version = "0.31", optional = true }
 
 # macOS and Windows have their own way to tell that a file changed. Already in
 # the tree (the dev runner watches its sources with it).
@@ -101,6 +160,10 @@ toml.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
 byard-dbus = { workspace = true, features = ["testing"] }
+# The other end of those protocols, for a compositor of a test's own.
+wayland-protocols = { version = "0.32", features = ["server", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
+wayland-server = "0.31"
 
 [lints]
 workspace = true

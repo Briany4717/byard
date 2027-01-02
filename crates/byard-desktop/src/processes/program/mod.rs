@@ -27,10 +27,12 @@ mod windows;
 #[cfg(windows)]
 use windows as system;
 
+#[cfg(all(unix, feature = "terminal"))]
+pub(crate) use system::{Leader, code};
 pub(super) use system::{Supervisor, launch};
 
 /// How long a group has between being asked to end and being made to.
-pub(super) const GRACE: Duration = Duration::from_secs(2);
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
 /// A program to start.
 pub(super) struct Start<'a> {

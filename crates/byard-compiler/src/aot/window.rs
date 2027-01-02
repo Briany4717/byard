@@ -232,7 +232,7 @@ impl<'a> Lower<'a> {
             Some("left") => Ok(3),
             _ => Err((e.span(), "expected a panel edge")),
         };
-        for attr in &el.attrs {
+        for attr in el.attrs.iter().filter(|attr| attr.name.as_str() != "close") {
             let value = prop(attr)?;
             match attr.name.as_str() {
                 "edge" => {
@@ -255,6 +255,7 @@ impl<'a> Lower<'a> {
                         Some("bottom") => "Bottom",
                         Some("top") => "Top",
                         Some("overlay") => "Overlay",
+                        Some("lock") => "Lock",
                         _ => return Err((attr.span, "expected a panel layer")),
                     }
                 }
@@ -320,6 +321,10 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        if modes[0] == "Lock" {
+            setup.push_str("_spec.size = (0.0, 0.0); _spec.panel = Some(([true;4], [\"Lock\", \"Exclusive\", \"All\", \"Ignore\"], [0;4]));\n");
+            return Ok(setup);
+        }
         let mut dims = [String::new(), String::new()];
         for (i, asked) in size.into_iter().enumerate() {
             dims[i] = if edges[1 - i] && edges[3 - i] {
@@ -367,7 +372,11 @@ impl<'a> Lower<'a> {
             self.model.panels = true;
             setup = self.panel_setup(el, env)?;
         }
-        for attr in el.attrs.iter().filter(|_| !panel) {
+        for attr in el
+            .attrs
+            .iter()
+            .filter(|attr| !panel || attr.name.as_str() == "close")
+        {
             let name = attr.name.as_str();
             match name {
                 "title" => {

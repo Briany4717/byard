@@ -24,6 +24,8 @@ pub struct Effects {
     pub gradient: Option<Gradient>,
     /// Radius of the blur behind the element, in logical pixels.
     pub blur: f32,
+    /// Distance the glass bends the image at its edge.
+    pub refract: f32,
     /// Colour blended over the backdrop, in linear RGBA.
     pub backdrop_tint: Option<[f32; 4]>,
     /// Saturation of the blurred image.
@@ -61,6 +63,7 @@ impl Default for Effects {
             origin: [0.5; 2],
             gradient: None,
             blur: 0.0,
+            refract: 0.0,
             backdrop_tint: None,
             blur_saturation: 1.8,
             blur_quality: 0,
@@ -95,7 +98,8 @@ impl Effects {
     pub(super) fn draw(&self, frame: &mut RenderFrame, base: BoxInstance, opacity: f32) {
         let blur = self.blur.clamp(0.0, byard_core::frame::BLUR_MAX_RADIUS);
         let tint = self.backdrop_tint.unwrap_or_default();
-        if blur > 0.0 {
+        let refract = self.refract.max(0.0);
+        if blur > 0.0 || refract > 0.0 {
             frame.push_backdrop(byard_core::frame::BackdropInstance {
                 rect: base.rect,
                 radii: base.radii,
@@ -103,6 +107,7 @@ impl Effects {
                 transform: base.transform,
                 opacity,
                 blur,
+                refract,
                 tint,
                 saturation: self.blur_saturation.max(0.0),
                 quality: self.blur_quality,

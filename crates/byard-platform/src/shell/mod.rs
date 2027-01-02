@@ -52,6 +52,7 @@ mod handlers;
 mod ime;
 mod keys;
 mod layer;
+mod lock;
 mod outputs;
 mod popup;
 mod region;
@@ -72,6 +73,7 @@ use byard_core::{
 };
 use smithay_client_toolkit::compositor::{CompositorState, Region};
 use smithay_client_toolkit::output::OutputState;
+use smithay_client_toolkit::reexports::calloop::Dispatcher;
 use smithay_client_toolkit::reexports::calloop::EventLoop;
 use smithay_client_toolkit::reexports::calloop::LoopHandle;
 use smithay_client_toolkit::reexports::calloop::ping::make_ping;
@@ -79,7 +81,7 @@ use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::{GlobalList, registry_queue_init};
 use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
-use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
+use smithay_client_toolkit::reexports::client::{Connection, EventQueue, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
@@ -299,7 +301,7 @@ struct Surf {
     text_inputs: Vec<ime::ZwpTextInputV3>,
     /// The caret the IME is allowed at: `Some` when the surface's frame has a
     /// focused text field, which turns the IME on; `None` turns it off.
-    ime: Option<byard_core::frame::Rect>,
+    ime: Option<byard_core::frame::TextInputState>,
     surrounding: Option<std::sync::Arc<byard_core::frame::SurroundingText>>,
     /// Whether the compositor last configured this window as maximised.
     maximized: bool,
@@ -313,6 +315,7 @@ enum Role {
     Layer(LayerSurface),
     Window(Window),
     Popup(Popup),
+    Lock(lock::LockSurface),
 }
 
 impl Role {
@@ -321,6 +324,9 @@ impl Role {
             Self::Layer(l) => l.commit(),
             Self::Window(w) => w.commit(),
             Self::Popup(p) => p.wl_surface().commit(),
+            // A commit with nothing drawn is an error here: the compositor
+            // configures it unasked, and the frame that is drawn commits.
+            Self::Lock(_) => {}
         }
     }
 }
@@ -334,6 +340,10 @@ struct Waiting {
 }
 
 /// The whole state of the backend, which is also the toolkit's handler state.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per thing the loop has still to do or has done"
+)]
 pub struct Shell {
     // The host is first so that it drops first: its wgpu surfaces borrow
     // Wayland objects that must still be alive when they go. `views` is next
@@ -348,6 +358,9 @@ pub struct Shell {
     qh: QueueHandle<Shell>,
     loop_handle: LoopHandle<'static, Shell>,
     instance: wgpu::Instance,
+    /// Whether a surface was made with `instance`. The engine's GPU is one of
+    /// its own from then on, also while there is no surface.
+    instance_chosen: bool,
     registry: RegistryState,
     compositor: CompositorState,
     outputs: OutputState,
@@ -357,6 +370,7 @@ pub struct Shell {
     layers: Option<LayerShell>,
     /// The layer-shell version bound, 1 to 4, with [`layers`](Self::layers).
     layer_version: Option<u32>,
+    lock: lock::Lock,
     xdg: Option<XdgShell>,
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
@@ -436,6 +450,17 @@ fn resolve_connection<E>(
     }
 }
 
+/// Answers what came for the shell while something else was being told: an
+/// extension's queue, or an embedded view's, takes everything out of the
+/// connection and leaves in this one what is the shell's. The loop waits for the
+/// socket, where there is nothing any more, so it would sleep over it.
+fn settle(queue: &mut EventQueue<Shell>, shell: &mut Shell) -> Result<(), ByardError> {
+    while queue.dispatch_pending(shell).map_err(platform_error)? > 0 {
+        shell.after_dispatch();
+    }
+    Ok(())
+}
+
 /// Runs the shell and always removes the main-thread dispatcher afterwards,
 /// including when the loop fails to start or the connection drops.
 fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
@@ -489,12 +514,14 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
         qh: qh.clone(),
         loop_handle: loop_handle.clone(),
         instance,
+        instance_chosen: false,
         registry: RegistryState::new(&globals),
         compositor,
         outputs: OutputState::new(&globals, &qh),
         seats: SeatState::new(&globals, &qh),
         layers,
         layer_version,
+        lock: lock::Lock::bind(&globals, &qh),
         xdg: XdgShell::bind(&globals, &qh).ok(),
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
@@ -542,9 +569,13 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
 
     #[cfg(feature = "wayland")]
     shell.connect_extensions(cfg.extensions, globals, &event_loop, queue.handle());
-    WaylandSource::new(conn, queue)
-        .insert(loop_handle.clone())
-        .map_err(|e| platform_error(e.error))?;
+    let told = Dispatcher::new(
+        WaylandSource::new(conn, queue),
+        |(), queue, shell: &mut Shell| queue.dispatch_pending(shell),
+    );
+    loop_handle
+        .register_dispatcher(told.clone())
+        .map_err(platform_error)?;
     loop_handle
         .insert_source(ping_source, |(), _unit, shell: &mut Shell| shell.wake())
         .map_err(|e| platform_error(e.error))?;
@@ -640,6 +671,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
 
     #[cfg(feature = "wayland")]
     shell.dispatch_extensions();
+    settle(told.as_source_mut().queue(), &mut shell)?;
     while !shell.done && shell.fatal.is_none() {
         let now = Instant::now();
         for (id, vis) in shell.visibility.check_wayland_stalls(now) {
@@ -666,6 +698,7 @@ fn run_loop(cfg: ShellHost, mut host: Box<dyn PlatformHost>) -> Result<(), Byard
             .dispatch(timeout, &mut shell)
             .map_err(platform_error)?;
         shell.after_dispatch();
+        settle(told.as_source_mut().queue(), &mut shell)?;
     }
     shell.host.on_exit();
     // No host is running after this, so `on_main` is closed before the
@@ -716,6 +749,9 @@ impl Shell {
                 self.fail(platform_error(e));
                 return;
             }
+            // A screen that a lock panel gave up is another one's now.
+            self.make_waiting();
+            self.settle_lock();
         }
         // The menus are drawn by the program itself on this backend (Linux
         // has no native menu), so the queue is only drained, never installed.
@@ -915,6 +951,10 @@ impl Shell {
     /// Makes the surface of `id` from `spec`, or waits for its screen.
     fn make_surface(&mut self, id: SurfaceId, spec: &SurfaceSpec) -> Result<(), String> {
         match role_kind(spec)? {
+            RoleKind::Layer if lock::locks(spec) => {
+                self.make_lock(id, spec);
+                Ok(())
+            }
             RoleKind::Layer => self.make_panel(id, spec),
             RoleKind::Window => self.make_toplevel(id, spec),
             RoleKind::Popup => self.make_popup(id, spec),
@@ -1088,7 +1128,7 @@ impl Shell {
         let scale = parent.scale;
         let parent_kind = role_kind(&parent.spec)?;
         let parent_xdg = match &parent.role {
-            Role::Layer(_) => None,
+            Role::Layer(_) | Role::Lock(_) => None,
             Role::Window(w) => Some(w.xdg_surface()),
             Role::Popup(p) => Some(p.xdg_surface()),
         };
@@ -1221,7 +1261,8 @@ impl Shell {
                 // Before version 3 a popup cannot be moved: it stays where it
                 // opened, and its content is laid out again at its new size.
             }
-            (Role::Layer(_), None) => {}
+            // All it is was said when it was made.
+            (Role::Layer(_), None) | (Role::Lock(_), _) => {}
         }
         surf.spec = spec.clone();
     }
@@ -1229,11 +1270,19 @@ impl Shell {
     /// Takes a surface down: the engine's surface first, since it holds the
     /// Wayland object, then the objects.
     fn destroy_surface(&mut self, id: SurfaceId) {
-        self.waiting.retain(|w| w.id != id);
+        if let Some(i) = self.waiting.iter().position(|w| w.id == id) {
+            let waiting = self.waiting.swap_remove(i);
+            if lock::locks(&waiting.spec) {
+                self.lock_dropped(&waiting.spec);
+            }
+        }
         self.queued.retain(|s| *s != id);
         let Some(surf) = self.surfs.remove(id) else {
             return;
         };
+        if lock::locks(&surf.spec) {
+            self.lock_dropped(&surf.spec);
+        }
         #[cfg(feature = "wayland")]
         if let Some(door) = &mut self.door {
             door.surface(id, &surf, wayland::Hook::Destroyed);
@@ -1295,7 +1344,7 @@ impl Shell {
         let Some(surf) = self.surfs.get_mut(id) else {
             return;
         };
-        if first || changed {
+        if first || changed || matches!(surf.role, Role::Lock(_)) {
             surf.want_draw = true;
             self.queued.push(id);
         } else {
@@ -1308,7 +1357,6 @@ impl Shell {
     /// Makes the engine's surface for `id`, now that the compositor has said
     /// what size it is.
     fn make_drawable(&mut self, id: SurfaceId) -> Result<(), ByardError> {
-        let first = !self.surfs.iter().any(|(_, surf)| surf.drawable);
         let Some(surf) = self.surfs.get(id) else {
             return Ok(());
         };
@@ -1320,11 +1368,12 @@ impl Shell {
                 .create_surface(target)
                 .map_err(|e| platform_error(format!("a Wayland surface for wgpu: {e}")))
         };
-        let wgpu_surface = if first {
-            crate::graphics::first_surface(&mut self.instance, make)?
-        } else {
+        let wgpu_surface = if self.instance_chosen {
             make(&self.instance)?
+        } else {
+            crate::graphics::first_surface(&mut self.instance, make)?
         };
+        self.instance_chosen = true;
         let transparent = surf.spec.transparent;
         let Some(size) = self.window_size(id) else {
             return Ok(());
@@ -1335,6 +1384,8 @@ impl Shell {
             self.settings.tell(&mut *self.host);
             self.host
                 .on_resume(&self.instance, wgpu_surface, size, self.waker.clone())?;
+            // It was told of the screens before it had a program to tell.
+            self.host.on_screens(self.screens_told.clone());
         } else {
             self.host
                 .on_surface_created(&self.instance, id, wgpu_surface, size, transparent)?;
@@ -1795,7 +1846,7 @@ fn popup_parent(parent: RoleKind) -> PopupParent {
 #[cfg(test)]
 pub(crate) struct TestShell {
     pub(crate) shell: Shell,
-    pub(crate) queue: smithay_client_toolkit::reexports::client::EventQueue<Shell>,
+    pub(crate) queue: EventQueue<Shell>,
     _event_loop: EventLoop<'static, Shell>,
 }
 
@@ -1846,12 +1897,14 @@ impl Shell {
             qh: qh.clone(),
             loop_handle,
             instance,
+            instance_chosen: false,
             registry: RegistryState::new(&globals),
             compositor,
             outputs: OutputState::new(&globals, &qh),
             seats: SeatState::new(&globals, &qh),
             layers: LayerShell::bind(&globals, &qh).ok(),
             layer_version: None,
+            lock: lock::Lock::bind(&globals, &qh),
             xdg: XdgShell::bind(&globals, &qh).ok(),
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),

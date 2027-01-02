@@ -42,7 +42,7 @@ written and never `start` and `end`.
 |-----------|------|---------|-|
 | `screen` | `Screen` | the compositor's choice | The screen it is made on. Fixed when the panel is made. |
 | `edge`, `anchor` | `top`, `bottom`, `left`, `right` | none | See above. Reactive. |
-| `layer` | `background`, `bottom`, `top`, `overlay` | `top` | Reactive. |
+| `layer` | `background`, `bottom`, `top`, `overlay`, `lock` | `top` | Reactive. `lock` [locks the session](#locking-the-session). |
 | `exclusive` | `Bool`, `Float` or `ignore` | `true` with `edge`, else `false` | Whether it reserves space. Reactive. |
 | `keyboard` | `none`, `on_demand`, `exclusive` | `none` | Who gets the keys. Reactive. |
 | `namespace` | `Str` | the program's app id | The name a compositor's rules match. Fixed when the panel is made. |
@@ -83,7 +83,7 @@ the panel and makes it again, with its state. The checker warns when they read a
 
 With `input: auto`, the part of a panel that takes the pointer is where the program put
 something that does: a `tap` or `long_press` handler, a pointer or drag handler, a `hover`
-block, a `ScrollView`, a `TextField`, a `Slider`, and a modal overlay's scrim. Nothing inside
+block, a `ScrollView` (only its pieces [if it says so](layout.md#passing-the-pointer-through)), a `TextField`, a `Slider`, and a modal overlay's scrim. Nothing inside
 an `interactive: false` element counts. The rest of the panel lets the pointer
 through. It is worked out when the panel is drawn and sent to the compositor only when it
 changed. `input: all` takes every press on the panel, and `input: none` takes none, for an
@@ -115,6 +115,38 @@ it a `for` matches its rows by position, and a screen connected in the middle of
 would hand each bar the next screen's place, with its state. A `for` that makes panels
 without a `key` is `SurfaceForNeedsKey`. A screen that is re-scaled keeps its panels, and
 what reads `s.scale` follows.
+
+## Locking the session
+
+A panel in the `lock` layer locks the session and covers its screen. The session is locked for as long
+as the program has one, so a lock screen is a `when` around a panel for each screen:
+
+```byld,fragment
+var locked = false
+when locked {
+    for s in screens key s.name {
+        Panel #[screen: s, layer: lock, close => locked = false] {
+            Column #[grow: 1, align: center, justify: center, bg: 0xFF101218] {
+                Text("Locked") #[color: 0xFFFFFFFF, size: 32]
+            }
+        }
+    }
+}
+```
+
+The panel has the whole screen, every key and every press, so it takes only `screen`, `namespace` and
+`close`. From when it is asked the compositor shows nothing else, and a screen that no panel covers is
+blank. Overlays are drawn inside the panel, with no popups.
+
+Only dropping the last of these panels unlocks the session. Unplugging a screen does not, and the `for`
+covers the next one that is connected. Nor does ending the program, whether it quits or fails: the
+session stays locked until a program locks it again and lets go, which Hyprland allows with
+`misc:allow_session_lock_restore`. Starting the program again, as an edit to its files does, loses its
+`var`s and drops the panel: keep `locked` in a `Store` if the files of a lock screen can change under it.
+
+`close =>` runs when the session is not locked after all: another program has it locked, or the
+compositor has no `ext-session-lock-v1`. To check a password there is [`Login`](desktop.md#login), and
+`secret: true` for the [`TextField`](controls.md#a-password).
 
 ## Popups
 

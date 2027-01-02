@@ -55,11 +55,15 @@ A prop's type is one a byld value can fill:
 | `u32` (the one `u32` is a colour, not a number) | a colour | `color` |
 | `(f32, f32)` | a pair | `vec2` |
 | `Vec` of a number type, such as `Vec<f32>` | a list | `floats` |
+| `Vec<String>` | a list of texts | `strs` |
 
 `#[prop(layout)]` says that changing the prop can change the size the view wants, as
 `gap` does. The engine uses it to decide whether a change needs a layout or only a redraw,
-so leave it off for a prop that only changes pixels. A field marked `#[event]` instead
-declares an event name the view raises.
+so leave it off for a prop that only changes pixels.
+
+A field marked `#[event]` declares an event the view raises. `cx.raise("picked", value)`, in
+`render` or in `on_event`, runs the element's `picked(v) => …` with `value` once the frame is
+drawn, and what the handler writes is shown on the next one.
 
 ## Drawing it
 
@@ -104,12 +108,15 @@ impl NativeView for Sparkline {
   itself. It asks the context for a pipeline and emits instances into it. Here one batch holds
   every bar, so a hundred bars are a hundred instances and one draw, not a hundred elements.
 - **`on_event`** handles a routed input event, in the view's own coordinates, and says
-  whether it took it. Declining passes the event on to whatever is behind. A press it took
-  does not scroll the `ScrollView` it is in either. Calling `cx.set_cursor(icon)` sets the
-  pointer cursor while the pointer is over the view.
+  whether it took it. Declining passes the event on to whatever is behind. Calling
+  `cx.set_cursor(icon)` sets the pointer cursor while the pointer is over the view. `render`
+  has the same call, for a cursor that changes while the pointer is still.
   `cx.capture_pointer()` on a `PointerDown` keeps that pointer for the view until it is let
   go, so a drag goes on over another element or out of the window. Without it, moves go to
-  whatever is under the pointer.
+  whatever is under the pointer, and the view it leaves gets a `PointerExit`. A press that no
+  view took is of the element it was made on, and no view hears of it until it ends.
+  Keys come while the view has the focus, which a `#[prop] focusable: bool` lets it take. A
+  `#[prop] loose_keys: bool` gives it the keys that no element has the focus for.
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
 - **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
   a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.
@@ -121,6 +128,14 @@ The context hands out no device, no queue and no texture to keep. A view that ne
 because something changed inside it, such as a hover that byld cannot see, calls
 `cx.request_repaint()`. It asks for one more frame after the one being drawn, so a view that
 moves by itself calls it in each `render` while it moves, and not in the one where it stops.
+
+`cx.text([x, y], "12 ms", TextStyle { size: 13.0, color, ..TextStyle::default() })` writes a
+line of text, from its top left corner and in the same space as `Layout`. It is shaped and
+drawn as a `Text` is, in the same pass, so a line that did not change costs no shaping, and
+it is cut at the view's box. Text lies over everything else the view draws.
+`cx.measure_text` gives the size the line will have, `cx.scale()` how many pixels a logical one
+takes, for a picture made as large as it is shown, and `byard::render::monospace_family()`
+the family the system writes code in.
 
 A view that needs pixels no engine pipeline draws describes a shader of its own: the
 instance record, its fields and the WGSL, registered with `App::shader`. The engine builds
@@ -145,7 +160,8 @@ struct Terminal {
 }
 ```
 
-A focusable view joins the Tab order and takes focus on a click, like a button. While
+A focusable view joins the Tab order and takes focus on a click, like a button. One with the
+prop also takes `focused: at`, a `var` that says whether it has the keyboard and gives it. While
 focused it receives `KeyDown`, `KeyUp`, `TextInput` and the input method's `Composition`,
 `CompositionCommit` and `CompositionEnd` events in `on_event`, beside the pointer events
 every view gets.
@@ -153,6 +169,10 @@ every view gets.
 `Event` carries the whole gesture: `modifiers`, `button`, `pointer`, `clicks`, `phase` and
 `precise` for a wheel, and `physical` and `repeat` for a key. Each is a small `Copy` value,
 so the added fields allocate nothing per event.
+
+In `render`, `cx.focused()` says whether the keyboard is the view's, for a caret or a ring.
+For keys of its own to copy and paste with, a view takes the clipboard in `attach`, with
+`cx.clipboard()`.
 
 While focused, a view places the input method's candidate window with
 `cx.set_ime_area([x, y, width, height])` in `render`, in its own coordinates, the same
@@ -254,6 +274,12 @@ encoder a window uses, before the window's frame, and shows it in `rect`. `zoom`
 many of the window's logical pixels one of the frame's takes; the engine multiplies it by the
 window's own scale, so text stays sharp at any zoom. Pass `None` for the frame on the frames after, and the texture is
 drawn as it was left.
+
+`cx.capture(CaptureWhen::Now, |captured| ..)` gives a copy in memory of what the window shows,
+once the GPU has drawn that frame, to save a picture of it or send it somewhere. With
+`CaptureWhen::Changed` it waits for the next frame that draws something, so a recording of a
+still window costs nothing. It is called on another thread, and `captured.pixels` lives only
+for the call.
 
 A view is made from `Default`, so what it needs from the rest of the app (the thread that
 renders those frames) is shared with `App::share(Arc::new(thing))` and taken in `attach`
@@ -381,6 +407,10 @@ impl NativeView for LiveMeter {
 }
 ```
 
+A view that waits for a descriptor or a socket needs no thread: `cx.pool()` in `attach` is
+the pool controllers run on, where a task waits for it and calls `wake.view()`. It is `None`
+where nothing runs, as in `byard check`.
+
 `Wake` is `Send + Sync + Clone`. Calling `wake.view()` asks for this view to be rendered
 again in the next frame; `wake.frame()` asks for a frame across the whole program. Calls
 between two frames are coalesced into one frame, and a wake after the view unmounts or
@@ -486,7 +516,7 @@ A prop keeps its field's name, as every attribute does (`row_height`, `border_wi
 an `#[event]` its own (`key_down`, `route_change`): attributes and events are `snake_case` in
 byld, and the manifest writes the same name.
 
-The types are `int`, `float`, `bool`, `str`, `color`, `vec2` and `floats`, and `layout =
+The types are `int`, `float`, `bool`, `str`, `color`, `vec2`, `floats` and `strs`, and `layout =
 true` is the manifest's way to say `#[prop(layout)]`. An element's name starts with a capital
 letter.
 

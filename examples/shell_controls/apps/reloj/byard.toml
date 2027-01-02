@@ -1,0 +1,6 @@
+[project]
+name = "reloj"
+entry = "src/main.byd"
+
+[desktop]
+services = ["Clock"]

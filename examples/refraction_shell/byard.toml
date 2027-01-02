@@ -1,0 +1,65 @@
+[project]
+name = "refraction_shell"
+entry = "src/main.byd"
+edition = "2027"
+icon = "art/icon.png"
+
+[bundle]
+name = "Refraction Shell"
+id = "dev.byard.refraction-shell"
+
+[dependencies]
+kit = { path = "../../crates/byard-cli/examples/assets" }
+
+[theme]
+extends = "kit"
+
+[assets.fonts]
+mono = "assets/GeistMono-Variable.ttf"
+
+[theme.typography]
+name = { size = 28, line_height = 32, family = "display", weight = "semibold", tracking = -0.5 }
+hour = { size = 19, line_height = 21, family = "display", weight = "semibold" }
+digits = { size = 88, line_height = 96, family = "display", weight = "semibold", tracking = -3 }
+digits_lg = { size = 136, line_height = 144, family = "display", weight = "semibold", tracking = -5 }
+digits_sm = { size = 64, line_height = 72, family = "display", weight = "semibold", tracking = -2 }
+heat = { size = 72, line_height = 80, family = "display", weight = "semibold", tracking = -2.5 }
+result = { size = 40, line_height = 46, family = "display", weight = "semibold", tracking = -1 }
+mono = { size = 14, line_height = 21, family = "mono" }
+
+[desktop]
+services = ["Apps", "Audio", "Bluetooth", "Clock", "Commands", "Files", "Media", "Network", "Notifications", "Power", "Processes"]
+
+# Little Iris saves what it is asked to save, and Files moves and renames with the programs
+# below. Nothing outside the home directory is read or written.
+[desktop.files]
+read = ["~", "~/**"]
+write = ["~/**"]
+
+# Each runs with its arguments apart. `sh` is for Terminal, which runs what is written in it.
+[desktop.processes]
+allow = ["cat", "checkupdates", "date", "df", "du", "ffmpeg", "find", "gio", "grim", "hyprctl", "id", "iris", "kill", "mkdir", "mv", "notify-send", "nvidia-smi", "pacman", "pass", "pw-play", "pw-record", "pwd", "sh", "slurp", "systemd-inhibit", "top", "uname", "which", "wl-copy", "xdg-mime", "xdg-open", "alacritty", "foot", "ghostty", "kitty", "konsole", "wezterm"]
+
+[desktop.media]
+remote_art = true
+
+[platform_views.WebView]
+session = "str"
+url = "str"
+awake = "bool"
+zoom = "float"
+error_page = "bool"
+events = ["title", "progress", "navigated", "session", "slept", "open_tab", "context", "found", "favicon", "download_started", "download_progress", "download_finished", "download_failed", "load_failed", "security"]
+
+[platform_views.WebView.commands]
+back = {}
+forward = {}
+reload = {}
+stop = {}
+copy = {}
+paste = {}
+select_all = {}
+find = { args = ["str", "bool"] }
+find_clear = {}
+download = { args = ["str"] }
+cancel_download = { args = ["int"] }

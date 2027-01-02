@@ -1,0 +1,236 @@
+// What is playing, in whichever program plays it: the player the system says started
+// last. Its cover is the app.
+
+enum Playback { playing, paused, stopped }
+
+type Song = {
+    id: Str,
+    name: Str,
+    playback: Playback,
+    title: Str,
+    artist: Str,
+    album: Str,
+    art: Str?,
+    volume: Float?,
+    can_seek: Bool,
+    can_next: Bool,
+    can_previous: Bool,
+}
+
+store Playing {
+    song: Song? = none,
+    // Both in milliseconds.
+    length: Float = 0.0,
+    at: Float = 0.0,
+}
+
+fn clockOf(ms: Float) -> Str => {
+    let seconds = (ms / 1000).floor()
+    "{seconds / 60}:{twoOf(seconds % 60)}"
+}
+
+// It hears the player while the shell runs, so the foot and the cover say the same.
+View Hearing() {
+    inject Playing as playing
+    inject Media as media
+
+    on mount => media.player() each now => {
+        playing.song = now
+        if let song = now { playing.length = (song.length ?? 0ms) / 1ms }
+    }
+    when let song = playing.song {
+        for id in [song.id] key id { Position(id: id) }
+    }
+}
+
+private View Position(id: Str) {
+    inject Playing as playing
+    inject Media as media
+
+    on mount => media.position(id) each now => playing.at = now / 1ms
+    Box #[width: 0, height: 0]
+}
+
+View Music() {
+    inject Here as here
+    inject Look as look
+    inject Playing as playing
+
+    let side = here.full
+        ? here.tall.min(here.wide * 0.52)
+        : here.wide.min(here.tall - 130.0).max(160.0)
+
+    when let song = playing.song {
+        Title(name: song.title, sub: "")
+        Still(gap: 12.0) {
+            when here.full && here.wide > 820.0 {
+                Columns(gap: 20.0) {
+                    Cover(song: song, side: side)
+                    Words(song: song, w: here.wide - side - 20.0 * look.gap)
+                }
+            } else {
+                Cover(song: song, side: side)
+                Group(joined: true) {
+                    when song.artist != "" {
+                        Tune(icon: "user", name: song.artist, said: "Artist", w: side)
+                    }
+                    when song.album != "" {
+                        Tune(icon: "music", name: song.album, said: "Album", w: side)
+                    }
+                }
+            }
+        }
+    } else {
+        Title(name: "Music")
+        Still {
+            Blank(
+                art: "music",
+                said: "Nothing is playing",
+                sub: "Start something in any player and it shows here",
+            )
+        }
+    }
+}
+
+private View Cover(song: Song, side: Float) {
+    inject Theme as t
+    inject Tint as tint
+    inject Media as media
+
+    when let art = song.art {
+        Picture(
+            src: art,
+            w: side,
+            h: side,
+            r: 44.0,
+            label: "Cover of {song.album}",
+            on_tap: { media.raise(song.id) },
+        )
+    } else {
+        Piece(
+            h: side,
+            r: 44.0,
+            w: side,
+            stack: true,
+            still: true,
+            fill: tint.tone ?? t.tone4,
+            label: "No cover",
+        ) {
+            Column #[grow: 1, align: center, justify: center] {
+                Art(name: "music", size: side * 0.5)
+            }
+        }
+    }
+}
+
+// What is playing, in large, and how loud each program is, for when there is room.
+private View Words(song: Song, w: Float) {
+    inject Theme as t
+    inject Tint as tint
+    inject Here as here
+    inject Heard as heard
+    inject Audio as audio
+
+    Half(w: w) {
+        Piece(
+            h: 250.0,
+            r: 56.0,
+            w: w,
+            pad: 40.0,
+            stack: true,
+            still: true,
+            fill: tint.tone ?? t.tone4,
+            label: song.title,
+        ) {
+            Column #[grow: 1, justify: center, gap: 6] {
+                Text(song.title) #[
+                    typo: t.digitsSm,
+                    size: song.title.len > 20 ? 40 : 60,
+                    color: t.ink100,
+                    max_lines: 2,
+                ]
+                Text(song.artist) #[typo: t.headlineSm, color: t.ink200, max_lines: 1]
+            }
+        }
+        Group(joined: true) {
+            when song.album != "" {
+                Tune(icon: "music", name: song.album, said: "Album", w: w)
+            }
+            when song.name != "" {
+                Tune(icon: "open", name: song.name, said: "Playing in", w: w)
+            }
+        }
+        when let out = heard.output {
+            Group(joined: true) {
+                Slide(
+                    icon: out.muted ? "mute" : "volume",
+                    name: "Volume",
+                    value: out.volume,
+                    on_move: {|to| audio.setVolume(out.id, to) },
+                )
+                for v in heard.voices key v.id {
+                    Slide(
+                        icon: v.muted ? "mute" : "volume",
+                        name: v.app,
+                        value: v.volume,
+                        on_move: {|to| audio.setVolume(v.id, to) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private View Tune(icon: Str, name: Str, said: Str, w: Float) {
+    inject Theme as t
+
+    Piece(h: 56.0, r: 28.0, w: w, pad: 10.0, still: true, label: name) {
+        Disc(icon: icon)
+        Text(name) #[typo: t.action, color: t.ink100, max_lines: 1, grow: 1, basis: 0, min_width: 0]
+        Text(said) #[typo: t.chip, color: t.ink300, mr: 10]
+    }
+}
+
+View MusicFoot() {
+    inject Theme as t
+    inject Playing as playing
+    inject Media as media
+
+    when let song = playing.song {
+        shortcut "Space" => media.toggle(song.id)
+        let whole = playing.length
+        let now = playing.at.min(whole)
+
+        Say(said: clockOf(now))
+        when whole > 0.0 {
+            Row #[width: 190] {
+                Track(
+                    value: now / whole,
+                    label: "Where the song is",
+                    on_move: {|to| if song.can_seek { media.seek(song.id, whole * to * 1ms) } },
+                )
+            }
+            Say(said: clockOf(whole))
+        }
+        Tool(
+            icon: "previous",
+            label: "Previous", key: "[",
+            off: !song.can_previous,
+            on_tap: { media.previous(song.id) },
+        )
+        Round(
+            icon: song.playback == Playback.playing ? "pause" : "play",
+            label: song.playback == Playback.playing ? "Pause" : "Play", key: "p",
+            on: song.playback == Playback.playing,
+            on_tap: { media.toggle(song.id) },
+        )
+        Tool(
+            icon: "next",
+            label: "Next", key: "]",
+            off: !song.can_next,
+            on_tap: { media.next(song.id) },
+        )
+    } else {
+        Say(said: "Nothing is playing")
+    }
+}

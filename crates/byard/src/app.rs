@@ -783,7 +783,22 @@ impl App {
     ///   produces; [`ByardError::Platform`] means the window, the surface or
     ///   the event loop failed, and little else.
     pub fn run(mut self) -> Result<(), ByardError> {
-        self.answer_arguments();
+        let inside = crate::is_inside();
+        #[cfg(not(all(unix, feature = "inside")))]
+        if inside {
+            return Err(ByardError::Platform(
+                "this program was built without the `inside` feature of `byard`, and so is not \
+                 shown in the panel of another"
+                    .into(),
+            ));
+        }
+        #[cfg(all(unix, feature = "inside"))]
+        if let Some(entry) = crate::inside::project().filter(|_| inside && self.runs_as.is_none()) {
+            self = self.guest(entry);
+        }
+        if !inside {
+            self.answer_arguments();
+        }
         // First, before the watcher, the relays or the host start a thread
         // (RFC-0072 §4).
         byard_core::telemetry::limit_heap_arenas();
@@ -813,6 +828,8 @@ impl App {
         root_name: Option<String>,
     ) -> Result<(), ByardError> {
         match self.prepare(program, root_name)? {
+            #[cfg(all(unix, feature = "inside"))]
+            Some((_, host)) if crate::is_inside() => crate::inside::serve(host),
             Some((launch, host)) => launch.run(host),
             None => Ok(()),
         }
@@ -849,7 +866,9 @@ impl App {
         let window_id = window_id(bundle_id.as_deref(), name);
         // Only with `system`: an app that did not ask for it forwards nothing,
         // and a second launch simply starts a second window.
-        let lock = match self.system.filter(|_| single_instance) {
+        // In a panel it is as many as there are panels.
+        let alone = single_instance && !crate::is_inside();
+        let lock = match self.system.filter(|_| alone) {
             Some(parts) => match parts.claim(&window_id) {
                 None => return Ok(None),
                 lock => lock,
@@ -914,6 +933,8 @@ impl App {
             system_dark: None,
             reduced_motion: false,
             early: None,
+            clipboard: None,
+            icons_drawn: None,
         };
         let launch = Launch {
             title: self.title.clone(),
@@ -1389,7 +1410,7 @@ pub(crate) fn declares_no_view(source_map: byard_compiler::resolve::SourceMap) -
 
 /// The `PlatformHost` half: owns the `Engine`, forwards OS input, and starts
 /// the logic thread once the surface exists.
-struct Host {
+pub(crate) struct Host {
     root_name: Option<String>,
     engine: Option<Engine>,
     views: Vec<ViewDecl>,
@@ -1459,6 +1480,11 @@ struct Host {
     reduced_motion: bool,
     /// The engine, from when its pool was first needed until it begins.
     early: Option<Engine>,
+    /// The clipboard the program has in place of the system's: taken by the
+    /// logic thread when it starts.
+    clipboard: Option<Box<dyn byard_core::Clipboard>>,
+    /// Who is told which icons are on the graphics card, for a host with none.
+    icons_drawn: Option<crossbeam_channel::Sender<u64>>,
 }
 
 impl PlatformHost for Host {
@@ -1890,6 +1916,32 @@ impl PlatformHost for Host {
         self.push_event(event);
     }
 
+    fn on_unnamed_key(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        pressed: bool,
+        physical: byard_core::PhysicalKey,
+        repeat: bool,
+    ) {
+        let kind = if pressed {
+            byard_core::EventKind::KeyDown
+        } else {
+            byard_core::EventKind::KeyUp
+        };
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            kind,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            None,
+            now_ms(),
+            self.mods,
+        );
+        event.physical = physical;
+        event.repeat = repeat;
+        self.push_event(event);
+    }
+
     fn on_text(&mut self, surface: byard_core::SurfaceId, text: &str) {
         let payload = Some(byard_core::InputPayload::Key(text.to_string()));
         self.push_on(
@@ -2167,6 +2219,11 @@ impl Host {
         }
         let title = self.title.clone();
         let app_id = self.app_id.clone();
+        let clipboard = self.clipboard.take();
+        // An icon goes with each frame until it is known to have arrived.
+        let (drawn, icons) = crossbeam_channel::unbounded();
+        engine.set_vector_ack_sender(crossbeam_channel::Sender::clone(&drawn));
+        self.icons_drawn = Some(drawn);
         let faults = std::mem::take(&mut self.faults);
         let on_memory_pressure = self.on_memory_pressure.take();
         let shared = std::mem::take(&mut self.shared);
@@ -2210,7 +2267,10 @@ impl Host {
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
             // nothing until the first of them is used.
-            interp.set_clipboard(Box::new(byard_platform::SystemClipboard::new()));
+            interp.set_clipboard(
+                clipboard.unwrap_or_else(|| Box::new(byard_platform::SystemClipboard::new())),
+            );
+            interp.set_vector_ack_receiver(icons);
             // Before lowering, as `byard dev` does: `inject Theme` resolves
             // against the ambient chain at lower time.
             if let Some(theme) = theme {
@@ -2360,9 +2420,85 @@ impl Host {
     }
 
     /// Forwards one already-built event to the logic thread's queue.
-    fn push_event(&self, event: byard_core::InputEvent) {
+    pub(crate) fn push_event(&self, event: byard_core::InputEvent) {
         if let Some(engine) = self.engine.as_ref() {
             engine.push_input(event);
+        }
+    }
+}
+
+/// What the host of a program in a panel needs of it (RFC-0097).
+#[cfg(all(unix, feature = "inside"))]
+impl Host {
+    /// Gives the program `clipboard` in place of the system's, before it
+    /// starts.
+    pub(crate) fn lend_clipboard(&mut self, clipboard: Box<dyn byard_core::Clipboard>) {
+        self.clipboard = Some(clipboard);
+    }
+
+    /// Starts it, `logical` pixels large, with nothing to draw on.
+    pub(crate) fn start_inside(
+        &mut self,
+        waker: byard_core::relay::FrameWaker,
+        logical: (f32, f32),
+    ) -> Result<(), ByardError> {
+        let engine = self.make_engine()?;
+        self.begin(engine, waker, logical)
+    }
+
+    /// Tells it that `surface` is `logical` pixels large now, each of `scale`
+    /// of a screen's.
+    pub(crate) fn resize_inside(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        logical: (f32, f32),
+        scale: f32,
+    ) {
+        let mut screen = byard_core::ScreenInfo::new("panel", logical.0, logical.1);
+        screen.scale = scale;
+        self.on_screens(vec![screen]);
+        if self.multi {
+            let resized = byard_core::EventKind::SurfaceResized;
+            self.push_on(surface, resized, logical, (0.0, 0.0), None);
+        } else {
+            let (width, height) = (logical.0.to_bits(), logical.1.to_bits());
+            self.width_bits.store(width, Ordering::Relaxed);
+            self.height_bits.store(height, Ordering::Relaxed);
+        }
+        if let Some(engine) = &self.engine {
+            engine.wake_logic();
+        }
+    }
+
+    /// The last frame of `surface`, when it has not been drawn.
+    pub(crate) fn undrawn(&self, surface: byard_core::SurfaceId) -> Option<Arc<RenderFrame>> {
+        self.engine.as_ref()?.undrawn_frame(surface)
+    }
+
+    /// Counts the frame `version` of `surface` as drawn.
+    pub(crate) fn mark_drawn(&self, surface: byard_core::SurfaceId, version: u64) {
+        if let Some(engine) = &self.engine {
+            engine.mark_drawn(surface, version);
+        }
+    }
+
+    /// Counts the icons of `frame` as arrived.
+    pub(crate) fn icons_taken(&self, frame: &RenderFrame) {
+        if let Some(drawn) = &self.icons_drawn {
+            for upload in frame.atlas_uploads() {
+                // One that nobody waits for any more is no news.
+                let _ = drawn.send(upload.id);
+            }
+        }
+    }
+
+    /// Tells a view that the texture it keeps as `key` was lost.
+    pub(crate) fn lose_texture(&self, view: u64, key: u64) {
+        if let Some(engine) = &self.engine {
+            engine.lose_texture(byard_core::render::TextureLost {
+                view: byard_core::render::NativeViewId::new(view),
+                key: byard_core::render::TextureKey::new(key),
+            });
         }
     }
 }

@@ -8290,6 +8290,63 @@ fn main() {
 }
 
 #[test]
+fn live_springs_and_clear_glass_reach_the_native_visitor() {
+    let project = Project::new("live_springs");
+    let source = r#"
+View Main() {
+    var k = 100.0
+    var bounce = 0.4
+    var ms = 300
+    Column {
+        Box #[width: 20, height: 20, refract: 7,
+              scale: 2 with anim.spring(stiffness: k, damping_ratio: 1.0 - bounce)] {}
+        Box #[width: 20, height: 20, scale: 2 with anim.easeOut(duration: ms)] {}
+        Button("Change") => {
+            k = 400.0
+            ms = 500
+        }
+    }
+}
+"#;
+    for edition in ["2026", "2027"] {
+        let output = project.emit(edition, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        project.run(
+            &output.stdout,
+            r#"
+pub mod native;
+use native::{Curve, Node, View};
+fn main() {
+    let mut view = View::default();
+    for (k, d, ms) in [(100.0, 12.0, 300.0), (400.0, 24.0, 500.0)] {
+        let mut seen = [false; 3];
+        view.visit(|node| match node {
+            Node::Effects(e) if e.refract == 7.0 && e.blur_saturation == 1.0 => seen[0] = true,
+            Node::Move {curve: Curve::Spring {stiffness, damping, ..}, ..} => {
+                assert_eq!(stiffness, k);
+                assert!((damping - d).abs() < 0.001);
+                seen[1] = true;
+            }
+            Node::Move {curve: Curve::EaseOut(value), ..} => {
+                assert_eq!(value, ms);
+                seen[2] = true;
+            }
+            _ => {}
+        });
+        assert!(seen.into_iter().all(|item| item));
+        view.tap(0).unwrap();
+    }
+}
+"#,
+        );
+    }
+}
+
+#[test]
 fn sync_keeps_transitive_inputs_and_skips_display_locals() {
     let project = Project::new("sync_inputs");
     let source = r#"

@@ -254,6 +254,8 @@ impl PackageProvider for NoPackages<'_> {
         Some(byard_project::controllers::written)
     }
     fn declarations(&self) -> &[ViewDeclaration] {
+        // The elements that come with the services are known by their names.
+        byard_desktop::link();
         self.0
     }
     fn controllers(&mut self, _: &str) -> Result<Controllers, String> {

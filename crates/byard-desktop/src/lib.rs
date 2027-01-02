@@ -23,12 +23,17 @@
         feature = "clock",
         feature = "commands",
         feature = "files",
+        feature = "guest",
         feature = "network",
         feature = "notifications",
+        feature = "mail",
         feature = "media",
         feature = "power",
         feature = "processes",
-        feature = "sockets"
+        feature = "sockets",
+        feature = "terminal",
+        feature = "video",
+        feature = "windows"
     )),
     allow(dead_code, unused_imports)
 )]
@@ -48,10 +53,12 @@ mod error;
     feature = "files",
     feature = "network",
     feature = "notifications",
+    feature = "mail",
     feature = "media",
     feature = "power",
     feature = "processes",
-    feature = "sockets"
+    feature = "sockets",
+    feature = "windows"
 ))]
 mod rest;
 pub mod scene;
@@ -132,6 +139,12 @@ mod clock;
 mod commands;
 #[cfg(feature = "files")]
 mod files;
+#[cfg(all(unix, feature = "guest"))]
+mod guest;
+#[cfg(feature = "login")]
+mod login;
+#[cfg(feature = "mail")]
+mod mail;
 #[cfg(feature = "media")]
 mod media;
 #[cfg(feature = "network")]
@@ -144,6 +157,12 @@ mod power;
 mod processes;
 #[cfg(feature = "sockets")]
 mod sockets;
+#[cfg(feature = "terminal")]
+mod terminal;
+#[cfg(feature = "video")]
+mod video;
+#[cfg(feature = "windows")]
+mod windows;
 
 #[cfg(feature = "audio")]
 pub use audio::{Audio, AudioDevice, AudioStream};
@@ -156,6 +175,12 @@ pub use commands::{Command, Commands, Instance, call};
 pub use error::ServiceError;
 #[cfg(feature = "files")]
 pub use files::{Entry, Files, JsonFile};
+#[cfg(all(unix, feature = "guest"))]
+pub use guest::AppView;
+#[cfg(feature = "login")]
+pub use login::Login;
+#[cfg(feature = "mail")]
+pub use mail::{Letter, LetterFile, Mail, MailAccount, MailItem};
 #[cfg(feature = "media")]
 pub use media::{Media, Playback, Player};
 #[cfg(feature = "network")]
@@ -171,12 +196,18 @@ pub use services::{Desktop, Played, link, offered, services};
 #[cfg(feature = "sockets")]
 pub use sockets::Sockets;
 pub use status::{ServiceState, ServiceStatus};
+#[cfg(feature = "terminal")]
+pub use terminal::TerminalView;
+#[cfg(feature = "video")]
+pub use video::Video;
+#[cfg(feature = "windows")]
+pub use windows::{OpenWindow, OpenWindows, Workspace, Workspaces};
 
 #[cfg(feature = "apps")]
 mod apps;
 #[cfg(feature = "apps")]
 pub use apps::{App, AppAction, Apps};
-#[cfg(feature = "icons")]
+#[cfg(any(feature = "icons", feature = "mail"))]
 mod xdg;
 
 #[cfg(feature = "icons")]

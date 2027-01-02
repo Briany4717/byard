@@ -149,6 +149,21 @@ impl LayerSpec {
         }
     }
 
+    /// The panel that locks the session on a screen: all of it, with every key
+    /// and every press.
+    #[must_use]
+    pub fn lock(namespace: impl Into<String>, screen: Option<String>) -> Self {
+        Self {
+            layer: Layer::Lock,
+            anchors: Anchors::TOP | Anchors::BOTTOM | Anchors::LEFT | Anchors::RIGHT,
+            exclusive: Exclusive::Ignore,
+            keyboard: KeyboardMode::Exclusive,
+            screen,
+            input: InputMode::All,
+            ..Self::new(namespace)
+        }
+    }
+
     /// The exclusive zone to send for a panel of `size`: the protocol's
     /// integer (-1 to cover everything, 0 for none, else pixels).
     ///

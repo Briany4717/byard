@@ -306,6 +306,7 @@ impl Words<'_> {
             outline_width: self.read(),
             outline_offset: self.read(),
             blur: self.read(),
+            refract: self.read(),
             backdrop_tint: self.color(),
             blur_saturation: self.read(),
             blur_quality: self.read(),

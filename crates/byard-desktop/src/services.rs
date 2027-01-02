@@ -26,6 +26,12 @@ pub fn services() -> Desktop {
 #[inline]
 pub fn link() {
     desktop::link(offered());
+    #[cfg(feature = "terminal")]
+    byard_core::render::registry::announce::<crate::TerminalView>();
+    #[cfg(all(unix, feature = "guest"))]
+    byard_core::render::registry::announce::<crate::AppView>();
+    #[cfg(feature = "video")]
+    byard_core::render::registry::announce::<crate::Video>();
 }
 
 /// What each service offers, by name. None is made to say it, so a program that
@@ -43,18 +49,26 @@ const OFFERED: &[&Descriptor] = &[
     crate::Commands::DESCRIPTOR,
     #[cfg(feature = "files")]
     crate::Files::DESCRIPTOR,
+    #[cfg(feature = "login")]
+    crate::Login::DESCRIPTOR,
+    #[cfg(feature = "mail")]
+    crate::Mail::DESCRIPTOR,
     #[cfg(feature = "media")]
     crate::Media::DESCRIPTOR,
     #[cfg(feature = "network")]
     crate::Network::DESCRIPTOR,
     #[cfg(feature = "notifications")]
     crate::Notifications::DESCRIPTOR,
+    #[cfg(feature = "windows")]
+    crate::OpenWindows::DESCRIPTOR,
     #[cfg(feature = "power")]
     crate::Power::DESCRIPTOR,
     #[cfg(feature = "processes")]
     crate::Processes::DESCRIPTOR,
     #[cfg(feature = "sockets")]
     crate::Sockets::DESCRIPTOR,
+    #[cfg(feature = "windows")]
+    crate::Workspaces::DESCRIPTOR,
 ];
 
 /// What each service this crate was built with offers.
@@ -92,6 +106,10 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
             config.notifications,
             setup.app_id,
         )),
+        #[cfg(feature = "login")]
+        "Login" => Arc::new(crate::Login),
+        #[cfg(feature = "mail")]
+        "Mail" => Arc::new(crate::Mail::default()),
         #[cfg(feature = "media")]
         "Media" => Arc::new(crate::Media::new(config)),
         #[cfg(feature = "power")]
@@ -100,6 +118,10 @@ fn make(name: &str, config: &DesktopConfig, setup: &Setup<'_>) -> Option<Arc<dyn
         "Processes" => Arc::new(crate::Processes::new(config, setup.project)),
         #[cfg(feature = "sockets")]
         "Sockets" => Arc::new(crate::Sockets::new(config, setup.project)),
+        #[cfg(feature = "windows")]
+        "OpenWindows" => Arc::new(crate::OpenWindows::default()),
+        #[cfg(feature = "windows")]
+        "Workspaces" => Arc::new(crate::Workspaces::default()),
         _ => return None,
     })
 }
@@ -183,6 +205,12 @@ impl Extension for Desktop {
             keep(instance);
             return Ok(());
         };
+        #[cfg(feature = "terminal")]
+        crate::terminal::bring(config, setup);
+        #[cfg(all(unix, feature = "guest"))]
+        crate::guest::bring(config, setup);
+        #[cfg(feature = "video")]
+        crate::video::bring(config, setup);
         for name in &config.services {
             // What they start or call comes to the front with one.
             #[cfg(all(any(feature = "apps", feature = "notifications"), target_os = "linux"))]
@@ -228,6 +256,8 @@ fn keep(instance: Option<crate::Instance>) {
 mod tests {
     use std::path::Path;
 
+    use byard_project::extension::Parts;
+
     use super::*;
 
     #[test]
@@ -240,7 +270,11 @@ mod tests {
         };
         let mut setup = Setup::new("desk", Path::new("/"), Some(&config));
         Box::new(services()).extend(&mut setup).unwrap();
-        let (made, stands_in) = setup.into_parts();
+        let Parts {
+            controllers: made,
+            stands_in,
+            ..
+        } = setup.into_parts();
         assert!(stands_in.is_none());
         let made: Vec<&str> = made.iter().map(|service| service.type_name()).collect();
         assert_eq!(made, named);
@@ -251,7 +285,7 @@ mod tests {
         for config in [None, Some(&DesktopConfig::default())] {
             let mut setup = Setup::new("desk", Path::new("/"), config);
             Box::new(services()).extend(&mut setup).unwrap();
-            assert!(setup.into_parts().0.is_empty());
+            assert!(setup.into_parts().controllers.is_empty());
         }
     }
 
@@ -265,7 +299,11 @@ mod tests {
         let mut setup = Setup::new("desk", Path::new("/"), Some(&config));
         let services = services().playing(scene);
         Box::new(services).extend(&mut setup).unwrap();
-        let (made, stands_in) = setup.into_parts();
+        let Parts {
+            controllers: made,
+            stands_in,
+            ..
+        } = setup.into_parts();
         assert!(made.is_empty());
         let stands_in = stands_in.unwrap();
         assert!(stands_in.who.controllers().contains(&"Processes"));

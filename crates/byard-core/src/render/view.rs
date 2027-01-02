@@ -192,7 +192,17 @@ impl Handled {
 #[derive(Debug, Default)]
 pub struct EventCtx {
     cursor: Option<crate::platform::CursorIcon>,
+    raised: Vec<Raised>,
     captured: bool,
+}
+
+/// An event a view raised for its element to handle, `title(t) => …`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raised {
+    /// Its name, one the view declared with `#[event]`.
+    pub event: &'static str,
+    /// What its handler is given.
+    pub value: HostValue,
 }
 
 impl EventCtx {
@@ -201,8 +211,21 @@ impl EventCtx {
     pub const fn new() -> Self {
         Self {
             cursor: None,
+            raised: Vec::new(),
             captured: false,
         }
+    }
+
+    /// Tells the element that `event`, one of its `#[event]`s, happened, with
+    /// `value`. Its handler runs once the next frame is drawn.
+    pub fn raise(&mut self, event: &'static str, value: HostValue) {
+        self.raised.push(Raised { event, value });
+    }
+
+    /// Takes what the view raised, in order.
+    #[must_use]
+    pub fn take_raised(&mut self) -> Vec<Raised> {
+        std::mem::take(&mut self.raised)
     }
 
     /// Keeps the pointer that was pressed for this view until it is let go:
@@ -285,6 +308,16 @@ pub trait NativeProps {
     fn focusable(&self) -> bool {
         false
     }
+
+    /// Whether this view takes the keys no element has the focus for.
+    ///
+    /// They come as they do to a focused view, and what it does not handle
+    /// goes on to the program's shortcuts. It is for a view that is the
+    /// keyboard's place while nothing else is, as a game's or another
+    /// program's window. Of several, the one drawn last has them.
+    fn takes_loose_keys(&self) -> bool {
+        false
+    }
 }
 
 /// The context handed to [`NativeView::attach`] once after mount on the
@@ -292,13 +325,20 @@ pub trait NativeProps {
 pub struct AttachCtx<'a> {
     wake: &'a Wake,
     shared: Option<&'a super::Shared>,
+    clipboard: Option<&'a crate::clipboard::SharedClipboard>,
+    pool: Option<&'a crate::task::Handle>,
 }
 
 impl<'a> AttachCtx<'a> {
     /// Creates an attach context carrying `wake`, with nothing shared.
     #[must_use]
     pub const fn new(wake: &'a Wake) -> Self {
-        Self { wake, shared: None }
+        Self {
+            wake,
+            shared: None,
+            clipboard: None,
+            pool: None,
+        }
     }
 
     /// Creates an attach context carrying `wake` and the values the app
@@ -306,9 +346,42 @@ impl<'a> AttachCtx<'a> {
     #[must_use]
     pub const fn with_shared(wake: &'a Wake, shared: &'a super::Shared) -> Self {
         Self {
-            wake,
             shared: Some(shared),
+            ..Self::new(wake)
         }
+    }
+
+    /// This context with the host's `clipboard` and, in a program that runs,
+    /// the `pool` its controllers run on.
+    #[must_use]
+    pub const fn on(
+        mut self,
+        clipboard: &'a crate::clipboard::SharedClipboard,
+        pool: Option<&'a crate::task::Handle>,
+    ) -> Self {
+        self.clipboard = Some(clipboard);
+        self.pool = pool;
+        self
+    }
+
+    /// The clipboard, for a view with keys of its own to copy and paste with.
+    /// With no host there is one of the view's own.
+    #[must_use]
+    pub fn clipboard(&self) -> crate::clipboard::SharedClipboard {
+        use crate::clipboard::SharedClipboard;
+
+        match self.clipboard {
+            Some(clipboard) => SharedClipboard::clone(clipboard),
+            None => SharedClipboard::default(),
+        }
+    }
+
+    /// The pool controllers run on, for a view that waits for something a
+    /// controller does not give: a task there, and a [`Wake`] when it has news,
+    /// and not a thread of its own. `None` where nothing runs, as in a check.
+    #[must_use]
+    pub const fn pool(&self) -> Option<&crate::task::Handle> {
+        self.pool
     }
 
     /// Returns a [`Wake`] handle that asks for a frame, or for this native
@@ -349,15 +422,36 @@ pub trait NativeView: NativeProps + 'static {
     /// the same path a core intrinsic's instances do.
     fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>);
 
+    /// Draws more, over what [`render`](Self::render) did and with all that an
+    /// app draws with: for a view that shows the drawing of another program
+    /// (RFC-0097). `id` is the view's own, which its textures are kept under.
+    ///
+    /// What is pushed has to stay in `layout`, and what is opened, closed.
+    #[cfg(feature = "scene")]
+    fn draw_over(
+        &mut self,
+        id: super::NativeViewId,
+        layout: Layout,
+        frame: &mut crate::frame::RenderFrame,
+    ) {
+        let _ = (id, layout, frame);
+    }
+
     /// Handles one routed input event.
     ///
     /// The default declines everything, so a purely visual view is not
     /// obliged to say so. Declining routes the event on to whatever is behind
     /// the view, exactly as an intrinsic without a listener does.
     ///
-    /// Pointer events arrive by position. Key, text and input-method events
+    /// Pointer events arrive by position, and a `PointerExit` when the pointer
+    /// goes where the view is not offered it. Key, text and input-method events
     /// arrive only while the view has focus, which is what
-    /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c).
+    /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c), or while
+    /// nothing has it and the view [takes loose
+    /// keys](NativeProps::takes_loose_keys). A key with no name, a modifier by
+    /// itself or a dead key, has its [`physical`](Event::physical) and no
+    /// payload. `WindowFocus` comes the same way, so a view can let go of the
+    /// keys it was told are down.
     fn on_event(&mut self, event: &Event, layout: Layout, cx: &mut EventCtx) -> Handled {
         let _ = (event, layout, cx);
         Handled::No

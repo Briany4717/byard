@@ -156,6 +156,8 @@ pub struct Effects {
     pub gradient_offset: f32,
     /// Radius of the blur behind the element, in logical pixels.
     pub blur: f32,
+    /// Distance the glass bends the image at its edge.
+    pub refract: f32,
     /// Colour blended over the backdrop, in linear RGBA.
     pub backdrop_tint: Option<[f32; 4]>,
     /// Saturation of the blurred image.
@@ -193,6 +195,7 @@ impl Effects {
         gradient: None,
         gradient_offset: 0.0,
         blur: 0.0,
+        refract: 0.0,
         backdrop_tint: None,
         blur_saturation: 1.8,
         blur_quality: 0,
@@ -227,6 +230,7 @@ pub(super) struct Mover<'a> {
     laid: bool,
     curve: String,
     spec: MotionSpec<'a>,
+    step: Option<String>,
 }
 
 impl Mover<'_> {
@@ -345,6 +349,15 @@ pub(super) fn sent(mut fields: Vec<(&'static str, String)>) -> String {
         let _ = write!(literal, "{name}: {body}, ");
     }
     literal.push_str("..Effects::DEFAULT }");
+    if fields.iter().any(|(name, _)| *name == "refract")
+        && !fields.iter().any(|(name, _)| *name == "blur_saturation")
+    {
+        // Clear glass has no blur to desaturate it. Evaluate any animated
+        // blur once, before choosing the same default as the interpreter.
+        literal = format!(
+            "{{ let mut glass = {literal}; if glass.blur <= 0.0 {{ glass.blur_saturation = 1.0; }} glass }}"
+        );
+    }
     apart(&literal, |effects| {
         format!("send(Node::Effects({effects}));")
     })
@@ -390,13 +403,131 @@ pub(super) fn curve_code(curve: Curve) -> String {
 }
 
 impl<'a> Lower<'a> {
+    fn live_ms(&mut self, expr: &'a Expr, env: &Bindings<'a>) -> Result<Option<String>, Failure> {
+        // A member accepted as a theme token has already been resolved.
+        if matches!(
+            expr,
+            Expr::DurationLit(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::Member { .. }
+        ) {
+            return Ok(None);
+        }
+        let value = self.number(expr, env)?;
+        Ok(Some(format!("(({value}).round() as u32)")))
+    }
+
+    // Resolution validates a curve before the view has values. Do not bake
+    // its stand-ins into the native program when the arguments are reactive.
+    pub(super) fn live_curve(
+        &mut self,
+        anim: &'a Expr,
+        curve: Curve,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let Expr::Call { args, .. } = anim else {
+            return Ok(curve_code(curve));
+        };
+        if !matches!(curve, Curve::Spring { .. }) {
+            let duration = args
+                .iter()
+                .find(|arg| arg.name.as_ref().is_none_or(|n| n.as_str() == "duration"));
+            if let Some(arg) = duration
+                && let Some(ms) = self.live_ms(&arg.value, env)?
+            {
+                let kind = match curve {
+                    Curve::Linear { .. } => "Linear",
+                    Curve::Ease {
+                        kind: EaseKind::In, ..
+                    } => "EaseIn",
+                    Curve::Ease {
+                        kind: EaseKind::Out,
+                        ..
+                    } => "EaseOut",
+                    Curve::Ease {
+                        kind: EaseKind::InOut,
+                        ..
+                    } => "EaseInOut",
+                    Curve::Spring { .. } => unreachable!(),
+                };
+                return Ok(format!("Curve::{kind}({ms} as f32)"));
+            }
+            return Ok(curve_code(curve));
+        }
+        let Curve::Spring {
+            stiffness,
+            damping,
+            v0,
+        } = Curve::DEFAULT_SPRING
+        else {
+            unreachable!()
+        };
+        let mut k = number(stiffness);
+        let mut d = number(damping);
+        let mut v = number(v0);
+        let mut live = false;
+        for arg in args {
+            let Some(name) = &arg.name else { continue };
+            let (slot, fallback) = match name.as_str() {
+                "stiffness" => (&mut k, stiffness),
+                "damping" => (&mut d, damping),
+                "damping_ratio" => (&mut d, 1.0),
+                "initial_velocity" => (&mut v, v0),
+                _ => continue,
+            };
+            let value = self.number(&arg.value, env)?;
+            let held = if matches!(arg.value, Expr::IntLit(..) | Expr::FloatLit(..)) {
+                value
+            } else {
+                live = true;
+                format!(
+                    "{{ let n = {value}; if n.is_finite() {{ n }} else {{ {} }} }}",
+                    number(fallback)
+                )
+            };
+            *slot = if name.as_str() == "damping_ratio" {
+                format!("2.0f32 * ({held}) * k.sqrt()")
+            } else {
+                held
+            };
+        }
+        if !live {
+            return Ok(curve_code(curve));
+        }
+        Ok(format!(
+            "{{ let k = ({k}).max(1.0f32); Curve::Spring {{ stiffness: k, damping: ({d}).max(0.1f32 * k.sqrt()), velocity: {v} }} }}"
+        ))
+    }
+
     /// What moves a value by `anim`, under a number of its own or `id`.
-    fn mover(&mut self, anim: &'a Expr, id: Option<&str>) -> Result<Mover<'a>, Failure> {
+    fn mover(
+        &mut self,
+        anim: &'a Expr,
+        id: Option<&str>,
+        env: &Bindings<'a>,
+    ) -> Result<Mover<'a>, Failure> {
         let span = anim.span();
         let theme = self.expressions.theme;
-        let spec = resolve_motion_in(anim, Some(theme))
-            .map_err(|_| (span, "this animation is not one of the language's"))?;
-        let curve = curve_code(spec.curve);
+        let spec = resolve_motion_in(
+            anim,
+            crate::interp::anim::Known {
+                theme: Some(theme),
+                ..Default::default()
+            },
+        )
+        .map_err(|_| (span, "this animation is not one of the language's"))?;
+        let mut base = anim;
+        let mut step = None;
+        if matches!(spec.delay, Delay::Stagger { .. })
+            && let Expr::Call { args, .. } = anim
+        {
+            for (i, arg) in args.iter().enumerate() {
+                match (arg.name.as_ref().map(Symbol::as_str), i) {
+                    (Some("base"), _) | (None, 0) => base = &arg.value,
+                    (Some("step"), _) | (None, 1) => step = self.live_ms(&arg.value, env)?,
+                    _ => {}
+                }
+            }
+        }
+        let curve = self.live_curve(base, spec.curve, env)?;
         let id = id.map_or_else(|| self.motion_id(), str::to_owned);
         let laid = self.laid;
         Ok(Mover {
@@ -404,6 +535,7 @@ impl<'a> Lower<'a> {
             laid,
             curve,
             spec,
+            step,
         })
     }
 
@@ -427,7 +559,7 @@ impl<'a> Lower<'a> {
             }),
         };
         let from = from.map(|from| format!("Start::Numbers(&{from})"));
-        let plays = self.plays(&mover.spec, from.as_deref(), parts == Parts::Pair, env)?;
+        let plays = self.plays(mover, from.as_deref(), parts == Parts::Pair, env)?;
         Ok(mover.numbers(parts, &value, &plays))
     }
 
@@ -440,7 +572,13 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         let theme = self.expressions.theme;
-        let Some(Ok(track)) = resolve_keyframes_in(expr, Some(theme)) else {
+        let Some(Ok(track)) = resolve_keyframes_in(
+            expr,
+            crate::interp::anim::Known {
+                theme: Some(theme),
+                ..Default::default()
+            },
+        ) else {
             return Err((expr.span(), "this animation is not one of the language's"));
         };
         let mut steps = String::new();
@@ -463,13 +601,22 @@ impl<'a> Lower<'a> {
         }
         let plays = self.said_plays(
             (track.repeat, track.reverse),
-            &track.delay,
+            (&track.delay, None),
             track.restart,
             "from: Start::Before, waits_again: true, whole: true",
             env,
         )?;
         let id = self.motion_id();
-        let (over, laid) = (track.duration_ms, self.laid);
+        let laid = self.laid;
+        let mut over = track.duration_ms.to_string();
+        if let Expr::Call { args, .. } = expr
+            && let Some(arg) = args
+                .iter()
+                .find(|arg| arg.name.as_ref().is_some_and(|n| n.as_str() == "duration"))
+            && let Some(ms) = self.live_ms(&arg.value, env)?
+        {
+            over = ms;
+        }
         let (ty, how) = match parts {
             None => ("0i64", "Color"),
             Some(Parts::Pair) => ("[0.0f32; 2]", "Numbers"),
@@ -487,11 +634,12 @@ impl<'a> Lower<'a> {
     /// The `Plays` of a motion, or none for one that goes once and at once.
     fn plays(
         &mut self,
-        spec: &MotionSpec<'a>,
+        mover: &Mover<'a>,
         from: Option<&str>,
         whole: bool,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
+        let spec = &mover.spec;
         if spec.is_plain() {
             return Ok("None".to_owned());
         }
@@ -499,7 +647,13 @@ impl<'a> Lower<'a> {
         let from = from.unwrap_or("Start::Before");
         let rest = format!("from: {from}, waits_again: {waits_again}, whole: {whole}");
         let how = (spec.repeat, spec.reverse);
-        let plays = self.said_plays(how, &spec.delay, spec.restart, &rest, env)?;
+        let plays = self.said_plays(
+            how,
+            (&spec.delay, mover.step.as_deref()),
+            spec.restart,
+            &rest,
+            env,
+        )?;
         Ok(format!("Some(&{plays})"))
     }
 
@@ -508,7 +662,7 @@ impl<'a> Lower<'a> {
     fn said_plays(
         &mut self,
         (repeat, back): (RepeatMode, bool),
-        delay: &Delay<'a>,
+        (delay, step): (&Delay<'a>, Option<&str>),
         restart: Option<&'a Expr>,
         rest: &str,
         env: &Bindings<'a>,
@@ -523,7 +677,8 @@ impl<'a> Lower<'a> {
             Delay::Offset(wait) => self.number(wait, env)?,
             #[allow(clippy::cast_precision_loss)]
             Delay::Stagger { step_ms, index } => {
-                format!("{} * {}", self.number(index, env)?, number(step_ms as f32))
+                let ms = step.map_or_else(|| number(step_ms as f32), |ms| format!("({ms} as f32)"));
+                format!("{} * {ms}", self.number(index, env)?)
             }
         };
         let again = match restart {
@@ -558,11 +713,15 @@ impl<'a> Lower<'a> {
     }
 
     /// What moves a value that is a part of another.
-    pub(super) fn alone(&mut self, expr: &'a Expr) -> Result<Option<Mover<'a>>, Failure> {
+    pub(super) fn alone(
+        &mut self,
+        expr: &'a Expr,
+        env: &Bindings<'a>,
+    ) -> Result<Option<Mover<'a>>, Failure> {
         let Expr::Animated { anim, .. } = expr else {
             return Ok(None);
         };
-        self.mover(anim, None).map(Some)
+        self.mover(anim, None, env).map(Some)
     }
 
     /// A number no other motion in the view has.
@@ -586,6 +745,7 @@ impl<'a> Lower<'a> {
         &mut self,
         base: Option<&'a Attr>,
         states: &[(&str, &'a Attr)],
+        env: &Bindings<'a>,
     ) -> Result<Course<'a>, Failure> {
         let mut course = Course {
             shared: None,
@@ -603,7 +763,7 @@ impl<'a> Lower<'a> {
         if base.is_none() && rest.is_none() {
             return Ok(course);
         }
-        let mover = self.mover(anim, None)?;
+        let mover = self.mover(anim, None, env)?;
         if rest.is_some() && !mover.spec.is_plain() {
             return Err((
                 anim.span(),
@@ -639,6 +799,7 @@ impl<'a> Lower<'a> {
         &mut self,
         attr: &'a Attr,
         course: &Course<'a>,
+        env: &Bindings<'a>,
     ) -> Result<(&'a Expr, Option<Rc<Mover<'a>>>), Failure> {
         let AttrKind::Prop { value } = &attr.kind else {
             return Err((attr.span, "expected a plain property"));
@@ -647,7 +808,7 @@ impl<'a> Lower<'a> {
             return Ok((value, course.shared.as_ref().map(Rc::clone)));
         };
         let id = course.shared.as_ref().map(|shared| shared.id.as_str());
-        Ok((value, Some(Rc::new(self.mover(anim, id)?))))
+        Ok((value, Some(Rc::new(self.mover(anim, id, env)?))))
     }
 
     /// A packed colour, on its way if it is on one.
@@ -658,7 +819,7 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         if let Expr::Animated { value, anim, .. } = expr {
-            let mover = self.mover(anim, None)?;
+            let mover = self.mover(anim, None, env)?;
             return self.packed(value, Some(&mover), env);
         }
         if is_keyframes_call(expr) {
@@ -686,7 +847,7 @@ impl<'a> Lower<'a> {
             Some(from) => Some(format!("Start::Color({})", self.packed(from, None, env)?)),
             None => None,
         };
-        let plays = self.plays(&mover.spec, from.as_deref(), true, env)?;
+        let plays = self.plays(mover, from.as_deref(), true, env)?;
         Ok(mover.color(&code, &plays))
     }
 
@@ -916,6 +1077,7 @@ impl<'a> Lower<'a> {
             "gradient",
             "gradient_offset",
             "blur",
+            "refract",
             "blur_saturation",
             "blur_quality",
             "backdrop_tint",
@@ -942,7 +1104,7 @@ impl<'a> Lower<'a> {
         };
         if axis.is_none() {
             match name {
-                "blur" | "blur_saturation" | "ripple_duration" => {
+                "blur" | "refract" | "blur_saturation" | "ripple_duration" => {
                     put(name, self.amount_or(attr, course, env, &default_of(name))?);
                     return Ok(true);
                 }
@@ -957,7 +1119,7 @@ impl<'a> Lower<'a> {
                 _ => {}
             }
         }
-        let (value, mover) = self.said(attr, course)?;
+        let (value, mover) = self.said(attr, course, env)?;
         let mover = mover.as_deref();
         match (name, axis) {
             ("translate" | "scale", Some(axis @ ("x" | "y"))) => {

@@ -40,6 +40,10 @@ pub const PX_RANGE: f32 = 4.0;
 /// texture on every backend.
 pub const ATLAS_LAYERS: u32 = 2;
 
+/// The rows of cells at the end of the last layer that are for the icons of the
+/// programs in the panels of this one: a generator leaves them alone.
+pub const GUEST_ROWS: u32 = 8;
+
 // Compile-time guard for the invariant the doc comment above depends on: a
 // single-layer atlas is a `GL_TEXTURE_2D` on the GL backend, which the shader's
 // `sampler2DArray` binding samples as all-zero (invisible glyphs on Linux/GL).

@@ -1,0 +1,441 @@
+// The panels of the bar. Each comes out of its own button, and is the frame.
+View Panels(name: Str, s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    var w = 0.0
+    var h = 0.0
+
+    provide Layer(name: "panel")
+    let bar = desk.lay.bar
+    let flat = isFlat(bar)
+    let edge = edgesOf(bar)
+    let width = s.width * 1.0
+    let height = s.height * 1.0
+    let part = name == "calendar" ? "clock" : name
+    let button = desk.seats["{s.name}:{part}"] ?? (flat ? width : height) / 2.0
+    // Along the bar, in the middle of its button. One that gets near a corner sinks into it, so
+    // no sliver is left there.
+    let first = flat ? edge.left : edge.top
+    let last = flat ? width - edge.right - w : height - edge.bottom - h
+    let mid = button - (flat ? w : h) / 2.0
+    let low = mid > last - 70.0
+    let high = !low && mid < first + 70.0
+    let at = low ? last : high ? first : mid
+    let a = high ? 0 : 30
+    let b = low ? 0 : 30
+    let x = flat ? at : bar == "left" ? 0.0 : width - w
+    let y = !flat ? at : bar == "top" ? 0.0 : height - h
+
+    Column #[
+        p: (
+            bar == "top" ? barW + 4.0 : 14,
+            bar == "right" ? barW + 4.0 : 14,
+            bar == "bottom" ? barW + 4.0 : 14,
+            bar == "left" ? barW + 4.0 : 14,
+        ),
+        radius: match bar {
+            "left" => (0, a, b, 0)
+            "right" => (a, 0, 0, b)
+            "top" => (0, 0, b, a)
+            else => (a, b, 0, 0)
+        },
+        bg: t.paper000,
+        opacity: h > 0.0 ? 1.0 : 0.0,
+        translate.x: x with t.springBecome,
+        translate.y: y with t.springBecome,
+        pointer_down => {},
+        a11y_role: dialog,
+        a11y_label: name,
+    ] {
+        on enter {
+            translate.x: bar == "left" ? -420.0 : bar == "right" ? width : x,
+            translate.y: bar == "top" ? -520.0 : bar == "bottom" ? height : y
+        }
+        on leave {
+            translate.x: bar == "left" ? -420.0 : bar == "right" ? width : x with t.springBecome,
+            translate.y: bar == "top" ? -520.0 : bar == "bottom" ? height : y with t.springBecome
+        }
+        on measure => {
+            w = it.w
+            h = it.h
+        }
+        match name {
+            "controls" => { Controls() }
+            "calendar" => { Month() }
+            else => { Leave() }
+        }
+    }
+}
+
+private View Flip(icon: Str, name: Str, said: Str, on: Bool, on_tap: Fn()) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+
+    Row #[
+        width: 152,
+        height: 64,
+        radius: on ? 18 : 24 with t.springForm,
+        p: (0, 14),
+        gap: 11,
+        align: center,
+        bg: on ? t.lit1 : t.paper200 with t.springPress,
+        hand_light: true,
+        a11y_role: switch,
+        a11y_checked: on,
+        a11y_label: name,
+        tap => on_tap(),
+    ] as me {
+        on pressed { scale: 0.965 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2 }
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: -17,
+                    interactive: false,
+                ] { Mark(word: name, key: "", quick: false, on_press: { on_tap() }) }
+            }
+        }
+        Glyph(name: icon, size: 22.0, color: on ? t.glowText1 : t.ink200)
+        Column #[grow: 1, basis: 0, min_width: 0] {
+            Text(name) #[typo: t.action, color: t.ink100, max_lines: 1]
+            Text(said) #[typo: t.labelMd, color: on ? t.ink100 : t.ink200, max_lines: 1]
+        }
+    }
+}
+
+private View Controls() {
+    inject Theme as t
+    inject Heard as heard
+    inject Look as look
+    inject Network as network
+    inject Bluetooth as bluetooth
+    inject Audio as audio
+    inject Power as power
+
+    let linked = heard.gadgets.filter(g => g.connected)
+
+    Column #[gap: 8, width: 312] {
+        Row #[gap: 8] {
+            Flip(
+                icon: "wifi",
+                name: "Network",
+                said: heard.link?.name
+                    ?? ((heard.wifi || !heard.hasWifi) ? "Not connected" : "Off"),
+                on: heard.link != none,
+                on_tap: { if heard.hasWifi { network.setRadio(!heard.wifi) } },
+            )
+            Flip(
+                icon: "device",
+                name: "Bluetooth",
+                said: !heard.hasBluetooth
+                    ? "Not here"
+                    : !heard.bluetooth
+                    ? "Off"
+                    : linked.first()?.name ?? "On",
+                on: heard.bluetooth,
+                on_tap: { if heard.hasBluetooth { bluetooth.setRadio(!heard.bluetooth) } },
+            )
+        }
+        Row #[gap: 8] {
+            Flip(
+                icon: "block",
+                name: "Quiet",
+                said: look.quiet ? "Nothing pops up" : "Off",
+                on: look.quiet,
+                on_tap: { look.quiet = !look.quiet },
+            )
+            Flip(
+                icon: t.dark ? "moon" : "sun",
+                name: t.dark ? "Dark" : "Light",
+                said: look.mode == "system" ? "As the system" : "Chosen here",
+                on: t.dark,
+                on_tap: { look.mode = t.dark ? "light" : "dark" },
+            )
+        }
+        when let out = heard.output {
+            Row #[gap: 6, align: center, p: (0, 4)] {
+                Tool(
+                    icon: out.muted ? "mute" : "volume",
+                    label: out.muted ? "Sound on" : "Mute",
+                    on_tap: { audio.setMuted(out.id, !out.muted) },
+                )
+                Track(
+                    value: out.volume,
+                    label: "Volume",
+                    on_move: {|to| audio.setVolume(out.id, to) },
+                )
+            }
+        }
+        when let light = heard.lights.first() {
+            Row #[gap: 6, align: center, p: (0, 4)] {
+                Box #[width: 38, align: center] { Glyph(name: "sun") }
+                Track(
+                    value: light.level,
+                    label: "Brightness",
+                    on_move: {|to| power.setBacklight(light.id, to.max(0.05)) },
+                )
+            }
+        }
+        when heard.battery >= 0.0 {
+            Row #[gap: 12, align: center, p: (6, 12)] {
+                Glyph(name: "battery")
+                Text("{(heard.battery * 100).round()}%") #[typo: t.chip, color: t.ink200]
+            }
+        }
+    }
+}
+
+// The weekday a date falls on, Monday being 0 (Sakamoto).
+fn weekday(y: Int, m: Int, d: Int) -> Int => {
+    let back = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    let year = m < 3 ? y - 1 : y
+    let leaps = year / 4 - year / 100 + year / 400
+    let sum = year + leaps + back[m - 1] + d + 6
+    sum % 7
+}
+
+fn daysIn(y: Int, m: Int) -> Int =>
+    m == 2
+    ? (((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) ? 29 : 28)
+    : [4, 6, 9, 11].contains(m)
+    ? 30
+    : 31
+
+fn twoOf(n: Int) -> Str => n < 10 ? "0{n}" : "{n}"
+
+fn dayOf(y: Int, m: Int, d: Int) -> Str => "{y}-{twoOf(m)}-{twoOf(d)}"
+
+private View Month() {
+    inject Theme as t
+    inject Habit as habit
+    inject Desk as desk
+    // How many months from this one.
+    var off = 0
+
+    let y0 = desk.time.slice(0, 4).toInt() ?? 2027
+    let m0 = (desk.time.slice(5, 7).toInt() ?? 1) - 1 + off
+    let y = y0 + (m0 / 12.0).floor()
+    let m = (m0 % 12 + 12) % 12 + 1
+    let lead = columnOf(weekday(y, m, 1), habit.sunday)
+    let today = desk.time.slice(0, 10)
+
+    Column #[width: 288, gap: 4] {
+        Row #[align: center, pl: 10] {
+            Text((dayOf(y, m, 1)).formatDate("MMMM YYYY")) #[
+                typo: t.action,
+                color: t.ink100,
+                grow: 1,
+            ]
+            Tool(
+                icon: "chevron-left",
+                label: "The month before",
+                key: "[",
+                on_tap: { off = off - 1 },
+            )
+            Tool(
+                icon: "chevron-right",
+                label: "The month after",
+                key: "]",
+                on_tap: { off = off + 1 },
+            )
+        }
+        Grid #[columns: "repeat(7, 1fr)"] {
+            for name in weekNames(habit.sunday) {
+                Text(name) #[typo: t.labelMd, color: t.ink300, align: center, height: 26]
+            }
+            for i in 0..lead + daysIn(y, m) {
+                let d = i - lead + 1
+                Box #[height: 40, align: center, justify: center] {
+                    when d > 0 {
+                        Box #[
+                            width: 40,
+                            height: 40,
+                            radius: 20,
+                            align: center,
+                            justify: center,
+                            bg: t.lit1.alpha(dayOf(y, m, d) == today ? 1.0 : 0.0),
+                        ] {
+                            Text("{d}") #[typo: t.labelLg, color: t.ink100]
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private View Leave() {
+    inject Theme as t
+    inject Habit as habit
+    inject Desk as desk
+    inject Power as power
+    inject Keys as keys
+    inject Layer as layer
+    // What was pressed once and waits for the second.
+    var sure = ""
+
+    for name in sure == "" ? [] : [sure] key name { Ending(ms: 4000, on_end: { sure = "" }) }
+    let go = (name: Str) => {
+        if habit.sure && sure != name
+            && (name == "Turn off" || name == "Restart" || name == "Log out") {
+                sure = name
+            } else {
+                desk.panel = ""
+                match name {
+                    "Lock" => power.lock()
+                    "Sleep" => power.suspend()
+                    "Log out" => power.logOut()
+                    "Restart" => power.restart()
+                    else => power.powerOff()
+                }
+            }
+    }
+
+    Row #[gap: 4] {
+        for way in [
+            { name: "Lock", icon: "lock" },
+            { name: "Sleep", icon: "moon" },
+            { name: "Log out", icon: "open" },
+            { name: "Restart", icon: "repeat" },
+            { name: "Turn off", icon: "power" },
+        ] {
+            let ask = sure == way.name
+            Column #[
+                width: 78,
+                height: 80,
+                radius: 24,
+                gap: 8,
+                align: center,
+                justify: center,
+                bg: ask ? t.lit4 : t.paper000 with t.springPress,
+                a11y_role: button,
+                a11y_label: way.name,
+                tap => go(way.name),
+            ] as me {
+                on hover { bg: ask ? t.lit4 : t.paper200 }
+                on pressed { scale: 0.965 with t.springForm }
+                on focus_visible { outline: t.glowText1, outline_width: 2 }
+                when keys.on && keys.shown.contains(layer.name) {
+                    Overlay #[modal: false] {
+                        Box #[
+                            anchor_to: me,
+                            anchor_edge: below,
+                            anchor_align: center,
+                            anchor_gap: -13,
+                            interactive: false,
+                        ] {
+                            Mark(word: way.name, key: "", quick: false, on_press: { go(way.name) })
+                        }
+                    }
+                }
+                Glyph(
+                    name: way.icon,
+                    size: 24.0,
+                    color: way.name == "Turn off" ? t.glowText4 : t.ink200,
+                )
+                Text(ask ? "Again" : way.name) #[
+                    typo: t.labelMd,
+                    color: way.name == "Turn off" ? t.glowText4 : t.ink200,
+                ]
+            }
+        }
+    }
+}
+
+// How loud, or how bright, for a moment after it changes.
+View Level(s: Screen) {
+    inject Theme as t
+    inject Places as places
+    inject Heard as heard
+    inject Desk as desk
+    var shown = ""
+    var turn = 0
+    var ready = false
+
+    let loud = heard.output?.volume ?? 0.0
+    let bright = heard.lights.first()?.level ?? 0.0
+    let show = (what: Str) => {
+        if ready && desk.panel != "controls" {
+            shown = what
+            turn = turn + 1
+        }
+    }
+    let on = places.level == "across" ? facing(desk.lay.bar) : places.level
+    let flat = isFlat(on)
+    let edge = edgesOf(desk.lay.bar)
+    let deep = 62.0
+        + match on {
+            "left" => edge.left
+            "right" => edge.right
+            "top" => edge.top
+            else => edge.bottom
+        }
+    // Off the middle when it lies down, where the lines of an app are.
+    let x = flat ? s.width * 0.74 : on == "left" ? 0.0 : s.width - deep
+    let y = !flat ? (s.height - 236.0) / 2.0 : on == "top" ? 0.0 : s.height - deep
+    let outX = flat ? x : on == "left" ? -deep : s.width * 1.0
+    let outY = !flat ? y : on == "top" ? -deep : s.height * 1.0
+    let now = (shown == "loud" ? (heard.muted ? 0.0 : loud) : bright).min(1.0)
+    let icon = shown == "bright" ? "sun" : heard.muted ? "mute" : "volume"
+
+    after 1500ms => ready = true
+    on change(loud, heard.muted) => show("loud")
+    on change(bright) => show("bright")
+    for n in shown == "" ? [] : [turn] key n { Ending(on_end: { shown = "" }) }
+
+    when shown != "" {
+        Box #[
+            width: flat ? 236.0 : deep,
+            height: flat ? deep : 236.0,
+            p: (
+                on == "top" ? edge.top : 0,
+                on == "right" ? edge.right : 0,
+                on == "bottom" ? edge.bottom : 0,
+                on == "left" ? edge.left : 0,
+            ),
+            direction: flat ? row : column,
+            gap: 12,
+            align: center,
+            justify: center,
+            radius: match on {
+                "left" => (0, 30, 30, 0)
+                "right" => (30, 0, 0, 30)
+                "top" => (0, 0, 30, 30)
+                else => (30, 30, 0, 0)
+            },
+            bg: t.paper000,
+            interactive: false,
+            translate.x: x with t.springBecome,
+            translate.y: y with t.springBecome,
+        ] {
+            on enter { translate.x: outX, translate.y: outY }
+            on leave {
+                translate.x: outX with t.springBecome,
+                translate.y: outY with t.springBecome
+            }
+            when flat { Glyph(name: icon, size: 22.0) }
+            Box #[
+                width: flat ? 160 : 14,
+                height: flat ? 14 : 160,
+                radius: 7,
+                bg: t.surface3,
+                justify: end,
+            ] {
+                Box #[
+                    width: flat ? 160.0 * now : 14.0 with t.springPress,
+                    height: flat ? 14.0 : 160.0 * now with t.springPress,
+                    radius: 7,
+                    bg: t.glowText1,
+                ]
+            }
+            when !flat { Glyph(name: icon, size: 22.0) }
+        }
+    }
+}
+
+// Nothing but a moment that passes.
+View Ending(on_end: Fn(), ms: Int = 1400) { after ms * 1ms => on_end() }

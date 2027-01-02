@@ -82,7 +82,7 @@ fn a_branch_with_no_state_is_kept_and_one_with_state_gives_all_back() {
 /// can: a `let`, an argument memo, a `when` and a `for` with their branches and
 /// rows, and a lifecycle effect.
 const APP: &str = r#"
-View Detail(id: Str) {
+View Detail(id: Str, bind seen: Str, bind gone: Str) {
     let label = "item {id}"
     var on = true
     var parts = ["a", "b"]
@@ -100,7 +100,7 @@ View App() {
     var gone = ""
     NavStack(path: navPath) {
         route "/" { Text("home") }
-        route "/detail/:id" {|p| Detail(id: p.id) }
+        route "/detail/:id" {|p| Detail(id: p.id, bind seen: seen, bind gone: gone) }
     }
 }
 "#;
@@ -367,7 +367,7 @@ fn a_for_that_wobbles_keeps_its_rows_lowered() {
 #[test]
 fn a_mix_of_when_for_and_routes_keeps_every_screen_right() {
     let src = r#"
-View Item(id: Str) {
+View Item(id: Str, show: Bool, tags: List<Str>) {
     let tag = "item-{id}"
     when show { Text("{tag}!") } else { Text("{tag}?") }
     for n in tags { Text("{tag}:{n}") }
@@ -381,7 +381,7 @@ View App() {
         for r in rows { Text("row {r}") }
         NavStack(path: navPath) {
             route "/" { Text("home") }
-            route "/detail/:id" {|p| Item(id: p.id) }
+            route "/detail/:id" {|p| Item(id: p.id, show: show, tags: tags) }
         }
     }
 }

@@ -104,7 +104,7 @@ impl<'a> Lower<'a> {
         if attr.axis.is_some() {
             return Err((attr.span, "expected a plain property"));
         }
-        let (value, mover) = self.said(attr, course)?;
+        let (value, mover) = self.said(attr, course, env)?;
         let mover = mover.as_deref();
         let body = match field {
             "color" | "halo" => format!("Some(byld_color({}))", self.packed(value, mover, env)?),

@@ -1,0 +1,215 @@
+// Refraction Shell as elements of this app and not as a program of its own: what its
+// `Panel`s hold, drawn under the windows and over them. Nothing of it is changed here.
+
+// The screen that the shell is told of for one of ours: the one called the same, when the
+// screens are this session's, and else what there is of one in this window.
+fn mine(all: List<Screen>, name: Str) -> List<Screen> =>
+    (all.filter(s => s.name == name) + all.take(1)).take(1)
+
+fn whole(s: Screen, width: Float, height: Float) -> Screen => {
+    ..s,
+    width: width.round(),
+    height: height.round(),
+}
+
+// What it does once for all the screens: what it hears, the hour, its light and its keys.
+View ShellOnce() {
+    inject Theme as t
+    inject Desk as desk
+    inject Look as look
+    inject Places as places
+    inject Clock as clock
+    inject Keys as keys
+    inject Space as space
+    inject ClientWindows as windows
+
+    on mount => {
+        desk.dock = redocked(desk.dock, look.pinned, desk.bodies)
+        clock.minute() each now => desk.time = now
+    }
+    let dark = look.mode == "system"
+        ? window.system_dark
+        : look.mode == "hours"
+        ? darkAt(desk.time)
+        : look.mode == "dark"
+    on mount => t.dark = dark
+    on change(dark) => t.dark = dark
+
+    // Another wallpaper on each hour or each day, when it was asked for.
+    let turn = desk.time.slice(0, look.turns == "day" ? 10 : 13)
+    on change(turn) => {
+        if look.turns != "never" && landOf(look.wall) != none {
+            let list = ofSet(look.pool == "yours" ? "all" : look.pool)
+            let n = anySeed(desk.time, seedOf(look.wall))
+            let next = nextTo(list, "{landOf(look.wall)?.id ?? ""}/3", 1)
+            look.wall = "{landOf(next)?.id ?? "coast"}/{n}"
+        }
+    }
+
+    let lay: Lay = {
+        bar: places.bar,
+        tools: places.tools,
+        list: places.list,
+        opens: places.opens,
+    }
+    on mount => desk.lay = lay
+    on change(lay) => desk.lay = lay
+
+    // The sides its frame takes, and the dock, so that windows start inside them.
+    let edge = edgesOf(desk.lay.bar)
+    let reserve = () => {
+        space.edge = edge
+        windows.reserve(
+            edge.left.round(),
+            edge.top.round(),
+            edge.right.round(),
+            edge.bottom.round() + dockH,
+        )
+    }
+    on mount => reserve()
+    on change(edge) => reserve()
+
+    // Super shows the letters, held or pressed once, as Hyprland has it do when the shell is
+    // a program there.
+    on change(space.superHeld) => {
+        if space.superHeld {
+            keys.held = true
+            keys.on = true
+        }
+    }
+    on change(space.supers) => {
+        if keys.spent {
+            keys.spent = false
+        } else {
+            keys.on = !keys.on && !keys.held
+            keys.held = false
+        }
+    }
+}
+
+// Its wallpaper, and the apps left on the desktop.
+View UnderWindows(name: Str) {
+    inject Desk as desk
+
+    let w = window.width
+    let h = window.height
+    let on = mine(screens, name).first()?.name ?? ""
+
+    ZStack #[grow: 1, align_self: stretch, alignment: top_start] {
+        Wallpaper(width: w, height: h)
+        for b in desk.bodies.filter(b => b.low && b.screen == on) key b.id {
+            App(b: b, width: w, height: h)
+        }
+    }
+}
+
+// The frame and what comes out of it, and the apps over the windows.
+View OverWindows(name: Str) {
+    let w = window.width
+    let h = window.height
+
+    for s in mine(screens, name).map(s => whole(s, w, h)) key s.name {
+        OverWindowsOf(s: s)
+    }
+}
+
+private View OverWindowsOf(s: Screen) {
+    inject Desk as desk
+    inject Hello as hello
+
+    let w = s.width * 1.0
+    let h = s.height * 1.0
+    let here = desk.bodies.filter(b => b.screen == s.name && !b.low)
+
+    ZStack #[grow: 1, align_self: stretch, alignment: top_start] {
+        // One of the screens hears the system for all of them.
+        when s.name == (screens.first()?.name ?? "") {
+            ShellOnce()
+            Listener()
+            Hearing()
+            Ringer()
+            Voicing()
+            Shutter()
+            TerminalFinder()
+            Keeping(s: s)
+            KeyReader()
+        }
+        when here.any(b => b.full) { Quiet(name: s.name, width: w, height: h) }
+        for b in here key b.id { App(b: b, width: w, height: h) }
+        when desk.panelOn == s.name && desk.panel != "" {
+            // A press out of what is waiting for an answer puts it away.
+            Box #[grow: 1, align_self: stretch, pointer_down => desk.panel = ""]
+        }
+        when desk.asking == s.name { Hush(s: s) }
+        Frame(s: s)
+        when desk.asking == s.name { Launcher(s: s) }
+        Bar(s: s)
+        when hello.done { Notes(s: s) }
+        Menus(s: s)
+        when !hello.done { Welcome(s: s) }
+        Greeting(s: s)
+    }
+}
+
+// The wallpaper, which comes over the one before as if it came nearer.
+private View Wallpaper(width: Float, height: Float) {
+    inject Look as look
+
+    for now in look.wall == "" ? [] : [look.wall] key landOf(now)?.id ?? now {
+        ZStack #[
+            width: width,
+            height: height,
+            alignment: top_start,
+            interactive: false,
+            opacity: 1.0 with anim.ease(420ms),
+            scale: 1.0 with anim.easeOut(620ms),
+        ] {
+            on enter { opacity: 0.0, scale: 1.06 }
+            on leave { opacity: 1.0 }
+            Backdrop(name: now, w: width, h: height)
+        }
+    }
+}
+
+// What is behind an app that fills the screen, over the windows.
+private View Quiet(name: Str, width: Float, height: Float) {
+    inject Theme as t
+    inject Look as look
+    inject Desk as desk
+    inject Keys as keys
+    var far = 1.0
+
+    let id = front(desk.bodies, name)?.id ?? ""
+    // The one that chooses the wallpaper shows it.
+    let shows = id == "walls"
+
+    when look.behind != "clear" || shows {
+        ZStack #[
+            width: width,
+            height: height,
+            alignment: top_start,
+            opacity: 1.0 with anim.ease(320ms),
+            pointer_down => {},
+            pinch(e) => {
+                far = (e.phase == "began" ? 1.0 : far) * e.scale
+                if e.phase == "ended" && far < 0.8 { desk.bodies = smaller(desk.bodies, id) }
+            },
+            swipe(e) => {
+                if e.phase == "ended" && e.progress > 0.03 {
+                    if e.direction == "down" { desk.bodies = smaller(desk.bodies, id) }
+                    if e.direction == "left" { keys.stroke = "]" }
+                    if e.direction == "right" { keys.stroke = "[" }
+                }
+            },
+        ] {
+            on enter { opacity: 0.0 }
+            on leave { opacity: 0.0 with anim.ease(240ms) }
+            Box #[
+                width: width,
+                height: height,
+                bg: look.behind == "veil" && !shows ? t.surface3.alpha(0.86) : t.surface3,
+            ]
+            when look.behind != "veil" || shows { Wallpaper(width: width, height: height) }
+        }
+    }
+}

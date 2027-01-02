@@ -10,6 +10,7 @@ mod backdrop_readback;
 mod border_gap_readback;
 mod canvas_fill_readback;
 mod canvas_shape_readback;
+mod capture_readback;
 mod clip_mask_readback;
 mod clip_path_readback;
 mod colour_truth_readback;

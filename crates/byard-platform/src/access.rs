@@ -193,14 +193,16 @@ fn set_position(out: &mut Node, p: AccessPosition) {
 
 /// One element as an AccessKit node, with its children as the tree gave them.
 fn node(n: &AccessNode, children: Vec<NodeId>) -> Node {
-    // RFC-0064: AccessKit has a role of its own for a field of several lines.
-    let mut out = Node::new(
-        if n.role == AccessRole::TextInput && n.flags.contains(AccessFlags::MULTILINE) {
-            Role::MultilineTextInput
-        } else {
-            role(n.role)
-        },
-    );
+    // AccessKit has a role of its own for a field of several lines (RFC-0064)
+    // and for one that holds a password.
+    let field = n.role == AccessRole::TextInput;
+    let mut out = Node::new(if field && n.flags.contains(AccessFlags::SECRET) {
+        Role::PasswordInput
+    } else if field && n.flags.contains(AccessFlags::MULTILINE) {
+        Role::MultilineTextInput
+    } else {
+        role(n.role)
+    });
     out.set_bounds(rect(n.bounds));
     if let Some(name) = &n.name {
         // A label's text is its value to AccessKit; everything else is named.

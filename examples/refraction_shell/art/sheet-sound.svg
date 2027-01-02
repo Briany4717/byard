@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="sheet-sound">
+<defs>
+<linearGradient id="b" x1="0.15" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#ff7a8a"/><stop offset="1" stop-color="#e0153f"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="0.55" stop-color="#ffd0d8" stop-opacity="0.34"/><stop offset="1" stop-color="#ff7a8a" stop-opacity="0.34"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0.8"/></linearGradient>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="8"/></filter>
+<filter id="d" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<clipPath id="g"><path d="M132 118H192C215.2 118 234 136.8 234 160V200C234 223.2 215.2 242 192 242H132C108.8 242 90 223.2 90 200V160C90 136.8 108.8 118 132 118Z"/></clipPath>
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><g fill="#fff"><path d="M70 14H130Q142 14 150 22L188 60Q196 68 196 80V190Q196 230 156 230H70Q30 230 30 190V54Q30 14 70 14Z"/></g></mask>
+</defs>
+<g><path d="M70 14H130Q142 14 150 22L188 60Q196 68 196 80V190Q196 230 156 230H70Q30 230 30 190V54Q30 14 70 14Z" fill="url(#b)"/></g>
+<g mask="url(#m)"><path d="M132 118H192C215.2 118 234 136.8 234 160V200C234 223.2 215.2 242 192 242H132C108.8 242 90 223.2 90 200V160C90 136.8 108.8 118 132 118Z" transform="translate(0 8)" fill="#e0153f" opacity="0.5" filter="url(#d)"/></g>
+<g clip-path="url(#g)"><path d="M132 118H192C215.2 118 234 136.8 234 160V200C234 223.2 215.2 242 192 242H132C108.8 242 90 223.2 90 200V160C90 136.8 108.8 118 132 118Z" fill="#ffd0d8" opacity="0.92"/><g filter="url(#s)" opacity="1.0"><g transform="translate(142 136) scale(1) translate(-128 -128)"><path d="M70 14H130Q142 14 150 22L188 60Q196 68 196 80V190Q196 230 156 230H70Q30 230 30 190V54Q30 14 70 14Z" fill="url(#b)"/></g></g><path d="M132 118H192C215.2 118 234 136.8 234 160V200C234 223.2 215.2 242 192 242H132C108.8 242 90 223.2 90 200V160C90 136.8 108.8 118 132 118Z" fill="url(#t)"/><path d="M132 118H192C215.2 118 234 136.8 234 160V200C234 223.2 215.2 242 192 242H132C108.8 242 90 223.2 90 200V160C90 136.8 108.8 118 132 118Z" fill="none" stroke="url(#r)" stroke-width="9"/></g>
+<path d="M126 170V190M150 148V212M174 160V200M198 172V188" fill="none" stroke="#fff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" opacity="1.0"/>
+</svg>

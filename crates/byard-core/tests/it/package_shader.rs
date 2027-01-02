@@ -341,6 +341,7 @@ fn a_layer_written_on_a_frame_nobody_rendered_is_still_written() {
 
     // The frame that carries the writes, published and never rendered.
     let mut skipped = RenderFrame::new();
+    skipped.set_version(1);
     skipped.render_native(NativeViewId::new(0), &mut view, layout);
     // The next frame: the view has already written, so it only draws.
     let mut next = RenderFrame::new();
@@ -349,7 +350,7 @@ fn a_layer_written_on_a_frame_nobody_rendered_is_still_written() {
         next.native_textures().is_empty(),
         "it writes its layers once"
     );
-    next.merge_dirty_from(&skipped);
+    next.merge_dirty_from(&skipped, 0);
     next.request_full_redraw();
 
     let image = render_image(&mut enc, &device, &queue, &next);

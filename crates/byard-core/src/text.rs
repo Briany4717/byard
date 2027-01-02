@@ -13,8 +13,10 @@ mod system;
 #[path = "text/page.rs"]
 mod system;
 
+mod laid;
 mod run;
 
+pub use laid::{LaidText, TextHit, TextSpan};
 pub use run::Axes;
 pub(crate) use run::Run;
 
@@ -974,6 +976,24 @@ impl Installed {
         let near = self.weights.iter().min_by_key(|w| w.abs_diff(wanted));
         near.copied().unwrap_or(wanted)
     }
+}
+
+/// The family the system writes code in, by the name its files give it, or any
+/// whose letters are all as wide when that one is not installed. `None` on a
+/// computer with no such family.
+#[must_use]
+pub fn monospace_family() -> Option<Arc<str>> {
+    static FAMILY: std::sync::OnceLock<Option<Arc<str>>> = std::sync::OnceLock::new();
+    let found = FAMILY.get_or_init(|| {
+        let wanted = system_fonts().1.family_name(&Family::Monospace);
+        Installed::find(wanted)
+            .map(|installed| installed.family)
+            .or_else(|| {
+                let first = installed_families(true).into_iter().next();
+                first.map(Arc::from)
+            })
+    });
+    found.as_ref().map(Arc::clone)
 }
 
 /// The names of the families of this computer, in order: those whose letters are

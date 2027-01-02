@@ -552,7 +552,7 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
         if let Expr::Animated { value, .. } = expr {
-            let mover = self.alone(expr)?;
+            let mover = self.alone(expr, env)?;
             return self.one(value, mover.as_ref(), env);
         }
         if is_keyframes_call(expr) {
@@ -581,7 +581,7 @@ impl<'a> Lower<'a> {
         course: &Course<'a>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
-        let (value, mover) = self.said(attr, course)?;
+        let (value, mover) = self.said(attr, course, env)?;
         self.one(value, mover.as_deref(), env)
     }
 
@@ -594,7 +594,7 @@ impl<'a> Lower<'a> {
         env: &Bindings<'a>,
         unsaid: &str,
     ) -> Result<String, Failure> {
-        let (value, mover) = self.said(attr, course)?;
+        let (value, mover) = self.said(attr, course, env)?;
         if mover.is_none() && !is_keyframes_call(value) {
             let read = self.expressions.compile_in(value, &env.values, None)?;
             if read.optional && matches!(read.kind, Kind::Int | Kind::Float) {
@@ -612,7 +612,7 @@ impl<'a> Lower<'a> {
         course: &Course<'a>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
-        let (value, mover) = self.said(attr, course)?;
+        let (value, mover) = self.said(attr, course, env)?;
         if mover.is_none() {
             return self.choose(value, env, &mut |this, value| match token(value) {
                 Some("none") => Ok("None".to_owned()),
@@ -631,7 +631,7 @@ impl<'a> Lower<'a> {
         course: &Course<'a>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
-        let (value, mover) = self.said(attr, course)?;
+        let (value, mover) = self.said(attr, course, env)?;
         if mover.is_none()
             && let Some(code) = self.maybe(value, env)?
         {
@@ -661,7 +661,7 @@ impl<'a> Lower<'a> {
         course: &Course<'a>,
         env: &Bindings<'a>,
     ) -> Result<String, Failure> {
-        let (value, mover) = self.said(attr, course)?;
+        let (value, mover) = self.said(attr, course, env)?;
         let corners = self.corners(value, env)?;
         self.moved(mover.as_deref(), Parts::Quad, corners, env)
     }
@@ -1063,7 +1063,7 @@ impl<'a> Lower<'a> {
     ) -> Result<(), Failure> {
         let written = base.or_else(|| over.first().map(|&(_, attr)| attr));
         self.laid = written.is_some_and(|attr| is_measured(attr.name.as_str()));
-        let course = self.course(base, over)?;
+        let course = self.course(base, over, env)?;
         let mut step: Option<(bool, String)> = None;
         let all = base.map(|attr| (None, attr)).into_iter();
         let all = all.chain(over.iter().map(|&(cond, attr)| (Some(cond), attr)));
@@ -1124,7 +1124,7 @@ impl<'a> Lower<'a> {
             if name == "shadow"
                 && matches!(role, Role::Container(_) | Role::Button | Role::TextField)
             {
-                let (value, mover) = self.said(attr, &course)?;
+                let (value, mover) = self.said(attr, &course, env)?;
                 let cast = self.shadows(value, mover.as_deref(), env)?;
                 drawing.shadows = match cond {
                     None => cast,
@@ -1145,7 +1145,7 @@ impl<'a> Lower<'a> {
                 continue;
             };
             let now = if mask == [true; 4] {
-                let (value, mover) = self.said(attr, &course)?;
+                let (value, mover) = self.said(attr, &course, env)?;
                 let sides = self.spacing(value, env)?;
                 let sides = self.moved(mover.as_deref(), Parts::Quad, sides, env)?;
                 format!("s = {sides};")

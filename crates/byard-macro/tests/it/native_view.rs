@@ -28,6 +28,8 @@ struct Chart {
     /// layout attribute.
     #[prop(layout)]
     bars: i32,
+    #[prop]
+    legend: Vec<String>,
     #[event]
     point_hover: (),
     /// Not a prop: state the widget keeps for itself, which the macro must
@@ -73,6 +75,7 @@ fn the_struct_comes_out_the_other_side_unchanged() {
         origin: (1.0, 2.0),
         smooth: true,
         bars: 7,
+        legend: vec![String::from("one")],
         point_hover: (),
         hovered: Some(3),
     };
@@ -89,7 +92,9 @@ fn the_catalog_entry_is_read_off_the_declaration() {
     let names: Vec<&str> = info.props.iter().map(|p| p.name).collect();
     assert_eq!(
         names,
-        vec!["data", "stroke", "title", "origin", "smooth", "bars"],
+        vec![
+            "data", "stroke", "title", "origin", "smooth", "bars", "legend"
+        ],
         "every `#[prop]`, in declaration order, and nothing else"
     );
 
@@ -103,13 +108,14 @@ fn the_catalog_entry_is_read_off_the_declaration() {
             NativePropType::Vec2,
             NativePropType::Bool,
             NativePropType::Int,
+            NativePropType::Strs,
         ]
     );
 
     let layout: Vec<bool> = info.props.iter().map(|p| p.layout).collect();
     assert_eq!(
         layout,
-        vec![false, false, false, false, false, true],
+        vec![false, false, false, false, false, true, false],
         "only `#[prop(layout)]` reaches layout"
     );
 

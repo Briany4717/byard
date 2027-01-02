@@ -2109,6 +2109,29 @@ impl Engine {
         self.primary_frame()?.surrounding()
     }
 
+    /// The latest frame of `id`, when it has not been drawn: for a host that
+    /// has somebody else draw it (RFC-0097).
+    #[cfg(feature = "scene")]
+    #[must_use]
+    pub fn undrawn_frame(&self, id: SurfaceId) -> Option<Arc<crate::frame::RenderFrame>> {
+        self.relay.undrawn(id)
+    }
+
+    /// Counts the frame `version` of `id` as drawn, as drawing it here does.
+    #[cfg(feature = "scene")]
+    pub fn mark_drawn(&self, id: SurfaceId, version: u64) {
+        self.relay.mark_rendered_for(id, version);
+    }
+
+    /// Tells the view that kept a texture that it is no more, as the graphics
+    /// card does when it has no room.
+    #[cfg(feature = "scene")]
+    pub fn lose_texture(&self, lost: crate::render::TextureLost) {
+        // With no program left nobody misses it.
+        let _ = self.relay.texture_lost_sender().send(lost);
+        self.relay.wake_logic();
+    }
+
     /// The pointer cursor resolved by the latest published frame (RFC-0073 §4).
     /// The platform reads it after each redraw and applies it only when it
     /// changes.

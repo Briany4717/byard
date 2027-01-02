@@ -121,6 +121,9 @@ notifications = ["runtime-io"]
 # RFC-0080 §14: controllers running in another process over stdin/stdout JSON lines.
 # Opt-in so an app with no `[controllers]` table pays nothing for it.
 process-controllers = ["runtime-io", "json"]
+# RFC-0097: a program drawn in a panel of another, which runs in a process of
+# its own. Both ends of it, in `scene`.
+scene = []
 # RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
 # DXGI shared handle). Opt-in; nothing of it is compiled when off.
 # External textures that participate in platform-view placement.

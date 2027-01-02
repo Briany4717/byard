@@ -50,7 +50,7 @@ impl Bar {
             .extend(&mut setup)
             .unwrap();
         let mut registry = ControllerRegistry::new();
-        for service in setup.into_parts().0 {
+        for service in setup.into_parts().controllers {
             registry.insert(service);
         }
 

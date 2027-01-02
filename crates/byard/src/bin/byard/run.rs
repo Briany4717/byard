@@ -23,7 +23,10 @@ pub(crate) fn project(run: Run) -> Result<(), String> {
         desktop,
     } = run;
     let mut services = byard_desktop::services();
-    if let Some(instance) = only_one(&name, replace)? {
+    // In panels there may be several of one project.
+    if !byard::is_inside()
+        && let Some(instance) = only_one(&name, replace)?
+    {
         services = services.of(instance);
     }
     let app = App::new(&entry).hot_reload(true).of_project(name);

@@ -34,7 +34,8 @@ use crate::code::render::{
     Draw, Drawn, Geom, Glide, Renderer, TEXT_GAP, content_size, look::Bars, paint, thumb, to_mapped,
 };
 
-use super::editing::{SharedClipboard, SharedMeasurer};
+use super::editing::SharedMeasurer;
+use byard_core::SharedClipboard;
 
 use super::scroll::WheelTurns;
 use super::{Interpreter, WheelHandler};

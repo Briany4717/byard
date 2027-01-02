@@ -695,7 +695,10 @@ impl Interpreter {
         {
             caret.x += drawn.x;
             caret.y += drawn.y;
-            frame.set_text_input(byard_core::frame::TextInputState { caret });
+            frame.set_text_input(byard_core::frame::TextInputState {
+                caret,
+                secret: false,
+            });
             frame.set_surrounding(context);
         }
     }

@@ -399,6 +399,8 @@ pub(crate) struct TargetState {
     /// rect must keep repainting until the last frame *after* it fades, the
     /// previous-bounds union is what erases the final frame of ink.
     last_ripple_bounds: Vec<Rect>,
+    /// Who waits for a copy of what this surface shows.
+    captures: Vec<crate::render::CaptureRequest>,
     /// Previous-frame bounds of every `BackdropInstance` (RFC-0023 §2), same
     /// contract. A backdrop re-samples the scene behind it whenever anything
     /// in the frame changed, so its pane is treated always-dirty like solids.
@@ -504,6 +506,8 @@ pub struct EncoderSubsystem {
     device_lost: Arc<device_loss::DeviceLoss>,
     /// Producer notifications due when the latest encoded frame finishes.
     /// Delivered by `Queue::on_submitted_work_done` in `submit`.
+    /// The copies of the window that were asked for.
+    captures: crate::render::capture::Captures,
     #[cfg(feature = "external-textures")]
     pending_external_completions: Vec<(
         Arc<crate::render::external::ExternalChainInner>,
@@ -854,6 +858,7 @@ impl EncoderSubsystem {
             #[cfg(feature = "external-textures")]
             external_support,
             device_lost,
+            captures: crate::render::capture::Captures::default(),
             #[cfg(feature = "external-textures")]
             pending_external_completions: Vec::new(),
             texture_lost_tx: None,
@@ -893,6 +898,7 @@ impl EncoderSubsystem {
                 last_decorated_bounds: Vec::new(),
                 last_canvas_bounds: Vec::new(),
                 last_ripple_bounds: Vec::new(),
+                captures: Vec::new(),
                 last_backdrop_bounds: Vec::new(),
                 last_texture_bounds: Vec::new(),
                 last_relay_version: 0,
@@ -1040,6 +1046,7 @@ impl EncoderSubsystem {
             last_decorated_bounds: Vec::new(),
             last_canvas_bounds: Vec::new(),
             last_ripple_bounds: Vec::new(),
+            captures: Vec::new(),
             last_backdrop_bounds: Vec::new(),
             last_texture_bounds: Vec::new(),
             last_relay_version: 0,
@@ -1297,10 +1304,13 @@ impl EncoderSubsystem {
         // flushed, so a rise here is the honest place to look for upload cost
         // that the pipelines themselves do not pay.
         crate::profile_scope!("encode.submit");
-        #[cfg(not(feature = "external-textures"))]
-        self.queue.submit(std::iter::once(buffer));
-        #[cfg(feature = "external-textures")]
+        #[cfg_attr(target_family = "wasm", allow(unused_variables))]
         let submission = self.queue.submit(std::iter::once(buffer));
+        #[cfg_attr(
+            any(not(feature = "external-textures"), target_family = "wasm"),
+            allow(unused_mut, unused_variables)
+        )]
+        let mut waits = self.captures.read();
         #[cfg(feature = "external-textures")]
         if !self.pending_external_completions.is_empty() {
             let releases = std::mem::take(&mut self.pending_external_completions);
@@ -1319,15 +1329,19 @@ impl EncoderSubsystem {
             // A foreign producer may wait for this callback before it sends
             // a frame that could make Byard submit again. Drive wgpu's
             // callbacks on the I/O pool, never by waiting on the renderer.
-            if drives_producer && let Some(io) = &self.io {
-                let device = Arc::clone(&self.device);
-                io.handle.spawn_blocking(move || {
-                    let _ = device.poll(wgpu::PollType::Wait {
-                        submission_index: Some(submission),
-                        timeout: Some(std::time::Duration::from_secs(5)),
-                    });
+            waits |= drives_producer;
+        }
+        // Who asked for a copy of the window waits for it the same way, and the next
+        // frame may be far. A page is called by itself.
+        #[cfg(not(target_family = "wasm"))]
+        if waits && let Some(io) = &self.io {
+            let device = Arc::clone(&self.device);
+            io.handle.spawn_blocking(move || {
+                let _ = device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(submission),
+                    timeout: Some(std::time::Duration::from_secs(5)),
                 });
-            }
+            });
         }
         if self.gpu_timing_pending {
             self.gpu_timing_pending = false;
@@ -1660,6 +1674,9 @@ impl EncoderSubsystem {
                         self.release_frame_target(id);
                         #[cfg(feature = "external-textures")]
                         self.external_textures.release(id, &self.queue);
+                    }
+                    crate::render::OwnedTextureSource::Capture(request) => {
+                        self.t.captures.push(request.clone());
                     }
                     crate::render::OwnedTextureSource::ReleaseView { view } => {
                         self.persistent_textures.release_view(*view);
@@ -2119,6 +2136,14 @@ impl EncoderSubsystem {
                 },
             );
         }
+
+        self.captures.copy(
+            &mut self.t.captures,
+            should_draw,
+            &self.device,
+            &mut encoder,
+            &persistent.color,
+        );
 
         self.last_vectors.clear();
         self.last_vectors.extend_from_slice(vectors);

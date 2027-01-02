@@ -1850,9 +1850,9 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
 /// flyTo = { args = ["float", "float"], returns = "bool" }
 /// ```
 ///
-/// A property's type is one of `int`, `float`, `bool`, `str`, `color`, `vec2`
-/// or `floats`. `layout = true` says a change to it can change the element's
-/// size, which is what the Rust side's `#[prop(layout)]` says. `events` lists
+/// A property's type is one of `int`, `float`, `bool`, `str`, `color`, `vec2`,
+/// `floats` or `strs`. `layout = true` says a change to it can change the
+/// element's size, which is what the Rust side's `#[prop(layout)]` says. `events` lists
 /// the events the element raises, which a handler in `byld` may name. A
 /// command's `args` are those types, and its `returns` is one of them or
 /// `unit`.
@@ -1882,7 +1882,7 @@ fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<ViewDeclar
         Some(ty) => Ok(ty),
         None => Err(err(format!(
             "`{view}.{prop}`: unknown type `{written}` (one of int, float, bool, str, color, \
-             vec2, floats)"
+             vec2, floats, strs)"
         ))),
     };
     let mut out = Vec::new();
@@ -1972,6 +1972,7 @@ fn native_type(written: &str) -> Option<byard_core::render::registry::NativeProp
         "color" => Some(NativePropType::Color),
         "vec2" => Some(NativePropType::Vec2),
         "floats" => Some(NativePropType::Floats),
+        "strs" => Some(NativePropType::Strs),
         _ => None,
     }
 }
@@ -2023,7 +2024,7 @@ fn parse_commands(
                     native_type(written).ok_or_else(|| {
                         err(format!(
                             "`{view}.commands.{name}`: unknown argument type `{written}` \
-                             (one of int, float, bool, str, color, vec2, floats)"
+                             (one of int, float, bool, str, color, vec2, floats, strs)"
                         ))
                     })
                 })
@@ -2047,7 +2048,7 @@ fn parse_commands(
                 Some(native_type(written).ok_or_else(|| {
                     err(format!(
                         "`{view}.commands.{name}`: unknown return type `{written}` \
-                         (one of int, float, bool, str, color, vec2, floats, unit)"
+                         (one of int, float, bool, str, color, vec2, floats, strs, unit)"
                     ))
                 })?)
             }

@@ -1,0 +1,100 @@
+// What the system says, heard once for the whole shell and read from here by the bar, the
+// panels and Settings.
+
+type Net = { id: Str, name: Str, bars: Int, secure: Bool, known: Bool, active: Bool }
+type Link = { kind: Str, name: Str, bars: Int, vpn: Bool }
+type Gadget = { id: Str, name: Str, icon: Str, connected: Bool, paired: Bool, level: Float? }
+type Sound = { id: Str, name: Str, kind: Str, volume: Float, muted: Bool, default: Bool }
+type Voice = { id: Str, app: Str, title: Str, icon: Str, volume: Float, muted: Bool }
+enum Charge { charging, discharging, full, holding, unknown }
+
+enum ServiceState { starting, ready, missing, taken, unsupported, denied }
+
+type Cell = { id: Str, name: Str, kind: Str, level: Float, charge: Charge }
+type Ways = { active: Str, all: List<Str> }
+type Light = { id: Str, screen: Str?, level: Float }
+type NoteAct = { id: Str, label: Str }
+type Note = {
+    id: Str,
+    app: Str,
+    icon: Str,
+    image: Str?,
+    summary: Str,
+    body: Str,
+    actions: List<NoteAct>,
+    fresh: Bool,
+}
+
+store Heard {
+    link: Link? = none,
+    // Whether the connection is not by radio.
+    wired: Bool = false,
+    wifi: Bool = false,
+    hasWifi: Bool = false,
+    bluetooth: Bool = false,
+    hasBluetooth: Bool = false,
+    gadgets: List<Gadget> = [],
+    output: Sound? = none,
+    input: Sound? = none,
+    outputs: List<Sound> = [],
+    inputs: List<Sound> = [],
+    voices: List<Voice> = [],
+    muted: Bool = false,
+    // From 0 to 1, or under 0 without one.
+    battery: Float = -1.0,
+    cell: Cell? = none,
+    ways: Ways? = none,
+    lights: List<Light> = [],
+    notes: List<Note> = [],
+    // Who has the notifications when it is not this shell.
+    notesOwner: Str = "",
+    user: Str = "",
+}
+
+View Listener() {
+    inject Heard as heard
+    inject Network as network
+    inject Bluetooth as bluetooth
+    inject Audio as audio
+    inject Power as power
+    inject Notifications as notifications
+    inject Processes as processes
+    inject Place as place
+
+    on mount => {
+        network.connection() each now => {
+            heard.link = now
+            heard.wired = now != none && (now?.kind ?? "") != "wifi"
+        }
+        network.radio() each now => {
+            heard.wifi = now ?? false
+            heard.hasWifi = now != none
+        }
+        bluetooth.radio() each now => {
+            heard.bluetooth = now ?? false
+            heard.hasBluetooth = now != none
+        }
+        bluetooth.devices() each now => heard.gadgets = now
+        audio.output() each now => {
+            heard.output = now
+            heard.muted = now?.muted ?? false
+        }
+        audio.input() each now => heard.input = now
+        audio.outputs() each now => heard.outputs = now
+        audio.inputs() each now => heard.inputs = now
+        audio.playing() each now => heard.voices = now
+        power.battery() each now => {
+            heard.cell = now
+            heard.battery = now?.level ?? -1.0
+        }
+        power.profiles() each now => heard.ways = now
+        power.backlights() each now => heard.lights = now
+        notifications.list() each now => heard.notes = now
+        notifications.status() each now => heard.notesOwner = now.state == ServiceState.taken
+            ? now.owner ?? ""
+            : ""
+        // Pictures are read by their whole path.
+        processes.run(["pwd"], { cwd: "~" }) ok r => place.root = r.stdout.trim()
+        processes.run(["id", "-un"]) ok r => heard.user = r.stdout.trim()
+    }
+}

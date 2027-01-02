@@ -9,3 +9,32 @@
 # this list, write it again and read the diff:
 #
 #     BYARD_BLESS=1 cargo test -p byard-cli --test it aot::equivalence
+
+`ClientWindows` has no descriptor: run `byard controllers`: `inject`
+    examples/compositor
+
+unsupported native event: `time`
+    docs/guide/src/desktop.md#video
+
+unsupported native event: `title`
+    docs/guide/src/desktop.md#an-app-in-a-panel
+    docs/guide/src/desktop.md#terminal
+    examples/shell_controls
+
+unsupported native method: `kind`
+    examples/refraction_shell
+
+unsupported native property: `caret`
+    docs/guide/src/controls.md#a-caret-your-program-moves
+
+unsupported native property: `input`
+    docs/guide/src/layout.md#passing-the-pointer-through
+
+unsupported native property: `secret`
+    docs/guide/src/controls.md#a-password
+    docs/guide/src/desktop.md#login
+
+unsupported native property: `selectable`
+    docs/guide/src/desktop.md#mail
+    docs/guide/src/layout.md#grow-1-takes-the-room-left-in-its-row-after-its-own-size-as-a-box-does-so
+    examples/shell_controls/apps/notas

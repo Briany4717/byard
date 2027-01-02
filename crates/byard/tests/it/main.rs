@@ -5,6 +5,8 @@ mod controller_contract;
 #[cfg(feature = "external-textures")]
 mod external_texture;
 mod host_value;
+#[cfg(all(unix, feature = "cli"))]
+mod inside;
 #[cfg(feature = "cli")]
 mod run;
 mod shot;

@@ -143,6 +143,16 @@ impl Interpreter {
             None
         };
         let around = self.scroll_parent;
+        let piece_of = self.piece_of;
+        if piece_of.is_some()
+            && !matches!(
+                node,
+                RenderNode::Box { .. } | RenderNode::Spacer { .. } | RenderNode::Overlay { .. }
+            )
+            && let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node)
+        {
+            self.note_piece(rect, &inherited_transform, cull_clip);
+        }
         // RFC-0084 §5: a fusing container fuses its own children only, and the
         // walk's depth is how a child knows it is one.
         self.paint_level = self.paint_level.saturating_add(1);
@@ -162,6 +172,7 @@ impl Interpreter {
         );
         self.paint_level = self.paint_level.saturating_sub(1);
         self.scroll_parent = around;
+        self.piece_of = piece_of;
         if let Some(saved) = recorded {
             self.inspect_leave(saved);
         }
@@ -563,24 +574,34 @@ impl Interpreter {
                             }
                         }
                     }
-                    frame.push_text_wrapped(
-                        byard_core::TextLine {
-                            align,
-                            max_lines,
-                            ellipsis,
-                            x: anchor[0],
-                            y: anchor[1],
-                            text,
-                            font_size: scaled_size,
-                            weight: face.weight,
-                            spacing: face.spacing,
-                            family,
-                            variations,
-                            color: rgba,
-                            dirty: true,
-                        },
-                        wrap_w,
-                    );
+                    let line = byard_core::TextLine {
+                        align,
+                        max_lines,
+                        ellipsis,
+                        x: anchor[0],
+                        y: anchor[1],
+                        text,
+                        font_size: scaled_size,
+                        weight: face.weight,
+                        spacing: face.spacing,
+                        family,
+                        variations,
+                        color: rgba,
+                        dirty: true,
+                    };
+                    let selects = elem_idx.filter(|_| self.is_selectable(attrs)).map(|elem| {
+                        super::reading::Drawn {
+                            elem,
+                            at: [rect.x + pad.left, rect.y + pad.top],
+                            transform,
+                            wrap: wrap_w,
+                        }
+                    });
+                    let look = selects.map(|drawn| {
+                        self.paint_picked(attrs, &line, drawn, text_opacity, frame);
+                        (drawn, super::reading::look_of(&line))
+                    });
+                    frame.push_text_wrapped(line, wrap_w);
                     let scale = transform.uniform_scale();
                     let tall = (rect.height - pad.top - pad.bottom).max(0.0);
                     frame.size_last_text(room * scale, tall * scale);
@@ -611,6 +632,10 @@ impl Interpreter {
                         cull_clip,
                         None,
                     );
+                    if let Some((drawn, look)) = look {
+                        let hit_rect = scrolled_hit_rect(self_rect, scroll_shift, cull_clip);
+                        self.register_reading(*content, look, drawn, hit_rect);
+                    }
                     let has_events = attrs
                         .iter()
                         .any(|a| matches!(a.kind, AttrKind::Event { .. }));
@@ -772,6 +797,9 @@ impl Interpreter {
                     if self.inspect.recording {
                         let r = current_rect;
                         self.inspect_transform(&transform, [r.x, r.y, r.w, r.h]);
+                    }
+                    if self.piece_of.is_some() && is_a_piece(name.as_str(), paint_attrs) {
+                        self.note_piece(rect, &transform, cull_clip);
                     }
                     let bg = self.eval_color_prop(paint_attrs, "bg");
                     let radii = self.resolve_radii(paint_attrs, "radius");
@@ -1584,6 +1612,10 @@ impl Interpreter {
                         );
                         let parent = self.scroll_parent;
                         self.scroll_parent = Some(self.scroll_targets.len());
+                        let content_only = Self::enum_prop(attrs, "input") == Some("content");
+                        if content_only {
+                            self.piece_of = Some(self.scroll_targets.len());
+                        }
                         // A view that is itself scrolled away takes no pointer
                         // where it is not shown, and one on its way out none.
                         let mut rect = scrolled_hit_rect(view, (0.0, 0.0), cull_clip);
@@ -1599,6 +1631,7 @@ impl Interpreter {
                         self.note_wheel(area, WheelTurns::View);
                         self.scroll_targets.push(ScrollTarget {
                             rect,
+                            content_only,
                             view,
                             frame: moved,
                             drawn_at,
@@ -2195,6 +2228,76 @@ impl Interpreter {
                         rect.width,
                         rect.height,
                     );
+                    let mut raised = Vec::new();
+                    if let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) {
+                        if entry.wake_slot.take_dirty() {
+                            self.wake_state.last_tick_woken = true;
+                        }
+                        if self.surfaces.is_some() {
+                            self.rendered_native_slots.push(*slot);
+                        }
+                        // What is scrolled, moved or scaled round a view takes
+                        // it along, as it does an `Image`. What it draws can't
+                        // be turned.
+                        let drawn_at = inherited_transform.apply_point([rect.x, rect.y]);
+                        let outcome = frame.render_native_in(
+                            entry.id,
+                            entry.view.as_mut(),
+                            byard_core::render::Layout::new([
+                                drawn_at[0],
+                                drawn_at[1],
+                                rect.width * inherited_transform.scale[0],
+                                rect.height * inherited_transform.scale[1],
+                            ]),
+                            byard_core::render::NativeHost {
+                                measurer: Some(&*self.text_measurer),
+                                focused: elem_idx.is_some_and(|idx| self.router.is_focused(idx)),
+                                scale: super::surfaces::sharpest(&self.screens),
+                                dark: self.theme.active_dark,
+                                reduced_motion: self.reduced_motion,
+                            },
+                        );
+                        raised = std::mem::take(&mut entry.raised);
+                        raised.extend(outcome.raised);
+                        if outcome.repaint {
+                            self.any_active = true;
+                            // The view is animating from state the engine
+                            // cannot see, so it says so once per frame rather
+                            // than holding a subscription open (RFC-0032).
+                            frame.request_full_redraw();
+                        }
+                        // RFC-0069 §10c: the view's caret, in its own pixels,
+                        // becomes the IME's place for this frame. The last
+                        // view to ask wins, as the last text field's caret
+                        // does, and there is one focus: a view that is not
+                        // focused does not move the IME of the one that is.
+                        if let Some(area) = outcome.ime_area {
+                            if elem_idx.is_some_and(|idx| self.router.is_focused(idx)) {
+                                frame.set_text_input(byard_core::frame::TextInputState {
+                                    caret: byard_core::frame::Rect::new(
+                                        drawn_at[0] + area[0],
+                                        drawn_at[1] + area[1],
+                                        area[2],
+                                        area[3],
+                                    ),
+                                    secret: false,
+                                });
+                            }
+                        }
+                        // Whose calls these are is known here and nowhere
+                        // else: a view is handed a context, never an identity
+                        // (RFC-0039).
+                        if !outcome.calls.is_empty() {
+                            self.native_call_owners.push((*slot, outcome.calls));
+                        }
+                        if let Some(icon) = outcome.cursor
+                            && let Some(kept) = self.native_cursors.get_mut(*slot)
+                        {
+                            *kept = Some(icon);
+                        }
+                    }
+
+                    // After it drew, which may have said another cursor.
                     let native_cursor = self.native_cursors.get(*slot).copied().flatten();
                     let through = paint_attrs.iter().any(|a| a.name.as_str() == "interactive")
                         && self.eval_bool_prop(paint_attrs, "interactive") == Some(false);
@@ -2214,59 +2317,10 @@ impl Interpreter {
                         self.router.leave_pass_through();
                     }
                     self.env.truncate(env_base);
-                    if let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) {
-                        if entry.wake_slot.take_dirty() {
-                            self.wake_state.last_tick_woken = true;
-                        }
-                        if self.surfaces.is_some() {
-                            self.rendered_native_slots.push(*slot);
-                        }
-                        // What is scrolled, moved or scaled round a view takes
-                        // it along, as it does an `Image`. What it draws can't
-                        // be turned.
-                        let drawn_at = inherited_transform.apply_point([rect.x, rect.y]);
-                        let outcome = frame.render_native(
-                            entry.id,
-                            entry.view.as_mut(),
-                            byard_core::render::Layout::new([
-                                drawn_at[0],
-                                drawn_at[1],
-                                rect.width * inherited_transform.scale[0],
-                                rect.height * inherited_transform.scale[1],
-                            ]),
-                        );
-                        if outcome.repaint {
-                            // The view is animating from state the engine
-                            // cannot see, so it says so once per frame rather
-                            // than holding a subscription open (RFC-0032).
-                            // This frame is drawn whole, and another comes
-                            // after it with nothing else to ask for one.
-                            frame.request_full_redraw();
-                            self.any_active = true;
-                        }
-                        // RFC-0069 §10c: the view's caret, in its own pixels,
-                        // becomes the IME's place for this frame. The last
-                        // view to ask wins, as the last text field's caret
-                        // does, and there is one focus: a view that is not
-                        // focused does not move the IME of the one that is.
-                        if let Some(area) = outcome.ime_area {
-                            if elem_idx.is_some_and(|idx| self.router.is_focused(idx)) {
-                                frame.set_text_input(byard_core::frame::TextInputState {
-                                    caret: byard_core::frame::Rect::new(
-                                        drawn_at[0] + area[0],
-                                        drawn_at[1] + area[1],
-                                        area[2],
-                                        area[3],
-                                    ),
-                                });
-                            }
-                        }
-                        // Whose calls these are is known here and nowhere
-                        // else: a view is handed a context, never an identity
-                        // (RFC-0039).
-                        if !outcome.calls.is_empty() {
-                            self.native_call_owners.push((*slot, outcome.calls));
-                        }
+                    if !raised.is_empty() {
+                        self.env.restore(env_snapshot.as_ref());
+                        self.queue_raised(attrs, raised);
+                        self.env.truncate(env_base);
                     }
 
                     // Events: the view's rect, under the same hit-rect rules an
@@ -2778,12 +2832,15 @@ impl Interpreter {
         let blur = self
             .eval_float_prop(attrs, "blur")
             .map_or(0.0, |v| (v as f32).clamp(0.0, BLUR_MAX_RADIUS));
+        let refract = self
+            .eval_float_prop(attrs, "refract")
+            .map_or(0.0, |v| (v as f32).max(0.0));
         let tint = self.eval_color_prop(attrs, "backdrop_tint");
         // Alpha auto-detect (lexer tag or magnitude, RFC-0011): a tint is
         // translucent by nature, `0x00FFFFFF` included.
         let tint_rgba = tint.map_or([0.0; 4], super::intrinsics::color_rgba_auto);
 
-        if blur <= 0.0 {
+        if blur <= 0.0 && refract <= 0.0 {
             // Tint-only: a translucent wash over the (unblurred) content
             // behind, a plain alpha-blended fill composites identically.
             if tint_rgba[3] > 0.0 {
@@ -2803,9 +2860,16 @@ impl Interpreter {
             return;
         }
 
+        // The boost makes up for what a blur washes out, and clear glass washes
+        // nothing out.
+        let usual = if blur > 0.0 {
+            BLUR_DEFAULT_SATURATION
+        } else {
+            1.0
+        };
         let saturation = self
             .eval_float_prop(attrs, "blur_saturation")
-            .map_or(BLUR_DEFAULT_SATURATION, |v| (v as f32).max(0.0));
+            .map_or(usual, |v| (v as f32).max(0.0));
         let quality = attrs
             .iter()
             .find(|a| a.name.as_str() == "blur_quality")
@@ -2824,6 +2888,7 @@ impl Interpreter {
             radii,
             smooth,
             blur,
+            refract,
             tint: tint_rgba,
             saturation,
             quality,
@@ -3111,6 +3176,21 @@ impl Surface<'_> {
                 ..edge
             });
         }
+    }
+}
+
+/// Whether an element in an `input: content` view is one of the things the view
+/// holds, and not only how they are laid out: it draws something of its own,
+/// listens to something, or is more than a container.
+fn is_a_piece(name: &str, attrs: &[Attr]) -> bool {
+    match name {
+        "Box" | "Column" | "Row" | "Grid" | "Stack" | "ZStack" | "Clip" => attrs.iter().any(|a| {
+            matches!(a.kind, AttrKind::Event { .. })
+                || crate::interp::intrinsics::draws_itself(a.name.as_str())
+        }),
+        // One that takes the pointer where its own pieces are is none.
+        "ScrollView" => Interpreter::enum_prop(attrs, "input") != Some("content"),
+        _ => true,
     }
 }
 

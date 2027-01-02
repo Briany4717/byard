@@ -176,7 +176,7 @@ impl Interpreter {
     /// The signal a control bound to `target` reads and writes: a `var`'s or a
     /// binding's, the scheme flag of `theme.dark` (RFC-0022 §1), a store's, or
     /// a field of the record one of those holds (`form.name`).
-    fn bound_signal(&mut self, target: &Expr) -> Option<SignalId> {
+    pub(super) fn bound_signal(&mut self, target: &Expr) -> Option<SignalId> {
         let mut names = Vec::new();
         let mut at = target;
         let whole = loop {

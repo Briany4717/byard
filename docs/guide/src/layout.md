@@ -469,6 +469,22 @@ item.
 hover and the wheel go to what is under it. It is still drawn and still in the
 accessibility tree. A tooltip is one.
 
+A `ScrollView` takes the pointer in all of its rectangle, which a list over something else
+may not want. With `input: content` it takes it only where something it holds is, and the
+room around its pieces and between them belongs to what is under it. A piece is anything that
+draws or listens, however deep in the columns and rows that arrange it. The wheel and a drag
+scroll the list from a piece. In a [panel](panels.md#the-input-region) the presses between
+them reach the window underneath:
+
+```byld,fragment
+var notes = ["The build is done", "Lunch at two"]
+ScrollView #[width: 360, grow: 1, input: content] {
+    Column #[gap: 12] {
+        for note in notes { Box #[p: 12, radius: 8] { Text(note) } }
+    }
+}
+```
+
 ## Images and icons
 
 ```byld,fragment
@@ -545,6 +561,18 @@ last line ends in `…` where words were left out. `overflow: clip` cuts without
 and `overflow: ellipsis` is what `max_lines` does without it. It is how a list item or
 a card keeps its supporting text to a line or two. `overflow` without `max_lines`, and
 `max_lines` on a `wrap: false` text, are errors; `max_lines` must be 1 or more.
+
+`selectable: true` lets a person select in a text with the pointer and copy it, for an address,
+an error or what a command printed. A double press takes a word and a third one its line, `Shift`
+with the arrows, Home and End changes how far it goes, and `Mod`+A and `Mod`+C select it all and
+copy it. The selection is in one `Text` at a time and goes when you press anywhere else. One that
+grows at its end, such as a log, keeps what was selected. Tab does not stop at it, and `selection`
+is the colour behind what is selected:
+
+```byld,fragment
+var output = "error: could not find `main`"
+Text(output) #[selectable: true, size: 13]
+```
 
 ```byld,fragment
 Text("A long supporting line") #[max_lines: 2, size: 14]

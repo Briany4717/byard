@@ -12,9 +12,9 @@ use tokio::sync::watch;
 use crate::ServiceError;
 use crate::lines::Lines;
 
-mod allow;
+pub(crate) mod allow;
 mod output;
-mod program;
+pub(crate) mod program;
 #[cfg(all(feature = "apps", target_os = "linux"))]
 pub(crate) fn detached(
     words: &[String],
@@ -82,7 +82,7 @@ struct Shared {
 #[byard_controller(needs("processes"))]
 impl Processes {
     /// Runs a program to its end and gives what it wrote.
-    async fn run(
+    pub(crate) async fn run(
         &self,
         command: Vec<String>,
         options: Option<Run>,

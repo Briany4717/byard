@@ -59,6 +59,13 @@ pub fn panel_spec(
         placement::{Anchors, Layer, Margin},
     };
     let mut spec = SurfaceSpec::panel(namespace);
+    if modes[0] == "Lock" {
+        if let Some(layer) = &mut spec.layer {
+            *layer =
+                byard_core::surface::LayerSpec::lock(std::mem::take(&mut layer.namespace), None);
+        }
+        return spec;
+    }
     if let Some(layer) = &mut spec.layer {
         for (on, side) in
             edges

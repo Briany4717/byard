@@ -1949,7 +1949,13 @@ impl<'a> Expressions<'a> {
             Expr::Binary { op, lhs, rhs, .. } => {
                 self.compile_binary(*op, lhs, rhs, expr.span(), scope, expected)
             }
-            Expr::Ternary {
+            Expr::If {
+                cond,
+                then,
+                els: Some(els),
+                span,
+            }
+            | Expr::Ternary {
                 cond,
                 then,
                 els,

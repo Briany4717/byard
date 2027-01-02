@@ -3205,6 +3205,7 @@ const WINDOW: &str = r"
                         .as_ref()
                         .map(|colors| ramp(column, colors, effects.gradient_offset)),
                     blur: effects.blur,
+                    refract: effects.refract,
                     backdrop_tint: effects.backdrop_tint,
                     blur_saturation: effects.blur_saturation,
                     blur_quality: effects.blur_quality,

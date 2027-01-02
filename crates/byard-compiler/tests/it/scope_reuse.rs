@@ -69,10 +69,10 @@ View Shop() {
     var tags = ["new", "sale"]
     NavStack(path: path) {
         route "/" { Text("catalogue") }
-        route "/product/:id" {|p| Product(id: p.id) }
+        route "/product/:id" {|p| Product(id: p.id, tags: tags) }
     }
 }
-View Product(id: Str) {
+View Product(id: Str, tags: List<Str>) {
     let title = "product {id}"
     var qty = 1
     when qty > 0 { Text("{title} x{qty}") } else { Text("{title} sold out") }

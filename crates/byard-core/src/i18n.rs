@@ -312,7 +312,8 @@ impl Locale {
                 currency_sep: "",
             },
             ("es", Some("AR" | "CL" | "CO" | "UY" | "PE" | "PY" | "BO" | "VE" | "EC"))
-            | ("pt", Some("BR")) => NumberFormat {
+            | ("pt", Some("BR"))
+            | ("nl", _) => NumberFormat {
                 decimal: ',',
                 grouping: '.',
                 percent_sep: "",
@@ -326,7 +327,7 @@ impl Locale {
                 currency_suffix: false,
                 currency_sep: "",
             },
-            ("da" | "vi" | "el" | "ro" | "sl", _) => NumberFormat {
+            ("da" | "vi" | "el" | "ro" | "sl" | "de" | "es" | "it" | "pt", _) => NumberFormat {
                 decimal: ',',
                 grouping: '.',
                 percent_sep: "\u{a0}",
@@ -342,20 +343,6 @@ impl Locale {
                 grouping: '\u{a0}',
                 percent_sep: "\u{a0}",
                 currency_suffix: true,
-                currency_sep: "\u{a0}",
-            },
-            ("de" | "es" | "it" | "pt", _) => NumberFormat {
-                decimal: ',',
-                grouping: '.',
-                percent_sep: "\u{a0}",
-                currency_suffix: true,
-                currency_sep: "\u{a0}",
-            },
-            ("nl", _) => NumberFormat {
-                decimal: ',',
-                grouping: '.',
-                percent_sep: "",
-                currency_suffix: false,
                 currency_sep: "\u{a0}",
             },
             ("ar", _) => NumberFormat {

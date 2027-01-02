@@ -302,6 +302,57 @@ View Main() {
 }
 ```
 
+### A caret your program moves
+
+`caret` is where the caret is, in the characters that `len` counts and `slice` takes. Write a
+`var` and it goes both ways: the caret goes where you put it, and the `var` follows it as the
+person types and moves. A pair is where the selection begins and where the caret is, at its
+other end:
+
+```byld
+View Main() {
+    var text = "make this part stand out"
+    var from = 5
+    var to = 9
+    var typing = false
+
+    Column #[p: 20, gap: 10, width: 360] {
+        TextField #[bind: text, caret: (from, to), focused: typing, lines: 4]
+        Button("Bold") #[tap => {
+            text = "{text.slice(0, from)}**{text.slice(from, to)}**{text.slice(to, text.len)}"
+            from = from + 2
+            to = to + 2
+            typing = true
+        }]
+    }
+}
+```
+
+A field with a `caret` keeps it where the `var` says when an action writes the text, instead of
+going to the end. It also shows its selection, and scrolls to it, without having focus, so the
+result of a search can be marked while you still type in the search. A number past the end is the
+end.
+
+### A password
+
+`secret: true` draws a dot for each character:
+
+```byld
+View Main() {
+    var password = ""
+    var show = false
+
+    Row #[p: 20, gap: 8, align: center] {
+        TextField #[bind: password, secret: !show, placeholder: "Password", width: 220]
+        Button(show ? "Hide" : "Show") #[tap => show = !show]
+    }
+}
+```
+
+What is in it cannot be copied or cut, a double press and the keys that move by word take it
+whole, a screen reader says that it is a password and how long it is, and the input method is
+told not to learn it. The `var` holds the text as it was typed. A `secret` is one line.
+
 To see a caret and a selection without a window, give `byard shot` the keys to press and
 the text to type. See [the dev loop](dev-loop.md#taps-keys-and-typing).
 

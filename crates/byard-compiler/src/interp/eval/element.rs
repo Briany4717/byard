@@ -194,7 +194,7 @@ impl Interpreter {
         // not affect the emitted base set.
         self.check_breakpoints(&state_blocks);
         let to_validate = attrs_with_states(&attrs, &state_blocks);
-        let mut found = validate_element_in(el, &to_validate, known_views, Some(&self.theme));
+        let mut found = validate_element_in(el, &to_validate, known_views, self.known_to_checks());
         // The contract reads a bare word in `weight:` or `a11y_role:` as a
         // keyword, because without a scope that is all it can be. Here the
         // scope is known: a word the view binds is a value (`weight: w`,
@@ -314,11 +314,9 @@ impl Interpreter {
             // AST elements, the render walk re-evaluates their parameter
             // expressions every tick, which is what makes them reactive.
             ("Canvas", _) => {
-                self.errors.extend(super::intrinsics::validate_canvas_in(
-                    el,
-                    &to_validate,
-                    Some(&self.theme),
-                ));
+                let found =
+                    super::intrinsics::validate_canvas_in(el, &to_validate, self.known_to_checks());
+                self.errors.extend(found);
                 let shapes = lower_canvas_items(el_children);
                 RenderNode::Canvas {
                     attrs,

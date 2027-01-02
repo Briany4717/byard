@@ -582,6 +582,7 @@ impl Renderer {
             let a = transform.apply_point([cx, cy]);
             let b = transform.apply_point([cx + CARET_W, cy + line_h]);
             frame.set_text_input(crate::frame::TextInputState {
+                secret: false,
                 caret: crate::frame::Rect::new(
                     a[0].min(b[0]),
                     a[1].min(b[1]),

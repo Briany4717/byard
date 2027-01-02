@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use super::controls::{ControlCode, ControlKind, place_code};
-use super::effects::curve_code;
 use super::expr::{Kind, ValType};
 use super::layout::{prop, token};
 use super::{Bindings, Failure, Lower};
@@ -258,7 +257,7 @@ impl<'a> Lower<'a> {
     }
 
     /// What `snap_spring` says of a `ScrollView`: an optional spring curve override.
-    fn snap_spring(&self, attrs: &[&'a Attr]) -> Result<String, Failure> {
+    fn snap_spring(&mut self, attrs: &[&'a Attr], env: &Bindings<'a>) -> Result<String, Failure> {
         let Some(attr) = attrs
             .iter()
             .find(|attr| attr.name.as_str() == "snap_spring")
@@ -267,9 +266,15 @@ impl<'a> Lower<'a> {
         };
         let value = prop(attr)?;
         let theme = self.expressions.theme;
-        let curve = resolve_curve_in(value, Some(theme))
-            .map_err(|_| (attr.span, "this animation is not one of the language's"))?;
-        Ok(format!("Some({})", curve_code(curve)))
+        let curve = resolve_curve_in(
+            value,
+            crate::interp::anim::Known {
+                theme: Some(theme),
+                ..Default::default()
+            },
+        )
+        .map_err(|_| (attr.span, "this animation is not one of the language's"))?;
+        Ok(format!("Some({})", self.live_curve(value, curve, env)?))
     }
 
     /// What `page` says of a `ScrollView`: an optional reflected `Int` var.
@@ -410,7 +415,7 @@ impl<'a> Lower<'a> {
         let scrolls = axes(attrs)?;
         let snap = self.snap(attrs, env)?;
         let snap_align = self.snap_align(attrs, env)?;
-        let snap_spring = self.snap_spring(attrs)?;
+        let snap_spring = self.snap_spring(attrs, env)?;
         let page = self.page_binding(attrs, env)?;
         let page_count = self.page_count(attrs, env)?;
         let end_reached = self.scroll_action(attrs, "end_reached", env)?;

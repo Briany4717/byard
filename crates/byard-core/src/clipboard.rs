@@ -10,6 +10,9 @@
 //! and every test among it, uses [`MemoryClipboard`], so a test can paste
 //! without touching the clipboard of the machine it runs on.
 
+use std::cell::{RefCell, RefMut};
+use std::rc::Rc;
+
 /// Text in, text out. Both calls are infallible on purpose: a clipboard that
 /// cannot be reached (no display server, a sandbox) reads as empty and writes
 /// as nothing, and never fails the edit or the frame that asked.
@@ -19,6 +22,25 @@ pub trait Clipboard: Send {
 
     /// Replaces the clipboard's contents with `text`. A failure is dropped.
     fn write_text(&mut self, text: &str);
+}
+
+/// The clipboard of a host, shared by what copies and pastes on the logic
+/// thread: a clone is the same clipboard.
+#[derive(Clone)]
+pub struct SharedClipboard(Rc<RefCell<Box<dyn Clipboard>>>);
+
+impl SharedClipboard {
+    /// The clipboard, for one copy, cut or paste.
+    #[must_use]
+    pub fn borrow_mut(&self) -> RefMut<'_, Box<dyn Clipboard>> {
+        self.0.borrow_mut()
+    }
+}
+
+impl Default for SharedClipboard {
+    fn default() -> Self {
+        Self(Rc::new(RefCell::new(Box::new(MemoryClipboard::new()))))
+    }
 }
 
 /// A clipboard that is a [`String`] in memory.

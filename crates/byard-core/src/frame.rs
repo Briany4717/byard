@@ -1455,10 +1455,14 @@ pub struct BackdropInstance {
     pub radii: [f32; 4],
     /// Gaussian blur σ in logical pixels, the CSS `backdrop-filter:
     /// blur(N)` convention the RFC cites as its inspiration, already
-    /// clamped to [`BLUR_MAX_RADIUS`] by the evaluator; always `> 0` (a
-    /// blur-less tint never becomes a backdrop, the evaluator lowers it to
-    /// a plain translucent fill instead).
+    /// clamped to [`BLUR_MAX_RADIUS`] by the evaluator. `0` shows what is
+    /// behind as sharp as it is, which only a pane that bends it has a use for:
+    /// with neither, a tint is lowered to a plain translucent fill instead.
     pub blur: f32,
+    /// How far the edge of the glass bends what is behind it, in logical pixels:
+    /// what shows at the very edge is from that much further in, and less of it
+    /// over twice the distance, down to nothing. `0` is flat glass.
+    pub refract: f32,
     /// `backdrop_tint` colour `[r, g, b, a]`, blended over the blurred
     /// sample (`a = 0` disables the tint).
     pub tint: [f32; 4],
@@ -1996,6 +2000,13 @@ pub struct AtlasUpload {
     pub id: u64,
 }
 
+impl AtlasUpload {
+    /// In the [`id`](Self::id) of an icon that a program in a panel of this one
+    /// shows. Nobody sends it again, so a frame that was not drawn leaves it to
+    /// the next.
+    pub const GUEST: u64 = 1 << 63;
+}
+
 /// A line's variation-axis settings: four-byte tags and their values, sorted
 /// by tag (RFC-0054).
 pub type Variations = std::sync::Arc<[([u8; 4], f32)]>;
@@ -2224,6 +2235,9 @@ pub struct TextInputState {
     /// The caret, in logical pixels in viewport space: after the element's
     /// transform and its scroll containers' offsets.
     pub caret: Rect,
+    /// Whether what is typed is a password, for the input method to suggest
+    /// nothing and remember nothing.
+    pub secret: bool,
 }
 
 /// A snapshot of all render primitives for a single frame.
@@ -2482,6 +2496,9 @@ pub struct RenderFrame {
     /// Textures this frame's native views asked the engine to make available,
     /// drained by the encoder (RFC-0039).
     native_textures: Vec<crate::render::TextureRequest>,
+    /// For each of those that are first, which frames before this one asked for,
+    /// the [`version`](Self::version) it was asked in.
+    native_owed: Vec<u64>,
 
     /// External-texture backend capabilities stamped by the relay so
     /// [`RenderCtx::import_texture`](crate::render::RenderCtx::import_texture)
@@ -2492,6 +2509,9 @@ pub struct RenderFrame {
     /// Controller requests this frame's native views issued (RFC-0039), in
     /// emission order. Drained by the engine after the walk.
     native_calls: Vec<crate::render::NativeCall>,
+    /// The lines the view being drawn has written so far. Empty between two
+    /// views, and kept for its room.
+    native_lines: Vec<TextLine>,
 
     /// Where this frame puts each platform view that changed (RFC-0069 §3),
     /// applied by the main thread in the transaction that presents it. Empty,
@@ -2547,6 +2567,12 @@ pub struct NativeOutcome {
     /// Where the view asked the input method's candidate window to go, in its
     /// own logical pixels, if it asked (RFC-0069 §10c).
     pub ime_area: Option<[f32; 4]>,
+    /// The events it raised, in order, for the element to handle
+    /// ([`RenderCtx::raise`](crate::render::RenderCtx::raise)).
+    pub raised: Vec<crate::render::Raised>,
+    /// The cursor the view wants over it from now on, if it said one
+    /// ([`RenderCtx::set_cursor`](crate::render::RenderCtx::set_cursor)).
+    pub cursor: Option<crate::platform::CursorIcon>,
 }
 
 /// A content-clip rectangle (RFC-0005 `ScrollView`). `rect` is in logical
@@ -3103,6 +3129,7 @@ impl RenderFrame {
         self.text_size.clear();
         self.native.begin_frame();
         self.native_textures.clear();
+        self.native_owed.clear();
         self.native_calls.clear();
         self.placements.clear();
         self.promoted.clear();
@@ -3933,6 +3960,18 @@ impl RenderFrame {
         view: &mut dyn crate::render::NativeView,
         layout: crate::render::Layout,
     ) -> NativeOutcome {
+        self.render_native_in(id, view, layout, crate::render::NativeHost::default())
+    }
+
+    /// [`render_native`](Self::render_native), for a view in a surface that is
+    /// `host` to it.
+    pub fn render_native_in(
+        &mut self,
+        id: crate::render::NativeViewId,
+        view: &mut dyn crate::render::NativeView,
+        layout: crate::render::Layout,
+        host: crate::render::NativeHost<'_>,
+    ) -> NativeOutcome {
         let depth = self.next_depth();
         let clip = self.active_clip_shape();
         let mut cx = crate::render::RenderCtx::new(
@@ -3942,17 +3981,44 @@ impl RenderFrame {
             depth,
             id,
         );
+        let writing = crate::render::ctx::Writing {
+            lines: &mut self.native_lines,
+            spare: &mut self.spare_text,
+            measurer: host.measurer,
+        };
+        cx.set_host(writing, host);
         #[cfg(feature = "external-textures")]
         cx.set_shared_external_support(self.external_support.as_ref());
         match clip {
             Some(shape) => cx.clip(shape, |cx| view.render(layout, cx)),
             None => view.render(layout, &mut cx),
         }
-        NativeOutcome {
+        let outcome = NativeOutcome {
             repaint: cx.wants_repaint(),
             calls: cx.calls_issued(),
             ime_area: cx.ime_area(),
+            raised: cx.take_raised(),
+            cursor: cx.cursor(),
+        };
+        self.write_native(layout);
+        #[cfg(feature = "scene")]
+        view.draw_over(id, layout, self);
+        outcome
+    }
+
+    /// Draws the lines a view wrote, over what it drew and inside its box.
+    fn write_native(&mut self, layout: crate::render::Layout) {
+        if self.native_lines.is_empty() {
+            return;
         }
+        let mut lines = std::mem::take(&mut self.native_lines);
+        let [x, y, width, height] = layout.rect;
+        self.begin_clip(Rect::new(x, y, width, height));
+        for line in lines.drain(..) {
+            self.push_text(line);
+        }
+        self.end_clip();
+        self.native_lines = lines;
     }
 
     /// Queues the release of every persistent texture `view` owned, because it
@@ -4074,13 +4140,18 @@ impl RenderFrame {
     /// # Panics
     ///
     /// Debug builds panic if `members` exceeds [`MAX_GROUP_MEMBERS`].
-    pub fn push_shape_group(&mut self, mut head: CanvasShape, members: &[ShapeRecord]) {
+    pub fn push_shape_group(&mut self, head: CanvasShape, members: &[ShapeRecord]) {
         debug_assert!(
             members.len() <= MAX_GROUP_MEMBERS,
             "a shape group may carry at most {MAX_GROUP_MEMBERS} members, got {}",
             members.len()
         );
-        let members = &members[..members.len().min(MAX_GROUP_MEMBERS)];
+        self.push_shapes(head, &members[..members.len().min(MAX_GROUP_MEMBERS)]);
+    }
+
+    /// The body of [`push_shape_group`](Self::push_shape_group), for a group
+    /// that may be a fused one.
+    pub(crate) fn push_shapes(&mut self, mut head: CanvasShape, members: &[ShapeRecord]) {
         head.group_first = u32::try_from(self.shape_records.len()).unwrap_or(u32::MAX);
         head.group_count = u32::try_from(members.len()).unwrap_or(0);
         head.member_hash = shape_record_hash(members);
@@ -4098,7 +4169,14 @@ impl RenderFrame {
     /// gives it its members afterwards. An empty head draws nothing, so a
     /// container whose children turn out to have no fusable background costs
     /// one discarded quad of zero size.
+    ///
+    /// The group is a layer by itself. Inside one layer the boxes are drawn
+    /// before the shapes and the text after them, so the text of what the group
+    /// covers would be drawn over it. And the partly covered pixels at the edge
+    /// of a box it holds would hide the group behind them instead of blending
+    /// with it: on a transparent surface the desktop shows through there.
     pub fn reserve_fusion(&mut self) -> FusionSlot {
+        self.begin_layer();
         let slot = FusionSlot(self.canvas_shapes.len());
         self.push_canvas_shape(CanvasShape {
             kind: CANVAS_SHAPE_RECT,
@@ -4106,6 +4184,7 @@ impl RenderFrame {
             dirty: true,
             ..CanvasShape::default()
         });
+        self.begin_layer();
         slot
     }
 
@@ -4180,6 +4259,60 @@ impl RenderFrame {
     /// many megabytes of font bytes it holds.
     pub fn set_fonts(&mut self, fonts: std::sync::Arc<FontTable>) {
         self.fonts = fonts;
+    }
+
+    /// The font table, shared, for who keeps it past the frame.
+    #[cfg(feature = "scene")]
+    pub(crate) const fn shared_fonts(&self) -> &std::sync::Arc<FontTable> {
+        &self.fonts
+    }
+
+    /// Asks for a texture as a native view does, for a program that is drawn in
+    /// one.
+    #[cfg(feature = "scene")]
+    pub(crate) fn request_texture(&mut self, source: crate::render::OwnedTextureSource) {
+        self.native_textures
+            .push(crate::render::TextureRequest { id: 0, source });
+    }
+
+    /// Draws boxes as a native view does, all of them at one depth.
+    #[cfg(feature = "scene")]
+    pub(crate) fn push_native_boxes(
+        &mut self,
+        clip: Option<crate::render::ClipShape>,
+        boxes: &[BoxInstance],
+    ) {
+        let key = crate::render::PipelineKey::of::<crate::encoder::SolidBoxPipeline>();
+        self.push_native(key, clip, boxes);
+    }
+
+    /// Draws a texture a native view keeps.
+    #[cfg(feature = "scene")]
+    pub(crate) fn push_native_quads(
+        &mut self,
+        clip: Option<crate::render::ClipShape>,
+        (view, key): (crate::render::NativeViewId, crate::render::TextureKey),
+        quads: &[crate::encoder::texture_quad::TextureQuadInstance],
+    ) {
+        let texture = crate::render::PersistentTextureId { view, key };
+        let key =
+            crate::render::PipelineKey::of::<crate::encoder::texture_quad::TextureQuadPipeline>();
+        self.push_native(key, clip, quads);
+        self.native.set_last_texture(texture);
+    }
+
+    #[cfg(feature = "scene")]
+    fn push_native<T: bytemuck::Pod>(
+        &mut self,
+        pipeline: crate::render::PipelineKey,
+        clip: Option<crate::render::ClipShape>,
+        instances: &[T],
+    ) {
+        let depth = self.next_depth();
+        let count = u32::try_from(instances.len()).unwrap_or(u32::MAX);
+        let write = |bytes: &mut Vec<u8>| bytes.extend_from_slice(bytemuck::cast_slice(instances));
+        self.native
+            .push_with(pipeline, size_of::<T>(), count, clip, depth, write);
     }
 
     /// Opens an opacity group (RFC-0011 T4) and returns whether it did.
@@ -4301,7 +4434,7 @@ impl RenderFrame {
     /// single layer and renders through the exact pre-layering draw stream.
     pub fn begin_layer(&mut self) {
         let mark = self.cursor();
-        if self.layer_marks.last() == Some(&mark) {
+        if self.layer_marks.last().copied().unwrap_or_default() == mark {
             return; // empty layer, dedup, an overlay that emitted nothing is free
         }
         self.layer_marks.push(mark);
@@ -4678,7 +4811,9 @@ impl RenderFrame {
     ///
     /// A pool whose length differs is marked dirty in full: positions no
     /// longer mean the same thing, so there is nothing to merge index-wise.
-    pub fn merge_dirty_from(&mut self, previous: &Self) {
+    ///
+    /// `rendered` is the version of the frame that was drawn last.
+    pub fn merge_dirty_from(&mut self, previous: &Self, rendered: u64) {
         // A full-redraw request is monotone in exactly the same way a dirty
         // bit is: if the frame that mounted an overlay was published and never
         // rendered, its request is still owed. Dropping it here would make the
@@ -4694,18 +4829,43 @@ impl RenderFrame {
         // own so a newer write to the same layer wins. The same holds for a
         // persistent texture's creation, write and release (RFC-0069 §10a):
         // the view asked once, and the next frame may only draw it.
-        let owed: Vec<crate::render::TextureRequest> = previous
-            .native_textures
-            .iter()
-            .filter_map(|request| {
-                Some(crate::render::TextureRequest {
-                    id: request.id,
-                    source: request.source.carried_over()?,
-                })
-            })
-            .collect();
+        //
+        // `previous` has in it what it was owed itself. What was asked in a frame
+        // up to the one that was drawn is done: on a GPU that is always a frame
+        // behind it would go from each frame to the next for ever. So would a
+        // write that a newer one covers, with its pixels.
+        let mut owed: Vec<(u64, crate::render::TextureRequest)> = Vec::new();
+        for (i, request) in previous.native_textures.iter().enumerate().rev() {
+            let asked = previous
+                .native_owed
+                .get(i)
+                .copied()
+                .unwrap_or(previous.version);
+            let undone = owed
+                .iter()
+                .map(|(_, later)| later)
+                .chain(&self.native_textures)
+                .any(|later| request.source.is_undone_by(&later.source));
+            if asked > rendered
+                && !undone
+                && let Some(source) = request.source.carried_over()
+            {
+                let id = request.id;
+                owed.push((asked, crate::render::TextureRequest { id, source }));
+            }
+        }
         if !owed.is_empty() {
-            self.native_textures.splice(0..0, owed);
+            self.native_owed
+                .splice(0..0, owed.iter().rev().map(|(asked, _)| *asked));
+            self.native_textures
+                .splice(0..0, owed.into_iter().rev().map(|(_, request)| request));
+        }
+        // The icon of a guest is sent once too.
+        let owed = previous.atlas_uploads.iter();
+        for upload in owed.filter(|up| up.id & AtlasUpload::GUEST != 0) {
+            if self.atlas_uploads.iter().all(|new| new.id != upload.id) {
+                self.atlas_uploads.push(AtlasUpload::clone(upload));
+            }
         }
         // A placement is sent once, when it changes (RFC-0069 §3). One in a
         // frame that was never rendered is still owed, or the OS view stays
@@ -5456,6 +5616,25 @@ mod tests {
         assert_eq!(head.group_mode, GROUP_FUSE_ALIKE);
         assert_eq!(head.group_count, 2);
         assert_eq!(f.shape_records().len(), 2);
+    }
+
+    /// The boxes of a layer are drawn before its shapes and its text after them,
+    /// so what a group covers is in an earlier layer, and what is over it in a
+    /// later one. Nothing is before a group that opens a frame.
+    #[test]
+    fn a_fusion_is_a_layer_by_itself() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0)]);
+        f.push_instance(BoxInstance::default());
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0)]);
+        let marks: Vec<_> = f
+            .layer_marks()
+            .iter()
+            .map(|m| (m.canvas, m.solid))
+            .collect();
+        assert_eq!(marks, [(1, 0), (1, 1), (2, 1)]);
     }
 
     /// RFC-0084 §5: the quad is the union of the boxes grown by `k`, the
@@ -6464,6 +6643,7 @@ mod motion_tests {
             rect: [0.0, 0.0, 80.0, 40.0],
             radii: [8.0; 4],
             blur: 20.0,
+            refract: 0.0,
             tint: [1.0, 1.0, 1.0, 0.5],
             saturation: 1.8,
             quality: BLUR_QUALITY_AUTO,
@@ -7416,6 +7596,7 @@ mod paint_digest_tests {
             rect: [80.0, 80.0, 40.0, 40.0],
             radii: [0.0; 4],
             blur: 8.0,
+            refract: 0.0,
             tint: [0.0; 4],
             saturation: 1.0,
             quality: BLUR_QUALITY_AUTO,

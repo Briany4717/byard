@@ -251,6 +251,14 @@ impl IntoHostValue for &str {
         HostValue::Str(self.to_string())
     }
 }
+/// For a text that what gives it keeps too: it is copied as it crosses, and no
+/// sooner.
+impl IntoHostValue for std::sync::Arc<str> {
+    const HOST_TYPE: TypeRef = TypeRef::Str;
+    fn into_host(self) -> HostValue {
+        HostValue::Str(String::from(&*self))
+    }
+}
 
 impl IntoHostValue for f64 {
     const HOST_TYPE: TypeRef = TypeRef::Float;
@@ -883,6 +891,12 @@ impl Dispatcher {
     /// when the call is placed.
     pub const fn time_calls(&mut self, on: bool) {
         self.timed = on;
+    }
+
+    /// The pool the calls run on.
+    #[must_use]
+    pub const fn pool(&self) -> &crate::task::Handle {
+        &self.handle
     }
 
     /// The registered controllers, so the interpreter can seed one ambient

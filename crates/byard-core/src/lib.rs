@@ -54,6 +54,8 @@ pub mod motion;
 pub mod platform;
 pub mod relay;
 pub mod render;
+#[cfg(feature = "scene")]
+pub mod scene;
 pub mod surface;
 #[doc(hidden)]
 pub mod syntax;
@@ -67,7 +69,7 @@ pub mod window;
 /// can name `HasWindowHandle` without a dependency of its own (RFC-0069 §1).
 pub use raw_window_handle;
 
-pub use clipboard::{Clipboard, MemoryClipboard};
+pub use clipboard::{Clipboard, MemoryClipboard, SharedClipboard};
 pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};

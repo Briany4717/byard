@@ -264,6 +264,7 @@ fn tell_caret(frame: &mut RenderFrame, spot: &Spot, [x, y]: [f32; 2], tall: f32)
     let [ax, ay] = spot.transform.apply_point([x, y]);
     let [bx, by] = spot.transform.apply_point([x + CARET_WIDTH, y + tall]);
     frame.set_text_input(TextInputState {
+        secret: false,
         caret: Rect::new(ax.min(bx), ay.min(by), (bx - ax).abs(), (by - ay).abs()),
     });
 }

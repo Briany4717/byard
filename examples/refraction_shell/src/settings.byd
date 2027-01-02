@@ -1,0 +1,2201 @@
+// What the computer and the shell are set to. The list of parts is in the frame, with a field
+// that finds one thing among all of them, and each thing that can be changed is a piece.
+
+store Part { at: Str = "look", query: Str = "" }
+
+type Section = { id: Str, name: Str, icon: Str }
+type Way = { id: Str, name: Str }
+type Setting = { name: Str, at: Str, also: Str }
+
+// The shell itself, the computer, and the rest.
+let sections: List<List<Section>> = [
+    [
+        { id: "look", name: "Look", icon: "contrast" },
+        { id: "wall", name: "Wallpaper", icon: "image" },
+        { id: "places", name: "Positions", icon: "move" },
+        { id: "bar", name: "Bar", icon: "panel-left" },
+        { id: "launcher", name: "Launcher", icon: "search" },
+        { id: "apps", name: "Apps", icon: "grid" },
+        { id: "notes", name: "Notifications", icon: "bell" },
+    ],
+    [
+        { id: "network", name: "Network", icon: "wifi" },
+        { id: "bluetooth", name: "Bluetooth", icon: "device" },
+        { id: "sound", name: "Sound", icon: "volume" },
+        { id: "screen", name: "Screen", icon: "monitor" },
+        { id: "windows", name: "Windows", icon: "window" },
+        { id: "input", name: "Keyboard", icon: "cursor" },
+        { id: "keys", name: "Shortcuts", icon: "keyboard" },
+        { id: "power", name: "Power", icon: "power" },
+    ],
+    [
+        { id: "time", name: "Time", icon: "clock" },
+        { id: "programs", name: "Programs", icon: "open" },
+        { id: "storage", name: "Storage", icon: "save" },
+        { id: "about", name: "This computer", icon: "info" },
+    ],
+]
+
+fn sectionOf(id: Str) -> Section =>
+    sections.reduce([] as List<Section>, (all, part) => all + part).find(p => p.id == id)
+    ?? sections[0][0]
+
+// What the field finds: each setting, its section, and other words for it.
+let settings: List<Setting> = [
+    { name: "Light or dark", at: "look", also: "theme night hours scheme" },
+    { name: "One light for all", at: "look", also: "colour color accent hue" },
+    { name: "Fusion", at: "look", also: "blob melt frame" },
+    { name: "Roundness", at: "look", also: "corners radius" },
+    { name: "Between pieces", at: "look", also: "gap space margin" },
+    { name: "Shadow", at: "look", also: "depth" },
+    { name: "A line round each piece", at: "look", also: "outline border" },
+    { name: "Wallpaper", at: "wall", also: "background picture" },
+    { name: "The light of each hour", at: "wall", also: "dynamic sun night" },
+    { name: "Another wallpaper by itself", at: "wall", also: "change rotate slideshow" },
+    { name: "Quieter wallpaper", at: "wall", also: "dim dark" },
+    { name: "Super shows the letters", at: "keys", also: "shortcut keys hints super" },
+    { name: "Gestures of the touchpad", at: "keys", also: "fingers swipe pinch" },
+    { name: "Side of the bar", at: "places", also: "position dock left right top bottom" },
+    { name: "Order of the bar", at: "places", also: "position dock move hide" },
+    { name: "Line of the app in front", at: "places", also: "position toolbar top bottom" },
+    { name: "List of the app in front", at: "places", also: "position sidebar left right" },
+    { name: "Place of the launcher", at: "places", also: "position search middle left right" },
+    { name: "Place of the notifications", at: "places", also: "position corner" },
+    { name: "Place of the volume", at: "places", also: "position osd brightness" },
+    { name: "Where apps open", at: "places", also: "position windows left right" },
+    { name: "Tabs of the browser", at: "places", also: "position web vertical" },
+    { name: "What stays in the bar", at: "bar", also: "pinned dock favourites" },
+    { name: "12 or 24 hours", at: "bar", also: "clock am pm" },
+    { name: "The date in the bar", at: "bar", also: "day" },
+    { name: "Battery as a number", at: "bar", also: "percent" },
+    { name: "Size of the launcher", at: "launcher", also: "icons" },
+    { name: "Search the web with", at: "launcher", also: "engine google duckduckgo brave" },
+    { name: "What the launcher finds", at: "launcher", also: "files programs pages" },
+    { name: "Open the launcher with a key", at: "launcher", also: "shortcut super bind" },
+    { name: "Apps fill the screen", at: "apps", also: "full maximize" },
+    { name: "Behind an app that fills", at: "apps", also: "veil background" },
+    { name: "Come back to what was open", at: "apps", also: "session restore start" },
+    { name: "Quiet", at: "notes", also: "do not disturb silence" },
+    { name: "Quiet hours", at: "notes", also: "night sleep" },
+    { name: "Hide what they say", at: "notes", also: "private" },
+    { name: "How many at once", at: "notes", also: "stack" },
+    { name: "Who may notify", at: "notes", also: "mute apps" },
+    { name: "Wi-Fi", at: "network", also: "internet password" },
+    { name: "Bluetooth", at: "bluetooth", also: "headphones pair" },
+    { name: "Volume", at: "sound", also: "speakers output" },
+    { name: "Microphone", at: "sound", also: "input" },
+    { name: "Brightness", at: "screen", also: "light" },
+    { name: "Keep the screen on", at: "screen", also: "awake caffeine idle sleep" },
+    { name: "Gaps of the windows", at: "windows", also: "hyprland space" },
+    { name: "Corners of the windows", at: "windows", also: "hyprland rounding" },
+    { name: "Border of the windows", at: "windows", also: "hyprland" },
+    { name: "Blur, shadow and movement", at: "windows", also: "hyprland animations effects" },
+    { name: "Keyboard layout", at: "input", also: "language latam spanish" },
+    { name: "How fast a key repeats", at: "input", also: "rate delay" },
+    { name: "Speed of the pointer", at: "input", also: "mouse sensitivity" },
+    { name: "Natural scroll", at: "input", also: "wheel touchpad" },
+    { name: "Left hand", at: "input", also: "mouse buttons" },
+    { name: "How much power", at: "power", also: "performance battery profile" },
+    { name: "Ask before turning off", at: "power", also: "confirm shutdown" },
+    { name: "First day of the week", at: "time", also: "sunday monday calendar" },
+    { name: "Degrees", at: "time", also: "celsius fahrenheit weather" },
+    { name: "Cities of the clock", at: "time", also: "world zones" },
+    { name: "Which program opens what", at: "programs", also: "default browser" },
+    { name: "What takes the room", at: "storage", also: "disk space" },
+    { name: "Empty the trash", at: "storage", also: "delete bin" },
+    { name: "See the welcome again", at: "about", also: "tour help" },
+    { name: "Say good morning", at: "about", also: "greeting start" },
+    { name: "Everything as it came", at: "about", also: "reset default" },
+]
+
+fn settingsBy(query: Str) -> List<Setting> => {
+    let asked = query.trim().toLower().split(" ").filter(w => w != "")
+    settings.filter(
+        s => !asked.any(w => !"{s.name} {s.also}".toLower().contains(w)),
+    )
+}
+
+// The list of sections. On a low screen it rolls.
+View SettingsSide(tall: Float) {
+    inject Theme as t
+    inject Part as part
+    var high = 0.0
+    // How far it is rolled.
+    var y = 0.0
+
+    let go = (by: Int) => {
+        let all = sections.reduce([] as List<Section>, (all, some) => all + some)
+        let to = all.map(p => p.id).indexOf(part.at) + by
+        if to >= 0 && to < all.len {
+            part.query = ""
+            part.at = all[to].id
+        }
+    }
+
+    // Where one is, with the lines between the groups.
+    let topOf = (group: Int, i: Int) =>
+        (sections.take(group).reduce(0, (n, some) => n + some.len) + i) * 40.0 + group * 15.0
+
+    on change(part.at) => {
+        for g, some in sections {
+            for i, p in some {
+                if p.id == part.at {
+                    let at = topOf(g, i)
+                    if at < y { y = at }
+                    if at + 40.0 > y + tall { y = at + 40.0 - tall }
+                }
+            }
+        }
+    }
+    shortcut "Up" #[repeat: true] => go(-1)
+    shortcut "Down" #[repeat: true] => go(1)
+
+    ScrollView #[height: high > 0.0 ? high.min(tall) : tall, offset: (0, y)] {
+        Column #[gap: 0] {
+            on measure => high = it.h
+            for g, some in sections {
+                when g > 0 {
+                    Box #[height: 1, m: (7, 12), shrink: 0, bg: t.line100, interactive: false]
+                }
+                for i, p in some key p.id {
+                    Nook(
+                        icon: p.icon,
+                        name: p.name,
+                        hid: topOf(g, i) < y - 20.0 || topOf(g, i) + 20.0 > y + tall,
+                        here: part.query == "" && part.at == p.id,
+                        on_tap: {
+                            part.query = ""
+                            part.at = p.id
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+View SettingsTop() {
+    inject Part as part
+
+    Glyph(name: "search")
+    Ask(
+        text: part.query,
+        hint: "Find a setting", key: "f",
+        w: 210.0,
+        on_type: {|now| part.query = now },
+        on_enter: {
+            let first = settingsBy(part.query).first()
+            if part.query.trim() != "" && first != none {
+                part.at = first?.at ?? part.at
+                part.query = ""
+            }
+        },
+    )
+}
+
+View Settings() {
+    inject Part as part
+
+    let asked = part.query.trim() != ""
+    let found = asked ? settingsBy(part.query) : []
+
+    Title(
+        name: asked ? "Settings" : sectionOf(part.at).name,
+        sub: asked ? "{found.len} {found.len == 1 ? "thing" : "things"}" : "",
+    )
+    Rolling(back: asked ? "find" : part.at) {
+        when asked {
+            Group(joined: true) {
+                for i, one in found key one.name {
+                    Line(
+                        icon: sectionOf(one.at).icon,
+                        name: one.name,
+                        said: sectionOf(one.at).name,
+                        turn: i.min(12),
+                        on_tap: {
+                            part.at = one.at
+                            part.query = ""
+                        },
+                    )
+                }
+            }
+            when found.len == 0 { Hint(icon: "search", said: "Nothing here goes by that") }
+        } else {
+            // The part that goes and the one that comes are in the same place.
+            ZStack #[alignment: top_start] {
+                for at in [part.at] key at { Chosen(at: at) }
+            }
+        }
+    }
+}
+
+private View Chosen(at: Str) {
+    inject Ground as g
+    inject Look as look
+
+    provide Ground(x: g.x + 24.0, y: g.y + 24.0, top: g.top, end: g.end, over: g.over)
+    Column #[align: start, gap: 12.0 * look.gap] {
+        match at {
+            "look" => { LookPart() }
+            "wall" => { WallPart() }
+            "places" => { PlacesPart() }
+            "bar" => { BarPart() }
+            "launcher" => { LauncherPart() }
+            "apps" => { AppsPart() }
+            "notes" => { NotesPart() }
+            "network" => { NetworkPart() }
+            "bluetooth" => { BluetoothPart() }
+            "sound" => { SoundPart() }
+            "screen" => { ScreenPart() }
+            "windows" => { WindowsPart() }
+            "input" => { InputPart() }
+            "keys" => { KeysPart() }
+            "power" => { PowerPart() }
+            "time" => { TimePart() }
+            "programs" => { ProgramsPart() }
+            "storage" => { StoragePart() }
+            else => { AboutPart() }
+        }
+    }
+}
+
+// One of a few ways, all in the line.
+View Choose(
+    name: Str,
+    icon: Str,
+    ways: List<Way>,
+    at: Str,
+    on_choose: Fn(Str),
+) {
+    inject Theme as t
+    inject Here as here
+
+    Piece(h: 58.0, r: 28.0, w: here.wide, pad: 10.0, still: true, label: name) {
+        Disc(icon: icon)
+        Text(name) #[
+            typo: t.action,
+            color: t.ink100,
+            grow: 1,
+            basis: 0,
+            min_width: 0,
+            max_lines: 1,
+            ml: 2,
+        ]
+        Row #[gap: 2, shrink: 0, mr: 4, a11y_role: group, a11y_label: name] {
+            for way in ways key way.id {
+                Word(name: way.name, on: way.id == at, on_tap: { on_choose(way.id) })
+            }
+        }
+    }
+}
+
+// A number that goes up and down.
+private View Turn(
+    name: Str,
+    icon: Str,
+    said: Str,
+    sub: Str = "",
+    on_less: Fn(),
+    on_more: Fn(),
+) {
+    inject Theme as t
+    inject Here as here
+
+    Piece(h: 58.0, r: 28.0, w: here.wide, pad: 10.0, still: true, label: name) {
+        Disc(icon: icon)
+        Row #[grow: 1, basis: 0, min_width: 0, gap: 12, align: center, ml: 2] {
+            Text(name) #[typo: t.action, color: t.ink100, wrap: false]
+            Text(sub) #[typo: t.chip, color: t.ink200, max_lines: 1, min_width: 0]
+        }
+        Tool(icon: "minus", label: "Less: {name}", on_tap: { on_less() })
+        Text(said) #[typo: t.action, color: t.ink100, min_width: 44, align: center, wrap: false]
+        Tool(icon: "plus", label: "More: {name}", on_tap: { on_more() })
+    }
+}
+
+// Something that cannot be taken back: it asks for a second press.
+private View Twice(name: Str, icon: Str, sub: Str = "", todo: Str, on_do: Fn()) {
+    var asked = false
+
+    for now in asked ? [true] : [] { Ending(ms: 4000, on_end: { asked = false }) }
+    Line(
+        icon: icon,
+        name: name,
+        sub: asked ? "Press again and it is done" : sub,
+        bad: asked,
+        todo: asked ? "Yes, {todo.toLower()}" : todo,
+        on_do: {
+            if asked { on_do() }
+            asked = !asked
+        },
+    )
+}
+
+private View LookPart() {
+    inject Theme as t
+    inject Look as look
+
+    Sample()
+    Choose(
+        name: "Light or dark",
+        icon: t.dark ? "moon" : "sun",
+        ways: [
+            { id: "light", name: "Light" },
+            { id: "dark", name: "Dark" },
+            { id: "system", name: "System" },
+            { id: "hours", name: "By the hour" },
+        ],
+        at: look.mode,
+        on_choose: {|to| look.mode = to },
+    )
+    Lights()
+    Halves(
+        one: {
+            Group(joined: true) {
+                Slide(
+                    name: "Fusion",
+                    icon: "droplet",
+                    value: look.fuse / 60.0,
+                    said: "{look.fuse.round()} px",
+                    on_move: {|to| look.fuse = (to * 60.0).round() * 1.0 },
+                )
+                Slide(
+                    name: "Roundness",
+                    icon: "sliders",
+                    value: (look.round - 0.3) / 0.7,
+                    said: "{(look.round * 100).round()}%",
+                    on_move: {|to| look.round = 0.3 + to * 0.7 },
+                )
+                Slide(
+                    name: "Between pieces",
+                    icon: "grid",
+                    value: (look.gap - 0.5) / 1.5,
+                    said: "{(look.gap * 8).round()} px",
+                    on_move: {|to| look.gap = 0.5 + to * 1.5 },
+                )
+            }
+        },
+        two: {
+            Group(joined: true) {
+                Slide(
+                    name: "Shadow",
+                    icon: "contrast",
+                    value: look.shadow / 2.0,
+                    said: look.shadow < 0.05 ? "None" : "{(look.shadow * 100).round()}%",
+                    on_move: {|to| look.shadow = to * 2.0 },
+                )
+                Line(
+                    icon: "crop",
+                    name: "A line round each piece",
+                    knob: look.outline,
+                    on_tap: { look.outline = !look.outline },
+                )
+                Line(
+                    icon: "undo",
+                    name: "As it came",
+                    todo: "Go back",
+                    on_do: {
+                        look.fuse = 36.0
+                        look.round = 1.0
+                        look.gap = 1.0
+                        look.shadow = 1.0
+                        look.outline = true
+                        look.light = 0
+                    },
+                )
+            }
+        },
+    )
+}
+
+// Each app its own of the five lights, or one of them for all.
+private View Lights() {
+    inject Theme as t
+    inject Here as here
+    inject Look as look
+
+    let lights = [
+        { n: 1, name: "Azure" },
+        { n: 2, name: "Verdant" },
+        { n: 3, name: "Amber" },
+        { n: 4, name: "Coral" },
+        { n: 5, name: "Violet" },
+    ]
+
+    Piece(h: 64.0, r: 30.0, w: here.wide, pad: 10.0, still: true, label: "The light of the apps") {
+        Disc(icon: "lightbulb")
+        Text("Light of the apps") #[
+            typo: t.action,
+            color: t.ink100,
+            grow: 1,
+            basis: 0,
+            min_width: 0,
+            max_lines: 1,
+            ml: 2,
+        ]
+        Word(name: "Each its own", on: look.light == 0, on_tap: { look.light = 0 })
+        Row #[gap: 7, align: center, mr: 6, ml: 4] {
+            for one in lights key one.n {
+                Lit(hue: one.n) {
+                    Swatch(
+                        name: one.name,
+                        on: look.light == one.n,
+                        on_tap: { look.light = one.n },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private View Swatch(name: Str, on: Bool, on_tap: Fn()) {
+    inject Theme as t
+    inject Tint as tint
+    inject Keys as keys
+    inject Layer as layer
+
+    Box #[
+        width: 32,
+        height: 32,
+        radius: on ? 11 : 16 with t.springForm,
+        align: center,
+        justify: center,
+        bg: tint.main ?? t.light1,
+        a11y_role: button,
+        a11y_label: name,
+        a11y_selected: on,
+        tap => on_tap(),
+    ] as me {
+        on hover { scale: 1.1 with t.springForm }
+        on pressed { scale: 0.9 with t.springForm }
+        on focus_visible { outline: t.glowText1, outline_width: 2, outline_offset: 2 }
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -13,
+                    interactive: false,
+                ] { Mark(word: name, key: "", quick: false, on_press: { on_tap() }) }
+            }
+        }
+        when on { Glyph(name: "check", size: 18.0, color: t.paper000) }
+    }
+}
+
+private View WallPart() {
+    inject Look as look
+    inject Desk as desk
+
+    Sample()
+    Halves(
+        one: {
+            Group(joined: true) {
+                Line(
+                    icon: "image",
+                    name: "Wallpaper",
+                    said: wallName(look.wall),
+                    todo: "Choose",
+                    on_do: {
+                        let at = desk.bodies.find(b => b.id == "settings")
+                        let screen = at?.screen ?? ""
+                        desk.bodies = opened(desk.bodies, desk.lay,
+                            "walls",
+                            screen,
+                            (screens.find(s => s.name == screen)?.width ?? 1280) * 1.0,
+                            none,
+                        )
+                        desk.dock = docked(desk.dock, "walls")
+                    },
+                )
+                Choose(
+                    name: "Another one",
+                    icon: "refresh",
+                    ways: [
+                        { id: "never", name: "Never" },
+                        { id: "hour", name: "Each hour" },
+                        { id: "day", name: "Each day" },
+                    ],
+                    at: look.turns,
+                    on_choose: {|to| look.turns = to },
+                )
+                Choose(
+                    name: "From",
+                    icon: "layers",
+                    ways: [
+                        { id: "all", name: "All" },
+                        { id: "glass", name: "Refraction" },
+                        { id: "places", name: "Places" },
+                        { id: "shapes", name: "Shapes" },
+                    ],
+                    at: look.pool,
+                    on_choose: {|to| look.pool = to },
+                )
+            }
+        },
+        two: {
+            Group(joined: true) {
+                Line(
+                    icon: "sun",
+                    name: "The light of each hour",
+                    sub: "Day, dusk and night",
+                    knob: look.follows,
+                    on_tap: { look.follows = !look.follows },
+                )
+                Slide(
+                    name: "Quieter",
+                    icon: "contrast",
+                    value: look.dim,
+                    said: look.dim < 0.03 ? "No" : "{(look.dim * 100).round()}%",
+                    on_move: {|to| look.dim = to },
+                )
+                Line(
+                    icon: "crop",
+                    name: "All of a picture",
+                    sub: "With an edge if it needs one",
+                    knob: look.whole,
+                    on_tap: { look.whole = !look.whole },
+                )
+            }
+        },
+    )
+}
+
+// Where each thing is. Its picture is the shell as it is now, and everything moves at once.
+private View PlacesPart() {
+    inject Places as places
+    inject Page as page
+
+    Sample()
+    Halves(
+        one: {
+            Group(joined: true) {
+                Choose(
+                    name: "Bar",
+                    icon: "panel-left",
+                    ways: sidesOf,
+                    at: places.bar,
+                    on_choose: {|to| places.bar = to },
+                )
+                Choose(
+                    name: "Line of the app",
+                    icon: "window",
+                    ways: [{ id: "top", name: "Top" }, { id: "bottom", name: "Bottom" }],
+                    at: places.tools,
+                    on_choose: {|to| places.tools = to },
+                )
+                Choose(
+                    name: "List of the app",
+                    icon: "list",
+                    ways: [
+                        { id: "bar", name: "By the bar" },
+                        { id: "left", name: "Left" },
+                        { id: "right", name: "Right" },
+                    ],
+                    at: places.list,
+                    on_choose: {|to| places.list = to },
+                )
+                Choose(
+                    name: "Tabs of Web",
+                    icon: "globe",
+                    ways: sidesOf,
+                    at: page.place,
+                    on_choose: {|to| page.place = to },
+                )
+                Choose(
+                    name: "Apps open",
+                    icon: "grid",
+                    ways: [
+                        { id: "left", name: "Left" },
+                        { id: "middle", name: "Middle" },
+                        { id: "right", name: "Right" },
+                    ],
+                    at: places.opens,
+                    on_choose: {|to| places.opens = to },
+                )
+            }
+            Group(joined: true) {
+                Choose(
+                    name: "Launcher",
+                    icon: "search",
+                    ways: [
+                        { id: "left", name: "Left" },
+                        { id: "middle", name: "Middle" },
+                        { id: "right", name: "Right" },
+                    ],
+                    at: places.launcher,
+                    on_choose: {|to| places.launcher = to },
+                )
+                Choose(
+                    name: "Volume",
+                    icon: "volume",
+                    ways: [{ id: "across", name: "Across" }] + sidesOf,
+                    at: places.level,
+                    on_choose: {|to| places.level = to },
+                )
+                Choose(
+                    name: "What it says",
+                    icon: "info",
+                    ways: [{ id: "top", name: "Top" }, { id: "bottom", name: "Bottom" }],
+                    at: places.said,
+                    on_choose: {|to| places.said = to },
+                )
+                Corners()
+            }
+        },
+        two: {
+            Group(joined: true) {
+                for i, part in places.parts key part { PartLine(part: part, at: i) }
+                Line(
+                    icon: "grip",
+                    name: "Apps in the middle",
+                    sub: "Of the bar",
+                    knob: places.middle,
+                    on_tap: { places.middle = !places.middle },
+                )
+                Line(
+                    icon: "undo",
+                    name: "All where it was",
+                    todo: "Go back",
+                    on_do: {
+                        places.bar = "right"
+                        places.parts = barParts
+                        places.hidden = []
+                        places.middle = false
+                        places.tools = "top"
+                        places.list = "bar"
+                        places.opens = "middle"
+                        places.launcher = "middle"
+                        places.notes = "bell"
+                        places.level = "across"
+                        places.said = "bottom"
+                        page.place = "top"
+                    },
+                )
+            }
+        },
+    )
+}
+
+let sidesOf: List<Way> = [
+    { id: "left", name: "Left" },
+    { id: "right", name: "Right" },
+    { id: "top", name: "Top" },
+    { id: "bottom", name: "Bottom" },
+]
+
+// Where the notifications come out: of the bell, or a place of the screen, pressed on a small one.
+private View Corners() {
+    inject Theme as t
+    inject Here as here
+    inject Places as places
+    inject Keys as keys
+    inject Layer as layer
+
+    Piece(h: 92.0, r: 28.0, w: here.wide, pad: 10.0, still: true, label: "Notifications") {
+        Disc(icon: "bell")
+        Text("Notifications") #[
+            typo: t.action,
+            color: t.ink100,
+            grow: 1,
+            basis: 0,
+            min_width: 0,
+            max_lines: 1,
+            ml: 2,
+        ]
+        Word(
+            name: "By the bell",
+            on: places.notes == "bell",
+            on_tap: { places.notes = "bell" },
+        )
+        Column #[
+            width: 132,
+            height: 68,
+            radius: 18,
+            p: 7,
+            mr: 2,
+            justify: between,
+            bg: t.surface3,
+            shrink: 0,
+        ] {
+            for row in ["top", "bottom"] {
+                Row #[justify: between] {
+                    for at in ["{row} left", row, "{row} right"] key at {
+                        Box #[
+                            width: 34,
+                            height: 22,
+                            radius: 9,
+                            bg: places.notes == at ? t.light1 : t.paper000 with t.springPress,
+                            a11y_role: button,
+                            a11y_label: "Notifications at the {at}",
+                            a11y_selected: places.notes == at,
+                            tap => places.notes = at,
+                        ] as me {
+                            on hover { bg: places.notes == at ? t.light1 : t.paper200 }
+                            on pressed { scale: 0.9 with t.springForm }
+                            on focus_visible { outline: t.glowText1, outline_width: 2 }
+                            when keys.on && keys.shown.contains(layer.name) {
+                                Overlay #[modal: false] {
+                                    Box #[
+                                        anchor_to: me,
+                                        anchor_edge: below,
+                                        anchor_align: center,
+                                        anchor_gap: -13,
+                                        interactive: false,
+                                    ] {
+                                        Mark(
+                                            word: at,
+                                            key: "",
+                                            quick: false,
+                                            on_press: { places.notes = at },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A part of the bar: a place before, a place after, and whether it is there.
+private View PartLine(part: Str, at: Int) {
+    inject Theme as t
+    inject Here as here
+    inject Places as places
+
+    let all = {
+        mark: { name: "The mark", icon: "search" },
+        apps: { name: "The apps", icon: "grid" },
+        space: { name: "The space", icon: "sort" },
+        bell: { name: "Notifications", icon: "bell" },
+        controls: { name: "Network and sound", icon: "sliders" },
+        clock: { name: "The time", icon: "clock" },
+        power: { name: "Turn off", icon: "power" },
+    }
+    let one = match part {
+        "mark" => all.mark
+        "apps" => all.apps
+        "space" => all.space
+        "bell" => all.bell
+        "controls" => all.controls
+        "clock" => all.clock
+        else => all.power
+    }
+    let shown = !places.hidden.contains(part)
+    let move = (by: Int) => {
+        let rest = places.parts.filter(p => p != part)
+        places.parts = rest.slice(0, at + by) + [part] + rest.slice(at + by, rest.len)
+    }
+
+    Piece(h: 54.0, r: 27.0, w: here.wide, pad: 10.0, still: true, label: one.name) {
+        Disc(icon: one.icon)
+        Text(one.name) #[
+            typo: t.action,
+            color: shown ? t.ink100 : t.ink300,
+            grow: 1,
+            basis: 0,
+            min_width: 0,
+            max_lines: 1,
+            ml: 2,
+        ]
+        // The mark and the apps are the way to everything else.
+        when !["mark", "apps", "space"].contains(part) {
+            Tool(
+                icon: shown ? "eye" : "eye-off",
+                label: "{shown ? "Take out" : "Put in"}: {one.name}",
+                on_tap: {
+                    places.hidden = shown
+                        ? places.hidden.push(part)
+                        : places.hidden.filter(p => p != part)
+                },
+            )
+        }
+        Tool(
+            icon: "chevron-up",
+            label: "Before: {one.name}",
+            off: at == 0,
+            on_tap: { move(-1) },
+        )
+        Tool(
+            icon: "chevron-down",
+            label: "After: {one.name}",
+            off: at == places.parts.len - 1,
+            on_tap: { move(1) },
+        )
+    }
+}
+
+private View BarPart() {
+    inject Here as here
+    inject Look as look
+    inject Desk as desk
+    inject Habit as habit
+    inject Heard as heard
+
+    let across = here.wide > 860.0 ? 11 : 6
+    let side = ((here.wide - 8.0 * (across - 1)) / across).floor()
+
+    Hint(icon: "pin", said: "What stays in the bar, in the order you press it")
+    Column #[gap: 8] {
+        for row in kinds.chunk(across) {
+            Row #[gap: 8] {
+                for k in row key k.id {
+                    Tile(
+                        id: k.id,
+                        name: k.name,
+                        side: side,
+                        at: look.pinned.indexOf(k.id),
+                        on_tap: {
+                            look.pinned = look.pinned.contains(k.id)
+                                ? look.pinned.filter(x => x != k.id)
+                                : look.pinned.push(k.id)
+                            desk.dock = redocked(desk.dock, look.pinned, desk.bodies)
+                        },
+                    )
+                }
+            }
+        }
+    }
+    Group(joined: true) {
+        Choose(
+            name: "The clock",
+            icon: "clock",
+            ways: [{ id: "24", name: "24 hours" }, { id: "12", name: "12 hours" }],
+            at: habit.twelve ? "12" : "24",
+            on_choose: {|to| habit.twelve = to == "12" },
+        )
+        Line(
+            icon: "calendar",
+            name: "The date under it",
+            knob: habit.date,
+            on_tap: { habit.date = !habit.date },
+        )
+        when heard.battery >= 0.0 {
+            Line(
+                icon: "battery",
+                name: "The battery as a number",
+                knob: habit.percent,
+                on_tap: { habit.percent = !habit.percent },
+            )
+        }
+    }
+}
+
+private View LauncherPart() {
+    inject Habit as habit
+    inject Desk as desk
+    inject Processes as processes
+
+    Halves(
+        one: {
+            Group(joined: true) {
+                Slide(
+                    name: "Size",
+                    icon: "grid",
+                    value: (habit.tiles - 0.6) / 0.7,
+                    said: "{(habit.tiles * 100).round()}%",
+                    on_move: {|to| habit.tiles = 0.6 + to * 0.7 },
+                )
+            }
+            Group(joined: true) {
+                Line(
+                    icon: "folder",
+                    name: "Finds files",
+                    sub: "The ones of your home",
+                    knob: habit.files,
+                    on_tap: { habit.files = !habit.files },
+                )
+                Line(
+                    icon: "package",
+                    name: "Finds programs",
+                    sub: "The ones of the system",
+                    knob: habit.programs,
+                    on_tap: { habit.programs = !habit.programs },
+                )
+                Line(
+                    icon: "globe",
+                    name: "Searches the web",
+                    knob: habit.pages,
+                    on_tap: { habit.pages = !habit.pages },
+                )
+            }
+        },
+        two: {
+            Group(joined: true) {
+                for e in engines key e.id {
+                    Line(
+                        icon: "search",
+                        name: e.name,
+                        said: habit.engine == e.id ? "In use" : "",
+                        picked: habit.engine == e.id,
+                        on_tap: { habit.engine = e.id },
+                    )
+                }
+            }
+            Group(joined: true) {
+                Line(
+                    icon: "terminal",
+                    name: "Open it with a key",
+                    sub: "What the key has to run",
+                    todo: "Copy",
+                    on_do: {
+                        processes.run(["wl-copy", "--", "refraction-shell --call launcher"])
+                            ok r => desk.said = "Copied: refraction-shell --call launcher"
+                            err said => desk.said = said.message
+                    },
+                )
+            }
+        },
+    )
+}
+
+private View AppsPart() {
+    inject Look as look
+    inject Desk as desk
+    inject Habit as habit
+
+    Group(joined: true) {
+        Line(
+            icon: "fullscreen",
+            name: "Apps fill the screen",
+            sub: "The ones you open from now on",
+            knob: look.fills,
+            on_tap: { look.fills = !look.fills },
+        )
+        Choose(
+            name: "Behind them then",
+            icon: "layers",
+            ways: [
+                { id: "wall", name: "Wallpaper" },
+                { id: "veil", name: "A veil" },
+                { id: "clear", name: "The windows" },
+            ],
+            at: look.behind,
+            on_choose: {|to| look.behind = to },
+        )
+        Line(
+            icon: "history",
+            name: "Come back to what was open",
+            sub: "When the shell starts",
+            knob: habit.reopens,
+            on_tap: { habit.reopens = !habit.reopens },
+        )
+    }
+    Group(joined: true) {
+        for b in desk.bodies.reverse() key b.id {
+            Line(
+                name: kindOf(b.id).name,
+                sub: b.low ? "On the desktop" : b.full ? "All the screen" : "Loose",
+                lead: { Art(name: b.id, size: 34.0) },
+                todo: b.id == "settings" ? "" : "Put away",
+                on_do: {
+                    desk.bodies = without(desk.bodies, b.id)
+                    desk.dock = undocked(desk.dock, b.id, look.pinned)
+                },
+            )
+        }
+    }
+}
+
+private View NotesPart() {
+    inject Heard as heard
+    inject Look as look
+    inject Habit as habit
+    inject Notifications as notifications
+
+    let names = heard.notes.map(n => n.app).filter(a => a != "" && !habit.muted.contains(a))
+    // Each of them once.
+    let apps = (0..names.len).filter(i => names.indexOf(names[i]) == i).map(i => names[i])
+        + habit.muted
+
+    when heard.notesOwner != "" {
+        Hint(
+            icon: "info",
+            bad: true,
+            said: "{heard.notesOwner} receives them. Close it and they come here",
+        )
+    }
+    Halves(
+        one: {
+            Group(joined: true) {
+                Line(
+                    icon: "block",
+                    name: "Quiet",
+                    sub: "They wait in the bell",
+                    knob: look.quiet,
+                    on_tap: { look.quiet = !look.quiet },
+                )
+                Line(
+                    icon: "moon",
+                    name: "Quiet hours",
+                    sub: "{hourName(habit.hushFrom, habit.twelve)} to {hourName(habit.hushTo, habit.twelve)}",
+                    knob: habit.hushes,
+                    on_tap: { habit.hushes = !habit.hushes },
+                )
+                when habit.hushes {
+                    Turn(
+                        name: "From",
+                        icon: "moon",
+                        said: hourName(habit.hushFrom, habit.twelve),
+                        on_less: { habit.hushFrom = (habit.hushFrom + 23) % 24 },
+                        on_more: { habit.hushFrom = (habit.hushFrom + 1) % 24 },
+                    )
+                    Turn(
+                        name: "To",
+                        icon: "sun",
+                        said: hourName(habit.hushTo, habit.twelve),
+                        on_less: { habit.hushTo = (habit.hushTo + 23) % 24 },
+                        on_more: { habit.hushTo = (habit.hushTo + 1) % 24 },
+                    )
+                }
+            }
+            Group(joined: true) {
+                Turn(
+                    name: "At once",
+                    icon: "layers",
+                    said: "{habit.atOnce}",
+                    sub: "The rest wait in the bell",
+                    on_less: { habit.atOnce = (habit.atOnce - 1).max(1) },
+                    on_more: { habit.atOnce = (habit.atOnce + 1).min(6) },
+                )
+                Line(
+                    icon: "eye-off",
+                    name: "Hide what they say",
+                    sub: "Only who it is from",
+                    knob: habit.hides,
+                    on_tap: { habit.hides = !habit.hides },
+                )
+            }
+        },
+        two: {
+            Group(joined: true) {
+                for app in apps key app {
+                    Line(
+                        name: app,
+                        sub: habit.muted.contains(app) ? "Waits in the bell" : "Comes out",
+                        lead: { Initial(name: app) },
+                        knob: !habit.muted.contains(app),
+                        on_tap: {
+                            habit.muted = habit.muted.contains(app)
+                                ? habit.muted.filter(a => a != app)
+                                : habit.muted.push(app)
+                        },
+                    )
+                }
+                when heard.notes.len > 0 {
+                    Line(
+                        icon: "bell",
+                        name: "{heard.notes.len} waiting",
+                        todo: "Clear all",
+                        on_do: { notifications.dismissAll() },
+                    )
+                } else {
+                    Hint(icon: "bell", said: "Who notifies you appears here")
+                }
+            }
+        },
+    )
+}
+
+// The shell in small, with the fusion, the corners and the gaps it has now.
+private View Sample() {
+    inject Theme as t
+    inject Here as here
+    inject Look as look
+
+    let w = here.wide
+    let h = 176.0
+    let melted = (look.fuse * 0.55).max(1.0)
+    let gap = 6.0 * look.gap
+
+    Piece(h: h, r: 40.0, w: w, still: true, label: "How it looks") {
+        Clip #[rrect: 40.0 * look.round, width: w, height: h] {
+            ZStack #[width: w, height: h, alignment: top_start, a11y_hidden: true] {
+                when look.wall == "" {
+                    Box #[width: w, height: h, bg: t.surface3]
+                } else {
+                    Backdrop(name: look.wall, w: w, h: h)
+                }
+                SmallFrame(
+                    w: w,
+                    h: h,
+                    bar: 30.0,
+                    line: 8.0,
+                    color: t.paper000,
+                    melted: melted,
+                )
+                Row #[gap: gap, translate: (w / 2.0 - 125.0, 58)] {
+                    for one in ["folder-azure", "folder-amber", "sheet-text", "sheet-sound"] {
+                        Box #[
+                            width: 62,
+                            height: 62,
+                            radius: 18.0 * look.round,
+                            bg: t.paper000,
+                            align: center,
+                            justify: center,
+                            shadow: (y: 5, blur: 14, color: 0x33000000),
+                        ] { Art(name: one, size: 38.0) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private View NetworkPart() {
+    inject Theme as t
+    inject Here as here
+    inject Heard as heard
+    inject Desk as desk
+    inject Network as network
+    var seen: List<Net> = []
+    var asked = ""
+    var key = ""
+    var busy = ""
+
+    let join = (n: Net, pass: Str?) => {
+        busy = n.id
+        asked = ""
+        network.join(n.id, pass)
+            ok done => busy = ""
+            err said => {
+                busy = ""
+                desk.said = said.message
+            }
+        key = ""
+    }
+
+    on mount => network.wifi() each now => seen = now
+    Group(joined: true) {
+        when heard.hasWifi {
+            Line(
+                icon: "wifi",
+                name: "Wi-Fi",
+                sub: heard.wifi ? "" : "Off",
+                knob: heard.wifi,
+                on_tap: { network.setRadio(!heard.wifi) },
+            )
+        }
+        when heard.wired {
+            Line(
+                icon: "server",
+                name: heard.link?.name ?? "Cable",
+                sub: heard.link?.vpn ?? false ? "Through a VPN" : "By cable",
+                picked: true,
+            )
+        }
+        when !heard.hasWifi && !heard.wired {
+            Hint(icon: "block", said: "No network that the shell can see")
+        }
+        for i, n in seen key n.id {
+            Line(
+                icon: n.secure ? "lock" : "wifi",
+                name: n.name,
+                sub: n.active ? "Connected" : busy == n.id ? "Connecting" : n.known ? "Known" : "",
+                said: ["Weak", "Weak", "Fair", "Good", "Strong"][n.bars.max(0).min(4)],
+                picked: n.active,
+                turn: i.min(12),
+                todo: n.active ? "Leave" : "Join",
+                on_do: {
+                    if n.active {
+                        network.leave(n.id) err said => desk.said = said.message
+                    } else if n.secure && !n.known {
+                        asked = asked == n.id ? "" : n.id
+                    } else {
+                        join(n, none)
+                    }
+                },
+            )
+            when asked == n.id {
+                Piece(h: 54.0, r: 27.0, w: here.wide, pad: 3.0, still: true, label: "Password") {
+                    Secret(
+                        text: key,
+                        hint: "Password of {n.name}",
+                        on_type: {|now| key = now },
+                        on_enter: { join(n, key) },
+                    )
+                    Do(name: "Join", on_tap: { join(n, key) })
+                }
+            }
+        }
+    }
+}
+
+private View BluetoothPart() {
+    inject Heard as heard
+    inject Desk as desk
+    inject Bluetooth as bluetooth
+
+    Group(joined: true) {
+        when heard.hasBluetooth {
+            Line(
+                icon: "device",
+                name: "Bluetooth",
+                knob: heard.bluetooth,
+                on_tap: { bluetooth.setRadio(!heard.bluetooth) },
+            )
+        } else {
+            Hint(icon: "block", said: "This computer has no Bluetooth that is on")
+        }
+        for i, d in heard.gadgets key d.id {
+            Line(
+                icon: d.icon.contains("audio")
+                    ? "music"
+                    : d.icon.contains("phone")
+                    ? "phone"
+                    : "device",
+                name: d.name,
+                sub: d.level == none ? "" : "{((d.level ?? 0.0) * 100).round()}% left",
+                picked: d.connected,
+                turn: i.min(12),
+                todo: d.connected ? "Leave" : "Connect",
+                on_do: {
+                    if d.connected {
+                        bluetooth.disconnect(d.id) err said => desk.said = said.message
+                    } else {
+                        bluetooth.connect(d.id) err said => desk.said = said.message
+                    }
+                },
+            )
+        }
+        when heard.hasBluetooth && heard.bluetooth && heard.gadgets.len == 0 {
+            Hint(icon: "device", said: "Nothing has been paired yet")
+        }
+    }
+}
+
+private View SoundPart() {
+    inject Heard as heard
+    inject Audio as audio
+
+    Halves(
+        one: {
+            Group(joined: true) {
+                when let out = heard.output {
+                    Slide(
+                        icon: out.muted ? "mute" : "volume",
+                        name: "Volume",
+                        value: out.volume,
+                        on_move: {|to| audio.setVolume(out.id, to) },
+                    )
+                    Line(
+                        icon: "mute",
+                        name: "Mute",
+                        knob: out.muted,
+                        on_tap: { audio.setMuted(out.id, !out.muted) },
+                    )
+                } else {
+                    Hint(icon: "mute", said: "There is nothing to hear it with")
+                }
+                for d in heard.outputs key d.id {
+                    Line(
+                        icon: d.kind.contains("head") ? "music" : "volume",
+                        name: d.name,
+                        said: d.default ? "In use" : "",
+                        picked: d.default,
+                        on_tap: { audio.setDefault(d.id) },
+                    )
+                }
+            }
+        },
+        two: {
+            Group(joined: true) {
+                when let mic = heard.input {
+                    Slide(
+                        icon: "mic",
+                        name: "Microphone",
+                        value: mic.volume,
+                        on_move: {|to| audio.setVolume(mic.id, to) },
+                    )
+                    Line(
+                        icon: "block",
+                        name: "Nobody hears me",
+                        knob: mic.muted,
+                        on_tap: { audio.setMuted(mic.id, !mic.muted) },
+                    )
+                }
+                for d in heard.inputs key d.id {
+                    Line(
+                        icon: "mic",
+                        name: d.name,
+                        said: d.default ? "In use" : "",
+                        picked: d.default,
+                        on_tap: { audio.setDefault(d.id) },
+                    )
+                }
+            }
+            Group(joined: true) {
+                for v in heard.voices key v.id {
+                    Slide(
+                        icon: v.muted ? "mute" : "volume",
+                        name: v.app,
+                        value: v.volume,
+                        on_move: {|to| audio.setVolume(v.id, to) },
+                    )
+                }
+            }
+        },
+    )
+}
+
+private View ScreenPart() {
+    inject Heard as heard
+    inject Habit as habit
+    inject Power as power
+
+    Group(joined: true) {
+        for light in heard.lights key light.id {
+            Slide(
+                icon: "sun",
+                name: light.screen ?? "Brightness",
+                value: light.level,
+                on_move: {|to| power.setBacklight(light.id, to.max(0.05)) },
+            )
+        }
+        Line(
+            icon: "eye",
+            name: "Keep the screen on",
+            sub: "While the shell runs",
+            knob: habit.awake,
+            on_tap: { habit.awake = !habit.awake },
+        )
+    }
+    Group(joined: true) {
+        for s in screens key s.name {
+            Line(icon: "monitor", name: s.name, said: "{s.width} x {s.height}")
+        }
+    }
+}
+
+// What Hyprland has an option set to, or what it is asked to have.
+fn optionOf(asked: Map<Str, Str>, has: Map<Str, Str>, name: Str) -> Str => asked[name]
+    ?? has[name]
+    ?? ""
+
+fn numberOf(said: Str) -> Float => (said.split(" ").first() ?? "").toFloat() ?? 0.0
+
+fn isOn(said: Str) -> Bool => said == "true" || said == "1"
+
+// An option that is a number between two.
+private View Measure(
+    option: Str,
+    name: Str,
+    icon: Str,
+    least: Float,
+    most: Float,
+    unit: Str = "",
+    tenths: Bool = false,
+) {
+    inject Windows as windows
+    inject WindowLine as line
+
+    let now = numberOf(optionOf(windows.asked, line.has, option))
+
+    Slide(
+        name: name,
+        icon: icon,
+        value: (now - least) / (most - least),
+        said: "{tenths ? "{now:.2}" : "{now.round()}"}{unit}",
+        on_move: {|to| {
+            let all = least + to * (most - least)
+            windows.asked = windows.asked.set(option, tenths ? "{all:.2}" : "{all.round()}")
+        } },
+    )
+}
+
+// An option that is on or off.
+private View Flick(option: Str, name: Str, icon: Str, sub: Str = "") {
+    inject Windows as windows
+    inject WindowLine as line
+
+    let on = isOn(optionOf(windows.asked, line.has, option))
+
+    Line(
+        name: name,
+        icon: icon,
+        sub: sub,
+        knob: on,
+        on_tap: { windows.asked = windows.asked.set(option, on ? "false" : "true") },
+    )
+}
+
+// Puts back what the configuration of Hyprland says.
+private View AsTheFile() {
+    inject Windows as windows
+    inject WindowLine as line
+    inject Processes as processes
+    inject Desk as desk
+
+    Line(
+        icon: "undo",
+        name: "As your file has it",
+        sub: windows.asked.len == 0 ? "Nothing is changed" : "{windows.asked.len} changed here",
+        todo: windows.asked.len == 0 ? "" : "Go back",
+        on_do: {
+            windows.asked = [:]
+            processes.run(["hyprctl", "reload"])
+                ok r => line.turn = line.turn + 1
+                err said => desk.said = said.message
+        },
+    )
+}
+
+private View WindowsPart() {
+    inject WindowLine as line
+
+    when line.here {
+        Halves(
+            one: {
+                Group(joined: true) {
+                    Measure(
+                        option: "general:gaps_in",
+                        name: "Between them",
+                        icon: "grid",
+                        least: 0.0,
+                        most: 30.0,
+                        unit: " px",
+                    )
+                    Measure(
+                        option: "general:gaps_out",
+                        name: "To the frame",
+                        icon: "crop",
+                        least: 0.0,
+                        most: 60.0,
+                        unit: " px",
+                    )
+                    Measure(
+                        option: "general:border_size",
+                        name: "Border",
+                        icon: "window",
+                        least: 0.0,
+                        most: 10.0,
+                        unit: " px",
+                    )
+                    Measure(
+                        option: "decoration:rounding",
+                        name: "Corners",
+                        icon: "sliders",
+                        least: 0.0,
+                        most: 40.0,
+                        unit: " px",
+                    )
+                    Measure(
+                        option: "decoration:inactive_opacity",
+                        name: "The ones behind",
+                        icon: "contrast",
+                        least: 0.3,
+                        most: 1.0,
+                        tenths: true,
+                    )
+                }
+            },
+            two: {
+                Group(joined: true) {
+                    Flick(option: "decoration:blur:enabled", name: "Blur", icon: "droplet")
+                    Flick(option: "decoration:shadow:enabled", name: "Shadow", icon: "layers")
+                    Flick(option: "animations:enabled", name: "Movement", icon: "pulse")
+                }
+                Group(joined: true) { AsTheFile() }
+            },
+        )
+    } else {
+        NoHyprland()
+    }
+}
+
+private View NoHyprland() {
+    Hint(icon: "window", said: "This is for Hyprland, and there is none that answers")
+}
+
+private View InputPart() {
+    inject Windows as windows
+    inject WindowLine as line
+
+    let keys = optionOf(windows.asked, line.has, "input:kb_layout")
+
+    when line.here {
+        Halves(
+            one: {
+                Group(joined: true) {
+                    Choose(
+                        name: "Keyboard",
+                        icon: "text",
+                        ways: [
+                            { id: "latam", name: "Latin" },
+                            { id: "us", name: "US" },
+                            { id: "es", name: "Spain" },
+                            { id: "us,latam", name: "US, Latin" },
+                        ],
+                        at: keys,
+                        on_choose: {|to|
+                            windows.asked = windows.asked.set("input:kb_layout", to)
+                        },
+                    )
+                    Measure(
+                        option: "input:repeat_rate",
+                        name: "Repeats",
+                        icon: "repeat",
+                        least: 5.0,
+                        most: 80.0,
+                        unit: "/s",
+                    )
+                    Measure(
+                        option: "input:repeat_delay",
+                        name: "Waits before",
+                        icon: "timer",
+                        least: 120.0,
+                        most: 900.0,
+                        unit: " ms",
+                    )
+                    Flick(
+                        option: "input:numlock_by_default",
+                        name: "Numbers on",
+                        sub: "At the start",
+                        icon: "calc",
+                    )
+                }
+            },
+            two: {
+                Group(joined: true) {
+                    Measure(
+                        option: "input:sensitivity",
+                        name: "Pointer speed",
+                        icon: "cursor",
+                        least: -1.0,
+                        most: 1.0,
+                        tenths: true,
+                    )
+                    Flick(
+                        option: "input:natural_scroll",
+                        name: "Natural scroll",
+                        sub: "The page follows the hand",
+                        icon: "sort",
+                    )
+                    Flick(option: "input:left_handed", name: "For the left hand", icon: "user")
+                    Flick(
+                        option: "input:follow_mouse",
+                        name: "The pointer chooses the window",
+                        icon: "window",
+                    )
+                }
+                Group(joined: true) { AsTheFile() }
+            },
+        )
+    } else {
+        NoHyprland()
+    }
+}
+
+// What is pressed, and what it does.
+type Stroke = { on: Str, does: Str }
+
+let strokes: List<List<Stroke>> = [
+    [
+        { on: "Super", does: "The letter of everything" },
+        { on: "Ctrl and a coloured one", does: "The same, without asking" },
+        { on: "Ctrl W", does: "The app into the bar" },
+        { on: "Ctrl E or F11", does: "The app fills the screen" },
+        { on: "Ctrl D", does: "The app on the desktop" },
+    ],
+    [
+        { on: "Ctrl F", does: "Find" },
+        { on: "Ctrl N", does: "A new one" },
+        { on: "Ctrl [ and Ctrl ]", does: "Before and after" },
+        { on: "Arrows", does: "Files, days, pictures" },
+        { on: "Escape", does: "Out of here" },
+    ],
+]
+
+let touches: List<Stroke> = [
+    { on: "Two fingers apart", does: "The app fills the screen" },
+    { on: "Two fingers together", does: "To its size, then the bar" },
+    { on: "Three up and down", does: "The same" },
+    { on: "Three to the sides", does: "Before and after" },
+    { on: "Four up", does: "The launcher" },
+    { on: "Two to the sides", does: "The launcher turns" },
+    { on: "Four down", does: "Every app away, and back" },
+]
+
+private View Strokes(list: List<Stroke>) {
+    inject Theme as t
+    inject Here as here
+
+    Group(joined: true) {
+        for one in list key one.on {
+            Piece(h: 50.0, r: 25.0, w: here.wide, pad: 20.0, still: true, label: one.on) {
+                Text(one.on) #[typo: t.action, color: t.ink100, max_lines: 1, grow: 1, min_width: 0]
+                Text(one.does) #[typo: t.chip, color: t.ink200, max_lines: 1, shrink: 0]
+            }
+        }
+    }
+}
+
+private View KeysPart() {
+    inject Habit as habit
+    inject WindowLine as line
+
+    Halves(
+        one: {
+            Group(joined: true) {
+                Line(
+                    name: "Super shows the letters",
+                    icon: "keyboard",
+                    sub: line.here ? "Held or pressed once" : "Without Hyprland it is F1",
+                    knob: habit.letters,
+                    on_tap: { habit.letters = !habit.letters },
+                )
+                Line(
+                    name: "Four fingers",
+                    icon: "cursor",
+                    sub: "For the launcher and the apps",
+                    knob: habit.fingers,
+                    on_tap: { habit.fingers = !habit.fingers },
+                )
+            }
+            Strokes(list: strokes[0])
+        },
+        two: {
+            Strokes(list: touches)
+            Strokes(list: strokes[1])
+        },
+    )
+}
+
+private View PowerPart() {
+    inject Heard as heard
+    inject Habit as habit
+    inject Power as power
+
+    Group(joined: true) {
+        when let cell = heard.cell {
+            Line(
+                icon: "battery",
+                name: "Battery",
+                sub: cell.charge == Charge.charging ? "Charging" : "",
+                said: "{(cell.level * 100).round()}%",
+            )
+        }
+        for way in heard.ways?.all ?? [] key way {
+            Line(
+                name: way == "power-saver"
+                    ? "Save power"
+                    : way == "performance" ? "All the power" : "Balanced",
+                icon: way == "power-saver"
+                    ? "leaf"
+                    : way == "performance" ? "bolt" : "sliders",
+                sub: way == "power-saver"
+                    ? "Slower, and quieter"
+                    : way == "performance" ? "For games and builds" : "For most days",
+                picked: (heard.ways?.active ?? "") == way,
+                on_tap: { power.setProfile(way) },
+            )
+        }
+    }
+    Group(joined: true) {
+        Line(
+            icon: "shield",
+            name: "Ask before turning off",
+            sub: "A second press",
+            knob: habit.sure,
+            on_tap: { habit.sure = !habit.sure },
+        )
+        Line(
+            icon: "eye",
+            name: "Keep the screen on",
+            sub: "While the shell runs",
+            knob: habit.awake,
+            on_tap: { habit.awake = !habit.awake },
+        )
+        Line(icon: "lock", name: "Lock", todo: "Now", on_do: { power.lock() })
+        Line(icon: "moon", name: "Sleep", todo: "Now", on_do: { power.suspend() })
+    }
+}
+
+let cities = [
+    "America/Mexico_City", "America/New_York", "America/Los_Angeles", "America/Bogota",
+    "America/Argentina/Buenos_Aires", "America/Sao_Paulo", "Europe/London", "Europe/Madrid",
+    "Europe/Paris", "Europe/Berlin", "Africa/Cairo", "Asia/Dubai", "Asia/Kolkata",
+    "Asia/Singapore", "Asia/Shanghai", "Asia/Seoul", "Asia/Tokyo", "Australia/Sydney",
+]
+
+private View TimePart() {
+    inject Desk as desk
+    inject Habit as habit
+    inject Times as times
+
+    Halves(
+        one: {
+            Group(joined: true) {
+                Choose(
+                    name: "The clock",
+                    icon: "clock",
+                    ways: [{ id: "24", name: "24 hours" }, { id: "12", name: "12 hours" }],
+                    at: habit.twelve ? "12" : "24",
+                    on_choose: {|to| habit.twelve = to == "12" },
+                )
+                Choose(
+                    name: "The week starts on",
+                    icon: "calendar",
+                    ways: [{ id: "mo", name: "Monday" }, { id: "su", name: "Sunday" }],
+                    at: habit.sunday ? "su" : "mo",
+                    on_choose: {|to| habit.sunday = to == "su" },
+                )
+                Choose(
+                    name: "Degrees",
+                    icon: "sun",
+                    ways: [{ id: "c", name: "Celsius" }, { id: "f", name: "Fahrenheit" }],
+                    at: habit.fahrenheit ? "f" : "c",
+                    on_choose: {|to| habit.fahrenheit = to == "f" },
+                )
+            }
+        },
+        two: {
+            Hint(icon: "globe", said: "Cities in Clock, as many as six")
+            Cities()
+        },
+    )
+}
+
+private View Cities() {
+    inject Here as here
+    inject Desk as desk
+    inject Times as times
+
+    Box #[width: here.wide] {
+        Group(flow: true) {
+            for zone in cities key zone {
+                Pill(
+                    name: (zone.split("/").last() ?? zone).replace("_", " "),
+                    on: times.zones.contains(zone),
+                    on_tap: {
+                        if times.zones.contains(zone) {
+                            times.zones = times.zones.filter(z => z != zone)
+                        } else if times.zones.len < 6 {
+                            times.zones = times.zones.push(zone)
+                        } else {
+                            desk.said = "Six is as many as fit. Take one out first"
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+// Which program opens each kind of thing, as the system has it.
+private View ProgramsPart() {
+    var open = ""
+
+    Group(joined: true) {
+        for one in [
+            { name: "Web pages", icon: "globe", mime: "x-scheme-handler/https" },
+            { name: "Mail", icon: "mail", mime: "x-scheme-handler/mailto" },
+            { name: "Pictures", icon: "image", mime: "image/png" },
+            { name: "Videos", icon: "video", mime: "video/mp4" },
+            { name: "Songs", icon: "music", mime: "audio/flac" },
+            { name: "Documents", icon: "file-text", mime: "application/pdf" },
+            { name: "Plain text", icon: "edit", mime: "text/plain" },
+            { name: "Folders", icon: "folder", mime: "inode/directory" },
+            { name: "Archives", icon: "package", mime: "application/zip" },
+        ] key one.mime {
+            Opener(
+                name: one.name,
+                icon: one.icon,
+                mime: one.mime,
+                open: open == one.mime,
+                on_open: { open = open == one.mime ? "" : one.mime },
+            )
+        }
+    }
+}
+
+// The name of a program from that of its file, as "org.gnome.Loupe.desktop".
+fn programOf(file: Str) -> Str => {
+    let name = file.replace(".desktop", "")
+    proper(name.contains(".") && !name.contains(" ") ? name.split(".").last() ?? name : name)
+}
+
+private View Opener(name: Str, icon: Str, mime: Str, open: Bool, on_open: Fn()) {
+    inject Processes as processes
+    inject Desk as desk
+    var said = ""
+    var others: List<Str> = []
+
+    let ask = () => {
+        processes.run(["xdg-mime", "query", "default", mime]) ok r => said = r.stdout.trim()
+    }
+
+    on mount => {
+        ask()
+        processes.run(["gio", "mime", mime]) ok r => {
+            let all = r.stdout.split("\n").map(l => l.trim()).filter(
+                l => l.endsWith(".desktop") && !l.contains(":"),
+            )
+            others = (0..all.len).filter(i => all.indexOf(all[i]) == i).map(i => all[i])
+        }
+    }
+    Line(
+        icon: icon,
+        name: name,
+        said: said == "" ? "None" : programOf(said),
+        todo: others.len > 1 ? (open ? "Close" : "Change") : "",
+        on_do: { on_open() },
+    )
+    when open {
+        for o in others key o {
+            Line(
+                name: programOf(o),
+                lead: { Initial(name: programOf(o)) },
+                said: o == said ? "In use" : "",
+                picked: o == said,
+                on_tap: {
+                    processes.run(["xdg-mime", "default", o, mime])
+                        ok r => {
+                            ask()
+                            on_open()
+                        }
+                        err said => desk.said = said.message
+                },
+            )
+        }
+    }
+}
+
+private View StoragePart() {
+    inject Desk as desk
+    inject Place as place
+    inject Processes as processes
+    var free = 0.0
+    var size = 0.0
+    var weights: List<Weight> = []
+    var busy = true
+
+    let weigh = () => {
+        processes.run(
+            ["du", "-sb", "Documents", "Downloads", "Music", "Pictures", "Videos", "Projects",
+                ".cache", ".local/share/Trash", "/var/cache/pacman/pkg"],
+            { cwd: "~" },
+        )
+            ok r => {
+                busy = false
+                weights = r.stdout.split("\n").map(l => l.split("\t")).filter(l => l.len == 2).map(
+                    l => { at: l[1], bytes: l[0].toFloat() ?? 0.0 },
+                ).sortBy(w => 0.0 - w.bytes)
+            }
+            err said => busy = false
+    }
+    let most = (weights.first()?.bytes ?? 1.0).max(1.0)
+    let trash = weights.find(w => w.at == ".local/share/Trash")?.bytes ?? 0.0
+
+    on mount => {
+        processes.run(["df", "-B1", "--output=avail,size", "/"]) ok r => {
+            let n = (r.stdout.split("\n").get(1) ?? "").split(" ").filter(x => x != "").map(
+                x => x.toFloat() ?? 0.0,
+            )
+            if n.len == 2 {
+                free = n[0]
+                size = n[1]
+            }
+        }
+        weigh()
+    }
+    Halves(
+        first: 0.42,
+        one: {
+            DiskRoom(free: free, size: size)
+            Group(joined: true) {
+                Twice(
+                    icon: "delete",
+                    name: "The trash",
+                    sub: trash < 1.0 ? "It is empty" : heavy(trash),
+                    todo: "Empty",
+                    on_do: {
+                        processes.run(["gio", "trash", "--empty"])
+                            ok r => {
+                                desk.said = r.code == 0 ? "The trash is empty" : r.stderr.trim()
+                                weigh()
+                            }
+                            err said => desk.said = said.message
+                    },
+                )
+            }
+        },
+        two: {
+            Group(joined: true) {
+                when busy { Hint(icon: "timer", said: "Weighing your folders") }
+                for w in weights key w.at {
+                    Weighed(
+                        name: w.at == ".cache"
+                            ? "App caches"
+                            : w.at == ".local/share/Trash"
+                            ? "The trash"
+                            : w.at.startsWith("/") ? "Pacman" : w.at,
+                        part: w.bytes / most,
+                        said: heavy(w.bytes),
+                        on_tap: {
+                            if !w.at.startsWith("/") && !w.at.startsWith(".") {
+                                place.path = "~/{w.at}"
+                                place.sel = []
+                                let on = screens.find(
+                                    s => s.name
+                                        == (desk.bodies.find(b => b.id == "settings")?.screen ?? "")
+                                )
+                                desk.bodies = opened(desk.bodies, desk.lay,
+                                    "files",
+                                    on?.name ?? "",
+                                    (on?.width ?? 1600) * 1.0,
+                                    none,
+                                )
+                                desk.dock = docked(desk.dock, "files")
+                            }
+                        },
+                    )
+                }
+            }
+        },
+    )
+}
+
+// How much of the disk is left.
+private View DiskRoom(free: Float, size: Float) {
+    inject Theme as t
+    inject Here as here
+
+    let used = size > 0.0 ? 1.0 - free / size : 0.0
+
+    Piece(
+        h: 176.0,
+        r: 48.0,
+        w: here.wide,
+        pad: 24.0,
+        still: true,
+        fill: t.tone1,
+        label: "The disk",
+    ) {
+        Box #[width: 128, height: 128, radius: 64, align: center, justify: center, bg: t.paper000] {
+            Ring(value: used, size: 112.0, thick: 13.0, label: "{(used * 100).round()}% used") {
+                Text("{(used * 100).round()}%") #[typo: t.headlineSm, color: t.ink100]
+            }
+        }
+        Column #[ml: 12] {
+            Text(heavy(free)) #[typo: t.result, color: t.ink100, wrap: false]
+            Text("free of {heavy(size)}") #[typo: t.chip, color: t.ink200]
+        }
+    }
+}
+
+type Weight = { at: Str, bytes: Float }
+
+// Bytes as they are said. A disk has more of them than `weight` takes.
+fn heavy(bytes: Float) -> Str =>
+    bytes < 1000000.0
+    ? "{bytes / 1000.0:.0} kB"
+    : bytes < 1000000000.0
+    ? "{bytes / 1000000.0:.0} MB"
+    : bytes >= 100000000000.0 && bytes < 1000000000000.0
+    ? "{bytes / 1000000000.0:.0} GB"
+    : bytes < 1000000000000.0
+    ? "{bytes / 1000000000.0:.1} GB"
+    : "{bytes / 1000000000000.0:.1} TB"
+
+// A folder, and how much it weighs beside the heaviest.
+private View Weighed(name: Str, part: Float, said: Str, on_tap: Fn()) {
+    inject Theme as t
+    inject Here as here
+    inject Tint as tint
+
+    let space = (here.wide - 270.0).max(40.0)
+
+    Piece(h: 50.0, r: 25.0, w: here.wide, pad: 20.0, label: name, on_tap: { on_tap() }) {
+        Text(name) #[typo: t.action, color: t.ink100, width: 136, max_lines: 1]
+        Box #[width: space, height: 10, radius: 5, bg: t.surface3, shrink: 0] {
+            Box #[
+                width: (part * space).max(8.0) with t.springForm,
+                height: 10,
+                radius: 5,
+                bg: tint.main ?? t.light1,
+            ]
+        }
+        Spacer
+        Text(said) #[typo: t.chip, color: t.ink200, wrap: false]
+    }
+}
+
+private View AboutPart() {
+    inject Theme as t
+    inject Here as here
+    inject Processes as processes
+    inject Files as files
+    inject Desk as desk
+    inject Heard as heard
+    inject Look as look
+    inject Places as places
+    inject Habit as habit
+    inject Windows as windows
+    inject WindowLine as line
+    inject Hello as hello
+    inject HelloLine as hi
+    var system = ""
+    var host = ""
+    var kernel = ""
+    var chip = ""
+    var memory = ""
+    var disk = ""
+
+    let word = (text: Str, name: Str) => {
+        (text.split("\n").find(l => l.startsWith(name)) ?? "").slice(name.len).trim()
+    }
+
+    on mount => {
+        processes.run(["cat", "/etc/os-release"]) ok r =>
+            system = word(r.stdout, "PRETTY_NAME=").replace("\"", "")
+        processes.run(["uname", "-nr"]) ok r => {
+            let said = r.stdout.trim().split(" ")
+            host = said.first() ?? ""
+            kernel = said.last() ?? ""
+        }
+        processes.run(["cat", "/proc/cpuinfo"]) ok r =>
+            chip = (word(r.stdout, "model name").split(":").last() ?? "").trim()
+        processes.run(["cat", "/proc/meminfo"]) ok r => {
+            let kb = word(r.stdout, "MemTotal:").split(" ").first()?.toFloat() ?? 0.0
+            memory = "{kb / 1048576.0:.0} GB"
+        }
+        processes.run(["df", "-B1", "--output=avail,size", "/"]) ok r => {
+            let n = (r.stdout.split("\n").get(1) ?? "").split(" ").filter(x => x != "").map(
+                x => x.toFloat() ?? 0.0
+            )
+            if n.len == 2 { disk = "{n[0] / 1000000000.0:.0} of {n[1] / 1000000000.0:.0} GB free" }
+        }
+    }
+    let info = [
+        { name: "Name", icon: "laptop", said: host },
+        { name: "Person", icon: "user", said: heard.user },
+        { name: "System", icon: "package", said: system },
+        { name: "Kernel", icon: "code", said: kernel },
+        { name: "Hyprland", icon: "window", said: line.version.split(" ").get(1) ?? "" },
+        { name: "Processor", icon: "chip", said: chip },
+        { name: "Memory", icon: "server", said: memory },
+        { name: "Disk", icon: "save", said: disk },
+    ]
+
+    // How the shell was before anybody changed it. What somebody wrote or made is kept.
+    let asItCame = () => {
+        look.mode = "dark"
+        look.fuse = 36.0
+        look.round = 1.0
+        look.gap = 1.0
+        look.shadow = 1.0
+        look.outline = true
+        look.light = 0
+        look.wall = "dusk/1"
+        look.turns = "never"
+        look.pool = "all"
+        look.follows = false
+        look.hour = -1.0
+        look.dim = 0.0
+        look.whole = false
+        look.quiet = false
+        look.pinned = firstOnes
+        look.fills = false
+        look.behind = "wall"
+        habit.twelve = false
+        habit.date = false
+        habit.percent = false
+        habit.tiles = 1.0
+        habit.engine = "duckduckgo"
+        habit.files = true
+        habit.programs = true
+        habit.pages = true
+        habit.hushes = false
+        habit.hushFrom = 22
+        habit.hushTo = 7
+        habit.atOnce = 3
+        habit.hides = false
+        habit.muted = []
+        habit.sunday = false
+        habit.fahrenheit = false
+        habit.awake = false
+        habit.sure = true
+        habit.reopens = false
+        places.bar = "right"
+        places.parts = barParts
+        places.hidden = []
+        places.middle = false
+        places.tools = "top"
+        places.list = "bar"
+        places.opens = "middle"
+        places.launcher = "middle"
+        places.notes = "bell"
+        places.level = "across"
+        places.said = "bottom"
+        windows.asked = [:]
+        desk.dock = redocked(desk.dock, look.pinned, desk.bodies)
+    }
+
+    Piece(
+        h: 132.0,
+        r: 44.0,
+        w: here.wide,
+        pad: 24.0,
+        still: true,
+        fill: t.tone1,
+        label: "Refraction Shell",
+    ) {
+        Art(name: "refraction", size: 84.0)
+        Column #[ml: 10, gap: 2] {
+            Text("Refraction Shell") #[typo: t.headlineSm, color: t.ink100]
+            Text("Made with Byard") #[typo: t.chip, color: t.ink200]
+        }
+    }
+    Halves(
+        one: {
+            Group(joined: true) {
+                for one in info key one.name {
+                    when one.said != "" { Line(icon: one.icon, name: one.name, said: one.said) }
+                }
+                Line(
+                    icon: "copy",
+                    name: "All of it, to ask for help",
+                    todo: "Copy",
+                    on_do: {
+                        processes.run(["wl-copy", "--", "{system}\n{kernel}\n{chip}\n{memory}"])
+                            ok r => desk.said = "Copied"
+                            err said => desk.said = said.message
+                    },
+                )
+            }
+        },
+        two: {
+            Group(joined: true) {
+                Line(
+                    icon: "lightbulb",
+                    name: "The welcome",
+                    sub: "As the first time",
+                    todo: "See it",
+                    on_do: {
+                        hi.step = 0
+                        hello.done = false
+                    },
+                )
+                Line(
+                    icon: "sun",
+                    name: "Say good morning",
+                    sub: "When the shell starts",
+                    knob: hello.greets,
+                    on_tap: { hello.greets = !hello.greets },
+                )
+                Twice(
+                    icon: "undo",
+                    name: "Everything as it came",
+                    sub: "Not your notes or alarms",
+                    todo: "Go back",
+                    on_do: { asItCame() },
+                )
+            }
+        },
+    )
+}

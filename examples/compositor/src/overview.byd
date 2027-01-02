@@ -1,0 +1,189 @@
+// All the windows apart from each other, with the desktops over them: one chooses a
+// window, or pulls it to another desktop.
+
+// How high the small picture of a desktop is, and the room between two.
+let thumbH = 92.0
+let thumbGap = 20.0
+// How far from the top of the screen they are.
+let thumbTop = 26.0
+
+// Where the small picture of the desktop in a place is, of `n` of them, on a screen.
+fn thumbX(place: Int, n: Int, width: Float, height: Float) -> Float => {
+    let w = thumbH * width / height
+    let all = n * w + (n - 1) * thumbGap
+    width / 2.0 - all / 2.0 + (place - 1) * (w + thumbGap)
+}
+
+// The desktop whose small picture is at a place of the screen, or 0.
+fn deskAt(desks: List<DeskOf>, x: Float, y: Float, width: Float, height: Float) -> Int => {
+    let w = thumbH * width / height
+    let at = desks.find(d => {
+        let from = thumbX(d.place, desks.len, width, height)
+        x >= from - thumbGap / 2.0 && x < from + w + thumbGap / 2.0
+    })
+    y < thumbTop + thumbH + 20.0 ? at?.id ?? 0 : 0
+}
+
+// Between the wallpaper and the windows while all of them are seen. A press on it leaves.
+View Veil() {
+    inject Theme as t
+    inject ClientWindows as windows
+
+    Box #[
+        width: window.width,
+        height: window.height,
+        bg: t.paper200.alpha(0.55),
+        opacity: 1.0 with anim.ease(220ms),
+        tap => windows.spread(false),
+    ] {
+        on enter { opacity: 0.0 }
+        on leave { opacity: 0.0 with anim.ease(180ms) }
+    }
+    shortcut "Escape" => windows.spread(false)
+}
+
+// The desktops of a screen in a row, and a place for one more.
+View Desks(name: Str, left: Float, top: Float) {
+    inject Theme as t
+    inject Space as space
+    inject ClientWindows as windows
+
+    let desks = space.desks.filter(d => d.screen == name)
+    let w = window.width
+    let h = window.height
+    let one = thumbH * w / h
+
+    for d in desks key d.id {
+        Thumb(
+            d: d,
+            alone: desks.len == 1,
+            x: thumbX(d.place, desks.len, w, h),
+            left: left,
+            top: top,
+        )
+    }
+    Box #[
+        width: 44,
+        height: 44,
+        radius: 22,
+        align: center,
+        justify: center,
+        bg: t.paper000.alpha(0.7) with t.springPress,
+        translate.x: thumbX(desks.len, desks.len, w, h) + one + thumbGap with t.springSettle,
+        translate.y: thumbTop + thumbH / 2.0 - 22.0,
+        opacity: 1.0 with anim.ease(200ms),
+        a11y_role: button,
+        a11y_label: "Add a desktop",
+        tap => windows.addSpace(name),
+    ] {
+        on enter { opacity: 0.0 }
+        on leave { opacity: 0.0 }
+        on hover { bg: t.paper000 }
+        VectorIcon("icons/plus.svg") #[size: 20, color: t.ink100]
+    }
+}
+
+// A desktop as it is, small: its wallpaper, and its windows where they are.
+private View Thumb(d: DeskOf, alone: Bool, x: Float, left: Float, top: Float) {
+    inject Theme as t
+    inject Space as space
+    inject Look as look
+    inject ClientWindows as windows
+
+    let k = thumbH / window.height
+    let w = window.width * k
+    let here = space.panes.filter(p => p.space == d.id && !p.hidden)
+
+    ZStack #[
+        width: w,
+        height: thumbH + 24.0,
+        alignment: top_start,
+        origin: center,
+        translate.x: x with t.springSettle,
+        translate.y: thumbTop with t.springSettle,
+        scale: space.over == d.id ? 1.08 : 1.0 with t.springPress,
+        opacity: 1.0 with anim.ease(200ms),
+        a11y_role: button,
+        a11y_label: "Desktop {d.place}",
+        a11y_selected: d.shown,
+        tap => windows.go(d.id) err e => space.failed = e.message,
+    ] {
+        on enter { opacity: 0.0, translate.y: -thumbH }
+        on leave { opacity: 0.0, translate.y: -thumbH }
+        Box #[
+            width: w,
+            height: thumbH,
+            radius: 12,
+            bg: t.paper100,
+            interactive: false,
+            shadow: (y: 6, blur: 18, color: 0x40000000),
+        ]
+        Clip #[rrect: 12, width: w, height: thumbH] {
+            ZStack #[width: w, height: thumbH, alignment: top_start, interactive: false] {
+                when space.dress == "shell" && look.wall != "" {
+                    Backdrop(name: look.wall, w: w, h: thumbH)
+                }
+                for p in here key p.id { PaneSmall(p: p, k: k, left: left, top: top) }
+            }
+        }
+        Box #[
+            width: w,
+            height: thumbH,
+            radius: 12,
+            border: d.shown || space.over == d.id ? t.lit1 : t.lit1.alpha(0.0) with t.springPress,
+            border_width: 3,
+            interactive: false,
+        ]
+        Row #[width: w, height: 24, translate.y: thumbH, align: center, justify: center, gap: 4] {
+            Text("Desktop {d.place}") #[
+                typo: t.label,
+                color: d.shown ? t.ink100 : t.ink200,
+                max_lines: 1,
+            ]
+            when !alone {
+                Press(
+                    icon: "close",
+                    label: "Take desktop {d.place} out",
+                    size: 18.0,
+                    on_tap: { windows.dropSpace(d.id) err e => space.failed = e.message },
+                )
+            }
+        }
+    }
+}
+
+// A window in the small picture of its desktop.
+private View PaneSmall(p: Pane, k: Float, left: Float, top: Float) {
+    inject Theme as t
+
+    Box #[
+        width: p.width * k,
+        height: p.height * k,
+        translate.x: (p.home_x - left) * k with t.springSettle,
+        translate.y: (p.home_y - top) * k with t.springSettle,
+    ] {
+        ClientSurface #[surface: p.id, screen: p.screen, grow: 1, align_self: stretch, radius: 3]
+    }
+}
+
+// Where a window goes when it is let go, or with what the hand is over in its actions.
+View Landing(left: Float, top: Float) {
+    inject Theme as t
+    inject Space as space
+
+    Box #[
+        width: space.hint.width * 1.0 with t.springSettle,
+        height: space.hint.height * 1.0 with t.springSettle,
+        translate.x: space.hint.x - left with t.springSettle,
+        translate.y: space.hint.y - top with t.springSettle,
+        radius: 16,
+        interactive: false,
+        bg: t.lit1.alpha(0.22),
+        border: t.lit1.alpha(0.9),
+        border_width: 2,
+        opacity: 1.0 with anim.ease(140ms),
+    ] {
+        on enter { opacity: 0.0 }
+        on leave { opacity: 0.0 }
+    }
+}

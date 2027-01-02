@@ -314,6 +314,44 @@ impl Interpreter {
         }
     }
 
+    /// Drops recycled rows when a stateless keyed loop switches between
+    /// windowed and full keyed mounting so neither path leaks slots or scopes.
+    pub(super) fn reset_keyed_transition(
+        &mut self,
+        pool: usize,
+        was_windowed: bool,
+        now_windowed: bool,
+    ) {
+        if self.for_pools[pool].keyed.is_none() || was_windowed == now_windowed {
+            return;
+        }
+        if was_windowed {
+            let bodies_len = self.for_pools[pool].bodies.len();
+            self.drop_slot_state(pool, 0, bodies_len);
+            let f = &mut self.for_pools[pool];
+            let bodies = std::mem::take(&mut f.bodies);
+            let scopes = std::mem::take(&mut f.slot_scopes);
+            let slots = std::mem::take(&mut f.item_slots);
+            f.len = 0;
+            f.leaving_to = 0;
+            if let Some(rows) = &mut f.recycling {
+                let indices = std::mem::take(&mut rows.indices);
+                self.retired.signals.extend(indices);
+                rows.keyed_seq = None;
+                rows.unique_rows = None;
+            }
+            self.retired.rows.extend(slots);
+            for (nodes, body_scopes) in bodies.into_iter().zip(scopes) {
+                self.retire_subtree(body_scopes, nodes);
+            }
+        } else {
+            self.retire_keyed_rows(pool, 0);
+            let f = &mut self.for_pools[pool];
+            f.len = 0;
+            f.leaving_to = 0;
+        }
+    }
+
     /// Gives a `for` pool back its unused bodies after a drastic shrink
     /// (RFC-0018), so a list that went from a thousand rows to one does not keep
     /// nine hundred and ninety-nine lowered bodies for the rest of the run.
@@ -326,8 +364,12 @@ impl Interpreter {
     /// row that left.
     pub(super) fn trim_for_pool(&mut self, pool: usize) {
         let f = &self.for_pools[pool];
-        // A keyed `for` keeps no spare bodies: a row is kept for its key.
-        if f.keyed.is_some() {
+        // A keyed `for` keeps no spare bodies unless it is recycling a stateless window.
+        if f.keyed.is_some()
+            && f.recycling
+                .as_ref()
+                .is_none_or(|rows| rows.window.is_none())
+        {
             return;
         }
         let base = f.len.max(f.leaving_to).max(FOR_POOL_FLOOR);

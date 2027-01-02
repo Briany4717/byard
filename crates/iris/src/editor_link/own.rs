@@ -65,7 +65,7 @@ impl OwnServer {
         channel_dir: Option<&Path>,
     ) -> std::io::Result<Self> {
         let mut command = Command::new(program);
-        command
+        crate::programs::with_no_console(&mut command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

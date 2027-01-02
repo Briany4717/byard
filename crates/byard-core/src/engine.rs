@@ -864,7 +864,13 @@ struct ReactiveLabel {
 }
 
 impl ReactiveLabel {
-    fn new(text: impl Into<String>, x: f32, y: f32, font_size: f32, color: [f32; 4]) -> Self {
+    fn new(
+        text: impl Into<String>,
+        x: f32,
+        y: f32,
+        font_size: f32,
+        color: [f32; 4],
+    ) -> Result<Self, ByardError> {
         let arena = Box::new(ViewArena::new());
         // `arena` is boxed (stable heap address) and dropped together with
         // `signal` when `ReactiveLabel` (and the `Engine` that owns it) is
@@ -885,13 +891,11 @@ impl ReactiveLabel {
                 width: 0.0,
                 height: 0.0,
             })
-            .expect("a single freshly created leaf can never fail to add");
-        atlas
-            .set_root(node)
-            .expect("the node just created always belongs to this atlas");
+            .map_err(ByardError::Layout)?;
+        atlas.set_root(node).map_err(ByardError::Layout)?;
         atlas
             .compute(Viewport::new(0.0, 0.0))
-            .expect("computing layout for one zero-sized leaf can never fail");
+            .map_err(ByardError::Layout)?;
 
         let target = TargetId::new(0, atlas.current_generation(), TargetKind::AtlasNode as u16);
         signal.subscribe(target);
@@ -899,7 +903,7 @@ impl ReactiveLabel {
         let mut tick = EvaluatorTick::new();
         tick.register(signal);
 
-        Self {
+        Ok(Self {
             arena,
             signal,
             tick,
@@ -909,7 +913,7 @@ impl ReactiveLabel {
             y,
             font_size,
             color,
-        }
+        })
     }
 
     /// Overwrites the label's text content. The signal's version counter
@@ -1133,6 +1137,12 @@ impl Engine {
             presented: Vec::new(),
             platform_presenter: None,
         })
+    }
+
+    /// Wake handles for render extensions attached to this engine.
+    #[must_use]
+    pub fn view_wake_hub(&self) -> std::sync::Arc<crate::relay::WakeHub> {
+        std::sync::Arc::clone(self.relay.wake_hub())
     }
 
     /// The relay handle that queues platform-view changes, for the interpreter
@@ -1885,16 +1895,17 @@ impl Engine {
         texts: Vec<TextLine>,
     ) -> Result<(), ByardError> {
         let relay = Arc::clone(&self.relay);
-        let label_rx = self
-            .label_rx
-            .take()
-            .expect("start_logic must be called exactly once");
+        let Some(label_rx) = self.label_rx.take() else {
+            return Err(ByardError::ThreadSpawn(
+                "start_logic called more than once".to_string(),
+            ));
+        };
 
         // Publish the first frame synchronously so render_latest has content
         // on the very first RedrawRequested, before the thread has ticked.
         {
             let mut label =
-                ReactiveLabel::new("Byard, Phase 1", 110.0, 110.0, 20.0, [1.0, 1.0, 1.0, 1.0]);
+                ReactiveLabel::new("Byard, Phase 1", 110.0, 110.0, 20.0, [1.0, 1.0, 1.0, 1.0])?;
             let label_line = label.text_line()?;
             let mut frame = relay.acquire_recycled();
             for &inst in &instances {
@@ -1915,15 +1926,18 @@ impl Engine {
         let handle = std::thread::Builder::new()
             .name("byard-logic-thread".to_string())
             .spawn(move || {
-                let mut label =
-                    ReactiveLabel::new("Byard, Phase 1", 110.0, 110.0, 20.0, [1.0, 1.0, 1.0, 1.0]);
+                let Ok(mut label) =
+                    ReactiveLabel::new("Byard, Phase 1", 110.0, 110.0, 20.0, [1.0, 1.0, 1.0, 1.0])
+                else {
+                    return;
+                };
                 while !relay.is_shutdown() {
                     while let Ok(new_text) = label_rx.try_recv() {
                         label.set_text(new_text);
                     }
-                    let label_line = label
-                        .text_line()
-                        .expect("text_line never fails in logic loop");
+                    let Ok(label_line) = label.text_line() else {
+                        continue;
+                    };
                     // The version is the relay's publish sequence number and
                     // is stamped by `Relay::publish` itself (RFC-0001 §5.2),
                     // a host cannot forget to maintain it, which is the point.
@@ -2093,6 +2107,29 @@ impl Engine {
     #[must_use]
     pub fn surrounding_text(&self) -> Option<std::sync::Arc<crate::frame::SurroundingText>> {
         self.primary_frame()?.surrounding()
+    }
+
+    /// The latest frame of `id`, when it has not been drawn: for a host that
+    /// has somebody else draw it (RFC-0097).
+    #[cfg(feature = "scene")]
+    #[must_use]
+    pub fn undrawn_frame(&self, id: SurfaceId) -> Option<Arc<crate::frame::RenderFrame>> {
+        self.relay.undrawn(id)
+    }
+
+    /// Counts the frame `version` of `id` as drawn, as drawing it here does.
+    #[cfg(feature = "scene")]
+    pub fn mark_drawn(&self, id: SurfaceId, version: u64) {
+        self.relay.mark_rendered_for(id, version);
+    }
+
+    /// Tells the view that kept a texture that it is no more, as the graphics
+    /// card does when it has no room.
+    #[cfg(feature = "scene")]
+    pub fn lose_texture(&self, lost: crate::render::TextureLost) {
+        // With no program left nobody misses it.
+        let _ = self.relay.texture_lost_sender().send(lost);
+        self.relay.wake_logic();
     }
 
     /// The pointer cursor resolved by the latest published frame (RFC-0073 §4).
@@ -2583,7 +2620,7 @@ mod tests {
     /// so tests that only care about text/dirty behaviour don't repeat the
     /// same four literals everywhere.
     fn label_with_text(text: &str) -> ReactiveLabel {
-        ReactiveLabel::new(text, 10.0, 20.0, 16.0, [1.0, 0.5, 0.25, 0.75])
+        ReactiveLabel::new(text, 10.0, 20.0, 16.0, [1.0, 0.5, 0.25, 0.75]).unwrap()
     }
 
     // ── construction: text content ─────────────────────────────────────
@@ -2620,14 +2657,14 @@ mod tests {
     #[test]
     fn new_accepts_owned_string() {
         let owned: String = String::from("owned");
-        let mut label = ReactiveLabel::new(owned, 0.0, 0.0, 12.0, [0.0, 0.0, 0.0, 1.0]);
+        let mut label = ReactiveLabel::new(owned, 0.0, 0.0, 12.0, [0.0, 0.0, 0.0, 1.0]).unwrap();
         let line = label.text_line().expect("first tick never fails");
         assert_eq!(line.text, "owned");
     }
 
     #[test]
     fn new_accepts_str_slice() {
-        let mut label = ReactiveLabel::new("slice", 0.0, 0.0, 12.0, [0.0, 0.0, 0.0, 1.0]);
+        let mut label = ReactiveLabel::new("slice", 0.0, 0.0, 12.0, [0.0, 0.0, 0.0, 1.0]).unwrap();
         let line = label.text_line().expect("first tick never fails");
         assert_eq!(line.text, "slice");
     }
@@ -2664,14 +2701,14 @@ mod tests {
 
     #[test]
     fn new_with_zero_font_size() {
-        let mut label = ReactiveLabel::new("t", 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]);
+        let mut label = ReactiveLabel::new("t", 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]).unwrap();
         let line = label.text_line().expect("first tick never fails");
         assert_f32_eq(line.font_size, 0.0);
     }
 
     #[test]
     fn new_with_negative_position() {
-        let mut label = ReactiveLabel::new("t", -50.0, -75.0, 12.0, [0.0, 0.0, 0.0, 1.0]);
+        let mut label = ReactiveLabel::new("t", -50.0, -75.0, 12.0, [0.0, 0.0, 0.0, 1.0]).unwrap();
         let line = label.text_line().expect("first tick never fails");
         assert_f32_eq(line.x, -50.0);
         assert_f32_eq(line.y, -75.0);
@@ -2679,14 +2716,14 @@ mod tests {
 
     #[test]
     fn new_with_alpha_zero_color() {
-        let mut label = ReactiveLabel::new("t", 0.0, 0.0, 12.0, [1.0, 1.0, 1.0, 0.0]);
+        let mut label = ReactiveLabel::new("t", 0.0, 0.0, 12.0, [1.0, 1.0, 1.0, 0.0]).unwrap();
         let line = label.text_line().expect("first tick never fails");
         assert_color_eq(line.color, [1.0, 1.0, 1.0, 0.0]);
     }
 
     #[test]
     fn new_with_all_color_components_at_max() {
-        let mut label = ReactiveLabel::new("t", 0.0, 0.0, 12.0, [1.0, 1.0, 1.0, 1.0]);
+        let mut label = ReactiveLabel::new("t", 0.0, 0.0, 12.0, [1.0, 1.0, 1.0, 1.0]).unwrap();
         let line = label.text_line().expect("first tick never fails");
         assert_color_eq(line.color, [1.0, 1.0, 1.0, 1.0]);
     }

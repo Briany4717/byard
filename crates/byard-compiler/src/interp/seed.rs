@@ -23,6 +23,8 @@
 //! on every platform, which is what lets a theme be derived at build time and
 //! at runtime interchangeably.
 
+use byard_core::color::{from_oklab, linear_to_srgb, oklab, srgb_to_linear};
+
 /// The roles a derived scheme fills, and the tone each takes, `(role, palette,
 /// light tone, dark tone)`. The role names are `byard-base`'s, so a seed
 /// replaces the base palette wholesale rather than leaving half of it behind.
@@ -321,7 +323,7 @@ fn tone(h: f32, c: f32, target: f32) -> i64 {
 
 /// Linear sRGB for OKLCH `(l, c, h)`, with `c` reduced until it fits.
 fn in_gamut(l: f32, h: f32, c: f32) -> [f32; 3] {
-    let at = |c: f32| linear_from_oklab([l, c * h.cos(), c * h.sin()]);
+    let at = |c: f32| from_oklab([l, c * h.cos(), c * h.sin()]);
     let fits = |rgb: [f32; 3]| rgb.iter().all(|v| (-1e-4..=1.0 + 1e-4).contains(v));
     let full = at(c);
     if fits(full) {
@@ -353,7 +355,7 @@ fn lstar(rgb: [f32; 3]) -> f32 {
 /// WCAG relative luminance of a packed sRGB colour.
 #[must_use]
 pub fn luminance(hex: i64) -> f32 {
-    let rgb = unpack(hex).map(to_linear);
+    let rgb = unpack(hex).map(srgb_to_linear);
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 }
 
@@ -365,46 +367,7 @@ pub fn contrast(a: i64, b: i64) -> f32 {
 }
 
 fn oklab_from_srgb(hex: i64) -> [f32; 3] {
-    let [red, green, blue] = unpack(hex).map(to_linear);
-    let cone = |x: f32, y: f32, z: f32| (x * red + y * green + z * blue).cbrt();
-    let lms = [
-        cone(0.412_221_46, 0.536_332_55, 0.051_445_995),
-        cone(0.211_903_5, 0.680_699_5, 0.107_396_96),
-        cone(0.088_302_46, 0.281_718_85, 0.629_978_7),
-    ];
-    let row = |x: f32, y: f32, z: f32| x * lms[0] + y * lms[1] + z * lms[2];
-    [
-        row(0.210_454_26, 0.793_617_8, -0.004_072_047),
-        row(1.977_998_5, -2.428_592_2, 0.450_593_7),
-        row(0.025_904_037, 0.782_771_77, -0.808_675_77),
-    ]
-}
-
-fn linear_from_oklab(lab: [f32; 3]) -> [f32; 3] {
-    let l = (lab[0] + 0.396_337_78 * lab[1] + 0.215_803_76 * lab[2]).powi(3);
-    let m = (lab[0] - 0.105_561_346 * lab[1] - 0.063_854_17 * lab[2]).powi(3);
-    let s = (lab[0] - 0.089_484_18 * lab[1] - 1.291_485_5 * lab[2]).powi(3);
-    [
-        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
-        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
-        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
-    ]
-}
-
-fn to_linear(c: f32) -> f32 {
-    if c <= 0.040_45 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn to_srgb(c: f32) -> f32 {
-    if c <= 0.003_130_8 {
-        12.92 * c
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
+    oklab(unpack(hex).map(srgb_to_linear))
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -418,7 +381,7 @@ fn unpack(hex: i64) -> [f32; 3] {
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn pack(linear: [f32; 3]) -> i64 {
-    let byte = |c: f32| i64::from((to_srgb(c.clamp(0.0, 1.0)) * 255.0).round() as u8);
+    let byte = |c: f32| i64::from((linear_to_srgb(c.clamp(0.0, 1.0)) * 255.0).round() as u8);
     (byte(linear[0]) << 16) | (byte(linear[1]) << 8) | byte(linear[2])
 }
 
@@ -462,7 +425,7 @@ mod tests {
     fn a_tone_is_the_cielab_lightness_it_names() {
         for t in [10.0, 30.0, 40.0, 50.0, 80.0, 90.0, 98.0] {
             let hex = tone(1.0, 0.12, t);
-            let got = lstar(unpack(hex).map(to_linear));
+            let got = lstar(unpack(hex).map(srgb_to_linear));
             assert!((got - t).abs() < 1.0, "tone {t} came out as L* {got}");
         }
     }

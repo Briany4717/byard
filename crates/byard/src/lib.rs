@@ -27,6 +27,8 @@ mod command;
 mod controllers;
 mod extensions;
 pub mod host;
+#[cfg(all(unix, feature = "inside"))]
+mod inside;
 #[cfg(feature = "inspect")]
 mod inspect;
 mod report;
@@ -61,12 +63,26 @@ pub use report::{ByardErrorExt, CompileReport, Fault};
 /// gives one back from a [`ByardError::Project`].
 pub use byard_project::{ProjectError, ResolveError};
 
+/// Whether this process was started to be shown in a panel of another program
+/// (RFC-0097): [`App::run`] then opens no window.
+#[must_use]
+pub fn is_inside() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == byard_project::extension::INSIDE)
+}
+
 /// What [`App::with`] takes, and what it is given of the app it extends.
 pub use byard_project::extension::{Extension, Setup};
 
 /// What a [`ByardError::Project`] holds when [`Shot::preview`] names no
 /// preview of the app (RFC-0077 §7): the address, and the closest ones.
 pub use byard_compiler::preview::PreviewNotFound;
+/// What an app is read in, in a language other than the one it is written in, and
+/// what says which: see [`App::words`].
+pub use byard_compiler::words::Catalog;
+pub use byard_core::i18n;
+pub use byard_project::words::Words;
 
 /// Re-exported so an app's `main` can name the error `App::run` returns
 /// without depending on `byard-core` directly.

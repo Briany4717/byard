@@ -20,7 +20,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::buffers::{Buffers, Followed};
-use crate::controller::{branch, describe, git_folder};
+use crate::controller::{Spoken, branch, describe, git_folder};
 use crate::plugins::{Plugins, PluginsNow};
 use crate::settings::{self, Settings, SettingsNow};
 use crate::themes::{Themes, Wardrobe, is_theme};
@@ -124,8 +124,10 @@ pub fn changes(
 /// The settings in effect, now and each time they are others. A file of theirs
 /// that something else wrote is read again, and the documents of `buffers` are
 /// typed in as they say.
-pub fn settings(
+pub(crate) fn settings(
     settings: Arc<Settings>,
+    spoken: Arc<Spoken>,
+    plugins: Arc<Plugins>,
     wardrobe: Arc<Wardrobe>,
     buffers: Weak<Buffers>,
 ) -> impl byard::Stream<Item = SettingsNow> {
@@ -156,6 +158,10 @@ pub fn settings(
             let project = settings.project_folder();
             if project != looked_in {
                 looked_in = project.filter(|folder| look_in(folder));
+            }
+            let (_, lang_changed) = spoken.sync(&settings);
+            if lang_changed {
+                plugins.note_language_change();
             }
             let now = SettingsNow::of(&settings, &wardrobe);
             if told.as_ref() != Some(&now) {

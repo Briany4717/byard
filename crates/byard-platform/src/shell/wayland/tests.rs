@@ -487,3 +487,41 @@ fn requested_screen_is_only_used_until_first_enter_or_removal() {
     placement.leave(&ObjectId::null());
     assert_eq!(placement.current(), None);
 }
+
+/// Tells when something the compositor had is gone.
+struct Leaving(mpsc::Sender<Seen>);
+impl WaylandExtension for Leaving {
+    fn global_removed(&mut self, _: &mut WaylandContext<'_>, _: u32, _: &str) {
+        self.0.send(Seen::Removed).unwrap();
+    }
+}
+
+struct Nothing;
+
+#[test]
+fn what_another_queue_takes_out_of_the_connection_is_still_answered() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let (tx, events) = mpsc::channel();
+    let (peer, _wire) = mpsc::channel();
+    let worker =
+        thread::spawn(move || serve(File::from(OwnedFd::from(server)), &peer, Scenario::Hotplug));
+    let mut extensions = Extensions::default();
+    extensions.push(Leaving(tx));
+    let mut test = private_shell(client, extensions);
+
+    // What an embedded view does to find its globals, on a queue of its own.
+    let mut view = test.shell.conn.new_event_queue::<Nothing>();
+    for _ in 0..3 {
+        view.roundtrip(&mut Nothing).unwrap();
+        // The socket is empty, so the loop may sleep: it must not be yet.
+        assert!(test.queue.prepare_read().is_some());
+        crate::shell::settle(&mut test.queue, &mut test.shell).unwrap();
+    }
+    assert!(
+        events
+            .try_iter()
+            .eq([Seen::Removed, Seen::Removed, Seen::Removed])
+    );
+    drop((view, test));
+    worker.join().unwrap();
+}

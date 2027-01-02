@@ -3,8 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use byard::bridge::HostValue;
-
 /// A product as the export reads it: the fields of the byld `Product`.
 #[derive(Debug, Clone, PartialEq, byard::FromHostValue, byard::IntoHostValue)]
 struct Row {
@@ -17,6 +15,22 @@ struct Row {
     price: f64,
     location: Option<String>,
     updated: String,
+}
+
+/// What the export answers: where the file is, and how many products it holds.
+#[derive(Debug, Clone, PartialEq, byard::IntoHostValue)]
+struct Exported {
+    path: String,
+    rows: i64,
+}
+
+/// Why there is no file.
+#[derive(Debug, byard::HostError)]
+enum StockroomExportCsvError {
+    #[host(message = "cannot create the folder: {why}")]
+    NoFolder { why: String },
+    #[host(message = "cannot write the file: {why}")]
+    NotWritten { why: String },
 }
 
 /// The file the export writes, inside the data directory.
@@ -51,26 +65,16 @@ impl Stockroom {
     /// `path` and how many `rows` it holds.
     // The controller macro converts only owned arguments, so this takes the Vec.
     #[allow(clippy::needless_pass_by_value)]
-    fn export_csv(&self, rows: Vec<Row>) -> Result<HostValue, HostValue> {
-        let fail = |what: &str, e: &std::io::Error| {
-            HostValue::Record(vec![
-                ("kind".into(), HostValue::Str("io".into())),
-                ("message".into(), HostValue::Str(format!("{what}: {e}"))),
-            ])
-        };
-        std::fs::create_dir_all(&self.dir).map_err(|e| fail("cannot create the folder", &e))?;
+    fn export_csv(&self, rows: Vec<Row>) -> Result<Exported, StockroomExportCsvError> {
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| StockroomExportCsvError::NoFolder { why: e.to_string() })?;
         let path = self.dir.join(EXPORT_FILE);
-        std::fs::write(&path, to_csv(&rows)).map_err(|e| fail("cannot write the file", &e))?;
-        Ok(HostValue::Record(vec![
-            (
-                "path".into(),
-                HostValue::Str(path.to_string_lossy().into_owned()),
-            ),
-            (
-                "rows".into(),
-                HostValue::Int(i64::try_from(rows.len()).unwrap_or(i64::MAX)),
-            ),
-        ]))
+        std::fs::write(&path, to_csv(&rows))
+            .map_err(|e| StockroomExportCsvError::NotWritten { why: e.to_string() })?;
+        Ok(Exported {
+            path: path.to_string_lossy().into_owned(),
+            rows: i64::try_from(rows.len()).unwrap_or(i64::MAX),
+        })
     }
 }
 

@@ -248,6 +248,9 @@ impl Mirror {
         if node.live != AccessLive::Off && was.is_none() {
             set("aria-atomic", Some("true"));
         }
+        if new(|a, b| a.position != b.position) {
+            position(node, &set);
+        }
         if new(|a, b| a.flags != b.flags || a.value != b.value) {
             state(node, &set);
         }
@@ -324,6 +327,23 @@ fn number(element: &HtmlElement, node: &AccessNode, set: &impl Fn(&str, Option<&
     set("aria-valuenow", Some(&value.to_string()));
 }
 
+/// Positional and hierarchical metadata as 1-based ARIA attributes.
+fn position(node: &AccessNode, set: &impl Fn(&str, Option<&str>)) {
+    let p = node.position;
+    for (name, value) in [
+        ("aria-setsize", p.set_size),
+        ("aria-posinset", p.pos_in_set),
+        ("aria-level", p.level),
+        ("aria-rowcount", p.row_count),
+        ("aria-colcount", p.col_count),
+        ("aria-rowindex", p.row_index),
+        ("aria-colindex", p.col_index),
+    ] {
+        let text = value.map(|n| n.to_string());
+        set(name, text.as_deref());
+    }
+}
+
 /// What a control is in: on, chosen, open, not to be used.
 fn state(node: &AccessNode, set: &impl Fn(&str, Option<&str>)) {
     const fn word(on: bool) -> &'static str {
@@ -392,6 +412,12 @@ const fn role(role: AccessRole) -> Option<&'static str> {
         AccessRole::Grid => "grid",
         AccessRole::Row => "row",
         AccessRole::GridCell => "gridcell",
+        AccessRole::Table => "table",
+        AccessRole::ColumnHeader => "columnheader",
+        AccessRole::RowHeader => "rowheader",
+        AccessRole::Cell => "cell",
+        AccessRole::Tree => "tree",
+        AccessRole::TreeItem => "treeitem",
     })
 }
 

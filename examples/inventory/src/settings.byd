@@ -2,9 +2,6 @@
 // new product starts with.
 use kit as k
 
-// What `exportCsv` answers: how many rows it wrote, and where.
-type Exported = { rows: Int, path: Str }
-
 View Settings(
     products: List<Product>,
     min_default: Int,
@@ -28,8 +25,7 @@ View Settings(
         exportError = ""
         room.exportCsv(products)
             ok reply => {
-                let done = reply as Exported
-                exported = "Wrote {done.rows} products to {done.path}"
+                exported = "Wrote {reply.rows} products to {reply.path}"
             }
             err e => { exportError = e.message }
     }

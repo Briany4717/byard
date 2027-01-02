@@ -25,6 +25,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use byard_core::menu::{
     ContextMenuDesc, MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry, MenuId,
@@ -69,7 +70,7 @@ const DISABLED_OPACITY: f64 = 0.38;
 
 /// The environment marker set while a drawn menu's popup branch is lowered:
 /// its items are copies of the model's, so they bind no second shortcut.
-const POPUP_MARK: &str = "$menu_popup";
+static POPUP_MARK: LazyLock<Symbol> = LazyLock::new(|| Symbol::intern("$menu_popup"));
 
 thread_local! {
     /// A secondary press on an element with a `ContextMenu`: the menu's uid and
@@ -103,6 +104,13 @@ pub(super) struct OpenContext {
     pub(super) sent: ContextMenuDesc,
 }
 
+/// A title's visibility signal and the current selection in its bar.
+#[derive(Clone)]
+pub(super) struct DrawnTitle {
+    pub(super) open: SignalId,
+    pub(super) selected: Rc<Cell<Option<SignalId>>>,
+}
+
 /// What a program's menus have done and what the host has been told.
 #[derive(Default)]
 pub(super) struct Menus {
@@ -125,7 +133,8 @@ pub(super) struct Menus {
     /// a host with a standard one restores.
     pub(super) sent_bars: HashMap<SurfaceId, Option<MenuBarDesc>>,
     /// The signal a Byard-drawn menu title toggles, by the title's uid.
-    pub(super) titles: HashMap<u32, SignalId>,
+    pub(super) titles: HashMap<u32, DrawnTitle>,
+    selected: Rc<Cell<Option<SignalId>>>,
     /// The open, x and y signals of each Byard-drawn `ContextMenu`, by its uid.
     pub(super) context_signals: HashMap<u32, (SignalId, SignalId, SignalId)>,
     /// The uid of each menu element by its source span. A drawn menu lowers its
@@ -305,6 +314,16 @@ impl Interpreter {
         }
     }
 
+    /// Whether what is lowered here goes in a menu that opens.
+    pub(super) fn in_menu_popup(&self) -> bool {
+        matches!(self.env.lookup(&POPUP_MARK), Some(Value::Bool(true)))
+    }
+
+    /// Says that what is lowered from here on goes in a menu that opens.
+    pub(super) fn mark_menu_popup(&mut self) {
+        self.env.push(Symbol::clone(&POPUP_MARK), Value::Bool(true));
+    }
+
     /// Lowers a menu element for a host that does not draw menus itself: a
     /// real menu bar, real dropdowns and real items, in the window's own tree.
     ///
@@ -325,15 +344,14 @@ impl Interpreter {
     ) -> RenderNode {
         let span = el.span;
         let name = el.name.as_str();
-        let in_popup = matches!(
-            self.env.lookup(&Symbol::intern(POPUP_MARK)),
-            Some(Value::Bool(true))
-        );
+        let in_popup = self.in_menu_popup();
         let mut node_attrs = attrs;
         let mut anchor_name = el.anchor_name.clone();
         match name {
             MENU_BAR => {
+                let previous = std::mem::take(&mut self.menus_mut().selected);
                 let children = self.lower_members(members, known_views);
+                self.menus_mut().selected = previous;
                 node_attrs.push(self.menu_color("bg", Role::Surface, span));
                 node_attrs.push(Self::menu_int("height", 30, span));
                 node_attrs.push(Self::menu_int("gap", 2, span));
@@ -396,7 +414,7 @@ impl Interpreter {
                     Value::Int(i64::from(title_uid)),
                 );
                 let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
-                self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
+                self.mark_menu_popup();
                 let env_snapshot = Some(self.env.snapshot());
                 let popup = self.menu_popup_ast(&anchor, members, Some(open_name), span);
                 let pool = self.alloc_when_pool(WhenPool {
@@ -427,7 +445,14 @@ impl Interpreter {
                 node_attrs.push(Self::menu_word("a11y_role", "menu", span));
                 node_attrs.push(Self::menu_attr("a11y_label", label, span));
                 anchor_name = Some(anchor);
-                self.menus_mut().titles.insert(title_uid, open);
+                let menus = self.menus_mut();
+                menus.titles.insert(
+                    title_uid,
+                    DrawnTitle {
+                        open,
+                        selected: Rc::clone(&menus.selected),
+                    },
+                );
                 let env_snapshot = self.capture_env_snapshot();
                 self.env.truncate(base);
                 let children = vec![
@@ -492,6 +517,9 @@ impl Interpreter {
                 // A check mark at the trailing end, where the chord is, so the
                 // labels of a menu line up whether or not an item can be
                 // checked; it follows `checked:` while the menu is open.
+                if let Some(a11y_checked) = prop("checked") {
+                    node_attrs.push(Self::menu_attr("a11y_checked", a11y_checked, span));
+                }
                 if let Some(checked) = checked {
                     let text = |t: &str| {
                         Box::new(Expr::StrLit(
@@ -554,7 +582,7 @@ impl Interpreter {
                 self.env.push(x_name.clone(), Value::Signal(x));
                 self.env.push(y_name.clone(), Value::Signal(y));
                 let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
-                self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
+                self.mark_menu_popup();
                 let env_snapshot = Some(self.env.snapshot());
                 let popup = self.context_popup_ast(members, &x_name, &y_name, open_name, span);
                 let pool = self.alloc_when_pool(WhenPool {
@@ -1196,14 +1224,25 @@ impl Interpreter {
         let Some(uid) = PENDING_ACTIVATE.with(Cell::take) else {
             return;
         };
-        if self.run_menu_item(MenuItemId(uid)) {
+        let close = if self
+            .menus
+            .as_ref()
+            .is_some_and(|m| m.effects.contains_key(&uid))
+        {
+            self.run_menu_item(MenuItemId(uid))
+        } else {
+            // An enabled item with no action or shortcut still dismisses its
+            // drawn menu; a disabled item is blocked by its tap handler.
+            true
+        };
+        if close {
             let titles: Vec<SignalId> = self
                 .menus
                 .as_ref()
                 .map(|m| {
                     m.titles
                         .values()
-                        .copied()
+                        .map(|title| title.open)
                         .chain(m.context_signals.values().map(|(open, _, _)| *open))
                         .collect()
                 })

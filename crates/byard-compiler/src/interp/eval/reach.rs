@@ -14,11 +14,11 @@
 //!   content, not through pixels (RFC-0042).
 
 use super::animation::AnimSlot;
-use super::layout::{Concrete, Pools};
+use super::layout::{Concrete, FlatNode, Pools};
 use super::{Interpreter, RenderNode};
 use crate::interp::intrinsics::Rect;
 use crate::parser::ast::{Attr, AttrKind};
-use byard_core::atlas::layout::AtlasNodeId;
+use byard_core::controls::scroll::into_view;
 use byard_core::frame::Transform;
 
 /// How many clipped children that can take focus are painted next to each
@@ -60,7 +60,7 @@ impl Interpreter {
         &mut self,
         children: impl Iterator<Item = Concrete<'a>>,
         start: usize,
-        flat_ids: &[AtlasNodeId],
+        flat_ids: &[FlatNode],
         transform: Transform,
         clip: Option<byard_core::frame::Rect>,
         pools: Pools<'_>,
@@ -80,11 +80,11 @@ impl Interpreter {
         for (i, child) in children.enumerate() {
             self.anim_slot = child.slot;
             let start = at;
-            at += self.flat_len(child.node, pools);
+            at = flat_ids.get(start).map_or(start, |node| node.after(start));
             // Where it is drawn, not only where it was laid out: its own
             // `translate` can bring it into view from a slot that is off
             // screen.
-            let clipped = flat_ids.get(start).is_some_and(|&id| {
+            let clipped = flat_ids.get(start).is_some_and(|&FlatNode { id, .. }| {
                 let drawn = self.child_drawn_transform(child.node, id, transform);
                 self.child_fully_clipped(id, drawn, clip)
             });
@@ -92,7 +92,7 @@ impl Interpreter {
                 && let Some(elem) = focused
                 && flat_ids.get(start..at).is_some_and(|ids| {
                     ids.iter()
-                        .any(|&id| self.atlas.node_index(id) == Some(elem))
+                        .any(|node| self.atlas.node_index(node.id) == Some(elem))
                 })
             {
                 holder = Some(i);
@@ -212,35 +212,24 @@ impl Interpreter {
         let mut hidden = false;
         while let Some(target) = next.and_then(|i| self.scroll_targets.get(i)).copied() {
             let view = target.view;
-            // How far a node pokes out past each edge: a positive nudge shows
-            // earlier content, so a node below the view is a negative one.
-            let shift = |lo: f32, hi: f32, view_lo: f32, view_hi: f32| {
-                if lo < view_lo || hi - lo > view_hi - view_lo {
-                    view_lo - lo
-                } else if hi > view_hi {
-                    view_hi - hi
-                } else {
-                    0.0
-                }
-            };
             if let Some(axis) = target.x {
                 // What it has scrolled since it was drawn moved the node too.
-                rect.x += target.drawn_at.0 - self.peek_scroll(axis.sig);
-                let by = shift(rect.x, rect.x + rect.w, view.x, view.x + view.w);
+                rect.x += target.drawn_at.0 - self.scrolled(axis);
+                let by = into_view([rect.x, rect.x + rect.w], [view.x, view.x + view.w]);
                 if by != 0.0 {
-                    let before = self.peek_scroll(axis.sig);
+                    let before = self.scrolled(axis);
                     self.nudge_scroll(axis, by);
-                    rect.x += before - self.peek_scroll(axis.sig);
+                    rect.x += before - self.scrolled(axis);
                     hidden = true;
                 }
             }
             if let Some(axis) = target.y {
-                rect.y += target.drawn_at.1 - self.peek_scroll(axis.sig);
-                let by = shift(rect.y, rect.y + rect.h, view.y, view.y + view.h);
+                rect.y += target.drawn_at.1 - self.scrolled(axis);
+                let by = into_view([rect.y, rect.y + rect.h], [view.y, view.y + view.h]);
                 if by != 0.0 {
-                    let before = self.peek_scroll(axis.sig);
+                    let before = self.scrolled(axis);
                     self.nudge_scroll(axis, by);
-                    rect.y += before - self.peek_scroll(axis.sig);
+                    rect.y += before - self.scrolled(axis);
                     hidden = true;
                 }
             }

@@ -1,0 +1,367 @@
+// The left side: the boards of the document and the layers of the one in front.
+
+View LeftSide() {
+    inject Theme as t
+    inject Desk as desk
+
+    var height = 600.0
+    let many = desk.boards.rows.len > 1
+    var from = 0.0
+
+    Column #[a11y_role: group, a11y_label: "Layers and boards"] {
+        on measure => { height = it.h }
+        BoardList() #[height: many ? height * desk.split : 94.0, shrink: 0]
+        when many {
+            Splitter(
+                vertical: false,
+                on_start: { from = desk.split },
+                on_move: {|d| desk.split = (from + d / height.max(1)).max(0.16).min(0.8) },
+            )
+        }
+        LayerList() #[grow: 1, basis: 0, min_height: 0]
+    }
+}
+
+// The boards, as pictures of what is on them. With many they can be looked for.
+View BoardList() {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+    inject Do as act
+
+    var query = ""
+    let q = query.trim().toLower()
+    let rows = desk.boards.rows.filter(b => q == "" || b.name.toLower().contains(q))
+    let icons = desk.boards.rows.len > 0 && desk.boards.rows.all(b => b.icon)
+    // The one in front is brought to where it can be seen.
+    var scrolled = 0.0
+    var seen = 0.0
+    var long = 0.0
+    on change(desk.boards.at, long, seen) => {
+        let own = desk.boards.at * long
+        if own < scrolled || own > scrolled + seen - 60 {
+            scrolled = (own - seen / 2).min(long - seen).max(0)
+        }
+    }
+
+    Column #[] {
+        Row #[height: 40, p: (left: 16, right: 6), gap: 2, align: center, shrink: 0] {
+            Text(icons ? "Icons" : "Boards") #[typo: t.heading, color: t.ink, grow: 1, wrap: false]
+            when desk.boards.rows.len > 1 {
+                Text("{desk.boards.rows.len}") #[typo: t.note, color: t.ink3, mr: 6]
+            }
+            CommandButton(id: icons ? "icon.new" : "board.new", size: 28, glyph: 16)
+        }
+        when desk.boards.rows.len > 12 {
+            FieldBox(lead: "search", on_ground: true) #[m: (horizontal: 10, bottom: 6), shrink: 0] {
+                TextField #[
+                    bind: query,
+                    placeholder: icons ? "Find an icon" : "Find a board",
+                    placeholder_color: t.ink3,
+                    indicator: none,
+                    grow: 1,
+                    height: 28,
+                    p: 0,
+                    typo: t.ui,
+                    color: t.ink,
+                    a11y_label: "Find a board",
+                ]
+            }
+        }
+        ScrollView #[grow: 1, basis: 0, align_self: stretch, offset: (0, scrolled)] {
+            on measure => { seen = it.h }
+            when icons {
+                Column #[p: (horizontal: 8, bottom: 8)] {
+                    on measure => { long = it.h }
+                    for section in desk.boards.sections key section {
+                        let own = rows.filter(b => b.section == section)
+                        when own.len > 0 {
+                            when section != "" {
+                                Text(section) #[
+                                    typo: t.label,
+                                    color: t.ink3,
+                                    p: (horizontal: 8, top: 8, bottom: 4),
+                                ]
+                            }
+                            Row #[wrap: true, gap: 2] {
+                                for b in own key b.id {
+                                    IconCell(board: b)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column #[p: (horizontal: 8, bottom: 8), gap: 1] {
+                    on measure => { long = it.h }
+                    for b in rows key b.id {
+                        BoardLine(board: b)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// An icon of the family in the list.
+View IconCell(board: BoardRow) {
+    inject Theme as t
+    inject Estela as estela
+
+    Tip(label: board.name) {
+        ZStack #[
+            a11y_role: button,
+            a11y_label: board.name,
+            a11y_selected: board.front,
+            width: 40,
+            height: 40,
+            radius: 11,
+            alignment: center,
+            bg: board.front ? t.tone : t.over.alpha(0.0),
+            border: t.azure.alpha(board.front ? 0.8 : 0.0),
+            border_width: 1.25,
+            cursor: pointer,
+            tap => estela.bring(board.id),
+        ] {
+            on hover { bg: board.front ? t.tone : t.over.alpha(0.12) }
+            Thumb #[
+                width: 24,
+                height: 24,
+                what: "board",
+                board: board.id.toFloat(),
+                part: 0.0,
+                lit: true,
+                dark: t.dark,
+                interactive: false,
+                a11y_hidden: true,
+            ]
+        }
+    }
+}
+
+View BoardLine(board: BoardRow) {
+    inject Theme as t
+    inject Estela as estela
+    inject Desk as desk
+
+    var naming = false
+    let long = board.width.max(board.height).max(1)
+
+    Row #[
+        a11y_role: button,
+        a11y_label: board.name,
+        a11y_selected: board.front,
+        height: 44,
+        p: (horizontal: 8),
+        gap: 10,
+        radius: 10,
+        align: center,
+        bg: board.front ? t.tone : t.over.alpha(0.0),
+        cursor: pointer,
+        tap => estela.bring(board.id),
+        double_tap => naming = true,
+    ] {
+        on hover { bg: board.front ? t.tone : t.over.alpha(0.1) }
+        ZStack #[
+            width: 34,
+            height: 34,
+            radius: 7,
+            shrink: 0,
+            alignment: center,
+            bg: t.dark ? t.surface2 : t.sheet,
+        ] {
+            Thumb #[
+                width: 34 * board.width / long,
+                height: 34 * board.height / long,
+                what: "board",
+                board: board.id.toFloat(),
+                part: 0.0,
+                lit: true,
+                dark: desk.now.dark,
+                interactive: false,
+                a11y_hidden: true,
+            ]
+        }
+        when naming {
+            FieldBox(height: 28, on_ground: true) #[grow: 1, basis: 0] {
+                NameField(
+                    name: board.name,
+                    label: "Name of the board",
+                    on_done: {|now| naming = false estela.nameBoard(board.id, now) },
+                ) #[grow: 1]
+            }
+        } else {
+            Text(board.name) #[
+                typo: t.ui,
+                color: board.front ? t.ink : t.read,
+                grow: 1,
+                basis: 0,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+        }
+    }
+}
+
+// What is on the board in front, the one over the rest first.
+View LayerList() {
+    inject Theme as t
+    inject Desk as desk
+
+    Column #[] {
+        Row #[height: 40, p: (left: 16, right: 6), gap: 2, align: center, shrink: 0] {
+            Text("Layers") #[typo: t.heading, color: t.ink, grow: 1, wrap: false]
+            CommandButton(id: "group", size: 28, glyph: 16)
+            CommandButton(id: "delete", size: 28, glyph: 16)
+        }
+        when desk.layers.rows.len == 0 {
+            Column #[p: (horizontal: 16, vertical: 4), gap: 4] {
+                Text("Nothing is drawn yet. Take a tool from the bar under the sheet, or place an SVG.")
+                    #[typo: t.note, color: t.ink3]
+            }
+        } else {
+            ScrollView #[grow: 1, basis: 0, align_self: stretch, windowed: true, row_height: 30] {
+                Column #[p: (horizontal: 8)] {
+                    for row in desk.layers.rows key row.id {
+                        LayerLine(row: row)
+                    }
+                }
+            }
+        }
+    }
+}
+
+View LayerLine(row: LayerRow) {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    let naming = desk.naming == row.id
+    let quiet = row.quiet ? 0.5 : 1.0
+
+    ZStack #[
+        height: 30,
+        radius: 9,
+        alignment: top_start,
+        bg: row.chosen ? t.tone : t.over.alpha(row.near || row.drop == "inside" ? 0.12 : 0.0),
+        a11y_role: list_item,
+        a11y_label: row.name,
+        a11y_selected: row.chosen,
+        double_tap => desk.naming = row.id,
+    ] {
+        LayerPress #[height: 30, align_self: stretch, node: row.id.toFloat(), a11y_hidden: true]
+        Row #[
+            height: 30,
+            align_self: stretch,
+            p: (left: 4 + row.depth * 14, right: 2),
+            gap: 4,
+            align: center,
+            interactive: false,
+        ] {
+            when row.group {
+                Box #[
+                    a11y_role: button,
+                    a11y_label: row.open ? "Close {row.name}" : "Open {row.name}",
+                    width: 16,
+                    height: 24,
+                    align: center,
+                    justify: center,
+                    tap => estela.fold(row.id),
+                ] {
+                    VectorIcon(icon(row.open ? "chevron-down" : "chevron-right")) #[
+                        size: 12,
+                        color: t.ink3,
+                        a11y_hidden: true,
+                    ]
+                }
+            } else {
+                Box #[width: 16, interactive: false] {}
+            }
+            VectorIcon(icon(row.icon)) #[
+                size: 16,
+                color: (row.chosen ? t.link : t.ink3).alpha(quiet),
+                a11y_hidden: true,
+                interactive: false,
+            ]
+            when naming {
+                NameField(
+                    name: row.name,
+                    label: "Name of the layer",
+                    on_done: {|now| desk.naming = 0 estela.setLayer(row.id, "name", now) },
+                ) #[grow: 1]
+            } else {
+                Text(row.name) #[
+                    typo: t.ui,
+                    color: (row.chosen ? t.ink : t.read).alpha(quiet),
+                    grow: 1,
+                    ml: 4,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                    interactive: false,
+                ]
+            }
+            when row.role != "" {
+                VectorIcon(icon("droplet")) #[
+                    size: 13,
+                    color: t.azure,
+                    a11y_hidden: true,
+                    interactive: false,
+                ]
+            }
+            when row.effects > 0 {
+                VectorIcon(icon("effects")) #[
+                    size: 14,
+                    color: t.ink3,
+                    a11y_hidden: true,
+                    interactive: false,
+                ]
+            }
+            when row.near || row.locked {
+                LayerSwitch(
+                    name: row.locked ? "lock" : "unlock",
+                    label: row.locked ? "Unlock {row.name}" : "Lock {row.name}",
+                    on: row.locked,
+                    on_tap: { estela.setLayer(row.id, "locked", row.locked ? "false" : "true") },
+                )
+            }
+            when row.near || row.hidden {
+                LayerSwitch(
+                    name: row.hidden ? "eye-off" : "eye",
+                    label: row.hidden ? "Show {row.name}" : "Hide {row.name}",
+                    on: row.hidden,
+                    on_tap: { estela.setLayer(row.id, "hidden", row.hidden ? "false" : "true") },
+                )
+            }
+        }
+        // Where what is carried would go.
+        when row.drop == "over" || row.drop == "under" {
+            Box #[
+                height: 2,
+                align_self: stretch,
+                mt: row.drop == "over" ? 0 : 28,
+                bg: t.azure,
+                radius: 1,
+                interactive: false,
+            ] {}
+        }
+    }
+}
+
+View LayerSwitch(name: Str, label: Str, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        a11y_role: button,
+        a11y_label: label,
+        width: 22,
+        height: 24,
+        align: center,
+        justify: center,
+        cursor: pointer,
+        tap => on_tap(),
+    ] as face {
+        VectorIcon(icon(name)) #[size: 14, color: on ? t.ink2 : t.ink3, a11y_hidden: true] {
+            on face.hover { color: t.ink }
+        }
+    }
+}

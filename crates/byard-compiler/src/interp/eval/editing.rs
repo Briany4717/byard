@@ -9,10 +9,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use byard_core::{Clipboard, KeyModifiers, MemoryClipboard};
+use byard_core::{Clipboard, KeyModifiers, SharedClipboard};
 
+use super::text_field::dots_for;
 use super::{Interpreter, controller::EngineTimer};
-use crate::interp::edit::{Edge, EditStore, FieldFont, Keymap, Multi, Outcome};
+use crate::interp::edit::{
+    Edge, EditState, EditStore, FieldFont, Keymap, Multi, Outcome, TextUnit,
+};
 use crate::interp::env::{SignalId, Value};
 use crate::interp::events::{Action, CURRENT_EVENT_MODS, CURRENT_EVENT_POS, CURRENT_EVENT_TIME};
 use crate::interp::reactive::ReactiveCtx;
@@ -25,24 +28,6 @@ pub(super) const BLINK_PHASE_MS: u64 = 530;
 /// Created on first use, as it always was, so nothing that never measures text
 /// ever loads a font.
 pub(super) type SharedMeasurer = Rc<RefCell<Option<byard_core::text::TextMeasurer>>>;
-
-/// The host's clipboard, shared with the handlers that copy and paste.
-#[derive(Clone)]
-pub(super) struct SharedClipboard(Rc<RefCell<Box<dyn Clipboard>>>);
-
-#[cfg(feature = "code-editor")]
-impl SharedClipboard {
-    /// The clipboard, for one copy, cut or paste.
-    pub(super) fn borrow_mut(&self) -> std::cell::RefMut<'_, Box<dyn Clipboard>> {
-        self.0.borrow_mut()
-    }
-}
-
-impl Default for SharedClipboard {
-    fn default() -> Self {
-        Self(Rc::new(RefCell::new(Box::new(MemoryClipboard::new()))))
-    }
-}
 
 /// What the caret's blink is conditioned on, besides there being a focused
 /// field (RFC-0041 §6).
@@ -91,8 +76,112 @@ pub(super) struct FieldGeom {
     /// The ancestors' paint transform, which the pointer is mapped back
     /// through (RFC-0011).
     pub frame: Option<byard_core::frame::Transform>,
+    /// How far what it is in has scrolled it from where it was laid out.
+    pub scrolled: (f32, f32),
     /// What a multiline field adds (RFC-0064); `None` for a single line.
     pub multi: Option<MultiGeom>,
+    /// Whether the value is drawn as dots (`secret:`).
+    pub secret: bool,
+    /// Where the program keeps the caret, in a field that writes `caret:`.
+    pub places: Option<CaretPlaces>,
+}
+
+/// One end of a field's `caret:`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CaretEnd {
+    /// A `var`, which says where the end is and is told when it moves.
+    Var(SignalId),
+    /// A value of its own, where the end always is.
+    At(i64),
+}
+
+impl CaretEnd {
+    fn place(self, ctx: &mut ReactiveCtx) -> i64 {
+        match self {
+            Self::At(place) => place,
+            Self::Var(sig) => match ctx.read_signal_ref(sig) {
+                Value::Int(n) => *n,
+                #[allow(clippy::cast_possible_truncation)]
+                Value::Float(f) => *f as i64,
+                _ => 0,
+            },
+        }
+    }
+
+    fn write(self, ctx: &mut ReactiveCtx, place: i64) {
+        let Self::Var(sig) = self else { return };
+        #[allow(clippy::cast_precision_loss)]
+        let value = match ctx.peek_signal_ref(sig) {
+            Value::Float(_) => Value::Float(place as f64),
+            _ => Value::Int(place),
+        };
+        if ctx.peek_signal_ref(sig) != &value {
+            ctx.write_signal(sig, value);
+        }
+    }
+}
+
+/// The two ends of a selection as a program keeps them: where it began and
+/// where the caret is, counted as `len` and `slice` count.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CaretPlaces {
+    /// `None` in a field that says where its caret is and nothing else.
+    pub from: Option<CaretEnd>,
+    pub to: CaretEnd,
+    pub unit: TextUnit,
+}
+
+/// Where a field's `caret:` says the ends are on this frame.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PlacesNow {
+    pub places: CaretPlaces,
+    at: (Option<i64>, i64),
+}
+
+impl CaretPlaces {
+    /// Reads where the program says the ends are.
+    pub(super) fn now(self, ctx: &mut ReactiveCtx) -> PlacesNow {
+        PlacesNow {
+            at: (self.from.map(|end| end.place(ctx)), self.to.place(ctx)),
+            places: self,
+        }
+    }
+
+    /// Tells the program where the ends are.
+    fn tell(self, ctx: &mut ReactiveCtx, (from, to): (Option<i64>, i64)) {
+        if let (Some(end), Some(from)) = (self.from, from) {
+            end.write(ctx, from);
+        }
+        self.to.write(ctx, to);
+    }
+
+    /// Where the ends are, when they moved since the program was told.
+    fn moved(self, state: &mut EditState, value: &str) -> Option<(Option<i64>, i64)> {
+        state.moved_to(value, self.unit, self.from.is_some())
+    }
+}
+
+impl PlacesNow {
+    /// Puts the ends of `state` where the program says, unless an assistive
+    /// technology has `just_moved` them: then the answer is where they are,
+    /// to [`tell`](Self::tell) the program.
+    pub(super) fn meet(
+        self,
+        state: &mut EditState,
+        value: &str,
+        just_moved: bool,
+    ) -> Option<(Option<i64>, i64)> {
+        if just_moved {
+            return self.places.moved(state, value);
+        }
+        state.steer(value, self.at, self.places.unit);
+        None
+    }
+
+    /// Tells the program where the ends are.
+    pub(super) fn tell(self, ctx: &mut ReactiveCtx, at: (Option<i64>, i64)) {
+        self.places.tell(ctx, at);
+    }
 }
 
 /// Where a multiline field's lines are, in the field's own space.
@@ -133,10 +222,17 @@ impl FieldHandle {
             return 0.0;
         }
         let f = &self.geom.font;
+        let dots;
+        let drawn = if self.geom.secret {
+            dots = dots_for(text);
+            &*dots
+        } else {
+            text
+        };
         self.measurer
             .borrow_mut()
             .get_or_insert_with(byard_core::text::TextMeasurer::new)
-            .measure_wrapped(text, f.size, None, f.face, f.family.as_deref())
+            .measure_wrapped(drawn, f.size, None, f.face, f.family.as_deref())
             .0
     }
 
@@ -172,32 +268,44 @@ impl FieldHandle {
     /// The pointer of the event being dispatched, in the field's own space.
     fn pointer(&self) -> (f32, f32) {
         let pos = CURRENT_EVENT_POS.with(std::cell::Cell::get);
-        crate::interp::events::local_point(self.geom.frame, pos)
-    }
-
-    /// Writes an edit's result to the bound `var`.
-    fn write(&self, ctx: &mut ReactiveCtx, outcome: &Outcome) {
-        if let Outcome::Value(new) = outcome {
-            ctx.write_signal(self.sig, Value::Str(new.clone()));
-        }
+        let (x, y) = crate::interp::events::local_point(self.geom.frame, pos);
+        let (dx, dy) = self.geom.scrolled;
+        (x - dx, y - dy)
     }
 
     /// Runs `f` on this field's editing state with the `var`'s current value,
     /// brought in line with it first (a value written from outside moved the
-    /// caret to the end), and notes what it did for the blink.
-    fn edit(
-        &self,
-        ctx: &mut ReactiveCtx,
-        f: impl FnOnce(&mut crate::interp::edit::EditState, &str) -> Outcome,
-    ) -> Outcome {
+    /// caret to the end, or to where `caret:` says). What `f` did is noted for
+    /// the blink and written to the bound `var`, with the caret it left, and
+    /// whether it was an edit is the answer.
+    fn edit(&self, ctx: &mut ReactiveCtx, f: impl FnOnce(&mut EditState, &str) -> Outcome) -> bool {
         let value = text_of(ctx, self.sig);
         let mut store = self.store.borrow_mut();
         let state = store.state(self.elem);
         state.multiline = self.geom.multi.is_some();
+        state.set_secret(self.geom.secret);
         state.sync(&value);
+        if let Some(places) = self.geom.places {
+            places.now(ctx).meet(state, &value, false);
+        }
         let outcome = f(state, &value);
+        if let Some(places) = self.geom.places {
+            let value = match &outcome {
+                Outcome::Value(new) => new,
+                Outcome::None | Outcome::Moved => &value,
+            };
+            if let Some(at) = places.moved(state, value) {
+                places.tell(ctx, at);
+            }
+        }
         store.note(&outcome);
-        outcome
+        match outcome {
+            Outcome::Value(new) => {
+                ctx.write_signal(self.sig, Value::Str(new));
+                true
+            }
+            Outcome::None | Outcome::Moved => false,
+        }
     }
 
     /// The `TextInput` handler: typed text, or an input method's commit,
@@ -213,12 +321,11 @@ impl FieldHandle {
                 return;
             }
             let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
-            let outcome = self.edit(ctx, |state, value| state.insert(value, text, now));
-            self.write(ctx, &outcome);
+            let changed = self.edit(ctx, |state, value| state.insert(value, text, now));
             for action in &mut typed {
                 action(ctx, payload);
             }
-            if matches!(outcome, Outcome::Value(_)) {
+            if changed {
                 let now = Value::Str(text_of(ctx, self.sig));
                 for action in &mut edited {
                     action(ctx, Some(&now));
@@ -242,13 +349,12 @@ impl FieldHandle {
             };
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
             let before = text_of(ctx, self.sig);
-            let outcome = self.edit(ctx, |state, value| {
-                let mut clipboard = self.clipboard.0.borrow_mut();
+            self.edit(ctx, |state, value| {
+                let mut clipboard = self.clipboard.borrow_mut();
                 self.with_multi(|m| {
                     state.on_key_in(value, key, mods, Keymap::here(), &mut **clipboard, m)
                 })
             });
-            self.write(ctx, &outcome);
             for action in &mut keys {
                 action(ctx, payload);
             }
@@ -308,12 +414,19 @@ impl FieldHandle {
     /// the text scrolls after it.
     pub(super) fn pointer_drag(self) -> Action {
         Box::new(move |ctx, _| {
+            // Crossing a field during another element's drag must not
+            // create a caret or expose a selection to a screen reader.
+            if !self
+                .store
+                .borrow()
+                .get(self.elem)
+                .is_some_and(|state| state.dragging)
+            {
+                return;
+            }
             let (x, y) = self.pointer();
             let geom = &self.geom;
             self.edit(ctx, |state, value| {
-                if !state.dragging {
-                    return Outcome::None;
-                }
                 if let Some(g) = geom.multi {
                     let (at_x, at_y) = (x - geom.text_x, y - g.text_y + state.scroll_y);
                     return self.with_multi(|m| match m {
@@ -403,7 +516,7 @@ impl Interpreter {
     /// headless run and every test want: a copy can be pasted without
     /// touching the clipboard of the machine.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
-        *self.clipboard.0.borrow_mut() = clipboard;
+        *self.clipboard.borrow_mut() = clipboard;
     }
 
     /// Holds the caret showing (`false`) or lets it blink (`true`, the

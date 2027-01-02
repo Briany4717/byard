@@ -1,0 +1,31 @@
+// Fields of several lines, which wrap, grow and scroll with what they hold.
+//# append: 0  and some more words that go on to another line
+//# append: 1 one\ntwo
+//# submit: 0
+//# clear: 0
+//# append: 2 x
+//# append: 3 y
+//# key: Tab
+//# tap: Lock
+View Main() {
+    var notes = "first line\nsecond"
+    var grown = ""
+    var short = "a"
+    var log = ""
+    var locked = false
+    Column #[p: 10, gap: 6, width: 300] {
+        TextField #[
+            bind: notes,
+            lines: 3,
+            width: 160,
+            submit(t) => log = "s{t.len}",
+            change(t) => log = "c{t.len}",
+        ]
+        TextField #[bind: grown, min_lines: 2, max_lines: 4, width: 160, placeholder: "Write"]
+        TextField #[bind: short, lines: 1, width: 160]
+        TextField #[bind: short, max_lines: 3, size: 20, p: 4, disabled: locked]
+        TextField #[placeholder: "nothing to bind"]
+        Button("Lock") => locked = !locked
+        Text("{notes}|{grown}|{short}|{log}")
+    }
+}

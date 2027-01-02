@@ -1,0 +1,31 @@
+//# wheel: 35 20 1 -3
+//# trackpad: 45 20 2.5 -0.5
+//# pinch: 60 30 1.25
+//# rotate: 40 10 -15
+//# smart_zoom: 90 15
+//# swipe: 24 30 0 0.4 1
+//# wheel: 250 220 0 -5
+//# wheel: 60 135 0 -2
+//# trackpad: 50 135 0 10
+
+View Main() {
+    var last = "none"
+    Column {
+        Box #[
+            width: 180,
+            height: 90,
+            bg: 0x332200,
+            wheel(e) => last = "wheel {e.dx} {e.dy} {e.phase} {e.precise}",
+            pinch(e) => last = "pinch {e.scale} {e.phase}",
+            rotate(e) => last = "angle {e.angle} {e.phase}",
+            smart_zoom(e) => last = "at {e.at.x} {e.at.y}",
+            swipe(e) => last = "swipe {e.direction} {e.phase} {e.progress}",
+        ]
+        ScrollView #[width: 180, height: 90] {
+            Box #[width: 180, height: 280, wheel(e) => last = "inner {e.dy} {e.precise}"] {
+                Text("Scroll")
+            }
+        }
+        Text(last)
+    }
+}

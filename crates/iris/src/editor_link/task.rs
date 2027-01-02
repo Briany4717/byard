@@ -15,6 +15,7 @@ use tokio::io::{AsyncWriteExt, BufReader, WriteHalf};
 use tokio::sync::mpsc;
 
 use super::{Buffer, Command, Heard, LinkStatus, Responder, Shared};
+use crate::words::{self, Arg, Language};
 
 /// How long connecting and the hello may take.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,7 +66,7 @@ pub(super) async fn run(
     mut inbox: mpsc::UnboundedReceiver<Command>,
     again: mpsc::UnboundedSender<Command>,
 ) {
-    let watch = dir.as_deref().map(|dir| watch(dir, again));
+    let watch = dir.as_deref().map(|dir| watch(dir, again, &shared));
     if let Some(Err(problem)) = &watch {
         set_problem(&shared, problem.clone());
     }
@@ -134,7 +135,9 @@ pub(super) async fn run(
                 }
                 None => {
                     if let Some(answer) = answer {
-                        answer(Err("no editor is connected".to_string()));
+                        answer(Err(
+                            words::tr(shared.lang(), "no editor is connected").to_owned()
+                        ));
                     }
                 }
             },
@@ -204,13 +207,21 @@ fn start_own(
     };
     match super::own::OwnServer::start(&program, &project, dir) {
         Ok(server) => *own = Some(server),
-        Err(e) => set_problem(
-            shared,
-            format!(
-                "the language server {} did not start: {e}",
-                program.display()
-            ),
-        ),
+        Err(e) => {
+            let path = program.display().to_string();
+            let error = e.to_string();
+            set_problem(
+                shared,
+                words::say(
+                    shared.lang(),
+                    "the language server {program} did not start: {error}",
+                    &[
+                        ("program", Arg::from(path.as_str())),
+                        ("error", Arg::from(error.as_str())),
+                    ],
+                ),
+            );
+        }
     }
 }
 
@@ -228,24 +239,58 @@ fn editors_server(dir: Option<&Path>, shared: &Shared, pid: u32) -> bool {
 fn watch(
     dir: &Path,
     again: mpsc::UnboundedSender<Command>,
+    shared: &Shared,
 ) -> Result<notify::RecommendedWatcher, String> {
     use notify::Watcher;
+    let lang = shared.lang();
     if let Some(parent) = dir.parent() {
-        byard_inspect_protocol::discovery::prepare_dir(parent)
-            .map_err(|e| format!("the folder {} {e}", parent.display()))?;
+        byard_inspect_protocol::discovery::prepare_dir(parent).map_err(|e| {
+            let path = parent.display().to_string();
+            let error = e.to_string();
+            words::say(
+                lang,
+                "the folder {path} {error}",
+                &[
+                    ("path", Arg::from(path.as_str())),
+                    ("error", Arg::from(error.as_str())),
+                ],
+            )
+        })?;
     }
-    byard_inspect_protocol::discovery::prepare_dir(dir)
-        .map_err(|e| format!("the folder {} {e}", dir.display()))?;
+    byard_inspect_protocol::discovery::prepare_dir(dir).map_err(|e| {
+        let path = dir.display().to_string();
+        let error = e.to_string();
+        words::say(
+            lang,
+            "the folder {path} {error}",
+            &[
+                ("path", Arg::from(path.as_str())),
+                ("error", Arg::from(error.as_str())),
+            ],
+        )
+    })?;
+    let cannot_watch = |e: &dyn std::fmt::Display| {
+        let path = dir.display().to_string();
+        let error = e.to_string();
+        words::say(
+            lang,
+            "cannot watch {dir}: {error}",
+            &[
+                ("dir", Arg::from(path.as_str())),
+                ("error", Arg::from(error.as_str())),
+            ],
+        )
+    };
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         // Reading a file changes nothing; anything else is looked at again.
         if event.as_ref().map_or(true, |e| !e.kind.is_access()) {
             let _ = again.send(Command::Rescan);
         }
     })
-    .map_err(|e| format!("cannot watch {}: {e}", dir.display()))?;
+    .map_err(|e| cannot_watch(&e))?;
     watcher
         .watch(dir, notify::RecursiveMode::NonRecursive)
-        .map_err(|e| format!("cannot watch {}: {e}", dir.display()))?;
+        .map_err(|e| cannot_watch(&e))?;
     Ok(watcher)
 }
 
@@ -282,7 +327,7 @@ async fn connect(dir: Option<&Path>, shared: &Arc<Shared>) -> Option<Connection>
     let dir = dir?;
     let project = shared.lock().project.as_ref().map(Arc::clone)?;
     let found = choose(discovery::list(dir), &project)?;
-    match tokio::time::timeout(HELLO_TIMEOUT, hello(found, &project)).await {
+    match tokio::time::timeout(HELLO_TIMEOUT, hello(found, &project, shared.lang())).await {
         Ok(Ok((conn, welcome))) => Some(welcomed(shared, conn, welcome)),
         Ok(Err(problem)) => {
             set_problem(shared, problem);
@@ -291,7 +336,7 @@ async fn connect(dir: Option<&Path>, shared: &Arc<Shared>) -> Option<Connection>
         Err(_) => {
             set_problem(
                 shared,
-                "the language server did not answer in time".to_string(),
+                words::tr(shared.lang(), "the language server did not answer in time").to_owned(),
             );
             None
         }
@@ -299,7 +344,11 @@ async fn connect(dir: Option<&Path>, shared: &Arc<Shared>) -> Option<Connection>
 }
 
 /// Opens the connection and says hello.
-async fn hello(server: Found, project: &Path) -> Result<(Connection, Welcome), String> {
+async fn hello(
+    server: Found,
+    project: &Path,
+    lang: Language,
+) -> Result<(Connection, Welcome), String> {
     let stream = transport::connect(&server.server.endpoint, server.server.pid)
         .await
         .map_err(|e| e.to_string())?;
@@ -325,16 +374,19 @@ async fn hello(server: Found, project: &Path) -> Result<(Connection, Welcome), S
             Ok(Some(Message::Response(response))) if response.id == RequestId::from(0) => {
                 if let Some(error) = response.error {
                     // Another major version names both in its message.
-                    return Err(format!(
-                        "the language server refused Iris: {}",
-                        error.message
+                    return Err(words::say(
+                        lang,
+                        "the language server refused Iris: {error}",
+                        &[("error", Arg::from(error.message.as_str()))],
                     ));
                 }
                 let result = response.result.unwrap_or_default();
                 break serde_json::from_value::<Welcome>(result).map_err(|e| e.to_string())?;
             }
             Ok(Some(_)) => {}
-            Ok(None) => return Err("the language server closed the connection".to_string()),
+            Ok(None) => {
+                return Err(words::tr(lang, "the language server closed the connection").to_owned());
+            }
             Err(e) => return Err(e.to_string()),
         }
     };
@@ -391,7 +443,7 @@ fn welcomed(shared: &Shared, mut conn: Connection, welcome: Welcome) -> Connecti
         state.status = LinkStatus {
             connected: true,
             editor: if editor.name.is_empty() {
-                "an editor".to_string()
+                words::tr(shared.lang(), "an editor").to_owned()
             } else {
                 editor.name
             },
@@ -430,7 +482,11 @@ fn drop_connection(shared: &Shared, conn: Connection) {
     let mut conn = conn;
     for (_, answer) in conn.waiting.drain() {
         if let Some(answer) = answer {
-            answer(Err("the editor closed the connection".to_string()));
+            answer(Err(words::tr(
+                shared.lang(),
+                "the editor closed the connection",
+            )
+            .to_owned()));
         }
     }
     let closed: Vec<Arc<Path>> = {
@@ -475,7 +531,11 @@ fn take(conn: &mut Connection, message: Message, shared: &Shared) -> Option<Mess
         Message::Request(request) => Some(Message::Response(Response::new_err(
             request.id,
             ErrorCode::MethodNotFound as i32,
-            format!("Iris takes no `{}`", request.method),
+            words::say(
+                shared.lang(),
+                "Iris takes no `{method}`",
+                &[("method", Arg::from(request.method.as_str()))],
+            ),
         ))),
         Message::Notification(note) => notification(conn, note, shared),
     }

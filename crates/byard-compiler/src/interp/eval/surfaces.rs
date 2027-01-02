@@ -80,10 +80,10 @@ pub(super) struct SurfaceState {
     retained: super::layout::RetainedLayout,
     paint: byard_core::frame::PaintDigest,
     scroll_targets: Vec<super::scroll::ScrollTarget>,
+    scroll_pieces: Vec<(usize, crate::interp::intrinsics::Rect)>,
     placed: Vec<super::reach::Placed>,
-    wheel_fields: Vec<(crate::interp::intrinsics::Rect, super::editing::FieldHandle)>,
-    wheel_code: Vec<(crate::interp::intrinsics::Rect, super::WheelHandler)>,
-    native_targets: Vec<super::wiring::NativeTarget>,
+    wheel_stops: Vec<super::scroll::WheelStop>,
+    pub(super) native_targets: Vec<super::wiring::NativeTarget>,
     nav_targets: Vec<(crate::interp::intrinsics::Rect, usize)>,
     nav_swipe: Option<(usize, f32)>,
     scroll_item_bounds: std::collections::HashMap<u32, Vec<f32>>,
@@ -392,6 +392,12 @@ impl Surfaces {
 }
 
 impl Live {
+    /// Whether it locks the session.
+    pub(super) fn locks(&self) -> bool {
+        let layer = self.panel.as_ref().map(|p| p.ask.layer.layer);
+        layer == Some(Layer::Lock)
+    }
+
     /// Whether anything this surface showed may have changed since it was
     /// drawn.
     pub(super) fn needs_drawing(
@@ -551,7 +557,7 @@ impl Interpreter {
     fn swap_surface_state(&mut self, st: &mut SurfaceState) {
         swap_state!(
             self, st;
-            atlas, router, viewport, retained, paint, scroll_targets, placed, wheel_fields, wheel_code,
+            atlas, router, viewport, retained, paint, scroll_targets, scroll_pieces, placed, wheel_stops,
             native_targets, nav_targets, nav_swipe, scroll_item_bounds, end_reached_fired,
             scroll_page_last, scroll_quiet, snap_anims, pull_distance, pull_anims,
             refreshing_seen, scroll_vel, scroll_vel_last, scroll_drag, pending_scroll,
@@ -589,14 +595,14 @@ impl Interpreter {
     /// interpreter's atlas, router and the rest are that surface's.
     ///
     /// [`unbind`]: Self::unbind_surface
-    fn bind_surface(&mut self, index: usize) -> Box<SurfaceState> {
+    fn bind_surface(&mut self, index: usize) -> Option<Box<SurfaceState>> {
         let mut st = self
             .surfaces
             .as_mut()
-            .and_then(|s| s.live[index].state.take())
-            .expect("a surface is bound once at a time");
+            .and_then(|s| s.live.get_mut(index))
+            .and_then(|l| l.state.take())?;
         self.swap_surface_state(&mut st);
-        st
+        Some(st)
     }
 
     /// Gives the surface's state back and restores the interpreter's own.
@@ -744,7 +750,7 @@ impl Interpreter {
     }
 
     /// Whether the program asked to end: a window closed that has no
-    /// `close =>`, or the last window closed (RFC-0068 §2).
+    /// `close =>`, or the last window of a program without panels closed (RFC-0068 §2).
     #[must_use]
     pub fn quit_requested(&self) -> bool {
         self.surfaces.as_ref().is_some_and(|s| s.quit)
@@ -871,7 +877,9 @@ impl Interpreter {
             let Some(index) = self.surfaces.as_ref().and_then(|s| s.index(id)) else {
                 continue;
             };
-            let st = self.bind_surface(index);
+            let Some(st) = self.bind_surface(index) else {
+                continue;
+            };
             self.current_surface = id;
             self.dispatch_events_bound(&group);
             let drag_out = self.router.take_pending_drag_out();
@@ -916,7 +924,9 @@ impl Interpreter {
         if !changed {
             return;
         }
-        let st = self.bind_surface(index);
+        let Some(st) = self.bind_surface(index) else {
+            return;
+        };
         if hidden {
             self.stop_blink();
         }
@@ -934,19 +944,19 @@ impl Interpreter {
     /// The platform asked to close surface `id`: its `close =>` runs, and a
     /// window with none ends the program (RFC-0068 §2).
     fn close_requested(&mut self, id: SurfaceId) {
-        let close = self
+        let closed = self
             .surfaces
             .as_ref()
             .and_then(|s| s.live.iter().find(|l| l.id == id))
-            .map(|l| l.close.clone());
-        match close {
-            Some(Some(action)) => (action.borrow_mut())(&mut self.ctx, None),
-            Some(None) => {
+            .map(|l| (l.close.as_ref().map(Rc::clone), l.panel.is_some()));
+        match closed {
+            Some((Some(action), _)) => (action.borrow_mut())(&mut self.ctx, None),
+            Some((None, false)) => {
                 if let Some(s) = self.surfaces.as_mut() {
                     s.quit = true;
                 }
             }
-            None => {}
+            Some((None, true)) | None => {}
         }
     }
 
@@ -1104,8 +1114,10 @@ impl Interpreter {
         // reports.
         let structure_moved = structure_moved || popup.is_some();
         // A panel or a popup is where an anchored overlay becomes a popup.
-        self.popup.host = live.panel.is_some() || live.popup.is_some();
-        self.popup.opt_in = true;
+        // One that locks the session has no popups: the compositor takes none
+        // there, and it has the whole screen to draw them in.
+        self.popup.host = !live.locks() && (live.panel.is_some() || live.popup.is_some());
+        self.popup.opt_in = !live.locks();
         self.popup.opt_in_seen = false;
         self.popup.frame = popup;
         self.popup.a11y_hidden = live.a11y_hidden;
@@ -1121,7 +1133,10 @@ impl Interpreter {
             .map(|_| PANEL_SCOPE_BASE | id.index());
         let mut frame = new_frame();
         let outside = self.enter_window(index);
-        let st = self.bind_surface(index);
+        let Some(st) = self.bind_surface(index) else {
+            self.leave_window(outside);
+            return false;
+        };
         if force || revealed {
             // A reload, theme change or reveal from hidden: redraw in full.
             self.retained.invalidated = true;
@@ -1383,7 +1398,7 @@ impl Interpreter {
         Site {
             view: at.map(|(v, _)| v.clone()),
             ordinal: at.map_or(0, |(_, n)| *n),
-            inst: *inst,
+            inst: self.instances.view(*inst),
             name: anchor_name.as_ref().map(|n| n.as_str().to_string()),
             title: title_key(attrs),
         }
@@ -1424,7 +1439,14 @@ impl Interpreter {
             while k < fresh.len() {
                 let site = self.site_of(fresh[k]);
                 let hit = stale.iter().position(|&i| {
-                    let have = &self.surfaces.as_ref().expect("surfaces").live[i].site;
+                    let Some(have) = self
+                        .surfaces
+                        .as_ref()
+                        .and_then(|s| s.live.get(i))
+                        .map(|l| &l.site)
+                    else {
+                        return false;
+                    };
                     have.view == site.view
                         && have.inst == site.inst
                         && match pass {
@@ -1519,8 +1541,10 @@ impl Interpreter {
                         continue;
                     };
                     // Fixed when the surface is made: a change makes it again.
+                    let locks = |ask: &PanelAsk| ask.layer.layer == Layer::Lock;
                     if p.ask.layer.namespace != ask.layer.namespace
                         || p.ask.layer.screen != ask.layer.screen
+                        || locks(&p.ask) != locks(&ask)
                     {
                         let id = l.id;
                         s.close_popups_of(id);
@@ -1574,7 +1598,7 @@ impl Interpreter {
                     i = 0;
                 }
             }
-            if s.live.is_empty() && s.had_any {
+            if s.live.is_empty() && s.had_any && !self.shell_entry {
                 // The last window closed, and a program of windows alone has
                 // nothing left to show.
                 s.quit = true;
@@ -1909,7 +1933,25 @@ impl Interpreter {
         });
         let mut layer = LayerSpec::new(namespace.clone());
         layer.anchors = anchors;
-        layer.layer = match word(self, "layer").as_deref() {
+        let screen = find("screen").and_then(|v| match self.eval_pure(&v) {
+            Value::Record(fields) => fields.iter().find_map(|(k, v)| match v {
+                Value::Str(s) if k.as_str() == "name" => Some(s.clone()),
+                _ => None,
+            }),
+            _ => None,
+        });
+        let name = name.map_or_else(|| String::clone(&namespace), |n| n.as_str().to_string());
+        let wanted = word(self, "layer");
+        if wanted.as_deref() == Some("lock") {
+            self.env.truncate(env_base);
+            return PanelAsk {
+                layer: LayerSpec::lock(namespace, screen),
+                size: (None, None),
+                name,
+            };
+        }
+        layer.screen = screen;
+        layer.layer = match wanted.as_deref() {
             Some("background") => Layer::Background,
             Some("bottom") => Layer::Bottom,
             Some("overlay") => Layer::Overlay,
@@ -1937,13 +1979,6 @@ impl Interpreter {
                 _ => Exclusive::Off,
             },
         };
-        layer.screen = find("screen").and_then(|v| match self.eval_pure(&v) {
-            Value::Record(fields) => fields.iter().find_map(|(k, v)| match v {
-                Value::Str(s) if k.as_str() == "name" => Some(s.clone()),
-                _ => None,
-            }),
-            _ => None,
-        });
         #[allow(clippy::cast_possible_truncation)]
         let px = |this: &mut Self, n: &str| this.eval_px_prop(attrs, n).map(|v| v.round() as i32);
         let mut margin = Margin::default();
@@ -1974,11 +2009,7 @@ impl Interpreter {
             self.eval_px_prop(attrs, "height"),
         );
         self.env.truncate(env_base);
-        PanelAsk {
-            layer,
-            size,
-            name: name.map_or(namespace, |n| n.as_str().to_string()),
-        }
+        PanelAsk { layer, size, name }
     }
 
     /// Measures what a panel's content needs along the axes that take it, tells
@@ -2041,7 +2072,8 @@ impl Interpreter {
             return;
         };
         p.measured = measured;
-        let spec = compose_panel_spec(p);
+        let mut spec = compose_panel_spec(p);
+        spec.handles_close = l.close.is_some();
         let (sw, sh) = p.stretched();
         // An axis the program sizes follows what it asks for; a stretched one is
         // the compositor's to say.
@@ -2125,7 +2157,7 @@ impl Interpreter {
                     .router
                     .pointer_rects()
                     .into_iter()
-                    .chain(self.scroll_targets.iter().map(|t| t.rect))
+                    .chain(self.scrolling_rects())
                     .filter(|r| r.w > 0.0 && r.h > 0.0)
                     .map(|r| {
                         #[allow(clippy::cast_possible_truncation)]
@@ -2144,6 +2176,12 @@ impl Interpreter {
             }
         })
     }
+}
+
+/// The scale of the sharpest of `screens`, or `1` with none known.
+pub(super) fn sharpest(screens: &[ScreenInfo]) -> f32 {
+    let scales = screens.iter().map(|screen| screen.scale);
+    scales.reduce(f32::max).unwrap_or(1.0)
 }
 
 /// `screens` as the list of records a program reads.

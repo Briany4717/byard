@@ -15,6 +15,7 @@ use lsp_types::{
 
 use super::language::{apply, pos_in};
 use super::{Buffers, Shared};
+use crate::words::{self, Arg, Language};
 
 /// One change of those a server asks for, in the order they are made.
 enum Change {
@@ -30,7 +31,8 @@ enum Change {
 /// Why it was not made. What is known to be wrong is known before the first
 /// file is touched.
 pub(super) fn make(shared: &Shared, edit: WorkspaceEdit) -> Result<usize, String> {
-    let changes = changes(edit)?;
+    let lang = shared.lang();
+    let changes = changes(lang, edit)?;
     let roots: Vec<PathBuf> = {
         let state = shared.lock();
         let mut roots: Vec<&Path> = state.files.values().map(|f| f.root.as_path()).collect();
@@ -64,7 +66,12 @@ pub(super) fn make(shared: &Shared, edit: WorkspaceEdit) -> Result<usize, String
                 let known = shared.lock().sent.get(&*Buffers::key_of(path)).map(|s| s.0);
                 let known = known.and_then(|v| i32::try_from(v).ok());
                 if version.is_some_and(|v| known.is_some_and(|k| k != v)) {
-                    return Err(format!("{} changed meanwhile", name_of(path)));
+                    let name = name_of(path);
+                    return Err(words::say(
+                        lang,
+                        "{name} changed meanwhile",
+                        &[("name", Arg::from(name.as_str()))],
+                    ));
                 }
                 [path, path]
             }
@@ -72,7 +79,12 @@ pub(super) fn make(shared: &Shared, edit: WorkspaceEdit) -> Result<usize, String
             Change::Rename(from, to) => [from, to],
         };
         if let Some(path) = paths.into_iter().find(|p| !is_ours(p)) {
-            return Err(format!("{} is not a file of the project", name_of(path)));
+            let name = name_of(path);
+            return Err(words::say(
+                lang,
+                "{name} is not a file of the project",
+                &[("name", Arg::from(name.as_str()))],
+            ));
         }
     }
     let count = changes.len();
@@ -81,12 +93,17 @@ pub(super) fn make(shared: &Shared, edit: WorkspaceEdit) -> Result<usize, String
             Change::Edit(path, _, edits) => edit_file(shared, &path, &edits)?,
             Change::Create(path) => {
                 if !path.exists() {
-                    write(&path, "")?;
+                    write(lang, &path, "")?;
                 }
             }
             Change::Rename(from, to) => {
                 if to.exists() {
-                    return Err(format!("{} is there already", name_of(&to)));
+                    let name = name_of(&to);
+                    return Err(words::say(
+                        lang,
+                        "{name} is there already",
+                        &[("name", Arg::from(name.as_str()))],
+                    ));
                 }
                 let key = Buffers::key_of(&from);
                 if shared.docs.get(&key).is_some() {
@@ -110,20 +127,41 @@ fn name_of(path: &Path) -> String {
         .into_owned()
 }
 
-fn write(path: &Path, text: &str) -> Result<(), String> {
+fn write(lang: Language, path: &Path, text: &str) -> Result<(), String> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     }
-    super::write_atomically(path, text).map_err(|e| format!("cannot write {}: {e}", name_of(path)))
+    super::write_atomically(path, text).map_err(|e| {
+        let name = name_of(path);
+        let error = e.to_string();
+        words::say(
+            lang,
+            "cannot write {name}: {error}",
+            &[
+                ("name", Arg::from(name.as_str())),
+                ("error", Arg::from(error.as_str())),
+            ],
+        )
+    })
 }
 
 /// Makes `edits` in the file at `path`, in its document when it is open.
 fn edit_file(shared: &Shared, path: &Path, edits: &[TextEdit]) -> Result<(), String> {
     let key = Buffers::key_of(path);
     let Some(doc) = shared.docs.get(&key) else {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read {}: {e}", name_of(path)))?;
-        return write(path, &apply(&text, edits));
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            let name = name_of(path);
+            let error = e.to_string();
+            words::say(
+                shared.lang(),
+                "cannot read {name}: {error}",
+                &[
+                    ("name", Arg::from(name.as_str())),
+                    ("error", Arg::from(error.as_str())),
+                ],
+            )
+        })?;
+        return write(shared.lang(), path, &apply(&text, edits));
     };
     let had_more = doc.read(Buffer::modified);
     doc.update(|b| {
@@ -142,9 +180,15 @@ fn edit_file(shared: &Shared, path: &Path, edits: &[TextEdit]) -> Result<(), Str
 }
 
 /// The changes of `edit`, in their order.
-fn changes(edit: WorkspaceEdit) -> Result<Vec<Change>, String> {
+fn changes(lang: Language, edit: WorkspaceEdit) -> Result<Vec<Change>, String> {
     let path = |uri: &lsp_types::Uri| {
-        super::file_of(uri).ok_or_else(|| format!("{} is no file", uri.as_str()))
+        super::file_of(uri).ok_or_else(|| {
+            words::say(
+                lang,
+                "{uri} is no file",
+                &[("uri", Arg::from(uri.as_str()))],
+            )
+        })
     };
     let edited = |e: lsp_types::TextDocumentEdit| {
         let edits = e.edits.into_iter().map(|e| match e {
@@ -171,9 +215,11 @@ fn changes(edit: WorkspaceEdit) -> Result<Vec<Change>, String> {
                 }
                 DocumentChangeOperation::Op(ResourceOp::Delete(d)) => {
                     let path = path(&d.uri)?;
-                    Err(format!(
-                        "{} would be deleted, which is yours to do",
-                        name_of(&path)
+                    let name = name_of(&path);
+                    Err(words::say(
+                        lang,
+                        "{name} would be deleted, which is yours to do",
+                        &[("name", Arg::from(name.as_str()))],
                     ))
                 }
             })

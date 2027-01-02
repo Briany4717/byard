@@ -87,8 +87,8 @@ fn atHistory(tabs: List<Tab>, id: Int, step: Int) -> List<Tab> =>
             ? {
                 ..t,
                 at: t.at + step,
-                url: t.history[t.at + step],
-                title: titleOf(t.history[t.at + step]),
+                url: t.history[t.at + step] ?? t.url,
+                title: titleOf(t.history[t.at + step] ?? t.url),
                 progress: 0.1,
                 sleeping: false,
             }
@@ -212,7 +212,7 @@ View Main() {
         if shell.tabs.len == 0 {
             open("about:blank")
         } else if shell.active == id {
-            select(shell.tabs[0].id)
+            select(shell.tabs[0].id ?? shell.active)
         }
     }
 

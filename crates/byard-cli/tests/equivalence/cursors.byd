@@ -1,0 +1,34 @@
+//# hover: 10 20
+//# hover: 90 20
+//# hold: 90 20
+//# hover: 10 100
+//# release: 10 100
+//# hover: 160 20
+//# hover: 20 75
+//# hover: 300 250
+//# hover: 15 120
+//# hover: 80 120
+//# hover: 160 120
+//# tap: Change
+//# hover: 90 20
+
+View Main() {
+    var busy = false
+    var text = ""
+    Column #[cursor: help, width: 210] {
+        Row {
+            Box #[width: 70, height: 50]
+            Box #[width: 70, height: 50, cursor: busy ? wait : grab, tap => {}] {
+                on pressed { cursor: grabbing }
+            }
+            Box #[width: 70, height: 50, disabled: true]
+        }
+        TextField #[bind: text, width: 200, height: 50]
+        Row {
+            Box #[width: 70, height: 40, cursor: none]
+            Box #[width: 70, height: 40, disabled: true, cursor: not_allowed]
+            Box #[width: 70, height: 40, interactive: false, cursor: pointer]
+        }
+        Button("Change") => busy = !busy
+    }
+}

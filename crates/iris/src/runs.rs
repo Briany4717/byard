@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::oneshot;
 
+use crate::words::{self, Arg, Language};
+
 /// How many of its last lines are kept of what a run says.
 const KEPT_LINES: usize = 6;
 
@@ -44,14 +46,40 @@ impl Runs {
         args: &[String],
         dir: &Path,
     ) -> Result<u32, String> {
-        let mut child = Command::new(program)
+        self.start_in(Language::En, program, args, dir)
+    }
+
+    /// As [`start`](Self::start), with user-facing errors spoken in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be started.
+    pub fn start_in(
+        self: &Arc<Self>,
+        lang: Language,
+        program: &Path,
+        args: &[String],
+        dir: &Path,
+    ) -> Result<u32, String> {
+        let mut child = crate::programs::with_no_console(&mut Command::new(program))
             .args(args)
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+            .map_err(|e| {
+                let name = program.display().to_string();
+                let error = e.to_string();
+                words::say(
+                    lang,
+                    "cannot run {program}: {error}",
+                    &[
+                        ("program", Arg::from(name.as_str())),
+                        ("error", Arg::from(error.as_str())),
+                    ],
+                )
+            })?;
         let pid = child.id();
         let (tell, end) = oneshot::channel();
         self.lock().insert(pid, Some(end));

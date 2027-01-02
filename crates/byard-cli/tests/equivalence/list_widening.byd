@@ -1,0 +1,8 @@
+//# edition: 2027
+View Main() {
+    let ns: List<Int> = [1]
+    let ds: List<Float> = [2.5]
+    let empty: List<Int> = []
+    let maybe: List<Int?> = [empty.get(0)]
+    Text("{ns + ds + ns} | {ns + maybe} | {maybe + ds}")
+}

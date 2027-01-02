@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::output::plain;
 use super::{Cargo, TestRow, Then, tests_of::Results, workspace_of};
 use crate::problems::Problem;
+use crate::words::{self, Arg, Language};
 
 /// How long what is written is gathered before it is shown: a program that
 /// writes a thousand lines at once is shown once.
@@ -35,12 +36,14 @@ impl Running {
     }
 
     /// Gives it `text` as a line.
-    pub(super) fn say(&self, text: &str) -> Result<(), String> {
+    pub(super) fn say(&self, lang: Language, text: &str) -> Result<(), String> {
         let mut stdin = self.stdin.lock().unwrap_or_else(PoisonError::into_inner);
-        let to = stdin.as_mut().ok_or("the program reads nothing")?;
+        let to = stdin
+            .as_mut()
+            .ok_or_else(|| words::tr(lang, "the program reads nothing"))?;
         writeln!(to, "{text}")
             .and_then(|()| to.flush())
-            .map_err(|_| "the program reads no more".to_owned())
+            .map_err(|_| words::tr(lang, "the program reads no more").to_owned())
     }
 }
 
@@ -383,23 +386,30 @@ impl Reading {
 
     /// The program that was built, to be debugged.
     fn built(&mut self, done: bool, stopped: bool) -> Result<PathBuf, String> {
+        let lang = self.cargo.upgrade().map_or(Language::En, |c| c.language());
         if stopped {
-            return Err("Stopped".to_owned());
+            return Err(words::tr(lang, "Stopped").to_owned());
         }
         if !done {
-            return Err("It could not be built".to_owned());
+            return Err(words::tr(lang, "It could not be built").to_owned());
         }
-        let program = self.programs.pop().ok_or("There is no program in it")?;
+        let program = self
+            .programs
+            .pop()
+            .ok_or_else(|| words::tr(lang, "There is no program in it"))?;
         if self.programs.is_empty() {
             return Ok(program);
         }
         let many = self.programs.len() + 1;
-        Err(format!(
-            "It is {many} programs: choose one of them to debug"
+        Err(words::say(
+            lang,
+            "It is {count} programs: choose one of them to debug",
+            &[("count", Arg::from(many))],
         ))
     }
 
     fn end(&mut self, status: Option<std::process::ExitStatus>, stopped: bool, took: Duration) {
+        let lang = self.cargo.upgrade().map_or(Language::En, |c| c.language());
         let ran = self.stage == Stage::Running && !self.is_test;
         self.stage = Stage::Built;
         let done = status.is_some_and(|s| s.success());
@@ -410,9 +420,13 @@ impl Reading {
         };
         let code = status.and_then(|s| s.code());
         let said = match (state, code) {
-            ("stopped", _) => "\nStopped.\n".to_owned(),
-            ("failed", Some(code)) if ran => format!("\nEnded with code {code}.\n"),
-            ("failed", None) => "\nEnded by a signal.\n".to_owned(),
+            ("stopped", _) => words::tr(lang, "\nStopped.\n").to_owned(),
+            ("failed", Some(code)) if ran => words::say(
+                lang,
+                "\nEnded with code {code}.\n",
+                &[("code", Arg::from(code))],
+            ),
+            ("failed", None) => words::tr(lang, "\nEnded by a signal.\n").to_owned(),
             _ => String::new(),
         };
         self.text.push_str(&said);

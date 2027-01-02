@@ -7,6 +7,7 @@
 type SettingLine = {
     key: Str,
     kind: Str,
+    sectionId: Str,
     section: Str,
     group: Str,
     title: Str,
@@ -21,10 +22,35 @@ type SettingLine = {
     example: Str,
     from: Str,
     clash: Str,
+    search: Str,
 }
 
-fn isAbout(line: SettingLine, q: Str) -> Bool =>
-    "{line.section} {line.group} {line.title} {line.says} {line.key}".toLower().contains(q)
+fn fold(s: Str) -> Str =>
+    s
+.toLower()
+.replace("á", "a")
+.replace("à", "a")
+.replace("ä", "a")
+.replace("â", "a")
+.replace("é", "e")
+.replace("è", "e")
+.replace("ë", "e")
+.replace("ê", "e")
+.replace("í", "i")
+.replace("ì", "i")
+.replace("ï", "i")
+.replace("î", "i")
+.replace("ó", "o")
+.replace("ò", "o")
+.replace("ö", "o")
+.replace("ô", "o")
+.replace("ú", "u")
+.replace("ù", "u")
+.replace("ü", "u")
+.replace("û", "u")
+.replace("ñ", "n")
+
+fn isAbout(line: SettingLine, q: Str) -> Bool => line.search.contains(q)
 
 View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() = {}) {
     inject Theme as t
@@ -33,15 +59,19 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
     inject Do as act
 
     var lines: List<SettingLine> = []
-    var section = "Appearance"
+    var section = "sec:appearance"
     var query = ""
     // The setting whose keys are being pressed, by its key.
     var pressing = ""
+    // How far down the list is. Another section, or a search, starts at its top.
+    var down = 0.0
+    on change(query) => down = 0.0
 
-    let q = query.trim().toLower()
-    let found = lines.filter(l => q == "" ? l.section == section : isAbout(l, q))
-    // A group is told by its section too, since a search finds across them.
-    let groups = found.map(l => "{l.section}\n{l.group}").unique()
+    let q = fold(query.trim())
+    let found = lines.filter(l => q == "" ? l.sectionId == section : isAbout(l, q))
+    // A group is keyed by its canonical section id, display section and display
+    // group so headings keep working when section names are translated.
+    let groups = found.map(l => "{l.sectionId}\n{l.section}\n{l.group}").unique()
     let wide = (window.width - 40).min(900)
 
     let read = () => {
@@ -78,11 +108,11 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
                 gap: 1,
             ] {
                 Text("Settings") #[typo: t.title, color: t.ink, p: (left: 10, top: 2, bottom: 10)]
-                for name in lines.map(l => l.section).unique() key name {
+                for id in lines.map(l => l.sectionId).unique() key id {
                     SectionRow(
-                        name: name,
-                        on: q == "" && section == name,
-                        on_tap: { query = "" section = name },
+                        name: lines.filter(l => l.sectionId == id)[0]?.section ?? id,
+                        on: q == "" && section == id,
+                        on_tap: { query = "" section = id down = 0.0 },
                     )
                 }
                 Spacer
@@ -136,7 +166,7 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
                         on_tap: { on_close() },
                     )
                 }
-                ScrollView #[grow: 1, basis: 0] {
+                ScrollView #[grow: 1, basis: 0, offset: (0, down)] {
                     Column #[p: (left: 24, right: 14, bottom: 24)] {
                         for problem in desk.prefProblems key problem {
                             Row #[p: (vertical: 6), gap: 10] {
@@ -153,10 +183,14 @@ View SettingsPanel(on_close: Fn() = {}, on_themes: Fn() = {}, on_plugins: Fn() =
                         }
                         for group in groups key group {
                             Column #[p: (top: 6, bottom: 12)] {
-                                Text(group.split("\n").filter(p => q != "" || p != section).join(
-                                    ", ",
-                                )) #[typo: t.noteStrong, color: t.ink3, p: (vertical: 6)]
-                                for l in found.filter(l => "{l.section}\n{l.group}" == group)
+                                Text(
+                                    q != ""
+                                        ? "{group.split("\n")[1] ?? ""}, {group.split("\n")[2] ?? ""}"
+                                        : group.split("\n")[2] ?? "",
+                                ) #[typo: t.noteStrong, color: t.ink3, p: (vertical: 6)]
+                                for l in found.filter(
+                                    l => "{l.sectionId}\n{l.section}\n{l.group}" == group
+                                )
                                 key l.key {
                                     SettingRow(
                                         line: l,
@@ -232,7 +266,7 @@ View SettingRow(
                 Text("The same keys are for: {line.clash}.") #[typo: t.note, color: t.care]
             }
         }
-        Row #[width: written ? 250 : none, gap: 4, align: center, justify: end, shrink: 0] {
+        Row #[width: written ? 330 : none, gap: 4, align: center, justify: end, shrink: 0] {
             when line.kind == "switch" {
                 Switch(
                     on: line.value == "true",

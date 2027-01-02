@@ -59,9 +59,28 @@ When none is found, it prints the same command. The release archives have Iris f
 computer too; on Linux, `tar xzf iris-…-x86_64-unknown-linux-gnu.tar.gz -C ~/.local`
 installs it with its launcher entry and icon.
 
+A release also has Iris with an installer that brings `byard` and `byld-lsp`:
+`iris-…-setup.exe` for Windows, which asks for no administrator, and `iris-…-gnu.deb` for
+Debian and Ubuntu, installed with `sudo apt install ./iris-….deb`. When Iris does not open at
+all, `trouble.txt` in [its data folder](#themes) says why.
+
 With no project it opens a small window with the ones you had open, a folder to open and the
 apps that run now. The project's own window takes its place, and **Close the project**, in the
 menu under its name, brings the small one back.
+
+**Create a project**, in the same window, asks for a name and shows the folder it would go in:
+beside the last project you opened, or in `Byard` in your own folder if it is the first.
+**Change** picks another. Choose what it begins as and it opens with its `main.byd` drawn:
+
+- **A screen** has a view of yours in the window and two previews of it.
+- **A list** has things to do, kept for the next time in a store.
+- **Nothing yet** has the window and a word in it.
+
+`byard new --starter` writes the same ones from a terminal.
+
+The first project you open shows the first steps: five tips, one at a time, each beside what it is
+about, and a question. One gives way to the next when you do what it says, or with **Next**, and
+**Skip** puts them away for good. **First steps**, in the menu under the project's name, shows them again.
 
 ## The canvas
 
@@ -106,6 +125,21 @@ marked, and **Show changed only** lists those alone.
 
 While the code scrolls, the lines that open the blocks the first line shown is inside, the
 `View` and the elements around it, stay at the top of the code. A press on one goes to it.
+
+## The files of the project
+
+Press a row of the project with the right button, or **+** over it, for what can be done there:
+
+- **New file** asks for its name. One with no ending is a `.byd` file and begins with a view called
+  as the file is: `card-list` writes `card-list.byd` with a `View CardList()`. A name with `/` in it
+  goes through folders of its own, and one that is taken says so and writes nothing.
+- **Rename** keeps the file open where you were, with its changes saved first. The `entry` of
+  `byard.toml` follows when it is the one renamed, or is in a folder that is. The names of the views
+  inside do not change.
+- **Move to the trash** puts it in the system's trash, from where you can take it back.
+- **Show in the file manager** opens the folder it is in.
+
+They are in the search too, as **New file**, **New folder** and **Rename the file**.
 
 ## Files that change outside of Iris
 
@@ -161,13 +195,24 @@ A theme made for Zed works too: put its `.json` file in the folder.
 any word of it. A change is in effect and kept as you make it, and the arrow beside what you
 changed puts it back.
 
-They are in one file, `settings.json`, in Iris's data, with the names Zed gives them, so a file of
+### Language
+
+Open **Appearance → Language** (**Apariencia → Idioma**) and choose **English** or **Español**.
+The window changes immediately and your project stays open. **System** uses Spanish when your
+computer's preferred language is Spanish and English otherwise. You can search for settings
+and actions in either language, with or without accents. Source code and messages from external
+tools stay in their original language.
+
+### Settings file
+
+Iris keeps your settings in one file, `settings.json`, in Iris's data, with the names Zed gives them, so a file of
 Zed's works as it is: what Iris has nothing for is let be. Comments and a comma after the last are
 fine. **Open the file** opens it in your editor, and a save there is followed at once. What does not
 fit is said, by its name, and changes nothing.
 
 ```json
 {
+  "language": "system",
   "buffer_font_size": 15,
   "theme": { "mode": "system", "light": "Iris", "dark": "Nord" },
   "autosave": "on_focus_change",
@@ -338,6 +383,17 @@ What `rust-analyzer` can be told goes in your settings, with the names Zed gives
 }
 ```
 
+## Saying what you think
+
+**Say what you think**, in the menu under the project's name, makes a page with your words, the
+pictures you add and, if you leave them in, some numbers. The numbers are on the form as they are
+written: Iris's version, your system, the memory it has and what went wrong inside it. The page is
+one HTML file that you save where you want and give to whom you want.
+
+Iris sends nothing. It counts how many times you run, save or search only if you say yes, in the
+first steps, on that form or in **Settings** as **Count how I use Iris** (`telemetry.metrics`). The
+counts are in `usage.json`, in Iris's own folder, and turning them off takes the file away.
+
 ## With your editor
 
 When the project is open in an editor that runs `byld-lsp` (the VS Code extension or the
@@ -373,3 +429,23 @@ check per frame for being inspectable.
 
 The pictures on this page are taken by the same renderer as `byard shot`, from the sample at
 the top, so they change when Iris does.
+
+## Checking Iris with a compiled interface
+
+From the workspace root, build the CLI once and point the Iris build at that
+binary. Use a CLI from the same revision as the platform host.
+
+```sh
+cargo build --locked -p byard-cli --bin byard-cli
+export IRIS_AOT_CLI="$(pwd)/target/debug/byard-cli"
+cargo check --locked -p iris --bin iris
+```
+
+If you set `CARGO_TARGET_DIR`, use its absolute path in place of
+`$(pwd)/target`. On Windows the binary is `byard-cli.exe`.
+
+With `IRIS_AOT_CLI` set, Cargo asks the CLI to emit the window module into
+the build directory. The compiled interface uses Iris's controllers and
+shared editor buffers. The designer still needs the compiler for projects
+you open. Run `cargo run --locked -p iris --bin iris` to try the compiled interface.
+Unset `IRIS_AOT_CLI` to return to the default build.

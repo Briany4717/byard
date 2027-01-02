@@ -1,0 +1,28 @@
+[package]
+name = "estela-core"
+description = "What Estela draws with: shapes, icons, effects, motion and the files they are kept in"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+# No window, no thread and no file: a page could run it as it is.
+[dependencies]
+# Curves: their length, their nearest point, their outline. In the tree already.
+kurbo     = "0.12"
+# Uniting, taking away and widening outlines, on whole numbers (RFC-0091 §2).
+i_overlay = "9.5"
+# The file a drawing is kept in.
+toml      = { workspace = true, features = ["preserve_order"] }
+# Reading an SVG. In the tree already, under `usvg`.
+roxmltree = "0.20"
+# The outlines of a text's letters, at any weight. In the tree already.
+skrifa    = "0.42"
+# Writing a picture. In the tree already.
+png       = "0.18"
+
+[lints]
+workspace = true

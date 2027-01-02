@@ -631,6 +631,9 @@ fn expand_impl(
         #[allow(clippy::unused_async_trait_impl)]
         #input
 
+        // The table is a constant: it is never on the stack, however many
+        // methods there are.
+        #[allow(clippy::large_stack_arrays)]
         impl ::byard::bridge::Described for #self_ty {
             const DESCRIPTOR: &'static ::byard::bridge::contract::Descriptor =
                 &::byard::bridge::contract::Descriptor {

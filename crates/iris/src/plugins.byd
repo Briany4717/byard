@@ -14,6 +14,7 @@ type PluginRow = {
     shown: Str,
     brings: Str,
     asks: List<Str>,
+    asksShown: List<Str>,
     problems: List<Str>,
 }
 type PluginAction = { id: Str, title: Str, keys: Str }
@@ -302,7 +303,7 @@ View PluginCard(
                     typo: t.ui,
                     color: t.ink,
                 ]
-                for command in plugin.asks key command {
+                for command in plugin.asksShown key command {
                     Text(command) #[typo: t.code, color: t.ink2]
                 }
                 Row #[justify: end] {

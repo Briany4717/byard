@@ -1,0 +1,686 @@
+// Estela: Byard's studio for icons and drawings. This file is the shell. What
+// is drawn is in Rust (`Estela`, `Easel`); the views show what it tells and
+// send back what is typed, pressed or dragged.
+
+// One thing that can be done: its keys as byld and as this computer writes
+// them, and whether it can be done now.
+type Command = {
+    id: Str,
+    name: Str,
+    icon: Str,
+    keys: Str,
+    shown: Str,
+    group: Str,
+    can: Bool,
+}
+
+type Said = { id: Int, text: Str, wrong: Bool }
+
+// What is open and how it is seen.
+type DeskNow = {
+    open: Bool,
+    title: Str,
+    filed: Bool,
+    changed: Bool,
+    diskConflict: Bool,
+    tool: Str,
+    zoom: Str,
+    dark: Bool,
+    grid: Bool,
+    snap: Bool,
+    wires: Bool,
+    weight: Float,
+    lit: Bool,
+    board: Int,
+    boardName: Str,
+    icon: Bool,
+    around: Int,
+    mirror: Bool,
+    chosen: Int,
+    joins: Bool,
+    knots: Int,
+    menu: Bool,
+    menuX: Float,
+    menuY: Float,
+    writing: Int,
+    written: Str,
+    writeX: Float,
+    writeY: Float,
+    inside: List<Str>,
+    undo: Str,
+    said: Said,
+}
+
+type LayerRow = {
+    id: Int,
+    name: Str,
+    icon: Str,
+    depth: Int,
+    group: Bool,
+    open: Bool,
+    chosen: Bool,
+    near: Bool,
+    hidden: Bool,
+    locked: Bool,
+    quiet: Bool,
+    role: Str,
+    effects: Int,
+    // Where what is carried over it would go.
+    drop: Str,
+}
+type Layers = { board: Int, rows: List<LayerRow> }
+
+type BoardRow = {
+    id: Int,
+    name: Str,
+    section: Str,
+    icon: Bool,
+    width: Float,
+    height: Float,
+    front: Bool,
+}
+type Boards = { rows: List<BoardRow>, sections: List<Str>, at: Float }
+
+// The attributes of what is chosen: groups of rows, each with a key that is all
+// the views know of it.
+type Cell = { key: Str, label: Str, shown: Str, step: Float }
+type Choice = { key: Str, name: Str, icon: Str, says: Str }
+type StopRow = {
+    at: Float,
+    color: Color,
+    alpha: Float,
+    name: Str,
+    named: Bool,
+    hue: Float,
+    full: Float,
+    light: Float,
+}
+type PanelRow = {
+    key: Str,
+    label: Str,
+    kind: Str,
+    value: Str,
+    on: Bool,
+    cells: List<Cell>,
+    options: List<Choice>,
+    stops: List<StopRow>,
+}
+type PanelGroup = { id: Str, title: Str, rows: List<PanelRow> }
+type Panel = {
+    title: Str,
+    note: Str,
+    icon: Str,
+    board: Bool,
+    named: Bool,
+    groups: List<PanelGroup>,
+}
+
+type SwatchRow = { name: Str, light: Color, dark: Color }
+
+type PoseRow = { id: Int, name: Str, front: Bool }
+type StepRow = {
+    at: Int,
+    pose: Int,
+    name: Str,
+    time: Float,
+    ease: Str,
+    hold: Float,
+    stiffness: Float,
+    damping: Float,
+}
+type Moves = {
+    poses: List<PoseRow>,
+    steps: List<StepRow>,
+    loops: Bool,
+    playing: Bool,
+    length: Float,
+    at: Float,
+}
+type Checks = { warnings: List<Str> }
+
+type Recent = { name: Str, path: Str, shown: Str }
+type Start = { key: Str, name: Str, says: Str, icon: Str }
+type Launch = {
+    version: Str,
+    recent: List<Recent>,
+    starts: List<Start>,
+    left: Str,
+    apple: Bool,
+    framed: Bool,
+}
+
+type CodeRun = { text: Str, kind: Int }
+type CodeLine = { number: Int, runs: List<CodeRun> }
+type Code = { kind: Str, lines: List<CodeLine>, count: Int, size: Int }
+
+// What to write out, as the controller takes it.
+type Export = {
+    kind: Str,
+    scale: Float,
+    every: Bool,
+    ground: Bool,
+    names: Bool,
+    keep: Bool,
+}
+
+let nothingOpen: DeskNow = {
+    open: false,
+    title: "",
+    filed: false,
+    changed: false,
+    diskConflict: false,
+    tool: "select",
+    zoom: "",
+    dark: true,
+    grid: true,
+    snap: true,
+    wires: false,
+    weight: 400.0,
+    lit: true,
+    board: 0,
+    boardName: "",
+    icon: false,
+    around: 1,
+    mirror: false,
+    chosen: 0,
+    joins: false,
+    knots: 0,
+    menu: false,
+    menuX: 0.0,
+    menuY: 0.0,
+    writing: 0,
+    written: "",
+    writeX: 0.0,
+    writeY: 0.0,
+    inside: [],
+    undo: "",
+    said: { id: 0, text: "", wrong: false },
+}
+
+// Everything the views share. One for the whole program.
+store Desk {
+    now: DeskNow = nothingOpen
+    commands: List<Command> = []
+    layers: Layers = { board: 0, rows: [] }
+    boards: Boards = { rows: [], sections: [], at: 0.0 }
+    panel: Panel = { title: "", note: "", icon: "", board: true, named: false, groups: [] }
+    palette: List<SwatchRow> = []
+    moves: Moves = {
+        poses: [],
+        steps: [],
+        loops: false,
+        playing: false,
+        length: 0.0,
+        at: -1.0,
+    }
+    checks: Checks = { warnings: [] }
+    launch: Launch = {
+        version: "",
+        recent: [],
+        starts: [],
+        left: "",
+        apple: false,
+        framed: false,
+    }
+    // "" until it is known what Estela started with.
+    screen: Str = ""
+    // How the window is arranged.
+    left: Bool = true
+    right: Bool = true
+    leftWidth: Float = 236.0
+    rightWidth: Float = 292.0
+    // "layers" or "boards", the list that has more of the left side.
+    split: Float = 0.56
+    // What is under the sheet: "", "motion" or "code".
+    strip: Str = ""
+    stripHeight: Float = 292.0
+    // Only the drawing is shown.
+    calm: Bool = false
+    // What is open over the window: "", "actions", "export", "menu", "leave".
+    open: Str = ""
+    // What was to be done when it was asked whether to leave what is not saved.
+    then: Str = ""
+    // The layer whose name is being written.
+    naming: Int = 0
+    // Counts up: the changes of one drag are one step.
+    gesture: Int = 0
+    // What is being said, or 0.
+    saying: Int = 0
+    working: Bool = false
+}
+
+// What the views ask of the window.
+context Do {
+    run: Fn(Str) = none
+    notify: Fn(Str, Bool) = none
+    openPath: Fn(Str) = none
+    start: Fn(Str) = none
+    set: Fn(Str, Str) = none
+}
+
+// What the command `id` is now.
+fn command(all: List<Command>, id: Str) -> Command =>
+    all.filter(c => c.id == id).first()
+    ?? { id: id, name: "", icon: "", keys: "", shown: "", group: "", can: false }
+
+View Main() {
+    inject Theme as t
+    inject Estela as estela
+    inject Desk as desk
+    inject System as system
+
+    // Something the window itself has to say, beside what the sheet says.
+    var own: Said = { id: 0, text: "", wrong: false }
+
+    let notify = (text: Str, wrong: Bool) => {
+        own = { id: own.id - 1, text: text, wrong: wrong }
+        desk.saying = own.id
+    }
+
+    let relaunch = () => {
+        estela.launch()
+            ok reply => { desk.launch = reply as Launch }
+    }
+
+    let openPath = (path: Str) => {
+        desk.working = true
+        estela.open(path)
+            ok _ => {
+                desk.working = false
+                desk.open = ""
+            }
+            err e => {
+                desk.working = false
+                notify(e.message, true)
+            }
+    }
+
+    let saveAs = (after: Str) => {
+        system.saveFile({
+            title: "Save the drawing",
+            name: "{desk.now.title}.estela",
+            types: ["estela", "toml"],
+        })
+            ok path => {
+                let to = path ?? ""
+                if to != "" {
+                    estela.save(to)
+                        ok name => {
+                            notify("Saved as {name}", false)
+                            if after != "" { desk.then = after }
+                        }
+                        err e => { notify(e.message, true) }
+                }
+            }
+            err e => { notify(e.message, true) }
+    }
+
+    let save = (after: Str) => {
+        if desk.now.filed {
+            estela.save("")
+                ok name => {
+                    if after == "" { notify("Saved {name}", false) } else { desk.then = after }
+                }
+                err e => { notify(e.message, true) }
+        } else {
+            saveAs(after)
+        }
+    }
+
+    let open = () => {
+        system.openFile({
+            title: "Open a drawing",
+            types: ["estela", "toml", "svg"],
+        })
+            ok paths => {
+                let path = paths.first() ?? ""
+                if path != "" { openPath(path) }
+            }
+            err e => { notify(e.message, true) }
+    }
+
+    // Goes on with what is asked, once what is open is saved or let go.
+    let go = (what: Str) => {
+        if what == "open" { open() }
+        if what == "new" || what == "close" {
+            estela.close()
+            relaunch()
+        }
+        if what == "quit" { desk.screen = "" }
+        if what.startsWith("start:") {
+            estela.start(what.slice(6))
+                err e => { notify(e.message, true) }
+        }
+    }
+
+    // Asks first when there is something that is not saved.
+    let leave = (what: Str) => {
+        if desk.now.open && desk.now.changed {
+            desk.then = what
+            desk.open = "leave"
+        } else {
+            go(what)
+        }
+    }
+    on change(desk.then, desk.open) => {
+        // What was not saved is saved or let go by now.
+        if desk.then != "" && desk.open == "" {
+            let what = desk.then
+            desk.then = ""
+            go(what)
+        }
+    }
+
+    let place = () => {
+        system.openFile({
+            title: "Place drawings",
+            types: ["svg", "estela", "toml"],
+            multiple: true,
+        })
+            ok paths => {
+                if paths.len > 0 {
+                    estela.place(paths)
+                        err e => { notify(e.message, true) }
+                }
+            }
+            err e => { notify(e.message, true) }
+    }
+
+    let openTrace = () => {
+        system.openFile({
+            title: "Trace a picture",
+            types: ["png", "jpg", "jpeg", "webp"],
+        })
+            ok paths => {
+                let path = paths.first() ?? ""
+                if path != "" {
+                    estela.setTrace(path)
+                        err e => { notify(e.message, true) }
+                }
+            }
+            err e => { notify(e.message, true) }
+    }
+
+    // Files let go of over the window: on a drawing they are placed, or a photograph
+    // goes under it to trace, and with none open the first one opens.
+    let dropped = (paths: List<Str>) => {
+        if desk.now.open {
+            estela.place(paths)
+                err e => { notify(e.message, true) }
+        } else {
+            openPath(paths.first() ?? "")
+        }
+    }
+
+    let strip = (what: Str) => { desk.strip = desk.strip == what ? "" : what }
+
+    // Does a command. What is in Rust is done there, and the rest is a part of
+    // the window.
+    let run = (id: Str) => {
+        if desk.open == "actions" || desk.open == "menu" { desk.open = "" }
+        if !id.startsWith("window.") {
+            estela.run(id)
+        } else {
+            let what = id.slice(7)
+            if what == "actions" { desk.open = "actions" }
+            if what == "export" { desk.open = "export" }
+            if what == "new" || what == "open" || what == "close" { leave(what) }
+            if what == "save" { save("") }
+            if what == "save.as" { saveAs("") }
+            if what == "import" { place() }
+            if what == "trace.open" { openTrace() }
+            if what == "copy" { estela.copyChosen(false) }
+            if what == "cut" { estela.copyChosen(true) }
+            if what == "paste" {
+                estela.paste()
+                    ok done => { if !done { notify("There is nothing to paste", false) } }
+                    err e => { notify(e.message, true) }
+            }
+            if what == "copy.svg" || what == "copy.byld" {
+                estela.copyCode(what.slice(5), false)
+                notify("{desk.now.boardName} was copied as {what.slice(5)}", false)
+            }
+            // Where there is room for one side, the one asked for takes the place
+            // of the other.
+            let one = window.width < 940
+            if what == "layers" {
+                desk.left = !desk.left
+                if one && desk.left { desk.right = false }
+            }
+            if what == "attributes" {
+                desk.right = one && desk.left ? true : !desk.right
+                if one && desk.right { desk.left = false }
+            }
+            if what == "motion" || what == "code" { strip(what) }
+            if what == "calm" { desk.calm = !desk.calm }
+            if what == "rename" {
+                desk.left = true
+                desk.naming = desk.layers.rows.filter(r => r.chosen).first()?.id ?? 0
+            }
+        }
+    }
+
+    provide Do(
+        run: {|id| run(id) },
+        notify: {|text, wrong| notify(text, wrong) },
+        openPath: {|path| openPath(path) },
+        start: {|key| leave("start:{key}") },
+        set: {|key, value| estela.set(key, value, 0) },
+    )
+
+    on mount => {
+        relaunch()
+        estela.desk()
+        each reply => {
+            let now = reply as DeskNow
+            if now.said.id != desk.now.said.id && now.said.text != "" {
+                desk.saying = now.said.id
+            }
+            desk.now = now
+            desk.screen = now.open ? "work" : "welcome"
+        }
+        estela.commands()
+        each reply => { desk.commands = reply }
+        estela.layers()
+        each reply => { desk.layers = reply as Layers }
+        estela.boards()
+        each reply => { desk.boards = reply as Boards }
+        estela.panel()
+        each reply => { desk.panel = reply as Panel }
+        estela.palette()
+        each reply => { desk.palette = reply }
+        estela.moves()
+        each reply => { desk.moves = reply as Moves }
+        estela.checks()
+        each reply => { desk.checks = reply as Checks }
+        estela.watch()
+        each _ => {}
+    }
+    on open(item) => {
+        let path = item.path ?? ""
+        if path != "" { openPath(path) }
+    }
+
+    when desk.screen != "" {
+        Window #[
+            title: desk.now.open ? "{desk.now.title}{desk.now.changed ? "*" : ""}" : "Estela",
+            titlebar: desk.launch.framed ? visible : hidden,
+            titlebar_buttons_offset: (6, 10),
+            width: 1440,
+            height: 860,
+            min_width: 720,
+            min_height: 460,
+            close => {
+                if desk.now.open && desk.now.changed {
+                    desk.then = "quit"
+                    desk.open = "leave"
+                } else {
+                    desk.screen = ""
+                }
+            },
+        ] {
+            ZStack #[
+                grow: 1,
+                bg: t.ground,
+                alignment: top_start,
+                drop_accept: [.files],
+                drop(d) => { if d.files.len > 0 { dropped(d.files) } },
+            ] {
+                when desk.screen == "work" {
+                    Workspace() #[grow: 1, align_self: stretch, min_width: 0]
+                } else {
+                    Welcome() #[grow: 1, align_self: stretch]
+                }
+                // The keys of every command, whatever is shown.
+                Row #[width: 0, height: 0, a11y_hidden: true] {
+                    for c in desk.commands.filter(c => c.keys != "") key c.id {
+                        CommandKeys(command: c)
+                    }
+                }
+                when desk.open == "leave" {
+                    LeaveDialog(on_save: { save(desk.then) desk.then = "" desk.open = "" })
+                } else when desk.open == "export" {
+                    ExportDialog()
+                } else when desk.open == "actions" {
+                    Actions()
+                } else when desk.now.diskConflict {
+                    DiskDialog()
+                }
+                Column #[
+                    grow: 1,
+                    align_self: stretch,
+                    align: center,
+                    justify: end,
+                    p: (bottom: desk.screen == "work" ? 98 : 24),
+                    interactive: false,
+                ] {
+                    when own.id != 0 && desk.saying == own.id {
+                        SaidLine(said: own)
+                    } else when desk.saying != 0 && desk.saying == desk.now.said.id {
+                        SaidLine(said: desk.now.said)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The keys of one command. A field that is typed in keeps the ones it uses.
+View CommandKeys(command: Command) {
+    inject Do as act
+    inject Desk as desk
+
+    let again = ["undo", "redo", "zoom.in", "zoom.out", "order.forward", "order.backward",
+        "board.next", "board.previous", "icon.lighter", "icon.heavier"]
+    shortcut "mod+shift+f12" #[
+        keys: command.keys,
+        enabled: command.can && (desk.open == "" || command.id == "window.actions"),
+        repeat: again.contains(command.id),
+    ] => act.run(command.id)
+    Box #[width: 0, height: 0, a11y_hidden: true] {}
+}
+
+// What was just said, over the foot of the sheet for as long as it takes to
+// read. What went wrong stays longer.
+View SaidLine(said: Said) {
+    inject Theme as t
+    inject Desk as desk
+
+    let done = () => {
+        if desk.saying == said.id { desk.saying = 0 }
+    }
+    after 4s => {
+        if !said.wrong { done() }
+    }
+    after 14s => done()
+
+    Row #[
+        a11y_role: alert,
+        a11y_label: said.text,
+        min_height: 40,
+        max_width: 560,
+        p: (left: 18, right: 6, vertical: 4),
+        gap: 12,
+        radius: 20,
+        align: center,
+        bg: t.surface3,
+        shadow: (y: 14, blur: 36, spread: -14, color: t.shade.alpha(0.6)),
+        opacity: 1.0 with anim.ease(t.durationQuick),
+        translate: (0, 0) with t.springSettle,
+    ] {
+        on enter { opacity: 0.0, translate: (0, 12) }
+        when said.wrong {
+            VectorIcon(icon("warning")) #[size: 18, color: t.bad, a11y_hidden: true]
+        }
+        Text(said.text) #[typo: t.ui, color: t.ink, shrink: 1]
+        IconButton(name: "close", label: "Dismiss", glyph: 16, on_tap: { done() })
+    }
+}
+
+// What is open is not saved, and something asks to put it away.
+View LeaveDialog(on_save: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+
+    Overlay #[
+        scrim: t.shade.alpha(t.dark ? 0.45 : 0.18),
+        dismiss => {
+            desk.then = ""
+            desk.open = ""
+        },
+    ] {
+        Dialog(title: "Save {desk.now.title}?", width: 400) {
+            Text("It has changes that no file has yet.") #[typo: t.ui, color: t.ink2]
+            Row #[gap: 6, justify: end, mt: 8] {
+                Action(label: "Do not save", look: "bare", on_tap: { desk.open = "" })
+                Action(label: "Stay", on_tap: { desk.then = "" desk.open = "" })
+                Action(label: "Save", look: "lit", on_tap: { on_save() })
+            }
+        }
+    }
+}
+
+// The open file changed on disk while there are unsaved edits.
+View DiskDialog() {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    Overlay #[
+        scrim: t.shade.alpha(t.dark ? 0.45 : 0.18),
+        dismiss => { estela.resolveDisk(false) },
+    ] {
+        Dialog(title: "{desk.now.title} changed on disk", width: 420) {
+            Text("The file was changed outside Estela while you have unsaved edits.") #[
+                typo: t.ui,
+                color: t.ink2,
+            ]
+            Row #[gap: 6, justify: end, mt: 8] {
+                Action(label: "Keep mine", look: "bare", on_tap: { estela.resolveDisk(false) })
+                Action(label: "Use the file", look: "lit", on_tap: { estela.resolveDisk(true) })
+            }
+        }
+    }
+}
+
+// The surface of what is asked over the window.
+View Dialog(title: Str, width: Float, content) {
+    inject Theme as t
+
+    Column #[
+        anchor: center,
+        width: width,
+        p: 22,
+        gap: 12,
+        radius: 22,
+        bg: t.sheet,
+        border: t.over.alpha(0.14),
+        border_width: 1,
+        shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+        a11y_role: dialog,
+        a11y_label: title,
+    ] {
+        Text(title) #[typo: t.name, color: t.ink]
+        content
+    }
+}

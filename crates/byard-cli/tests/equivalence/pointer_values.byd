@@ -1,0 +1,114 @@
+// What an event hands over: where the pointer is in the element, how far it
+// went since the press, and the key. A press that goes far enough is a drag of
+// the element it began on, wherever it goes after that.
+
+//# hold: 40 50
+//# hover: 42 50
+//# hover: 90 55
+//# hover: 400 20
+//# hover: 60 52
+//# release: 60 52
+//# hold: 40 50
+//# release: 40 50
+//# hover: 150 120
+//# hover: 500 400
+//# hold: 150 180
+//# release: 150 180
+//# key: ArrowRight
+//# key: ArrowRight
+//# key: ArrowLeft
+//# key: x
+//# key: Enter
+//# key: Tab
+//# key: ArrowRight
+//# key: Tab
+//# hold: 60 240
+//# hover: 160 260
+//# release: 160 260
+
+View Main() {
+    var value = 0.3
+    var state = "still"
+    var went = 0.0
+    var at = "nowhere"
+    var moves = 0
+    var step = 3
+    var key = "none"
+    var up = "none"
+    var inside = "outside"
+    var names = ["one", "two"]
+    var picked = "none"
+
+    Column #[p: 20, gap: 12, align: start] {
+        Box #[
+            a11y_role: slider,
+            a11y_label: "Level",
+            width: 240,
+            height: 40,
+            bg: 0x20242C,
+            pointer_down(e) => {
+                value = (e.x / e.width).max(0).min(1)
+                state = "down"
+            },
+            drag_start(e) => state = "from {e.dx.round()}",
+            drag(e) => {
+                value = (e.x / e.width).max(0).min(1)
+                went = e.dx + e.dy
+            },
+            drag_end(e) => state = "went {e.dx.round()} {e.dy.round()}",
+            pointer_up => moves = moves + 1,
+        ] {
+            Box #[width: 240 * value, height: 40, bg: 0x6750A4]
+        }
+        Box #[
+            width: 200,
+            height: 60,
+            translate: (10, 4),
+            scale: 1.5,
+            bg: 0x3A3F4A,
+            pointer_enter(e) => at = "in at {e.x.round()} {e.y.round()}",
+            pointer_leave(e) => at = "out at {e.x.round()} {e.y.round()}",
+            pointer_move(e) => went = e.x + e.height,
+        ] {
+            on dragging { bg: 0xFF8800 }
+            on pressed { opacity: 0.6 }
+        }
+        Row #[
+            gap: 8,
+            p: 8,
+            bg: 0x20242C,
+            focus_in => inside = "inside",
+            focus_out => inside = "left",
+        ] {
+            Box #[
+                width: 90,
+                height: 40,
+                bg: 0x4A5160,
+                a11y_role: slider,
+                a11y_label: "Step",
+                focus => up = "focused",
+                blur => up = "blurred",
+                key_down(k) => {
+                    key = k
+                    if k == "ArrowRight" { step = step + 1 }
+                    if k == "ArrowLeft" { step = step - 1 }
+                },
+                key_up(k) => up = k,
+            ]
+            Button("Beside") #[a11y_label: "Beside it"] => key = "pressed"
+        }
+        Row #[gap: 8] {
+            for name in names key name {
+                Box #[
+                    width: 80,
+                    height: 40,
+                    bg: 0x2E3440,
+                    drag(e) => picked = "{name} {e.x.round()}",
+                    drag_end => picked = "{name} let go",
+                ]
+            }
+        }
+        Text("{(value * 100).round()} {state} {went.round()} {moves}")
+        Text("{at}, {step}, {key}, {up}, {inside}, {picked}")
+    }
+}

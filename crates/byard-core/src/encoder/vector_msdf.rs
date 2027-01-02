@@ -21,6 +21,10 @@ use crate::frame::{AtlasUpload, VectorInstance};
 /// Edge length, in texels, of the square its cells are addressed in. 2048² holds
 /// 4,096 icons a layer; the texture itself is as large as those shown need.
 pub const ATLAS_SIZE: u32 = 2048;
+/// Width and height of one generated icon field in texels.
+pub const GRID_SIZE: u32 = 32;
+/// Distance range of one generated field in texels.
+pub const PX_RANGE: f32 = 4.0;
 
 /// Array-layer count the dev atlas is created with (and, until the allocator
 /// can grow layers, its hard cap, the JIT allocator must not exceed it).
@@ -35,6 +39,10 @@ pub const ATLAS_SIZE: u32 = 2048;
 /// falls back to Mesa GL). Two layers is the minimum that forces a real array
 /// texture on every backend.
 pub const ATLAS_LAYERS: u32 = 2;
+
+/// The rows of cells at the end of the last layer that are for the icons of the
+/// programs in the panels of this one: a generator leaves them alone.
+pub const GUEST_ROWS: u32 = 8;
 
 // Compile-time guard for the invariant the doc comment above depends on: a
 // single-layer atlas is a `GL_TEXTURE_2D` on the GL backend, which the shader's

@@ -12,7 +12,8 @@ mod wire;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -21,6 +22,7 @@ use tokio::sync::watch;
 use crate::cargo::{Cargo, CargoAsk};
 use crate::settings::Settings;
 use crate::stops::{StopAt, Stops};
+use crate::words::{self, Arg, Language};
 use adapter::{Adapter, Launch};
 use values::Node;
 pub use values::ValueRow;
@@ -92,6 +94,8 @@ struct Session {
     known: BTreeMap<i64, (PathBuf, i64)>,
     /// How many times it stopped: what is asked of one stop is not of another.
     times: u64,
+    /// Whether the program reported an exit event before terminating.
+    ended: bool,
     /// What is known of each frame that is shown.
     watched: Vec<Node>,
     locals: Vec<Node>,
@@ -119,6 +123,7 @@ pub struct Debugger {
     cargo: Arc<Cargo>,
     stops: Arc<Stops>,
     settings: Arc<Settings>,
+    is_spanish: OnceLock<Arc<AtomicBool>>,
 }
 
 impl std::fmt::Debug for Debugger {
@@ -144,7 +149,25 @@ impl Debugger {
             cargo,
             stops,
             settings,
+            is_spanish: OnceLock::new(),
         })
+    }
+
+    /// Reads the UI language from `is_spanish`.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.is_spanish.set(is_spanish);
+    }
+
+    fn language(&self) -> Language {
+        if self
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
+        }
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -239,14 +262,15 @@ impl Debugger {
     ///
     /// When there is no debugger, or `cargo` cannot be run.
     pub fn start(&self, ask: CargoAsk) -> Result<(), String> {
-        let adapter = Adapter::find(&self.settings.prefs().debugger)?;
+        let lang = self.language();
+        let adapter = Adapter::find(lang, &self.settings.prefs().debugger)?;
         self.stop();
         let turn = {
             let mut held = self.held();
             held.turn += 1;
             held.now = DebugNow {
                 state: "building".to_owned(),
-                program: ask.names(),
+                program: ask.names_in(lang),
                 ..DebugNow::default()
             };
             held.turn
@@ -297,7 +321,7 @@ impl Debugger {
             }
             (held.turn, held.now.state == "building")
         };
-        self.over(turn, "Stopped");
+        self.over(turn, words::tr(self.language(), "Stopped"));
         if building {
             self.cargo.stop();
         }
@@ -331,9 +355,19 @@ impl Debugger {
                 debugger.hear(turn, told);
             }
         };
-        let wire = match Wire::start(command, hears) {
+        let wire = match Wire::start(self.language(), command, hears) {
             Ok(wire) => wire,
-            Err(why) => return self.over(turn, &format!("the debugger cannot be started: {why}")),
+            Err(why) => {
+                let err = why.to_string();
+                return self.over(
+                    turn,
+                    &words::say(
+                        self.language(),
+                        "the debugger cannot be started: {why}",
+                        &[("why", Arg::from(err.as_str()))],
+                    ),
+                );
+            }
         };
         let session = Session {
             wire: Arc::clone(&wire),
@@ -341,6 +375,7 @@ impl Debugger {
             panics,
             known: BTreeMap::new(),
             times: 0,
+            ended: false,
             watched: Vec::new(),
             locals: Vec::new(),
         };
@@ -395,7 +430,14 @@ impl Debugger {
                 return;
             };
             if let Err(why) = answer {
-                return debugger.over(turn, &format!("the program cannot be debugged: {why}"));
+                return debugger.over(
+                    turn,
+                    &words::say(
+                        debugger.language(),
+                        "the program cannot be debugged: {why}",
+                        &[("why", Arg::from(why.as_str()))],
+                    ),
+                );
             }
             // Until then it does not run: a system may ask the person first
             // whether one program may look into another.
@@ -411,7 +453,11 @@ impl Debugger {
         let (event, mut body) = match told {
             Told::Event(event, body) => (event, body),
             Told::Ended(said) => {
-                let why = if said.is_empty() { "Ended" } else { &said };
+                let why = if said.is_empty() {
+                    words::tr(self.language(), "Ended")
+                } else {
+                    &said
+                };
                 return self.over(turn, why);
             }
         };
@@ -431,17 +477,33 @@ impl Debugger {
                 }
             }
             "exited" => {
+                let lang = self.language();
                 let code = body["exitCode"].as_i64().unwrap_or(0);
                 let why = match code {
-                    0 => "Ended".to_owned(),
-                    code => format!("Ended with code {code}"),
+                    0 => words::tr(lang, "Ended").to_owned(),
+                    code => {
+                        words::say(lang, "Ended with code {code}", &[("code", Arg::from(code))])
+                    }
                 };
-                self.change(turn, |held| held.now.why = why);
+                self.change(turn, |held| {
+                    held.now.why = why;
+                    if let Some(session) = &mut held.session {
+                        session.ended = true;
+                    }
+                });
             }
             "terminated" => {
-                let why = self.change(turn, |held| std::mem::take(&mut held.now.why));
-                let why = why.filter(|w| w.starts_with("Ended"));
-                self.over(turn, why.as_deref().unwrap_or("Ended"));
+                let why = self.change(turn, |held| {
+                    let ended = held.session.as_ref().is_some_and(|s| s.ended);
+                    let why = std::mem::take(&mut held.now.why);
+                    ended.then_some(why)
+                });
+                let why = why.flatten();
+                self.over(
+                    turn,
+                    why.as_deref()
+                        .unwrap_or_else(|| words::tr(self.language(), "Ended")),
+                );
             }
             "breakpoint" => {
                 let stop = body["breakpoint"].take();
@@ -569,10 +631,11 @@ impl Debugger {
     fn stopped(&self, turn: u64, body: &Value) {
         let thread = body["threadId"].as_i64().unwrap_or(0);
         let text = |name: &str| body[name].as_str().filter(|t| !t.is_empty());
+        let lang = self.language();
         let why = match text("reason").unwrap_or_default() {
-            "step" => "After a step".to_owned(),
-            "breakpoint" | "function breakpoint" => "At a stop".to_owned(),
-            "pause" => "Paused".to_owned(),
+            "step" => words::tr(lang, "After a step").to_owned(),
+            "breakpoint" | "function breakpoint" => words::tr(lang, "At a stop").to_owned(),
+            "pause" => words::tr(lang, "Paused").to_owned(),
             reason => text("description")
                 .or_else(|| text("text"))
                 .unwrap_or(reason)
@@ -647,7 +710,7 @@ impl Debugger {
                     .first()
                     .is_some_and(|f| f.name.ends_with("rust_panic"))
                 {
-                    "It panicked".clone_into(&mut held.now.why);
+                    words::tr(debugger.language(), "It panicked").clone_into(&mut held.now.why);
                 }
                 held.now.frames = frames;
                 if held.now.state != "paused" {
@@ -795,18 +858,25 @@ impl Debugger {
             "out" => "stepOut",
             _ => "pause",
         };
+        let lang = self.language();
         let (turn, wire, thread) = {
             let mut held = self.held();
             let paused = held.now.state == "paused";
             if paused == (request == "pause") {
-                return Err(if paused {
-                    "it is paused"
-                } else {
-                    "it is not paused"
-                }
+                return Err(words::tr(
+                    lang,
+                    if paused {
+                        "it is paused"
+                    } else {
+                        "it is not paused"
+                    },
+                )
                 .to_owned());
             }
-            let session = held.session.as_ref().ok_or("nothing is debugged")?;
+            let session = held
+                .session
+                .as_ref()
+                .ok_or_else(|| words::tr(lang, "nothing is debugged"))?;
             let wire = Arc::clone(&session.wire);
             if paused {
                 held.go_on();

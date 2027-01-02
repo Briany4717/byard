@@ -299,26 +299,31 @@ View Main() {
 
 `offset: (x, y)` is two-way. Dragging writes the `var`, and writing the `var`
 moves the content. `axis` is `vertical` (the default), `horizontal` or `both`.
-A strip (`axis: horizontal`) with `align_self: stretch` is as wide as its column,
+What scrolls sideways is not stretched to the width of the view, unless you write its
+`align`. A strip (`axis: horizontal`) with `align_self: stretch` is as wide as its column,
 however long its content is.
 Each axis can be written on its own, in `offset: (y: y)` or as `offset.y: y`. The pointer
 moves an axis written as a `var`, and one `axis` names that `offset` leaves out. An axis
 written as any other value is where the program puts it.
+What it holds may get shorter, as a list does when it is filtered: a view that was further
+down is then at the new end, and its `var` says so. A number past the end is the end too.
+A wheel or a drag moves what is on top under the pointer, and at its end the `ScrollView`
+around that. What an `Overlay` with a scrim covers does not move.
 
-For a long list, add `windowed: true` and `row_height`. Byard lays out and
-paints the visible rows plus a few on either side. Every row must then be exactly `row_height` tall, margins included, because
-the window works out which rows are visible by multiplying. Put spacing in the
-row's own height or margin, not the container's `gap`. The list fills whatever
-size the view ends up with, so `grow: 1` works as well as a `height`. Windowing is
-for a list that scrolls up and down: a `ScrollView` with `axis: horizontal` or
-`both` builds all of its content.
+For a long list, add `windowed: true` (and optionally `row_height`, which defaults to
+`44` logical pixels as an initial estimate). Byard lays out and paints the visible rows
+plus a few on either side, and refines measured heights as rows enter view so rows may
+have variable heights (margins included). Put spacing in each row's own height or margin,
+not the container's `gap`. The list fills whatever size the view ends up with, so `grow: 1`
+works as well as a `height`. Windowing is for a list that scrolls up and down: a
+`ScrollView` with `axis: horizontal` or `both` builds all of its content.
 
-For a vertical `ScrollView` containing a single `Column` with one unkeyed
-`for`, Byard can also reuse mounted rows as they scroll into view. Use a
-single stateless root per item, such as a `Row` of labels. In
-`for i, item in items`, `i` always refers to the full list. Keyed rows and
-rows with local state, focusable controls or animations keep their own
-instances. When filtering the list, reset the offset to return to the top.
+For a vertical `ScrollView` containing a single `Column` with one stateless `for` (keyed
+or unkeyed), Byard can also reuse mounted rows as they scroll into view. Use a single
+stateless root per item, such as a `Row` of labels. In `for i, item in items`, `i` always
+refers to the full list. Stateful rows and rows with local state, focusable controls or
+animations keep their own instances. When filtering the list, reset the offset to return
+to the top.
 
 The keyboard reaches everything in a `ScrollView`, in view or not: Tab and Shift+Tab
 go through the controls in order, and the view scrolls to show the one that takes focus.
@@ -464,6 +469,22 @@ item.
 hover and the wheel go to what is under it. It is still drawn and still in the
 accessibility tree. A tooltip is one.
 
+A `ScrollView` takes the pointer in all of its rectangle, which a list over something else
+may not want. With `input: content` it takes it only where something it holds is, and the
+room around its pieces and between them belongs to what is under it. A piece is anything that
+draws or listens, however deep in the columns and rows that arrange it. The wheel and a drag
+scroll the list from a piece. In a [panel](panels.md#the-input-region) the presses between
+them reach the window underneath:
+
+```byld,fragment
+var notes = ["The build is done", "Lunch at two"]
+ScrollView #[width: 360, grow: 1, input: content] {
+    Column #[gap: 12] {
+        for note in notes { Box #[p: 12, radius: 8] { Text(note) } }
+    }
+}
+```
+
 ## Images and icons
 
 ```byld,fragment
@@ -540,6 +561,18 @@ last line ends in `…` where words were left out. `overflow: clip` cuts without
 and `overflow: ellipsis` is what `max_lines` does without it. It is how a list item or
 a card keeps its supporting text to a line or two. `overflow` without `max_lines`, and
 `max_lines` on a `wrap: false` text, are errors; `max_lines` must be 1 or more.
+
+`selectable: true` lets a person select in a text with the pointer and copy it, for an address,
+an error or what a command printed. A double press takes a word and a third one its line, `Shift`
+with the arrows, Home and End changes how far it goes, and `Mod`+A and `Mod`+C select it all and
+copy it. The selection is in one `Text` at a time and goes when you press anywhere else. One that
+grows at its end, such as a log, keeps what was selected. Tab does not stop at it, and `selection`
+is the colour behind what is selected:
+
+```byld,fragment
+var output = "error: could not find `main`"
+Text(output) #[selectable: true, size: 13]
+```
 
 ```byld,fragment
 Text("A long supporting line") #[max_lines: 2, size: 14]

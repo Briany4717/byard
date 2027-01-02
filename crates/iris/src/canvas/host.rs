@@ -13,7 +13,8 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use byard_core::Wake;
@@ -31,6 +32,7 @@ use super::plan::{Planned, plan_cells, program_problem};
 use super::project::{Overlay, ProjectFiles, Resolved};
 use super::state::CanvasState;
 use super::variants::VariantSet;
+use crate::words::{self, Arg, Language};
 
 /// The most lanes the previews run on. A save reloads the previews it
 /// reaches side by side, one lane each; past four, a canvas is rarely wide
@@ -98,6 +100,7 @@ pub struct Shown {
 pub struct PreviewHost {
     commands: Sender<Command>,
     out: Arc<Outputs>,
+    is_spanish: Arc<OnceLock<Arc<AtomicBool>>>,
     planner: Option<JoinHandle<()>>,
 }
 
@@ -127,19 +130,40 @@ impl PreviewHost {
     pub fn with_lanes(lanes: usize) -> std::io::Result<Self> {
         let (commands, inbox) = crossbeam_channel::unbounded();
         let out = Arc::new(Outputs::new());
+        let is_spanish = Arc::new(OnceLock::new());
         let lanes = (0..lanes.max(1))
-            .map(|index| Lane::start(index, Arc::clone(&out)))
+            .map(|index| Lane::start(index, Arc::clone(&out), Arc::clone(&is_spanish)))
             .collect::<std::io::Result<Vec<_>>>()?;
         let planner_out = Arc::clone(&out);
+        let planner_lang = Arc::clone(&is_spanish);
         let again = commands.clone();
         let planner = std::thread::Builder::new()
             .name("iris previews".to_string())
-            .spawn(move || Planner::new(planner_out, again, lanes).run(&inbox))?;
+            .spawn(move || Planner::new(planner_out, planner_lang, again, lanes).run(&inbox))?;
         Ok(Self {
             commands,
             out,
+            is_spanish,
             planner: Some(planner),
         })
+    }
+
+    /// Reads the UI language from `is_spanish`.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.is_spanish.set(is_spanish);
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn language(&self) -> Language {
+        if self
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
+        }
     }
 
     /// Shows `show`: its file's previews, each in its variants, and the
@@ -324,6 +348,7 @@ impl Drop for PreviewHost {
 /// The planning thread's own state.
 struct Planner {
     out: Arc<Outputs>,
+    is_spanish: Arc<OnceLock<Arc<AtomicBool>>>,
     /// Where the file watcher sends what it saw.
     again: Sender<Command>,
     show: Option<Show>,
@@ -342,9 +367,15 @@ struct Planner {
 }
 
 impl Planner {
-    fn new(out: Arc<Outputs>, again: Sender<Command>, lanes: Vec<Lane>) -> Self {
+    fn new(
+        out: Arc<Outputs>,
+        is_spanish: Arc<OnceLock<Arc<AtomicBool>>>,
+        again: Sender<Command>,
+        lanes: Vec<Lane>,
+    ) -> Self {
         Self {
             out,
+            is_spanish,
             again,
             show: None,
             project: None,
@@ -354,6 +385,18 @@ impl Planner {
             last: None,
             texts: Overlay::new(),
             buffers: Overlay::new(),
+        }
+    }
+
+    fn language(&self) -> Language {
+        if self
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
         }
     }
 
@@ -497,9 +540,11 @@ impl Planner {
         self.show = Some(show);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn rebuild_with(&mut self, project: &ProjectFiles, show: &Show) {
+        let lang = self.language();
         let file = &show.file;
-        let text = match project.text(file, &self.texts) {
+        let text = match project.text_in(lang, file, &self.texts) {
             Ok(text) => text,
             Err(problem) => {
                 let root = project.root().to_string_lossy().into_owned();
@@ -519,7 +564,15 @@ impl Planner {
             if let Some(error) = parsed.errors.first() {
                 let (line, _) =
                     byard_compiler::resolve::line_col(text, error.span().start as usize);
-                let problem = format!("line {line}: {}", error.headline());
+                let headline = error.headline();
+                let problem = words::say(
+                    lang,
+                    "line {line}: {error}",
+                    &[
+                        ("line", Arg::from(line)),
+                        ("error", Arg::from(headline.as_str())),
+                    ],
+                );
                 let file = file.clone();
                 self.out.publish(|state| {
                     state.file = file;
@@ -535,13 +588,14 @@ impl Planner {
         // another file).
         let known = self.last.as_ref().and_then(|last| known_types(last));
         let (overlay, made_up) = with_made_up(
+            lang,
             &self.texts,
             file,
             parsed.as_ref(),
             text.as_deref(),
             known.as_ref(),
         );
-        let mut resolved = match project.resolve(&overlay) {
+        let mut resolved = match project.resolve_in(lang, &overlay) {
             Ok(resolved) => resolved,
             Err(problem) => {
                 self.out.publish(|state| state.problem = problem);
@@ -554,6 +608,7 @@ impl Planner {
         if known.is_none() && made_up.iter().any(|(_, made)| made.is_err()) {
             if let Some(types) = known_types(&resolved) {
                 let (again, remade) = with_made_up(
+                    lang,
                     &self.texts,
                     file,
                     parsed.as_ref(),
@@ -561,7 +616,7 @@ impl Planner {
                     Some(&types),
                 );
                 if remade != made_up {
-                    match project.resolve(&again) {
+                    match project.resolve_in(lang, &again) {
                         Ok(better) => {
                             resolved = better;
                             made_up = remade;
@@ -791,6 +846,7 @@ fn known_types(program: &Resolved) -> Option<KnownTypes> {
 /// could be. The types of `known` and the file's own are what values are
 /// made of.
 fn with_made_up(
+    lang: Language,
     texts: &Overlay,
     file: &str,
     parsed: Option<&byard_compiler::parser::ParsedFile>,
@@ -841,7 +897,7 @@ fn with_made_up(
                 made_up.push((view.name.as_str().to_string(), Ok(source)));
             }
             Err(why) => {
-                made_up.push((view.name.as_str().to_string(), Err(why.to_string())));
+                made_up.push((view.name.as_str().to_owned(), Err(why.message(lang))));
             }
         }
     }

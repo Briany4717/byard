@@ -1,6 +1,9 @@
 //! `iris [path]` opens the project at `path`, or the start screen.
 //! `iris --attach <pid>` attaches to the running app with that process id.
 
+// On Windows a program with a window of its own opens no console behind it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: iris [path] [--attach <pid>]";
@@ -16,6 +19,20 @@ fn version() -> String {
     )
 }
 
+fn run(start: iris::Start) -> Result<(), byard::ByardError> {
+    let app = iris::app(start);
+    #[cfg(iris_aot)]
+    {
+        app.run_compiled_windows(
+            iris::compiled::APP,
+            iris::compiled::program(),
+            iris::compiled::services(),
+        )
+    }
+    #[cfg(not(iris_aot))]
+    app.run()
+}
+
 fn main() -> std::process::ExitCode {
     if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
         println!("Iris, Byard's design and inspection tool.\n{USAGE}");
@@ -29,13 +46,18 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     match parse(std::env::args().skip(1)) {
-        Ok(start) => match iris::app(start).run() {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("iris: {e}");
-                std::process::ExitCode::FAILURE
+        Ok(start) => {
+            let data = byard::data_dir(iris::APP_ID);
+            iris::usage::note_trouble(&data);
+            match run(start) {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(e) => {
+                    iris::usage::note_stopped(&data, &e);
+                    eprintln!("iris: {e}");
+                    std::process::ExitCode::FAILURE
+                }
             }
-        },
+        }
         Err(message) => {
             eprintln!("iris: {message}\n{USAGE}");
             std::process::ExitCode::from(2)

@@ -51,6 +51,7 @@ Every step is a method on `App`, chained before `run`, in any order:
 | `shader::<S>()` | Registers a shader a native view draws through |
 | `app_id(…)` | The identity this app's saved data is filed under |
 | `hot_reload(bool)` | Follows the project's files while the app runs |
+| `words(&words)` | Shows the program in another language, and switches while it runs |
 | `trace(path)` | Writes a Chrome trace of every frame |
 | `on_fault(hook)` | Hands each [fault](language-reference.md#faults) to your code |
 | `on_memory_pressure(hook)` | Hands each [`MemoryPressure`](events-and-actions.md#memory-pressure) event to your code |
@@ -89,6 +90,42 @@ With it on, an edit to a `.byd` file, the manifest or the theme applies to the o
 your controllers and native views still linked in. An edit that does not compile is reported on
 standard error, and the last good program keeps running. It is for development. A shipped app has
 no project beside it to follow.
+
+### `words`
+
+`App::words` shows the program in another language and lets you switch languages while it runs.
+
+A `byard::Catalog` maps string literals as they appear in your `.byd` files to their translations.
+Interpolation expressions such as `{files.len}` stay intact and can move to fit the target
+language. Any text not in the catalog stays as written, and package texts are not translated.
+
+`byard::Words` holds the active `Option<Arc<Catalog>>` (`None` uses the source language). Share
+an `Arc<Words>` with a controller and call `words.speak(Some(catalog))` to switch languages
+without losing view state, or `words.speak(None)` to return to the source language. Rust code can
+read the active catalog with `words.catalog()` and look up its own strings with `catalog.get(text)`.
+
+```rust,ignore
+use std::sync::Arc;
+
+use byard::{App, ByardError, Catalog, Words};
+
+fn main() -> Result<(), ByardError> {
+    let spanish = Arc::new(Catalog::from_iter([
+        ("Save", "Guardar"),
+        ("{files.len} files", "{files.len} archivos"),
+    ]));
+    let words = Arc::new(Words::new(Some(Arc::clone(&spanish))));
+
+    // Share another handle with a controller to switch languages at runtime.
+    let switcher = Arc::clone(&words);
+    let _ = spanish.get("Save");
+    switcher.speak(Some(spanish));
+
+    App::new(env!("CARGO_MANIFEST_DIR"))
+        .words(&words)
+        .run()
+}
+```
 
 ### `trace`
 

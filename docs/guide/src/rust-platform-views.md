@@ -49,7 +49,7 @@ impl PlatformView for WebView {
 
 `#[prop]`, `#[event]` and `#[prop(layout)]` mean exactly what they mean on a native view,
 and a prop's type is one of the same ones (`int`, `float`, `bool`, `str`, `color`, `vec2`,
-`floats`).
+`floats`, `strs`).
 
 `PlatformView` has one required method, `create`, and the rest are optional:
 
@@ -84,7 +84,7 @@ url = "str"
 events = ["title", "progress"]
 ```
 
-The types are `int`, `float`, `bool`, `str`, `color`, `vec2` and `floats`, and
+The types are `int`, `float`, `bool`, `str`, `color`, `vec2`, `floats` and `strs`, and
 `layout = true` says a change can move geometry. `events` lists the events the
 view raises, so a `title(t) => …` handler checks without linking the Rust.
 Register the real view with `App::platform_view::<WebView>()`.

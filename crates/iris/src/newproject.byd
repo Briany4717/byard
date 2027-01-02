@@ -1,0 +1,164 @@
+// A project that is not there yet: its name, what it begins as and where it
+// goes. It takes the place of the lists in the start screen.
+
+type ProjectPlace = { within: Str, shown: Str, problem: Str }
+
+View NewProject(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Do as act
+    inject Iris as iris
+    inject System as system
+
+    var title = ""
+    var starter = "screen"
+    // The folder it goes in, or "" for the usual one.
+    var within = ""
+    var place: ProjectPlace = { within: "", shown: "", problem: "" }
+    var making = false
+    // The name is what is written first.
+    var writing = false
+
+    let ready = title.trim() != "" && place.problem == "" && !making
+    let look = () => {
+        iris.placeProject(title, within) ok p => { place = p as ProjectPlace }
+    }
+    let choose = () => {
+        system.pickFolder({ title: "Where the project goes" })
+            ok folder => { within = folder ?? within }
+            err e => { act.notify(e.message, "error") }
+    }
+    let make = () => {
+        if ready {
+            making = true
+            iris.createProject(title, place.within, starter)
+                ok path => { act.openProject(path) }
+                err e => {
+                    making = false
+                    act.notify(e.message, "error")
+                }
+        }
+    }
+    on mount => {
+        writing = true
+        look()
+    }
+    on change(title, within) => look()
+    shortcut "escape" => on_close()
+
+    Column #[
+        grow: 1,
+        gap: 14,
+        p: (horizontal: 24, vertical: 20),
+        a11y_role: group,
+        a11y_label: "New project",
+    ] {
+        Text("New project") #[typo: t.title, color: t.ink]
+        Column #[gap: 6] {
+            FieldBox(height: 40) {
+                TextField #[
+                    bind: title,
+                    placeholder: "Its name",
+                    placeholder_color: t.ink3,
+                    indicator: none,
+                    focused: writing,
+                    grow: 1,
+                    height: 38,
+                    p: 0,
+                    typo: t.lead,
+                    color: t.ink,
+                    a11y_label: "Name of the project",
+                    submit => make(),
+                ]
+            }
+            Row #[p: (left: 14), gap: 8, align: center, min_height: 24] {
+                Text(place.problem == "" ? place.shown : place.problem) #[
+                    typo: t.note,
+                    color: place.problem == "" ? t.ink3 : t.care,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                Action(
+                    label: "Change",
+                    look: "bare",
+                    height: 24,
+                    says: "Change the folder it goes in",
+                    on_tap: { choose() },
+                )
+            }
+        }
+        Column #[gap: 2, a11y_role: radio_group, a11y_label: "What it begins as"] {
+            StarterRow(
+                title: "A screen",
+                says: "A view of yours in the window, with two previews",
+                name: "view",
+                on: starter == "screen",
+                on_tap: { starter = "screen" },
+            )
+            StarterRow(
+                title: "A list",
+                says: "Things to do, kept for the next time",
+                name: "structure",
+                on: starter == "list",
+                on_tap: { starter = "list" },
+            )
+            StarterRow(
+                title: "Nothing yet",
+                says: "The window and a word in it",
+                name: "file",
+                on: starter == "blank",
+                on_tap: { starter = "blank" },
+            )
+        }
+        Spacer()
+        Row #[gap: 8, justify: end, align: center] {
+            Action(label: "Cancel", look: "bare", on_tap: { on_close() })
+            Action(label: "Create", look: "lit", enabled: ready, on_tap: { make() })
+        }
+    }
+}
+
+// One of the things a project can begin as.
+View StarterRow(
+    title: Str,
+    says: Str,
+    name: Str,
+    on: Bool = false,
+    on_tap: Fn() = {},
+) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: radio,
+        a11y_label: title,
+        a11y_description: says,
+        a11y_checked: on,
+        height: 52,
+        p: (horizontal: 14),
+        gap: 12,
+        radius: 14,
+        align: center,
+        bg: t.over.alpha(on ? 0.14 : 0.0),
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.over.alpha(on ? 0.18 : 0.08) }
+        VectorIcon(icon(name)) #[size: 20, color: on ? t.link : t.ink2, a11y_hidden: true]
+        Column #[grow: 1, basis: 0, min_width: 0, gap: 1] {
+            Text(title) #[typo: t.uiStrong, color: t.ink, wrap: false]
+            Text(says) #[typo: t.note, color: t.ink3, max_lines: 1, overflow: ellipsis]
+        }
+        when on {
+            VectorIcon(icon("check")) #[size: 16, color: t.link, a11y_hidden: true]
+        }
+    }
+}
+
+preview "a starter that is chosen" #[size: (420, 60)] {
+    StarterRow(
+        title: "A list",
+        says: "Things to do, kept for the next time",
+        name: "structure",
+        on: true,
+    )
+}

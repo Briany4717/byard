@@ -1,0 +1,100 @@
+//# wheel: 60 60 0 -3
+//# wheel: 60 60 0 -40
+//# hover: 60 60
+//# wheel: 60 60 0 -90
+//# wheel: 60 60 0 5
+//# wheel: 180 60 0 -7
+//# hold: 180 60
+//# hover: 180 30
+//# release: 180 30
+//# wheel: 300 60 0 -4
+//# tap: Fewer
+//# tap: Again
+//# wheel: 180 60 0 -20
+//# tap: Whole
+//# wheel: 300 60 0 -4
+//# key: Tab
+//# key: Tab
+//# window: width=420 height=200
+
+// Only the rows in view are there, and what is scrolled to is as tall as all.
+type Part = { id: Int, name: Str }
+
+View Main() {
+    var down = 0.0
+    var most = 500
+    var windowed = true
+    var taps = 0
+    var parts = [
+        { id: 1, name: "Bolt" },
+        { id: 2, name: "Nut" },
+        { id: 3, name: "Washer" },
+        { id: 4, name: "Screw" },
+        { id: 5, name: "Rivet" },
+        { id: 6, name: "Pin" },
+        { id: 7, name: "Clip" },
+        { id: 8, name: "Hook" },
+        { id: 9, name: "Hinge" },
+        { id: 10, name: "Bracket" },
+        { id: 11, name: "Anchor" },
+    ]
+
+    Column #[gap: 8, p: 8] {
+        Row #[gap: 8, height: 120] {
+            ScrollView #[
+                width: 110,
+                height: 120,
+                offset: (0, down),
+                windowed: windowed,
+                row_height: 24,
+            ] {
+                Column #[gap: 3] {
+                    for i in 0..most {
+                        Row #[height: 24, align: center] {
+                            Text("Row {i}") #[size: 13]
+                        }
+                    }
+                }
+            }
+            // One the window keeps, of rows with a state of their own and keys
+            // that repeat.
+            ScrollView #[width: 110, height: 60, windowed: true, row_height: 20] {
+                Column {
+                    for i, part in parts key part.id {
+                        PartRow(name: "{i} {part.name}", on_tap: { taps += part.id })
+                    }
+                }
+            }
+            // One that takes what is left, whose height nothing says.
+            ScrollView #[grow: 1, align_self: stretch, windowed: true, row_height: 30] {
+                Column {
+                    for part in parts {
+                        Row #[height: 30, tap => taps += 100] { Text(part.name) }
+                    }
+                }
+            }
+        }
+        Row #[gap: 8] {
+            Button("Fewer") => most = 9
+            Button("Again") => parts = parts.push({ id: 2, name: "Nut again" }).push(
+                { id: 20, name: "Cap" }
+            )
+            Button("Whole") => windowed = !windowed
+            Text("{down.round()} {taps}")
+        }
+    }
+}
+
+View PartRow(name: Str, on_tap: Fn()) {
+    var over = false
+    Row #[
+        height: 20,
+        bg: over ? 0x1F6FEB : 0x161B22,
+        tap => {
+            over = !over
+            on_tap()
+        },
+    ] {
+        Text(name) #[size: 12, color: 0xE6EDF3]
+    }
+}

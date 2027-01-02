@@ -129,6 +129,9 @@ struct Calls {
     ended: Condvar,
     /// A wait ran out of time: the next one does not wait again.
     gave_up: AtomicBool,
+    /// Hooks run after `EXIT_GRACE` finishes, before the I/O runtime drops.
+    #[cfg(feature = "process-controllers")]
+    shutdown_hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 /// One running call that the app waits for as it quits. Dropping it, which a
@@ -278,24 +281,36 @@ impl IdleGate {
 /// that had the raw sender could do the first and forget the second, and the
 /// symptom, a result that appears up to one park late, only under idle, is
 /// the kind of latency bug that gets attributed to the network instead.
-#[derive(Clone)]
-pub struct IoSender {
+struct IoSenderInner {
     tx: UnboundedSender<IoResult>,
     idle: Arc<IdleGate>,
     calls: Arc<Calls>,
     wake_hub: Arc<WakeHub>,
 }
 
+/// Sender half of the logic-thread result channel: queues an [`IoResult`] and
+/// wakes the logic thread if it is parked (RFC-0028 §7).
+#[derive(Clone)]
+pub struct IoSender(Arc<IoSenderInner>);
+
 impl IoSender {
+    /// Shares this sender handle without copying its underlying channels.
+    #[cfg(feature = "process-controllers")]
+    #[must_use]
+    pub(crate) fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+
     /// Returns the shared [`WakeHub`] associated with the owning [`Relay`].
     #[must_use]
     pub fn wake_hub(&self) -> &Arc<WakeHub> {
-        &self.wake_hub
+        &self.0.wake_hub
     }
 
     /// Only readers subscribe. Quit can drop them even while writes drain.
     pub(crate) fn on_exit(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.calls
+        self.0
+            .calls
             .reads
             .get_or_init(|| tokio::sync::watch::Sender::new(false))
             .subscribe()
@@ -304,11 +319,24 @@ impl IoSender {
     /// Counts one more call that the app has to see end before it quits.
     pub(crate) fn hold_exit(&self) -> CallGuard {
         *self
+            .0
             .calls
             .running
             .lock()
             .unwrap_or_else(PoisonError::into_inner) += 1;
-        CallGuard(Arc::clone(&self.calls))
+        CallGuard(Arc::clone(&self.0.calls))
+    }
+
+    /// Registers a hook to run at the end of [`Relay::finish_calls`], after
+    /// the grace period completes and before the I/O runtime drops.
+    #[cfg(feature = "process-controllers")]
+    pub(crate) fn on_shutdown(&self, hook: impl FnOnce() + Send + 'static) {
+        self.0
+            .calls
+            .shutdown_hooks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Box::new(hook));
     }
 
     /// Queues `result` for the logic thread and wakes it if it is parked.
@@ -321,8 +349,8 @@ impl IoSender {
         &self,
         result: IoResult,
     ) -> Result<(), tokio::sync::mpsc::error::SendError<IoResult>> {
-        self.tx.send(result)?;
-        self.idle.signal();
+        self.0.tx.send(result)?;
+        self.0.idle.signal();
         Ok(())
     }
 }
@@ -1009,8 +1037,9 @@ impl Relay {
         // why the union is the correct operation and why the alternative
         // (detect the skip, redraw everything) gives the whole win back.
         if let Some(previous) = slot.latest.load_full() {
-            if previous.version() != slot.rendered_version.load(Ordering::Relaxed) {
-                frame.merge_dirty_from(&previous);
+            let rendered = slot.rendered_version.load(Ordering::Relaxed);
+            if previous.version() != rendered {
+                frame.merge_dirty_from(&previous, rendered);
             }
         }
         let previous = slot.latest.swap(Some(Arc::new(frame)));
@@ -1080,6 +1109,20 @@ impl Relay {
             return self.main.latest.load_full();
         }
         self.slot(id)?.latest.load_full()
+    }
+
+    /// The latest frame of `id`, when it is another than the one that was drawn
+    /// last.
+    #[cfg(feature = "scene")]
+    pub(crate) fn undrawn(&self, id: SurfaceId) -> Option<Arc<RenderFrame>> {
+        let of = |slot: &FrameSlot| {
+            let frame = slot.latest.load_full()?;
+            (frame.version() != slot.rendered_version.load(Ordering::Relaxed)).then_some(frame)
+        };
+        if id.is_main() {
+            return of(&self.main);
+        }
+        of(&*self.slot(id)?)
     }
 
     /// The slot of a surface other than `MAIN`, if it has one.
@@ -1206,12 +1249,12 @@ impl Relay {
     /// rather than the bare channel sender.
     #[must_use]
     pub fn io_result_sender(&self) -> IoSender {
-        IoSender {
+        IoSender(Arc::new(IoSenderInner {
             tx: self.io_result_tx.clone(),
             idle: Arc::clone(&self.idle),
             calls: Arc::clone(&self.calls),
             wake_hub: Arc::clone(&self.wake_hub),
-        }
+        }))
     }
 
     /// Returns the shared [`WakeHub`] for this relay.
@@ -1323,6 +1366,20 @@ impl Relay {
                 EXIT_GRACE.as_secs()
             );
         }
+        drop(running);
+        #[cfg(feature = "process-controllers")]
+        {
+            let hooks = std::mem::take(
+                &mut *self
+                    .calls
+                    .shutdown_hooks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            for hook in hooks {
+                hook();
+            }
+        }
     }
 
     /// Signals the logic thread (and any other cooperating loop) to stop.
@@ -1409,6 +1466,7 @@ impl Relay {
         let relay = Arc::clone(relay);
         thread::Builder::new()
             .name("byard-logic-thread".to_string())
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 while !relay.is_shutdown() {
                     let mut frame = relay.acquire_recycled();
@@ -1448,6 +1506,7 @@ impl Relay {
         let relay = Arc::clone(relay);
         thread::Builder::new()
             .name("byard-logic-thread".to_string())
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 // The arena and the runtime that borrows it both live for the
                 // thread body only; neither is ever observed off this thread.
@@ -1573,7 +1632,7 @@ mod tests {
             "the scope profiled before publish must ride the same frame"
         );
         #[cfg(not(feature = "telemetry"))]
-        assert!(observed.telemetry().samples.is_empty());
+        assert_eq!(observed.telemetry().samples.len(), 0);
     }
 
     /// A text line the producer reported as changed.
@@ -1886,6 +1945,80 @@ mod tests {
         relay.mark_rendered(latest.version());
         relay.publish(relay.acquire_recycled());
         assert_eq!(relay.current().unwrap().placements(), []);
+    }
+
+    /// A frame in which a view writes `rects` of its texture with `mark`.
+    fn writing(relay: &Relay, rects: &[(u32, u32, u32, u32)], mark: u8) -> RenderFrame {
+        use crate::render::{Layout, NativeView, NativeViewId, RenderCtx, TextureKey};
+        struct Writes(Vec<(u32, u32, u32, u32)>, u8);
+        impl crate::render::NativeProps for Writes {}
+        impl NativeView for Writes {
+            fn render(&mut self, _: Layout, cx: &mut RenderCtx<'_>) {
+                for rect in &self.0 {
+                    let pixels = vec![self.1; (rect.2 * rect.3 * 4) as usize];
+                    cx.write_texture(TextureKey::new(7), *rect, pixels);
+                }
+            }
+        }
+        let mut frame = relay.acquire_recycled();
+        frame.render_native(
+            NativeViewId::new(1),
+            &mut Writes(rects.to_vec(), mark),
+            Layout::new([0.0, 0.0, 8.0, 8.0]),
+        );
+        frame
+    }
+
+    /// The mark of each write that the frame in the slot asks for.
+    fn writes(relay: &Relay) -> Vec<u8> {
+        use crate::render::OwnedTextureSource::Write;
+        let latest = relay.current().unwrap();
+        latest
+            .native_textures()
+            .iter()
+            .filter_map(|request| match &request.source {
+                Write { pixels, .. } => Some(pixels[0]),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A view that writes all of its texture each frame, a video or another
+    /// program's window, owes the last one only however many were skipped.
+    #[test]
+    fn a_write_a_newer_one_covers_is_not_owed() {
+        let relay = Relay::new().unwrap();
+        relay.publish(writing(&relay, &[(0, 0, 8, 8)], 1));
+        relay.publish(writing(&relay, &[(0, 0, 4, 4)], 2));
+        relay.publish(writing(&relay, &[(2, 2, 4, 4)], 3));
+        assert_eq!(writes(&relay), [1, 2, 3], "each has something to show");
+        relay.publish(writing(&relay, &[(0, 0, 6, 6)], 4));
+        assert_eq!(writes(&relay), [1, 4]);
+        relay.publish(writing(&relay, &[(0, 0, 8, 8)], 5));
+        assert_eq!(writes(&relay), [5]);
+
+        let mut gone = relay.acquire_recycled();
+        gone.release_native_textures(crate::render::NativeViewId::new(1));
+        relay.publish(gone);
+        assert!(writes(&relay).is_empty(), "its texture was let go of");
+    }
+
+    /// A GPU that is always a frame behind never draws the one in the slot. What
+    /// it did draw is done all the same.
+    #[test]
+    fn what_a_drawn_frame_wrote_is_not_owed_again_by_the_ones_after_it() {
+        let relay = Relay::new().unwrap();
+        relay.publish(writing(&relay, &[(0, 0, 1, 1)], 0));
+        for turn in 1..20_u8 {
+            let drawing = relay.current().unwrap().version();
+            // Two come while that one is drawn.
+            let at = u32::from(turn) * 2;
+            relay.publish(writing(&relay, &[(at, 0, 1, 1)], turn));
+            relay.publish(writing(&relay, &[(at + 1, 0, 1, 1)], turn));
+            relay.mark_rendered(drawing);
+            relay.publish(relay.acquire_recycled());
+            assert_eq!(writes(&relay), [turn, turn]);
+        }
     }
 
     /// A surface's slot can be published to from the logic thread while the

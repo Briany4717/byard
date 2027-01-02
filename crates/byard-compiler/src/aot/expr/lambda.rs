@@ -167,10 +167,7 @@ impl Expressions<'_> {
         expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         match call.method {
-            "groupBy" => Err((
-                call.span,
-                "groupBy gives a map, which native views do not support",
-            )),
+            "groupBy" => self.compile_group_by(call, scope, expected),
             "filter" => {
                 let source = self.compile_source(Some(call), call.base, scope)?;
                 self.mark_traits();
@@ -275,10 +272,11 @@ impl Expressions<'_> {
     fn lambda_item(&mut self, elem: ElemKind) -> (String, Value) {
         let name = format!("_it{}", self.codes.len());
         let code = format!("(*{name})");
+        let kind = self.elem_to_kind(elem);
         let place = if elem.optional {
-            self.place_opt(elem.to_kind(), code)
+            self.place_opt(kind, code)
         } else {
-            self.place(elem.to_kind(), code)
+            self.place(kind, code)
         };
         (name, place)
     }
@@ -305,9 +303,10 @@ impl Expressions<'_> {
         let source = self.compile_source(None, call.base, scope)?;
         let holds = self.compile_predicate(body, &within(scope, param, source.place))?;
         let elem = source.elem;
+        let elem_kind = self.elem_to_kind(elem);
         // `all` holds when no item kept by the filters fails.
         let (start, not, end) = match call.method {
-            "find" => match (elem.optional, self.needs_copy(elem.to_kind())) {
+            "find" => match (elem.optional, self.needs_copy(elem_kind)) {
                 (true, _) => ("_xs.iter().find(|&", "", ".and_then(ByldCopy::byld_copy)"),
                 (false, true) => ("_xs.iter().find(|&", "", ".map(ByldCopy::byld_copy)"),
                 (false, false) => ("_xs.iter().find(|&", "", ".copied()"),
@@ -330,10 +329,10 @@ impl Expressions<'_> {
         let _ = write!(text, "){end} }}");
         Ok(match call.method {
             "find" => {
-                if elem.optional || self.needs_copy(elem.to_kind()) {
+                if elem.optional || self.needs_copy(elem_kind) {
                     self.mark_traits();
                 }
-                self.value_opt(elem.to_kind(), text)
+                self.value_opt(elem_kind, text)
             }
             "any" | "all" => self.value(Kind::Bool, text),
             _ => self.value(Kind::Int, text),
@@ -353,7 +352,7 @@ impl Expressions<'_> {
         // The type wanted of the whole list says what an item is.
         let wanted = match expected.map(|ty| ty.kind) {
             Some(Kind::List(_)) if flat && writes_a_list(body) => expected,
-            Some(Kind::List(elem)) => Some(elem.to_val()),
+            Some(Kind::List(elem)) => Some(self.elem_to_val(elem)),
             _ => None,
         };
         let source = self.compile_source(None, call.base, scope)?;
@@ -386,8 +385,9 @@ impl Expressions<'_> {
         if given.kind == Kind::None {
             return Err((body.span(), "list of only none needs a type annotation"));
         }
-        let elem = ElemKind::from_val(given.kind, given.optional)
-            .ok_or((body.span(), "nested lists are not supported"))?;
+        let elem = self
+            .list_elem_from_val(given.kind, given.optional)
+            .ok_or((body.span(), "unsupported list element type"))?;
         let _ = write!(
             text,
             "std::borrow::Cow::<[{}]>::Owned(",
@@ -398,6 +398,65 @@ impl Expressions<'_> {
         text.push_str(&self.owned(given));
         text.push_str(").collect()) }");
         Ok(self.value(Kind::List(elem), text))
+    }
+
+    /// Groups items under their first matching key, retaining the order of
+    /// both the keys and the items in each group.
+    fn compile_group_by(
+        &mut self,
+        call: LambdaCall<'_>,
+        scope: &Scope<'_>,
+        expected: Option<ValType>,
+    ) -> Result<Value, Failure> {
+        let (param, body) = call.of_item()?;
+        let wanted_key = expected.and_then(|ty| match ty.kind {
+            Kind::Map(id) => Some(self.collections.map_type(id).key),
+            _ => None,
+        });
+        let source = self.compile_source(None, call.base, scope)?;
+        let key = self.compile_in(body, &within(scope, param, source.place), wanted_key)?;
+        let key = self.coerce(key, wanted_key);
+        let key_ty = ValType {
+            kind: key.kind,
+            optional: key.optional,
+        };
+        if wanted_key.is_some_and(|wanted| wanted != key_ty) {
+            return Err((body.span(), "groupBy key type does not match"));
+        }
+        if matches!(
+            key.kind,
+            Kind::None | Kind::Theme | Kind::Window | Kind::Details(_)
+        ) {
+            return Err((body.span(), "unsupported groupBy key type"));
+        }
+        let val_ty = ValType::plain(Kind::List(source.elem));
+        let id = self.collections.intern_map(key_ty, val_ty);
+        self.mark_traits();
+        let key_rust = self.rust_value_type(key_ty.kind, key_ty.optional);
+        let elem_rust = self.rust_elem_type(source.elem);
+        let val_rust = self.rust_value_type(val_ty.kind, val_ty.optional);
+        let mut text = format!(
+            "{{ {} let mut _groups: Vec<({key_rust}, Vec<{elem_rust}>)> = Vec::new(); \
+             let mut _index = std::collections::HashMap::new(); for {} in ",
+            self.bind_borrowed_list(source.list),
+            source.item,
+        );
+        source.push_iter(&mut text);
+        let _ = write!(text, " {{ let _key = {}; ", self.owned(key));
+        let _ = write!(
+            text,
+            "if let Some(_i) = ByldMap::<{key_rust}, Vec<{elem_rust}>>::find_in(&_groups, &_index, &_key) {{ \
+             _groups[_i].1.push(ByldCopy::byld_copy({})); \
+             }} else {{ _index.entry(ByldHash::byld_primary_bucket(&_key)).or_default().push(_groups.len()); \
+             _groups.push((_key, vec![ByldCopy::byld_copy({})])); }} }} ",
+            source.item, source.item,
+        );
+        let _ = write!(
+            text,
+            "ByldMap::<{key_rust}, {val_rust}>::from_pairs(_groups.into_iter().map(|(_k, _v)| \
+             (_k, std::borrow::Cow::Owned(_v))).collect()) }}"
+        );
+        Ok(self.value(Kind::Map(id), text))
     }
 
     fn compile_sort_by(
@@ -425,7 +484,16 @@ impl Expressions<'_> {
                 ));
             }
             // Records and lists all tie, which leaves the list as it was.
-            Kind::Enum(_) | Kind::Record(_) | Kind::List(_) => return Ok(list),
+            Kind::Enum(_)
+            | Kind::Record(_)
+            | Kind::List(_)
+            | Kind::Map(_)
+            | Kind::Set(_)
+            | Kind::Theme
+            | Kind::Window
+            | Kind::Details(_) => {
+                return Ok(list);
+            }
             Kind::None => return Err((body.span(), "sortBy needs a key that is never none")),
         };
         self.mark_traits();
@@ -509,5 +577,56 @@ impl Expressions<'_> {
             self.value(held.kind, text)
         };
         Ok(value.with_decimal(decimal))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::aot::compile;
+    use crate::edition::Edition;
+    use crate::interp::theme::Theme;
+    use crate::resolve::{PackageProvider, SourceFile, resolve_program_in};
+
+    struct NoPackages;
+
+    impl PackageProvider for NoPackages {
+        fn package_files(
+            &mut self,
+            _dependent: &str,
+            _package: &str,
+        ) -> Result<Vec<SourceFile>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn group_by_lowers_filtered_items_to_an_ordered_map() {
+        let source = r#"
+View Main() {
+    var xs = [1, 2, 3, 4]
+    var groups: Map<Int, List<Int>> = xs.filter(x => x > 1).groupBy(x => x % 2)
+    Text("{groups.len}")
+    for key, items in groups {
+        Text("{key}: {items.len}")
+    }
+}
+"#;
+        let program = resolve_program_in(
+            vec![SourceFile {
+                name: "main.byd".to_owned(),
+                source: source.to_owned(),
+            }],
+            &mut NoPackages,
+            Edition::BASELINE,
+        );
+        let theme = Theme::byard_base();
+        let view = match compile(&program, &theme) {
+            Ok(view) => view,
+            Err(err) => panic!("aot::compile failed: {err}"),
+        };
+        let code = view.module();
+        assert!(code.contains("ByldMap::<i64, Vec<i64>>::find_in"));
+        assert!(code.contains("ByldMap::<i64, std::borrow::Cow<'static, [i64]>>::from_pairs"));
+        assert!(code.contains("ByldCopy::byld_copy("));
     }
 }

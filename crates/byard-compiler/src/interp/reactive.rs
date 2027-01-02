@@ -373,7 +373,7 @@ pub struct ReactiveCtx {
     /// The signals whose changes are asked about, and whether one has changed
     /// since it was asked last, between [`watch_changes`](Self::watch_changes)
     /// on and off.
-    watched: Option<(Vec<SignalId>, bool)>,
+    watched: Option<(Vec<SignalId>, Vec<SignalId>, bool)>,
     /// What was read since [`start_read_log`](Self::start_read_log), `None`
     /// when nobody is listening.
     read_log: Option<(Vec<SignalId>, Vec<ScopeId>)>,
@@ -940,10 +940,10 @@ impl ReactiveCtx {
         }
         self.seq += 1;
         let cell = &mut self.signals[sig.slot()];
-        if let Some((watched, changed)) = &mut self.watched {
+        if let Some((vars, stores, changed)) = &mut self.watched {
             // Told apart by what is written of them: `-0.0` is not `0.0`, and
             // `NaN` is itself.
-            *changed |= watched.contains(&sig)
+            *changed |= (vars.contains(&sig) || stores.contains(&sig))
                 && format!("{:?}", cell.value.value()) != format!("{:?}", value.value());
         }
         cell.value = value;
@@ -958,21 +958,29 @@ impl ReactiveCtx {
 
     /// Watches `sig`, while changes are noticed.
     pub(super) fn watch_signal(&mut self, sig: SignalId) {
-        if let Some((watched, _)) = &mut self.watched {
-            watched.push(sig);
+        if let Some((vars, _, _)) = &mut self.watched {
+            vars.push(sig);
+        }
+    }
+
+    /// Watches a store field signal for change notifications without including
+    /// it in `watched()` (which reports only view `var` slots).
+    pub(super) fn watch_store_signal(&mut self, sig: SignalId) {
+        if let Some((_, stores, _)) = &mut self.watched {
+            stores.push(sig);
         }
     }
 
     /// The signals watched, in the order they were made.
     pub(super) fn watched(&self) -> &[SignalId] {
-        self.watched.as_ref().map_or(&[], |(watched, _)| watched)
+        self.watched.as_ref().map_or(&[], |(vars, _, _)| vars)
     }
 
     /// Whether a watched signal changed since the last call.
     pub(super) fn take_changed(&mut self) -> bool {
         self.watched
             .as_mut()
-            .is_some_and(|(_, changed)| std::mem::take(changed))
+            .is_some_and(|(_, _, changed)| std::mem::take(changed))
     }
 
     /// Starts recording the signals and memos read, until
@@ -1212,9 +1220,9 @@ impl ReactiveCtx {
     fn evaluate_scope(&mut self, s: ScopeId) -> Snapshot {
         self.supersede(s);
         self.clear_deps(s);
-        let mut compute = self.computes[s.index()]
-            .take()
-            .expect("scope has a computation (or a reactive cycle re-entered it)");
+        let Some(mut compute) = self.computes[s.index()].take() else {
+            return Snapshot::Inline(Value::Unit);
+        };
         let prev = CURRENT_SCOPE.replace(Some(s));
         let value = compute(self);
         CURRENT_SCOPE.set(prev);
@@ -1257,9 +1265,9 @@ impl ReactiveCtx {
         let value = self.evaluate_scope(s);
         self.scopes[s.index()].dirty = false;
 
-        let mut mount = self.mounts[s.index()]
-            .take()
-            .expect("structural scope has mount state");
+        let Some(mut mount) = self.mounts[s.index()].take() else {
+            return;
+        };
         match (&mut mount, kind) {
             (
                 Mount::When {
@@ -1501,6 +1509,21 @@ impl ReactiveCtx {
     pub(super) fn binding_snapshot(&self, s: ScopeId) -> Option<&Snapshot> {
         self.note_scope_read(s);
         self.projected_snapshot(s)
+    }
+
+    /// Monotonic change sequence of `s`'s last projected value update.
+    pub(super) fn scope_changed(&self, s: ScopeId) -> u64 {
+        self.scope(s).map_or(0, |sc| sc.changed)
+    }
+
+    /// Returns a zero-copy `Snapshot::Row` handle pointing into list binding `s`.
+    pub(super) fn list_row_snapshot(&self, s: ScopeId, index: usize) -> Option<Snapshot> {
+        match self.projected_snapshot(s)? {
+            Snapshot::List(list) if list.as_list().is_some_and(|v| index < v.len()) => {
+                Some(Snapshot::Row(Rc::clone(list), index))
+            }
+            _ => None,
+        }
     }
 
     /// The frame-field writes performed since the last

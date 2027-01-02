@@ -74,6 +74,9 @@ View Workspace() {
         when desk.clash != "" {
             ClashDialog()
         }
+        when desk.naming.what != "" {
+            NameDialog()
+        }
         Bar()
         ZStack #[grow: 1, basis: 0, alignment: top_start] {
             // As wide as the window whatever is open: many tabs or a large
@@ -197,7 +200,19 @@ View Side() {
     let shown = panels.filter(p => p.id == desk.side)
     let named = (shown.len > 0 ? shown : panels).slice(0, 1)
 
-    Column #[a11y_role: group, a11y_label: "Attributes and live"] {
+    Column #[a11y_role: group, a11y_label: "Attributes and live"] as side {
+        when desk.step == 1 && desk.side == "attributes" {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: side,
+                    anchor_edge: before,
+                    anchor_align: start,
+                    anchor_gap: 10,
+                ] {
+                    FirstStep(at: 1)
+                }
+            }
+        }
         Row #[height: 40, p: (left: 4, right: 10), gap: 2, align: center, shrink: 0] {
             Segment(
                 names: ["Attributes", "Live"] + named.map(p => p.title),

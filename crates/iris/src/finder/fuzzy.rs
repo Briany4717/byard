@@ -228,11 +228,7 @@ fn index(j: usize) -> u16 {
 }
 
 fn fold(c: char) -> char {
-    if c.is_ascii() {
-        c.to_ascii_lowercase()
-    } else {
-        c.to_lowercase().next().unwrap_or(c)
-    }
+    crate::words::fold_char(c)
 }
 
 fn is_separator(c: char) -> bool {
@@ -292,6 +288,19 @@ mod tests {
         );
         assert!(score("PRODUCTLIST", "ProductList").is_some());
         assert!(score("Product", "ProductList") > score("product", "ProductList"));
+    }
+
+    #[test]
+    fn spanish_diacritics_match_unaccented_queries() {
+        for (query, name) in [
+            ("tamano", "tamaño"),
+            ("linea", "línea"),
+            ("arbol", "árbol"),
+            ("codigo", "código"),
+            ("busqueda", "búsqueda"),
+        ] {
+            assert!(score(query, name).is_some(), "{query} should match {name}");
+        }
     }
 
     #[test]

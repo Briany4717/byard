@@ -13,19 +13,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
 use crate::parser::ast::{Arg, Attr, AttrKind, Expr, StrPart};
 use crate::symbol::Symbol;
-use byard_core::frame::{MAX_STOPS, Stops};
-
-/// One resolved drop shadow (RFC-0011 custom shadows): offset, blur, spread, and
-/// resolved RGBA colour. A box may carry several, CSS-style layered shadows,
-/// each emitted as its own shadow-only `DecoratedBox` beneath the surface.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ShadowSpec {
-    pub(super) dx: f32,
-    pub(super) dy: f32,
-    pub(super) blur: f32,
-    pub(super) spread: f32,
-    pub(super) color: [f32; 4],
-}
+use byard_core::frame::{MAX_STOPS, Shadow, Stops};
 
 /// A list a gradient tuple holds: its first [`MAX_STOPS`], and how many it has.
 #[derive(Clone, Copy, Default)]
@@ -105,6 +93,7 @@ const KEYWORD_ATTRS: &[&str] = &[
     "align",
     "justify",
     "direction",
+    "layout_dir",
     "align_self",
     "alignment",
     "anchor",
@@ -121,42 +110,6 @@ const KEYWORD_ATTRS: &[&str] = &[
     "morph_mode",
     "titlebar",
 ];
-
-/// A preset shadow (`sm`, `md`, `lg`, `xl`, `2xl`): Material's elevation levels 1 to 5,
-/// as Material defines them for the web. Each is two shadows, a key one (30% black, on
-/// top) and an ambient one (15% black, spread), and both assume sRGB blending, which is
-/// how Byard blends (RFC-0060).
-fn elevation(level: u8) -> Vec<ShadowSpec> {
-    // (key y, key blur), (ambient y, ambient blur, ambient spread)
-    let ((ky, kb), (ay, ab, aspread)) = match level {
-        1 => ((1.0, 2.0), (1.0, 3.0, 1.0)),
-        2 => ((1.0, 2.0), (2.0, 6.0, 2.0)),
-        3 => ((1.0, 3.0), (4.0, 8.0, 3.0)),
-        4 => ((2.0, 3.0), (6.0, 10.0, 4.0)),
-        _ => ((4.0, 4.0), (8.0, 12.0, 6.0)),
-    };
-    let black = |alpha: i64| super::intrinsics::color_to_rgba(alpha << 24, true);
-    vec![
-        ShadowSpec {
-            dx: 0.0,
-            dy: ky,
-            blur: kb,
-            spread: 0.0,
-            color: black(0x4D),
-        },
-        ShadowSpec {
-            dx: 0.0,
-            dy: ay,
-            blur: ab,
-            spread: aspread,
-            color: black(0x26),
-        },
-    ]
-}
-
-/// Default drop-shadow colour (`0xAARRGGBB`, ~33% black) when a shadow omits its
-/// own `color`.
-const DEFAULT_SHADOW_COLOR: i64 = 0x5500_0000;
 
 /// What an attribute that takes a length says it takes.
 const LENGTH: &str = "a length (an integer)";
@@ -546,6 +499,7 @@ impl Interpreter {
         };
 
         let mut style = ContainerStyle::default();
+        style.layout_direction = self.default_layout_dir;
         style.direction = match element_name {
             // RFC-0071 §3: a drawn menu bar is a row of titles, and an item a
             // row of its label and its chord.
@@ -603,15 +557,6 @@ impl Interpreter {
                                 _ => (false, true),
                             };
                             style = style.with_scroll_axes(x, y);
-                            // A ScrollView is `Column`, so its cross axis is x. To
-                            // scroll horizontally, content must keep its natural
-                            // width instead of being stretched to the viewport, or
-                            // Taffy caps the content extent at the viewport and
-                            // there is nothing to scroll. A `stretch` on the block
-                            // axis (vertical-only) is still what fills row width.
-                            if x {
-                                style.align = Align::Start;
-                            }
                         }
                     }
                     "width" => style.width = val_to_f32(&val),
@@ -621,6 +566,14 @@ impl Interpreter {
                             style.direction = match s {
                                 "column" => FlexDir::Column,
                                 _ => FlexDir::Row,
+                            };
+                        }
+                    }
+                    "layout_dir" => {
+                        if let Some(s) = Self::enum_token(value) {
+                            style.layout_direction = match s {
+                                "rtl" => byard_core::i18n::LayoutDirection::Rtl,
+                                _ => byard_core::i18n::LayoutDirection::Ltr,
                             };
                         }
                     }
@@ -729,6 +682,18 @@ impl Interpreter {
         // the width it has reached). A child fills it only if it asks
         // (`align_self: stretch`), and an `align` the author wrote still wins.
         if element_name == "Clip" && !attrs.iter().any(|a| a.name.as_str() == "align") {
+            style.align = Align::Start;
+        }
+        // A `ScrollView` is a `Column`, so its cross axis is x. To scroll
+        // sideways, content must keep its natural width instead of being
+        // stretched to the viewport, or Taffy caps the content extent at the
+        // viewport and there is nothing to scroll. Stretching is still what
+        // fills the width of rows that only scroll down, and an `align` the
+        // author wrote wins, before the `axis` or after it.
+        if element_name == "ScrollView"
+            && style.scroll_x
+            && !attrs.iter().any(|a| a.name.as_str() == "align")
+        {
             style.align = Align::Start;
         }
         // A `ScrollView` that grows is a window onto its content, not a
@@ -921,7 +886,7 @@ impl Interpreter {
     /// a single tuple, named `(y: 4, blur: 8, spread: 0, color: 0x…)` or
     /// positional `(x, y, blur, spread, color)`, or an array of tuples for
     /// CSS-style layered shadows.
-    pub(super) fn resolve_shadows(&mut self, attrs: &[Attr]) -> Vec<ShadowSpec> {
+    pub(super) fn resolve_shadows(&mut self, attrs: &[Attr]) -> Vec<Shadow> {
         let Some(value) = attrs.iter().find_map(|a| match (&a.name, &a.kind) {
             (n, AttrKind::Prop { value }) if n.as_str() == "shadow" => Some(value),
             _ => None,
@@ -942,7 +907,7 @@ impl Interpreter {
     ///
     /// First-listed paints on top (CSS order), so the caller emits them
     /// reversed to sit nearest.
-    pub(super) fn shadows_of(&mut self, value: &Expr) -> Vec<ShadowSpec> {
+    pub(super) fn shadows_of(&mut self, value: &Expr) -> Vec<Shadow> {
         match value {
             Expr::Animated {
                 value: target,
@@ -966,7 +931,7 @@ impl Interpreter {
     }
 
     /// One shadow from a tuple, or a preset token; `None` for `none`/unknown.
-    fn shadow_from_expr(&mut self, value: &Expr) -> Option<ShadowSpec> {
+    fn shadow_from_expr(&mut self, value: &Expr) -> Option<Shadow> {
         if let Expr::Tuple(args, _) = value {
             return Some(self.shadow_from_tuple(args));
         }
@@ -977,11 +942,7 @@ impl Interpreter {
     /// The shadows an evaluated value is: a list of them, one tuple, a preset
     /// word (`sm`, `md`, `lg`), or nothing (`()`, `"none"`). Anything else is
     /// reported once at `span`.
-    fn shadows_from_value(
-        &mut self,
-        value: &Value,
-        span: crate::diagnostics::Span,
-    ) -> Vec<ShadowSpec> {
+    fn shadows_from_value(&mut self, value: &Value, span: crate::diagnostics::Span) -> Vec<Shadow> {
         match value {
             Value::List(items) => items
                 .iter()
@@ -993,11 +954,11 @@ impl Interpreter {
             Value::Tuple(fields) if fields.is_empty() => Vec::new(),
             Value::Tuple(fields) => vec![self.shadow_from_values(fields)],
             Value::Str(t) => match t.as_str() {
-                "sm" => elevation(1),
-                "md" => elevation(2),
-                "lg" => elevation(3),
-                "xl" => elevation(4),
-                "2xl" => elevation(5),
+                "sm" => Shadow::elevation(1).into(),
+                "md" => Shadow::elevation(2).into(),
+                "lg" => Shadow::elevation(3).into(),
+                "xl" => Shadow::elevation(4).into(),
+                "2xl" => Shadow::elevation(5).into(),
                 "none" | "" => Vec::new(),
                 other => {
                     self.report_not_a_shadow(span, &format!("the word `{other}`"));
@@ -1037,13 +998,13 @@ impl Interpreter {
     /// A shadow from an evaluated tuple, by the rules of
     /// [`shadow_from_tuple`](Self::shadow_from_tuple): named fields in any
     /// order, or positional slots `(x, y, blur, spread, color)`.
-    fn shadow_from_values(&mut self, fields: &[(Option<crate::Symbol>, Value)]) -> ShadowSpec {
-        let mut s = ShadowSpec {
+    fn shadow_from_values(&mut self, fields: &[(Option<crate::Symbol>, Value)]) -> Shadow {
+        let mut s = Shadow {
             dx: 0.0,
             dy: 0.0,
             blur: 0.0,
             spread: 0.0,
-            color: super::intrinsics::color_to_rgba(DEFAULT_SHADOW_COLOR, true),
+            color: super::intrinsics::color_to_rgba(Shadow::COLOR, true),
         };
         let num = |v: &Value| match v {
             Value::Float(f) => *f as f32,
@@ -1052,7 +1013,7 @@ impl Interpreter {
         };
         let colour = |v: &Value| match v {
             Value::Int(c) => super::intrinsics::color_rgba_auto(*c),
-            _ => super::intrinsics::color_to_rgba(DEFAULT_SHADOW_COLOR, true),
+            _ => super::intrinsics::color_to_rgba(Shadow::COLOR, true),
         };
         let named = fields.iter().any(|(n, _)| n.is_some());
         for (i, (name, v)) in fields.iter().enumerate() {
@@ -1080,17 +1041,17 @@ impl Interpreter {
         s
     }
 
-    /// Builds a [`ShadowSpec`] from a `shadow` tuple. Named fields (`x`/`dx`,
+    /// Builds a [`Shadow`] from a `shadow` tuple. Named fields (`x`/`dx`,
     /// `y`/`dy`, `blur`, `spread`, `color`) take any order; a positional tuple
     /// maps by slot `(x, y, blur, spread, color)`, each optional (later slots
     /// default), with `color` always the fifth slot so it is unambiguous.
-    fn shadow_from_tuple(&mut self, args: &[Arg]) -> ShadowSpec {
-        let mut s = ShadowSpec {
+    fn shadow_from_tuple(&mut self, args: &[Arg]) -> Shadow {
+        let mut s = Shadow {
             dx: 0.0,
             dy: 0.0,
             blur: 0.0,
             spread: 0.0,
-            color: super::intrinsics::color_to_rgba(DEFAULT_SHADOW_COLOR, true),
+            color: super::intrinsics::color_to_rgba(Shadow::COLOR, true),
         };
         if args.iter().any(|a| a.name.is_some()) {
             for a in args {
@@ -1368,7 +1329,7 @@ impl Interpreter {
 
     /// Evaluates a shadow colour, treating RGB values as opaque.
     fn eval_shadow_color(&mut self, e: &Expr) -> [f32; 4] {
-        let packed = self.eval_color_expr(e).unwrap_or(DEFAULT_SHADOW_COLOR);
+        let packed = self.eval_color_expr(e).unwrap_or(Shadow::COLOR);
         super::intrinsics::color_rgba_auto(packed)
     }
 

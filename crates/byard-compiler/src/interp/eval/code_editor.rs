@@ -23,20 +23,24 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+
 use std::rc::Rc;
 use std::sync::Arc;
 
-use byard_core::KeyModifiers;
 use byard_core::edit::MULTI_PRESS_MS;
 use byard_core::frame::{RenderFrame, Transform};
 
-use self::look::{Feel, Look, Past, Wrap};
-use self::paint::{AtCaret, Painter, Scratch};
-use super::editing::{SharedClipboard, SharedMeasurer};
-use super::paint::dim_alpha;
+use crate::code::render::{
+    Draw, Drawn, Geom, Glide, Renderer, TEXT_GAP, content_size, look::Bars, paint, thumb, to_mapped,
+};
+
+use super::editing::SharedMeasurer;
+use byard_core::SharedClipboard;
+
+use super::scroll::WheelTurns;
 use super::{Interpreter, WheelHandler};
-use crate::code::{Buffer, Document, Documents, Keymap, Outcome, Pos, Selection, Wrapping, motion};
+use crate::code::events::{CaretInfo, Observed};
+use crate::code::{Buffer, Document, Documents, Keymap, Outcome, Pos, Selection, motion};
 use crate::interp::edit::{EditStore, FieldFont};
 use crate::interp::env::Value;
 use crate::interp::events::{
@@ -47,26 +51,7 @@ use crate::parser::ast::Attr;
 use crate::symbol::Symbol;
 
 mod look;
-mod paint;
-
-/// How far from the line numbers the text starts, in logical pixels.
-const TEXT_GAP: f32 = 6.0;
-
-/// The space either side of the line numbers.
-const GUTTER_PAD: f32 = 10.0;
-
-/// The width of the caret.
-const CARET_W: f32 = 2.0;
-
-/// The width of a scroll bar's thumb, and of the strip a press drags it in.
-const BAR_W: f32 = 7.0;
 const BAR_HIT: f32 = 12.0;
-
-/// How tall a row is in the small picture of the code.
-const MAP_ROW: f32 = 2.5;
-
-/// How long the caret takes to glide to a new place.
-const GLIDE_MS: u32 = 90;
 
 /// How far the wheel turns for one step of `zoom`.
 const ZOOM_STEP: f32 = 24.0;
@@ -90,32 +75,16 @@ const OWN_EVENTS: &[&str] = &[
     "pointer_exit",
 ];
 
-/// How many of the measured widths are kept before they are dropped.
-const WIDTH_CACHE: usize = 16_384;
-
-/// The keys a `completing:` editor hands to its own `key_down`, for the
-/// popup the app draws (RFC-0079 §5).
-const COMPLETION_KEYS: [&str; 7] = [
-    "ArrowUp",
-    "ArrowDown",
-    "PageUp",
-    "PageDown",
-    "Enter",
-    "Tab",
-    "Escape",
-];
-
 /// What the editors share across frames: per document their view, and the
 /// widths measured.
 #[derive(Default)]
 pub(super) struct CodeState {
     views: HashMap<Arc<str>, ViewState>,
-    widths: WidthCache,
+    renderer: Renderer,
     /// The wake hub the documents were last given a wake of.
     hub: usize,
     /// The events this frame's paint found to fire, fired after it.
     pending: Vec<(Vec<Action>, Value)>,
-    scratch: Scratch,
 }
 
 /// One document's view: what was last told to the app, and the gesture in
@@ -161,223 +130,6 @@ struct Carry {
     moved: bool,
 }
 
-/// The caret going from one place to the next.
-#[derive(Clone, Copy, Debug, Default)]
-struct Glide {
-    from: (f32, f32),
-    to: Option<(f32, f32)>,
-    since: u32,
-}
-
-impl Glide {
-    /// Where the caret is on its way to `to`, or `None` when it is there.
-    fn toward(&mut self, to: (f32, f32), now: u32) -> Option<(f32, f32)> {
-        let Some(was) = self.to else {
-            self.to = Some(to);
-            return None;
-        };
-        if was != to {
-            self.from = self.at(was, now).unwrap_or(was);
-            self.to = Some(to);
-            self.since = now;
-        }
-        self.at(to, now)
-    }
-
-    fn at(&self, to: (f32, f32), now: u32) -> Option<(f32, f32)> {
-        let gone = now.wrapping_sub(self.since);
-        if self.since == 0 || gone >= GLIDE_MS {
-            return None;
-        }
-        let left = 1.0 - gone as f32 / GLIDE_MS as f32;
-        let left = left * left * left;
-        Some((
-            to.0 + (self.from.0 - to.0) * left,
-            to.1 + (self.from.1 - to.1) * left,
-        ))
-    }
-}
-
-/// What an editor tells the app about, compared frame to frame so each is
-/// told once per change.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Observed {
-    version: u64,
-    modified: bool,
-    sel: Selection,
-    scroll: (f32, f32),
-    /// The first line in view.
-    first: usize,
-    caret_xy: (f32, f32),
-    gutter: f32,
-}
-
-/// Widths of line prefixes, by the line's text and the prefix's length.
-#[derive(Default)]
-struct WidthCache {
-    font: Option<FieldFont>,
-    column: Option<Column>,
-    px: HashMap<(u64, u32), f32>,
-}
-
-/// The columns of a font.
-#[derive(Clone, Copy, Debug)]
-struct Column {
-    /// The width of its widest letters.
-    wide: f32,
-    /// Whether every character is that wide.
-    mono: bool,
-    space: f32,
-}
-
-/// Where an editor's parts are, captured when it is drawn, for its handlers.
-struct Geom {
-    rect: Rect,
-    /// Where the text starts, before the horizontal scroll.
-    text_x: f32,
-    /// The width and height of the text area.
-    view_w: f32,
-    view_h: f32,
-    line_h: f32,
-    font: FieldFont,
-    tab: usize,
-    feel: Feel,
-    /// Whether a small picture of the code is at the right.
-    mapped: bool,
-    frame: Option<Transform>,
-    /// The lines kept at the top, as drawn.
-    sticky: Vec<u32>,
-}
-
-/// The measuring an editor's paint and handlers share.
-struct Metrics<'a> {
-    font: &'a FieldFont,
-    tab: usize,
-    advance: f32,
-    mono: bool,
-    space: f32,
-    measurer: &'a SharedMeasurer,
-    cache: &'a mut HashMap<(u64, u32), f32>,
-}
-
-fn hash_line(line: &str) -> u64 {
-    let mut h = rustc_hash::FxHasher::default();
-    line.hash(&mut h);
-    h.finish()
-}
-
-/// `text` with its tabs as spaces, `start` columns into its line.
-/// `n` written in decimal in `digits`, without allocating: a line number
-/// of the gutter, drawn each frame.
-fn decimal(mut n: usize, digits: &mut [u8; 20]) -> &str {
-    let mut at = digits.len();
-    loop {
-        at -= 1;
-        // A digit is below ten.
-        #[allow(clippy::cast_possible_truncation)]
-        let d = (n % 10) as u8;
-        digits[at] = b'0' + d;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&digits[at..]).unwrap_or("")
-}
-
-fn expand_tabs(text: &str, start: usize, tab: usize) -> std::borrow::Cow<'_, str> {
-    if !text.contains('\t') {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    let tab = tab.max(1);
-    let mut out = String::with_capacity(text.len() + tab * 2);
-    let mut col = start;
-    for g in unicode_segmentation::UnicodeSegmentation::graphemes(text, true) {
-        if g == "\t" {
-            let to = (col / tab + 1) * tab;
-            out.extend(std::iter::repeat_n(' ', to - col));
-            col = to;
-        } else {
-            out.push_str(g);
-            col += 1;
-        }
-    }
-    std::borrow::Cow::Owned(out)
-}
-
-impl Metrics<'_> {
-    fn measure(&self, text: &str) -> f32 {
-        if text.is_empty() {
-            return 0.0;
-        }
-        let f = self.font;
-        self.measurer
-            .borrow_mut()
-            .get_or_insert_with(byard_core::text::TextMeasurer::new)
-            .measure_wrapped(text, f.size, None, f.face, f.family.as_deref())
-            .0
-    }
-
-    /// The x of byte `col` of `line`, from the line's start.
-    fn x_of(&mut self, line: &str, col: usize) -> f32 {
-        let col = col.min(line.len());
-        if self.mono && line.is_ascii() {
-            return motion::visual_col(line, col, self.tab) as f32 * self.advance;
-        }
-        if col == 0 {
-            return 0.0;
-        }
-        let key = (hash_line(line), u32::try_from(col).unwrap_or(u32::MAX));
-        if let Some(x) = self.cache.get(&key) {
-            return *x;
-        }
-        let x = self.measure(&expand_tabs(&line[..col], 0, self.tab));
-        if self.cache.len() >= WIDTH_CACHE {
-            self.cache.clear();
-        }
-        self.cache.insert(key, x);
-        x
-    }
-
-    /// The grapheme boundary of `line` nearest `x`.
-    fn col_at(&mut self, line: &str, x: f32) -> usize {
-        if x <= 0.0 {
-            return 0;
-        }
-        if self.mono && line.is_ascii() {
-            let v = (x / self.advance).round();
-            // A column count of a line never comes near `usize::MAX`.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            return motion::col_at_visual(line, v as usize, self.tab);
-        }
-        let mut bounds: Vec<usize> = vec![0];
-        let mut at = 0;
-        while at < line.len() {
-            at = motion::next_grapheme(line, at);
-            bounds.push(at);
-        }
-        // The last boundary whose x is at or before `x`, then the nearer of
-        // it and the next.
-        let (mut lo, mut hi) = (0usize, bounds.len() - 1);
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if self.x_of(line, bounds[mid]) <= x {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        if lo + 1 < bounds.len() {
-            let a = self.x_of(line, bounds[lo]);
-            let b = self.x_of(line, bounds[lo + 1]);
-            if x - a > b - x {
-                return bounds[lo + 1];
-            }
-        }
-        bounds[lo]
-    }
-}
-
 /// Everything an editor's handlers share.
 struct CodeHandle {
     doc: Arc<Document>,
@@ -390,11 +142,11 @@ struct CodeHandle {
 }
 
 /// A record value, from its fields.
-fn record(fields: &[(&str, Value)]) -> Value {
+fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Record(
         fields
-            .iter()
-            .map(|(k, v)| (Symbol::intern(k), v.clone()))
+            .into_iter()
+            .map(|(k, v)| (Symbol::intern(k), v))
             .collect(),
     )
 }
@@ -405,39 +157,14 @@ fn int(n: usize) -> Value {
 
 /// What the `caret` event carries.
 fn caret_value(b: &Buffer, xy: (f32, f32), line_h: f32, tab: usize) -> Value {
-    let sel = b.selection();
-    let head = sel.head;
-    let line = b.text().line(head.line);
-    let (lo, hi) = sel.range();
-    let selected = if sel.is_empty() {
-        0
-    } else {
-        b.text().slice(lo, hi).chars().count()
-    };
-    // The word the caret ends, for a completion list to start from.
-    let before = &line[..head.col];
-    let word_start = before
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| motion::is_word_char(*c))
-        .last()
-        .map_or(before.len(), |(i, _)| i);
-    record(&[
-        ("line", int(head.line + 1)),
-        ("column", int(motion::visual_col(line, head.col, tab) + 1)),
-        ("offset", int(b.text().offset(head))),
-        ("selected", int(selected)),
-        ("word", Value::Str(before[word_start..].to_string())),
-        (
-            "before",
-            Value::Str(
-                before
-                    .chars()
-                    .next_back()
-                    .map(String::from)
-                    .unwrap_or_default(),
-            ),
-        ),
+    let caret = CaretInfo::read(b, tab);
+    record([
+        ("line", int(caret.line)),
+        ("column", int(caret.column)),
+        ("offset", int(caret.offset)),
+        ("selected", int(caret.selected)),
+        ("word", Value::Str(caret.word.to_owned())),
+        ("before", Value::Str(caret.before.to_owned())),
         ("x", Value::Float(f64::from(xy.0))),
         ("y", Value::Float(f64::from(xy.1))),
         ("height", Value::Float(f64::from(line_h))),
@@ -445,61 +172,26 @@ fn caret_value(b: &Buffer, xy: (f32, f32), line_h: f32, tab: usize) -> Value {
 }
 
 impl CodeHandle {
-    fn metrics<'a>(&'a self, state: &'a mut CodeState) -> Metrics<'a> {
-        let wide = self.geom.font.size * 0.6;
-        let column = state.widths.column.unwrap_or(Column {
-            wide,
-            mono: true,
-            space: wide,
-        });
-        Metrics {
-            font: &self.geom.font,
-            tab: self.geom.tab,
-            advance: column.wide,
-            mono: column.mono,
-            space: column.space,
-            measurer: &self.measurer,
-            cache: &mut state.widths.px,
-        }
-    }
-
     /// The pointer of the event being handled, in the editor's own space.
     fn pointer(&self) -> (f32, f32) {
         let pos = CURRENT_EVENT_POS.with(std::cell::Cell::get);
-        crate::interp::events::local_point(self.geom.frame, pos)
+        let (x, y) = crate::interp::events::local_point(self.geom.frame, pos);
+        let (dx, dy) = self.geom.scrolled;
+        (x - dx, y - dy)
     }
 
-    /// The place in the text under `(x, y)`, with the scroll `scroll`.
-    fn place_at(&self, b: &Buffer, scroll: (f32, f32), (x, y): (f32, f32)) -> Pos {
-        let geom = &self.geom;
-        let rows = b.rows();
-        // Above the text is its first row. Rows are never near `usize::MAX`.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let row = ((y - geom.rect.y + scroll.1) / geom.line_h).max(0.0) as usize;
-        let (line, sub) = rows.line_at(row);
-        let text = b.text().line(line);
-        let mut state = self.state.borrow_mut();
-        let mut m = self.metrics(&mut state);
-        let begins = m.x_of(text, rows.span(line, sub).0) - rows.hang(line, sub) as f32 * m.space;
-        let col = m.col_at(text, x - geom.text_x + scroll.0 + begins);
-        Pos::new(line, rows.within(line, sub, col))
+    fn place_at(&self, b: &Buffer, scroll: (f32, f32), xy: (f32, f32)) -> Pos {
+        self.state
+            .borrow_mut()
+            .renderer
+            .place_at(&self.geom, &self.measurer, b, scroll, xy)
     }
 
-    /// The top left of `pos`, from the editor's, with the scroll `scroll`.
     fn place_of(&self, b: &Buffer, scroll: (f32, f32), pos: Pos) -> (f32, f32) {
-        let geom = &self.geom;
-        let rows = b.rows();
-        let row = rows.row_of(pos);
-        let sub = row - rows.first_of(pos.line);
-        let text = b.text().line(pos.line);
-        let mut state = self.state.borrow_mut();
-        let mut m = self.metrics(&mut state);
-        let begins = m.x_of(text, rows.span(pos.line, sub).0);
-        let hang = rows.hang(pos.line, sub) as f32 * m.space;
-        (
-            geom.text_x - geom.rect.x + m.x_of(text, pos.col) - begins + hang - scroll.0,
-            row as f32 * geom.line_h - scroll.1,
-        )
+        self.state
+            .borrow_mut()
+            .renderer
+            .place_of(&self.geom, &self.measurer, b, scroll, pos)
     }
 
     fn blink(&self, outcome: Outcome) {
@@ -514,15 +206,10 @@ impl CodeHandle {
                 return;
             };
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
-            if Keymap::here().is_shortcut(mods) || self.geom.feel.read_only {
-                return;
-            }
-            // Tab, Enter and Backspace are keys; their characters are not text.
-            if text.chars().any(char::is_control) {
-                return;
-            }
             let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
-            let outcome = self.doc.update_in_view(|b| b.type_text(text, now));
+            let Some(outcome) = self.geom.feel.text_input(&self.doc, text, mods, now) else {
+                return;
+            };
             self.blink(outcome);
             for action in &mut typed {
                 action(ctx, payload);
@@ -536,24 +223,16 @@ impl CodeHandle {
                 return;
             };
             let mods = CURRENT_EVENT_MODS.with(std::cell::Cell::get);
-            let passed = self.geom.feel.completing && COMPLETION_KEYS.contains(&key.as_str());
-            if !passed {
-                let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
-                let page = (self.geom.view_h / self.geom.line_h).floor().max(1.0);
-                // A page of lines is a small count.
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let page = page as usize;
-                let read_only = self.geom.feel.read_only;
-                let mut clipboard = self.clipboard.borrow_mut();
-                let outcome = self.doc.update_in_view(|b| {
-                    if read_only && edits(key, mods) {
-                        return Outcome::None;
-                    }
-                    b.key(key, mods, Keymap::here(), &mut **clipboard, now, page)
-                });
-                drop(clipboard);
-                self.blink(outcome);
-            }
+            let now = CURRENT_EVENT_TIME.with(std::cell::Cell::get);
+            let outcome = self.geom.feel.key_down(
+                &self.doc,
+                key,
+                mods,
+                &mut **self.clipboard.borrow_mut(),
+                now,
+                self.geom.page_lines(),
+            );
+            self.blink(outcome);
             for action in &mut keys {
                 action(ctx, payload);
             }
@@ -574,8 +253,8 @@ impl CodeHandle {
             let (scroll, content) = self.doc.read(|b| (b.scroll(), content_size(b, geom)));
             // A press on a scroll bar drags it.
             let right = geom.text_x + geom.view_w;
-            let bottom = geom.rect.y + geom.rect.h;
-            let shown = geom.feel.bars != look::Bars::Never;
+            let bottom = geom.rect.y + geom.rect.height;
+            let shown = geom.feel.bars != Bars::Never;
             let bar = if geom.mapped && x > right {
                 Some((Bar::Map, y, scroll.1))
             } else if shown && content.1 > geom.view_h && x >= right - BAR_HIT {
@@ -618,7 +297,7 @@ impl CodeHandle {
             // The app does something with a press beside a line, which with
             // Shift held still selects.
             if in_gutter && !mods.shift && !gutter.is_empty() {
-                let value = record(&[("line", int(pos.line + 1))]);
+                let value = record([("line", int(pos.line + 1))]);
                 for action in gutter.iter_mut().chain(&mut user) {
                     action(ctx, Some(&value));
                 }
@@ -659,7 +338,7 @@ impl CodeHandle {
             if Keymap::here().is_shortcut(mods) && !mods.shift && !in_gutter {
                 let value = self.doc.read(|b| {
                     let line = b.text().line(pos.line);
-                    record(&[
+                    record([
                         ("line", int(pos.line + 1)),
                         (
                             "column",
@@ -794,7 +473,7 @@ impl CodeHandle {
                 // Past the end of its line is no place in it.
                 let line = b.text().line(pos.line);
                 let mut state = self.state.borrow_mut();
-                let mut m = self.metrics(&mut state);
+                let mut m = state.renderer.metrics(&self.geom, &self.measurer);
                 let rows = b.rows();
                 let sub = rows.row_of(pos) - rows.first_of(pos.line);
                 let (start, end) = rows.span(pos.line, sub);
@@ -820,7 +499,7 @@ impl CodeHandle {
                         let line = b.text().line(p.line);
                         let mark = b.mark_at(p);
                         let (px, py) = self.place_of(b, scroll, p);
-                        record(&[
+                        record([
                             ("line", int(p.line + 1)),
                             ("column", int(motion::visual_col(line, p.col, geom.tab) + 1)),
                             ("offset", int(b.text().offset(p))),
@@ -839,7 +518,7 @@ impl CodeHandle {
                             ),
                         ])
                     }
-                    None => record(&[
+                    None => record([
                         ("line", Value::Int(0)),
                         ("column", Value::Int(0)),
                         ("offset", Value::Int(-1)),
@@ -897,120 +576,9 @@ impl CodeHandle {
                 }
                 return true;
             }
-            let speed = if mods.alt {
-                geom.feel.speed_alt
-            } else {
-                geom.feel.speed
-            };
-            let (dx, dy) = (dx * speed, dy * speed);
-            self.doc.update_in_view(|b| {
-                let content = content_size(b, geom);
-                let before = b.scroll();
-                let x = (before.0 - dx).clamp(0.0, (content.0 - geom.view_w).max(0.0));
-                let y = (before.1 - dy).clamp(0.0, (content.1 - geom.view_h).max(0.0));
-                b.set_scroll((x, y));
-                (x - before.0).abs() > f32::EPSILON || (y - before.1).abs() > f32::EPSILON
-            })
+            geom.scroll_by(&self.doc, (dx, dy), mods.alt)
         })
     }
-}
-
-impl Outcome {
-    /// A press always shows the caret again, even one that left it in place.
-    const fn or_moved(self) -> Self {
-        match self {
-            Self::None => Self::Moved,
-            other => other,
-        }
-    }
-}
-
-/// Whether `key` changes the text, which a read-only editor refuses.
-fn edits(key: &str, mods: KeyModifiers) -> bool {
-    match key {
-        "Backspace" | "Delete" | "Enter" | "Tab" => true,
-        _ if Keymap::here().is_shortcut(mods) => {
-            matches!(key.to_ascii_lowercase().as_str(), "x" | "v" | "z" | "y")
-        }
-        _ => false,
-    }
-}
-
-/// How wide and tall the text is, with the room to scroll past its last line.
-fn content_size(b: &Buffer, g: &Geom) -> (f32, f32) {
-    let rows = b.rows();
-    // Lines that are cut fit, so there is nothing at their right.
-    let wide = if b.wrapped() {
-        0.0
-    } else {
-        b.widest_columns() as f32 * g.font.size * 0.62 + g.font.size * 2.0
-    };
-    let past = match g.feel.past {
-        Past::Third => (g.view_h / 3.0).max(g.line_h),
-        Past::None => 0.0,
-        Past::Margin => g.feel.margin as f32 * g.line_h,
-        Past::Page => g.view_h - g.line_h,
-    };
-    (wide, rows.len() as f32 * g.line_h + past)
-}
-
-/// How far down the small picture of the code is scrolled: one that is taller
-/// than the view goes along with the text.
-fn map_top(b: &Buffer, g: &Geom) -> f32 {
-    let tall = b.rows().len() as f32 * MAP_ROW;
-    let range = (content_size(b, g).1 - g.view_h).max(1.0);
-    (tall - g.view_h).max(0.0) * (b.scroll().1 / range).clamp(0.0, 1.0)
-}
-
-/// Scrolls to what is at `y` of the small picture of the code.
-fn to_mapped(b: &mut Buffer, g: &Geom, y: f32) {
-    let row = (y - g.rect.y + map_top(b, g)) / MAP_ROW;
-    let range = (content_size(b, g).1 - g.view_h).max(0.0);
-    let scroll = b.scroll();
-    let top = row * g.line_h - g.view_h / 2.0;
-    b.set_scroll((scroll.0, top.clamp(0.0, range)));
-}
-
-/// Cuts the lines of `b` where `look` asks, keeping the first one in view where
-/// it is when its row is another.
-fn wrap(b: &mut Buffer, look: &Look, g: &Geom, advance: f32) {
-    // A column is a small count.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let edge = ((g.view_w - BAR_W - 4.0) / advance).max(1.0) as usize;
-    let columns = match look.wrap {
-        Wrap::None => None,
-        Wrap::Edge => Some(edge),
-        Wrap::Column => Some(look.wrap_column.max(1)),
-        Wrap::Bounded => Some(edge.min(look.wrap_column.max(1))),
-    };
-    let wrapping = columns.map(|columns| Wrapping {
-        columns,
-        hang: look.hang,
-    });
-    if wrapping == b.wrapping() {
-        return;
-    }
-    let scroll = b.scroll();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let first = (scroll.1 / g.line_h).max(0.0) as usize;
-    let line = b.rows().line_at(first).0;
-    let past = scroll.1 - b.rows().first_of(line) as f32 * g.line_h;
-    b.set_wrapping(wrapping);
-    let top = b.rows().first_of(line) as f32 * g.line_h;
-    b.set_scroll((scroll.0, top + past.min(g.line_h)));
-}
-
-/// `color` with nothing seen through it.
-const fn opaque([r, g, b, _]: [f32; 4]) -> [f32; 4] {
-    [r, g, b, 1.0]
-}
-
-/// The length of a scroll bar's thumb for a view of `view` over `content`.
-fn thumb(view: f32, content: f32) -> f32 {
-    if content <= 0.0 {
-        return view;
-    }
-    (view * view / content).clamp(24.0_f32.min(view), view)
 }
 
 impl Interpreter {
@@ -1062,154 +630,62 @@ impl Interpreter {
             .eval_float_prop(attrs, "line_height")
             .map_or((size * 1.7).round(), |h| h as f32)
             .max(size);
-        let palette = self.code_palette(attrs, opacity);
-        let look = self.code_look(attrs);
-        let feel = self.code_feel(attrs, &look);
-        let asked = self.code_asked_lines(attrs);
+        let crate::code::render::properties::Appearance {
+            palette,
+            look,
+            feel,
+            asked,
+        } = self.code_appearance(attrs, opacity);
         let is_focused = elem_idx.is_some_and(|i| self.router.is_focused(i));
         let seq = self.frame_seq;
 
-        let column = self.code_column(&font);
-        let number_size = (size * 0.92).round();
-        let number_adv = column.wide * number_size / size;
-        let tab = doc.read(|b| b.settings().tab_width);
-        let lines_total = doc.read(|b| b.text().len_lines());
-        let digits = lines_total.max(1).ilog10() as usize + 1;
-        let gutter_w = if look.numbers {
-            GUTTER_PAD * 2.0 + digits.max(look.digits) as f32 * number_adv + look.extra
-        } else {
-            look.extra
-        };
-        let text_x = rect.x + gutter_w + TEXT_GAP;
-        let map_w = if look.minimap > 0 {
-            look.minimap as f32 + 10.0
-        } else {
-            0.0
-        };
-        let view_w = (rect.w - gutter_w - TEXT_GAP - map_w).max(1.0);
-        let view_h = rect.h.max(line_h);
-        let mut geom = Geom {
-            rect,
-            text_x,
-            view_w,
-            view_h,
-            line_h,
-            font,
-            tab,
-            feel,
-            mapped: look.minimap > 0,
-            frame: self.router.current_frame(),
-            sticky: Vec::new(),
-        };
-        let shows = is_focused && (!look.blink || self.caret_shown());
         let preedit = self
             .composition
             .as_ref()
             .filter(|c| is_focused && elem_idx == Some(c.owner()) && !c.text().is_empty())
-            .map(|c| c.text().to_string());
-
-        let cut = frame
-            .upright(transform)
-            .bounds_of(byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h));
-        frame.begin_clip(cut);
-        let state = Rc::clone(&self.code);
-        let measurer = Rc::clone(&self.text_measurer);
-        // Nothing glides where nothing else moves.
-        let clock = (look.glide && self.clock_set && !self.reduced_motion).then_some(self.now_ms);
-        let mut on_its_way = false;
-        let (observed, tops, sticky) = doc.update_in_view(|b| {
-            let mut st = state.borrow_mut();
+            .map(super::text_field::Composition::text);
+        let Drawn {
+            geom,
+            observed,
+            tops,
+            animating,
+        } = {
+            let mut state = self.code.borrow_mut();
             let CodeState {
-                widths,
-                scratch,
-                views,
-                ..
-            } = &mut *st;
+                renderer, views, ..
+            } = &mut *state;
             let view = views.entry(Arc::clone(&key)).or_default();
-            wrap(b, &look, &geom, column.wide);
-            let m = Metrics {
-                font: &geom.font,
-                tab,
-                advance: column.wide,
-                mono: column.mono,
-                space: column.space,
-                measurer: &measurer,
-                cache: &mut widths.px,
-            };
-            let mut painter = Painter {
-                frame: &mut *frame,
-                transform,
-                b,
-                m,
-                scratch,
-                geom: &geom,
-                look: &look,
-                palette: &palette,
-                number: (number_size, number_adv),
-            };
-            painter.settle_scroll();
-            let caret = painter.caret_at();
-            let gliding = clock.and_then(|now| {
-                let scroll = painter.b.scroll();
-                let to = (caret.0 + scroll.0, caret.1 + scroll.1);
-                let at = view.glide.toward(to, now)?;
-                on_its_way = true;
-                Some((at.0 - scroll.0, at.1 - scroll.1))
-            });
-            let sticky = painter.paint(&AtCaret {
-                shown: shows,
-                gliding,
-                preedit: preedit.as_deref(),
-                drop: view.carry.filter(|c| c.moved).map(|c| c.to),
-                bars: paint::bars_shown(&look, view.over || view.bar.is_some()),
-            });
-            let scroll = b.scroll();
-            let rows = b.rows();
-            let last = b.text().len_lines();
-            // A row is never near `usize::MAX`.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let first = (scroll.1 / line_h).max(0.0) as usize;
-            let tops: Vec<f32> = asked
-                .iter()
-                .map(|line| rows.first_of((*line).min(last)) as f32 * line_h - scroll.1)
-                .collect();
-            (
-                Observed {
-                    version: b.version(),
-                    modified: b.modified(),
-                    sel: b.selection(),
-                    scroll,
-                    first: rows.line_at(first).0,
-                    caret_xy: (caret.0 - rect.x, caret.1 - rect.y),
-                    gutter: gutter_w,
+            renderer.draw(
+                &doc,
+                frame,
+                &self.text_measurer,
+                &mut view.glide,
+                Draw {
+                    rect: byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h),
+                    transform,
+                    input_transform: self.router.current_frame(),
+                    scrolled: (bounds.x - rect.x, bounds.y - rect.y),
+                    font,
+                    line_height: line_h,
+                    look: &look,
+                    palette: &palette,
+                    feel,
+                    asked: &asked,
+                    focused: is_focused,
+                    shows: is_focused && (!look.blink || self.caret_shown()),
+                    preedit,
+                    clock: (look.glide && self.clock_set && !self.reduced_motion)
+                        .then_some(self.now_ms),
+                    drop_at: view.carry.filter(|c| c.moved).map(|c| c.to),
+                    over: view.over || view.bar.is_some(),
                 },
-                tops,
-                sticky,
             )
-        });
-        frame.end_clip();
-        if on_its_way {
-            self.any_active = true;
+        };
+        self.any_active |= animating;
+        if let Some(idx) = elem_idx.filter(|_| is_focused && look.blink) {
+            self.start_blink(idx);
         }
-
-        if is_focused {
-            // The candidate window of an input method goes at the caret.
-            let (cx, cy) = (rect.x + observed.caret_xy.0, rect.y + observed.caret_xy.1);
-            let a = transform.apply_point([cx, cy]);
-            let b = transform.apply_point([cx + CARET_W, cy + line_h]);
-            frame.set_text_input(byard_core::frame::TextInputState {
-                caret: byard_core::frame::Rect::new(
-                    a[0].min(b[0]),
-                    a[1].min(b[1]),
-                    (b[0] - a[0]).abs(),
-                    (b[1] - a[1]).abs(),
-                ),
-            });
-            if let Some(idx) = elem_idx.filter(|_| look.blink) {
-                self.start_blink(idx);
-            }
-        }
-
+        let tab = geom.tab;
         self.code_events(attrs, bounds, &key, &doc, observed, tops, line_h, tab);
         let Some(idx) = elem_idx else {
             return;
@@ -1219,7 +695,6 @@ impl Interpreter {
         // The handlers. The ones written on the element for an event the
         // editor handles itself run inside its own.
         self.register_event_attrs_except(attrs, hit_rect, bounds, elem_idx, OWN_EVENTS);
-        geom.sticky = sticky;
         let handle = Rc::new(CodeHandle {
             doc,
             key,
@@ -1240,11 +715,7 @@ impl Interpreter {
         let enters = self.field_actions(attrs, bounds, &["pointer_enter"]);
         let exits = self.field_actions(attrs, bounds, &["pointer_exit"]);
         let zoom = self.field_actions(attrs, bounds, &["zoom"]);
-        let completing = feel.completing;
-        let filter: KeyFilter = Rc::new(move |key, mods| {
-            !(completing && COMPLETION_KEYS.contains(&key))
-                && Buffer::claims(key, mods, Keymap::here())
-        });
+        let filter: KeyFilter = Rc::new(move |key, mods| feel.claims(key, mods));
         self.router
             .on_filtered_key(idx, hit_rect, filter, Rc::clone(&handle).key_down(keys));
         for (kind, action) in [
@@ -1263,47 +734,22 @@ impl Interpreter {
             self.router.on(idx, hit_rect, kind, action);
         }
         // Whether the pointer is over it is only asked for the bars.
-        if feel.bars == look::Bars::Auto || !enters.is_empty() || !exits.is_empty() {
+        if feel.bars == Bars::Auto || !enters.is_empty() || !exits.is_empty() {
             let enter = Rc::clone(&handle).over(true, enters);
             self.router
                 .on(idx, hit_rect, EventKind::PointerEnter, enter);
             let exit = Rc::clone(&handle).over(false, exits);
             self.router.on(idx, hit_rect, EventKind::PointerExit, exit);
         }
-        self.wheel_code.push((hit_rect, handle.wheel(zoom)));
+        self.note_wheel(
+            self.hit_area(hit_rect),
+            WheelTurns::Code(handle.wheel(zoom)),
+        );
         self.router.capture_drag(idx);
         let fsig = self.focus_signal(attrs);
         self.router.focusable(idx, hit_rect, fsig);
         self.router.text_entry(idx);
         self.router.keeps_tab(idx);
-    }
-
-    /// The width of a column of `font`, measured once for each font, and
-    /// whether every character is that wide, in which case a line of ASCII is
-    /// placed by its columns.
-    fn code_column(&mut self, font: &FieldFont) -> Column {
-        {
-            let mut state = self.code.borrow_mut();
-            if state.widths.font.as_ref() != Some(font) {
-                state.widths.font = Some(font.clone());
-                state.widths.column = None;
-                state.widths.px.clear();
-            }
-            if let Some(column) = state.widths.column {
-                return column;
-            }
-        }
-        let wide = self.measure_in("MMMMMMMMMM", font) / 10.0;
-        let narrow = self.measure_in("iiiiiiiiii", font) / 10.0;
-        let spaced = self.measure_in("i          i", font) - narrow * 2.0;
-        let mono = (wide - narrow).abs() < 0.01;
-        let column = Column {
-            wide: wide.max(1.0),
-            mono,
-            space: if mono { wide } else { spaced / 10.0 }.max(1.0),
-        };
-        self.code.borrow_mut().widths.column = Some(column);
-        column
     }
 
     /// Notes that the view of `key` was drawn this frame.
@@ -1338,10 +784,10 @@ impl Interpreter {
         // A document drawn for the first time tells where its caret and its
         // scroll are; its text has not changed yet.
         let wrote = |a: &str| attrs.iter().any(|x| x.name.as_str() == a);
-        let changed = last.is_some_and(|l| l.version != now.version || l.modified != now.modified);
-        if changed && wrote("change") {
+        let events = now.changes_since(last, moved);
+        if events.change && wrote("change") {
             let actions = self.field_actions(attrs, bounds, &["change"]);
-            let value = record(&[
+            let value = record([
                 (
                     "version",
                     Value::Int(i64::try_from(now.version).unwrap_or(i64::MAX)),
@@ -1350,26 +796,19 @@ impl Interpreter {
             ]);
             self.code.borrow_mut().pending.push((actions, value));
         }
-        let caret = last.is_none_or(|l| {
-            l.sel != now.sel || l.version != now.version || l.caret_xy != now.caret_xy
-        });
-        if caret && wrote("caret") {
+        if events.caret && wrote("caret") {
             let actions = self.field_actions(attrs, bounds, &["caret"]);
             let value = doc.read(|b| caret_value(b, now.caret_xy, line_h, tab));
             self.code.borrow_mut().pending.push((actions, value));
         }
-        let scrolled = moved
-            || last.is_none_or(|l| {
-                l.scroll != now.scroll || l.gutter.to_bits() != now.gutter.to_bits()
-            });
-        if scrolled && wrote("scroll") {
+        if events.scroll && wrote("scroll") {
             let actions = self.field_actions(attrs, bounds, &["scroll"]);
             let tops = {
                 let state = self.code.borrow();
                 let tops = state.views.get(key).map_or(&[][..], |v| &v.tops);
                 tops.iter().map(|y| Value::Float(f64::from(*y))).collect()
             };
-            let value = record(&[
+            let value = record([
                 ("x", Value::Float(f64::from(now.scroll.0))),
                 ("y", Value::Float(f64::from(now.scroll.1))),
                 ("line", int(now.first + 1)),
@@ -1409,19 +848,5 @@ impl Interpreter {
     pub fn code_selection(&self, key: &str) -> Option<Selection> {
         let docs = self.native_shared.get::<Documents>()?;
         docs.get(key).map(|d| d.read(Buffer::selection))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_line_number_is_written_without_allocating() {
-        let mut digits = [0u8; 20];
-        assert_eq!(super::decimal(0, &mut digits), "0");
-        assert_eq!(super::decimal(20_000, &mut digits), "20000");
-        assert_eq!(
-            super::decimal(usize::MAX, &mut digits),
-            usize::MAX.to_string()
-        );
     }
 }

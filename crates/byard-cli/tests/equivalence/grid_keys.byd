@@ -1,0 +1,54 @@
+// The arrow keys in a grid and in a menu.
+//# key: Tab
+//# key: ArrowRight
+//# key: ArrowDown
+//# key: ArrowLeft
+//# key: ArrowUp
+//# key: End
+//# key: Home
+//# key: ArrowDown
+//# key: ArrowDown
+//# key: ArrowRight
+//# key: ArrowRight
+//# key: ArrowRight
+//# key: Enter
+//# key: Tab
+//# key: ArrowDown
+//# key: ArrowRight
+//# key: ArrowUp
+//# key: End
+//# key: Home
+//# key: Enter
+View Main() {
+    var picked = ""
+    Column {
+        Column #[a11y_role: grid, a11y_label: "Days"] {
+            for r in [0, 1, 2] key r {
+                Row #[a11y_role: row] {
+                    for c in [0, 1, 2] key c {
+                        Box #[
+                            a11y_role: grid_cell,
+                            a11y_label: "{r}-{c}",
+                            a11y_selected: picked == "{r}-{c}",
+                            width: 32,
+                            height: 32,
+                            tap => picked = "{r}-{c}",
+                        ]
+                    }
+                }
+            }
+        }
+        Column #[a11y_role: menu, a11y_label: "File"] {
+            for name in ["Open", "Save", "Quit"] key name {
+                Box #[
+                    a11y_role: menu_item,
+                    a11y_label: name,
+                    width: 32,
+                    height: 32,
+                    tap => picked = name,
+                ]
+            }
+        }
+        Text(picked)
+    }
+}

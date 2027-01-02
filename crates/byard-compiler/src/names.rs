@@ -37,10 +37,12 @@ use crate::symbol::Symbol;
 
 /// Checks every view of the program for the mistakes above, appending what it
 /// finds to `out`.
-pub(crate) fn check(views: &[ViewDecl], out: &mut Vec<CompileError>) {
+pub(crate) fn check(views: &[ViewDecl], out: &mut Vec<CompileError>) -> HashSet<Span> {
+    let mut unused_cycles = HashSet::new();
     for view in views {
-        check_view(view, out);
+        check_view(view, out, &mut unused_cycles);
     }
+    unused_cycles
 }
 
 /// The lints of a program as it was written, before `match` is made into the
@@ -84,7 +86,7 @@ pub const LINTS: &[(&str, &str)] = &[
     ("shadowed-shortcut", "ShortcutShadowedByTextEditing"),
 ];
 
-fn check_view(view: &ViewDecl, out: &mut Vec<CompileError>) {
+fn check_view(view: &ViewDecl, out: &mut Vec<CompileError>, unused_cycles: &mut HashSet<Span>) {
     let mut seen: HashMap<Symbol, &'static str> = HashMap::new();
     for param in &view.params {
         if seen.insert(param.name.clone(), "a parameter").is_some() {
@@ -100,7 +102,7 @@ fn check_view(view: &ViewDecl, out: &mut Vec<CompileError>) {
     // Only the view's own body: a `let` may read one written below it there,
     // which is how a circle can be written at all. In a `when` or a `for` it
     // reads what is above it, and a name below is `UnknownName`, once.
-    cycles(&view.body, out);
+    cycles(&view.body, out, unused_cycles);
     scope(&view.body, seen, true, out);
 }
 
@@ -267,7 +269,7 @@ fn visit(
 
 /// `let`s of one body that read each other in a circle: each circle once, the
 /// way a circle of top-level constants is.
-fn cycles(members: &[Member], out: &mut Vec<CompileError>) {
+fn cycles(members: &[Member], out: &mut Vec<CompileError>, unused_cycles: &mut HashSet<Span>) {
     let lets: Vec<(&Symbol, &Expr, Span)> = members
         .iter()
         .filter_map(|m| match m {
@@ -298,6 +300,10 @@ fn cycles(members: &[Member], out: &mut Vec<CompileError>) {
             visit(start, &reads, &mut marks, &mut Vec::new(), &mut found);
         }
     }
+    // Avoid copying the body to find outside reads in acyclic views.
+    if found.is_empty() {
+        return;
+    }
     // Every identifier of the body, with where it is, for telling whether
     // anything outside a circle reads it.
     let mut idents: Vec<(Symbol, Span)> = Vec::new();
@@ -320,6 +326,7 @@ fn cycles(members: &[Member], out: &mut Vec<CompileError>) {
                     .any(|init| init.start <= at.start && at.end <= init.end)
         });
         if !read_outside {
+            unused_cycles.extend(circle.iter().map(|&i| lets[i].2));
             continue;
         }
         out.push(CompileError::ConstantCycle {

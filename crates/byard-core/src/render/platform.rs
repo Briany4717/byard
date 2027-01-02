@@ -1289,6 +1289,66 @@ pub fn event_parts(
     }
 }
 
+/// Title shown by headless hosts when no snapshot is available (RFC-0069 §11).
+/// Append string properties in declaration order before painting.
+#[must_use]
+pub fn placeholder_lines(name: &str, anchor: Option<&str>) -> Vec<String> {
+    let mut title = name.to_string();
+    if let Some(anchor) = anchor {
+        title.push_str(" \"");
+        title.push_str(anchor);
+        title.push('"');
+    }
+    vec![title]
+}
+
+/// Draw a platform view's headless representation using the host's ink and typeface.
+pub fn paint_placeholder(
+    frame: &mut crate::frame::RenderFrame,
+    rect: crate::frame::Rect,
+    lines: Vec<String>,
+    ink: [f32; 4],
+    opacity: f32,
+    family: Option<std::sync::Arc<str>>,
+) {
+    let panel = [ink[0], ink[1], ink[2], ink[3] * 0.06 * opacity];
+    frame.push_instance(crate::frame::BoxInstance {
+        rect: [rect.x, rect.y, rect.width, rect.height],
+        color: panel,
+        radii: [8.0; 4],
+        transform: crate::frame::Transform::IDENTITY,
+        smooth: 0.0,
+    });
+    let color = [ink[0], ink[1], ink[2], ink[3] * 0.6 * opacity];
+    frame.begin_clip(rect);
+    let mut y = rect.y + 6.0;
+    let mut family = family;
+    let mut lines = lines.into_iter();
+    while let Some(line) = lines.next() {
+        frame.push_text(crate::TextLine {
+            align: crate::frame::TextAlign::Start,
+            max_lines: 1,
+            ellipsis: true,
+            weight: 400,
+            family: if lines.len() == 0 {
+                family.take()
+            } else {
+                family.clone()
+            },
+            variations: None,
+            spacing: crate::text::TypeSpacing::default(),
+            x: rect.x + 8.0,
+            y,
+            text: line,
+            font_size: 12.0,
+            color,
+            dirty: true,
+        });
+        y += 16.0;
+    }
+    frame.end_clip();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1297,6 +1357,31 @@ mod tests {
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> crate::frame::Rect {
         crate::frame::Rect::new(x, y, w, h)
+    }
+
+    #[test]
+    fn headless_view_keeps_the_anchor_prop_order_and_surface_coordinates() {
+        let mut frame = crate::frame::RenderFrame::new();
+        let mut lines = placeholder_lines("Browser", Some("page"));
+        lines.push("url: about:blank".into());
+        paint_placeholder(
+            &mut frame,
+            rect(12., 24., 130., 80.),
+            lines,
+            [1., 0., 0., 1.],
+            0.5,
+            None,
+        );
+        assert_eq!(frame.instances()[0].rect, [12., 24., 130., 80.]);
+        let [title, url] = frame.texts() else {
+            panic!("expected title and URL")
+        };
+        assert_eq!(title.text, "Browser \"page\"");
+        assert_eq!((title.x, title.y), (20., 30.));
+        assert_eq!(url.text, "url: about:blank");
+        assert_eq!((url.x, url.y), (20., 46.));
+        assert_eq!(url.color, [1., 0., 0., 0.3]);
+        assert_eq!(placeholder_lines("Probe", None), ["Probe"]);
     }
 
     #[test]

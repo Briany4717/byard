@@ -1299,3 +1299,44 @@ fn an_opacity_stays_between_nothing_and_whole() {
         assert!((alpha - want).abs() < 1e-3, "{written}: {alpha}");
     }
 }
+
+#[test]
+fn default_layout_direction_mirrors_rows_unless_overridden() {
+    let src = "View V() { \
+        Column #[width: 200] { \
+            Row #[width: 200, height: 40] { \
+                Box #[width: 40, height: 40, bg: 0xFF0000] {} \
+                Box #[width: 60, height: 40, bg: 0x00FF00] {} \
+            } \
+            Row #[width: 200, height: 40, layout_dir: ltr] { \
+                Box #[width: 40, height: 40, bg: 0x0000FF] {} \
+                Box #[width: 60, height: 40, bg: 0xFFFF00] {} \
+            } \
+        } \
+    }";
+    let (mut interp, tree) = lower_named(src, "V");
+    interp.set_layout_direction(byard_core::i18n::LayoutDirection::Rtl);
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 200.0, 100.0);
+    let red = frame
+        .instances()
+        .iter()
+        .find(|b| b.color[0] > 0.8 && b.color[1] < 0.2 && b.color[2] < 0.2)
+        .unwrap_or_else(|| panic!("red box"));
+    let blue = frame
+        .instances()
+        .iter()
+        .find(|b| b.color[2] > 0.8 && b.color[0] < 0.2 && b.color[1] < 0.2)
+        .unwrap_or_else(|| panic!("blue box"));
+    assert!(
+        (red.rect[0] - 160.0).abs() < 0.5,
+        "rtl red x={}",
+        red.rect[0]
+    );
+    assert!(
+        (blue.rect[0] - 0.0).abs() < 0.5,
+        "ltr blue x={}",
+        blue.rect[0]
+    );
+}

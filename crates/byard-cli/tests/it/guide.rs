@@ -250,7 +250,12 @@ pub(crate) fn all_blocks() -> Vec<Block> {
 pub(crate) struct NoPackages<'a>(pub &'a [ViewDeclaration]);
 
 impl PackageProvider for NoPackages<'_> {
+    fn contract_writer(&self) -> Option<byard_compiler::resolve::ContractWriter> {
+        Some(byard_project::controllers::written)
+    }
     fn declarations(&self) -> &[ViewDeclaration] {
+        // The elements that come with the services are known by their names.
+        byard_desktop::link();
         self.0
     }
     fn controllers(&mut self, _: &str) -> Result<Controllers, String> {

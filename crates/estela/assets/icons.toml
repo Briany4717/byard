@@ -1,0 +1,233 @@
+# The icons only Estela has, drawn as a family (RFC-0091). The rest are Byard's.
+# `estela export assets/icons.toml --as svg --to assets/icons` writes them, and with
+# `--drop --to assets/icons/drops` their drops.
+[set]
+grid = 24
+stroke = 1.75
+melt = 0.7
+moat = 1.45
+
+[icon.nib]
+lines = [
+  { path = "M4.5 19.5L6.6 11.4Q7 9.9 8.4 9.3L12.9 7.4L16.6 11.1L14.7 15.6Q14.1 17 12.6 17.4Z" },
+  { path = "M4.9 19.1L10 14" },
+  { path = "M13.4 4.9L19.1 10.6" },
+]
+
+[icon.bend]
+lines = [
+  { path = "M5.8 16Q6.4 6.4 17.4 6.2" },
+  { circle = [5.8, 18.2, 2.3] },
+]
+drop = [
+  { circle = [18.3, 6.1, 2.5] },
+]
+
+[icon.line]
+lines = [
+  { path = "M7.6 16.4L16.4 7.6" },
+  { circle = [5.7, 18.3, 2.3] },
+  { circle = [18.3, 5.7, 2.3] },
+]
+
+[icon.path]
+lines = [
+  { path = "M4 17C4 9 10 14 12 12S13 5 20 7" },
+]
+
+[icon.rect]
+lines = [
+  { rect = [4, 5, 16, 14], radius = 3 },
+]
+
+[icon.ellipse]
+lines = [
+  { circle = [12, 12, 8.25] },
+]
+
+[icon.ngon]
+lines = [
+  { polygon = [[12, 3.4], [19.5, 7.7], [19.5, 16.3], [12, 20.6], [4.5, 16.3], [4.5, 7.7]], radius = 1.6 },
+]
+
+[icon.lobes]
+lines = [
+  { lobes = [12, 12, 8.1], n = 5, depth = 0.1 },
+]
+
+[icon.to-front]
+lines = [
+  { path = "M4 9V6.5A2.5 2.5 0 0 1 6.5 4H9" },
+  { path = "M15 20H17.5A2.5 2.5 0 0 0 20 17.5V15" },
+]
+drop = [
+  { rect = [7, 7, 10, 10], radius = 2.6 },
+]
+
+[icon.to-back]
+lines = [
+  { rect = [7.4, 7.4, 9.2, 9.2], radius = 2.8 },
+]
+drop = [
+  { path = "M3 9V6.4A3.4 3.4 0 0 1 6.4 3H9A0.95 0.95 0 0 1 9 4.9H6.6A1.7 1.7 0 0 0 4.9 6.6V9A0.95 0.95 0 0 1 3 9Z" },
+  { path = "M21 15V17.6A3.4 3.4 0 0 1 17.6 21H15A0.95 0.95 0 0 1 15 19.1H17.4A1.7 1.7 0 0 0 19.1 17.4V15A0.95 0.95 0 0 1 21 15Z" },
+]
+
+[icon.align-left]
+lines = [
+  { path = "M4 4V20" },
+  { rect = [8, 5.5, 12, 4.5], radius = 1.6 },
+]
+drop = [
+  { rect = [7.4, 13.4, 7.6, 5.4], radius = 1.8 },
+]
+
+[icon.align-center]
+lines = [
+  { path = "M12 3V5" },
+  { path = "M12 20.4V21" },
+  { rect = [5, 5.4, 14, 4.4], radius = 1.6 },
+]
+drop = [
+  { rect = [7.6, 12.8, 8.8, 5], radius = 1.8 },
+]
+
+[icon.align-right]
+lines = [
+  { path = "M20 4V20" },
+  { rect = [4, 5.5, 12, 4.5], radius = 1.6 },
+]
+drop = [
+  { rect = [9, 13.4, 7.6, 5.4], radius = 1.8 },
+]
+
+[icon.align-top]
+lines = [
+  { path = "M4 4H20" },
+  { rect = [5.5, 8, 4.5, 12], radius = 1.6 },
+]
+drop = [
+  { rect = [13.4, 7.4, 5.4, 7.6], radius = 1.8 },
+]
+
+[icon.align-middle]
+lines = [
+  { path = "M3 12H5" },
+  { path = "M20.4 12H21" },
+  { rect = [5.4, 5, 4.4, 14], radius = 1.6 },
+]
+drop = [
+  { rect = [12.8, 7.6, 5, 8.8], radius = 1.8 },
+]
+
+[icon.align-bottom]
+lines = [
+  { path = "M4 20H20" },
+  { rect = [5.5, 4, 4.5, 12], radius = 1.6 },
+]
+drop = [
+  { rect = [13.4, 9, 5.4, 7.6], radius = 1.8 },
+]
+
+[icon.space-across]
+lines = [
+  { path = "M4 4.5V19.5" },
+  { path = "M20 4.5V19.5" },
+]
+drop = [
+  { rect = [9, 7, 6, 10], radius = 2 },
+]
+
+[icon.space-down]
+lines = [
+  { path = "M4.5 4H19.5" },
+  { path = "M4.5 20H19.5" },
+]
+drop = [
+  { rect = [7, 9, 10, 6], radius = 2 },
+]
+
+[icon.flip-across]
+lines = [
+  { path = "M12 3.5V20.5" },
+  { path = "M8 7V17H4.2Q3.2 17 3.7 16.1Z" },
+]
+drop = [
+  { path = "M15.6 7.2Q15.6 5.4 16.5 7L21 15.6Q21.8 17.6 20 17.6H17.2Q15.6 17.6 15.6 16Z" },
+]
+
+[icon.flip-down]
+lines = [
+  { path = "M3.5 12H20.5" },
+  { path = "M7 8H17V4.2Q17 3.2 16.1 3.7Z" },
+]
+drop = [
+  { path = "M7.2 15.6Q5.4 15.6 7 16.5L15.6 21Q17.6 21.8 17.6 20V17.2Q17.6 15.6 16 15.6Z" },
+]
+
+[icon.union]
+lines = [
+  { path = "M6 4H13A2 2 0 0 1 15 6V9H18A2 2 0 0 1 20 11V18A2 2 0 0 1 18 20H11A2 2 0 0 1 9 18V15H6A2 2 0 0 1 4 13V6A2 2 0 0 1 6 4Z" },
+]
+
+[icon.subtract]
+lines = [
+  { path = "M6 4H13A2 2 0 0 1 15 6V9H11A2 2 0 0 0 9 11V15H6A2 2 0 0 1 4 13V6A2 2 0 0 1 6 4Z" },
+]
+drop = [
+  { circle = [17.5, 12.5, 1.1] },
+  { circle = [17.5, 17.5, 1.1] },
+  { circle = [12.5, 17.5, 1.1] },
+]
+
+[icon.intersect]
+lines = [
+  { path = "M9 15H6A2 2 0 0 1 4 13V6A2 2 0 0 1 6 4H13A2 2 0 0 1 15 6V9" },
+  { path = "M15 9H18A2 2 0 0 1 20 11V18A2 2 0 0 1 18 20H11A2 2 0 0 1 9 18V15" },
+]
+drop = [
+  { rect = [9.6, 9.6, 4.8, 4.8], radius = 1.2 },
+]
+
+[icon.exclude]
+lines = [
+  { path = "M6 4H13A2 2 0 0 1 15 6V9H11A2 2 0 0 0 9 11V15H6A2 2 0 0 1 4 13V6A2 2 0 0 1 6 4Z" },
+  { path = "M15 9H18A2 2 0 0 1 20 11V18A2 2 0 0 1 18 20H11A2 2 0 0 1 9 18V15H13A2 2 0 0 0 15 13Z" },
+]
+
+[icon.mask]
+lines = [
+  { rect = [4, 4, 16, 16], radius = 4 },
+]
+drop = [
+  { inside = { circle = [12, 12, 5] } },
+]
+joined = true
+
+[icon.around]
+lines = [
+  { tear = [12, 5.9, 2.1], turn = 135 },
+  { tear = [18.1, 12, 2.1], turn = 225 },
+  { tear = [5.9, 12, 2.1], turn = 45 },
+  { tear = [12, 18.1, 2.1], turn = 315 },
+]
+drop = [
+  { circle = [12, 12, 1.7] },
+]
+
+[icon.mirror]
+lines = [
+  { path = "M12 3.5V20.5" },
+  { tear = [6.2, 12.6, 2.6], turn = 270 },
+]
+drop = [
+  { tear = [17.8, 12.6, 3.5] },
+]
+
+[icon.effects]
+lines = [
+  { lobes = [10.4, 13.4, 6.4], n = 5, depth = 0.1 },
+]
+drop = [
+  { star = [18.4, 5.6, 4.4, 1.7], n = 4, radius = 0.5 },
+]

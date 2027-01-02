@@ -1,0 +1,25 @@
+// Rows that go by where they are, and a list read past its end.
+//# tap: Add
+//# tap: Drop
+//# tap: Drop
+type Item = { name: Str, count: Int }
+View Main() {
+    var items: List<Item> = [{ name: "a", count: 1 }, { name: "b", count: 2 }]
+    var words = ["x", "y"]
+    Column {
+        Button("Add") => {
+            items = items.insertAt(0, { name: "n{items.len}", count: items.len })
+            words = words.push("w")
+        }
+        Button("Drop") => { items = items.removeAt(0) words = words.removeAt(0) }
+        for item in items { Counter(item.name) }
+        for i, word in words { Row { Text("{i}") Text(word) } }
+        Label(words[1])
+        Label(words[9])
+    }
+}
+View Counter(name: Str) {
+    var n = 0
+    Button("{name} {n}") => n++
+}
+View Label(text: Str) { Text("[{text}]") }

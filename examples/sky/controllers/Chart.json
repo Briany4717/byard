@@ -1,0 +1,28 @@
+{
+  "format": [1, 0],
+  "name": "Chart",
+  "version": 1,
+  "digest": "9969bdf5f2abdc0cc2f40e8bb8ef6e83",
+  "needs": [],
+  "types": {
+    "Placed": {
+      "record": {
+        "name": "Str",
+        "kind": "Str",
+        "con": "Str",
+        "mag": "Float",
+        "ly": "Str",
+        "alt": "Float",
+        "x": "Float",
+        "y": "Float"
+      }
+    }
+  },
+  "methods": {
+    "at": {
+      "doc": "Every star of the table, placed for `minutes` after 21:00 on 16 December, local time (UTC-3). Those below the horizon come back with a negative altitude, still placed, for the view to leave out.",
+      "params": [{ "name": "minutes", "type": "Int" }],
+      "ok": "List<Placed>"
+    }
+  }
+}

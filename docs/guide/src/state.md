@@ -71,7 +71,7 @@ works out what to update. It also means a `var` is cheap to read in many places.
 ## `let`: a value worked out from other values
 
 ```byld,fragment
-var todos: List = []
+var todos: List = [{ done: true }, { done: false }]
 let remaining = todos.filter(t => !t.done).len
 let summary = remaining == 0 ? "all done" : "{remaining} to go"
 Text(summary)

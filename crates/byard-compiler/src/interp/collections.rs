@@ -61,6 +61,17 @@ pub fn structural_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// The exact IEEE-754 boundary where ULP >= `f64::EPSILON` on both sides.
+const FLOAT_GRID_LIMIT: f64 = 4.0;
+const FLOAT_GRID_SCALE: f64 = 1_099_511_627_776.0;
+
+fn float_grid_bucket(q: i64) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    1u8.hash(&mut h);
+    q.hash(&mut h);
+    h.finish()
+}
+
 /// The bucket of `value`: equal by [`structural_eq`] means one bucket.
 fn bucket(value: &Value) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -68,21 +79,95 @@ fn bucket(value: &Value) -> u64 {
     h.finish()
 }
 
+/// Primary bucket inserted into the index for a top-level key or set item.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn primary_bucket(value: &Value) -> u64 {
+    match value {
+        Value::Int(n) if (-3..=3).contains(n) => {
+            float_grid_bucket((*n as f64 * FLOAT_GRID_SCALE).floor() as i64)
+        }
+        Value::Float(f) if f.is_finite() && f.abs() < FLOAT_GRID_LIMIT => {
+            float_grid_bucket((*f * FLOAT_GRID_SCALE).floor() as i64)
+        }
+        _ => bucket(value),
+    }
+}
+
+/// Candidate buckets probed when looking up a top-level key or set item.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn probe_buckets(value: &Value, out: &mut [u64; 3]) -> usize {
+    let q = match value {
+        Value::Int(n) if (-3..=3).contains(n) => {
+            Some((*n as f64 * FLOAT_GRID_SCALE).floor() as i64)
+        }
+        Value::Float(f) if f.is_finite() && f.abs() < FLOAT_GRID_LIMIT => {
+            Some((*f * FLOAT_GRID_SCALE).floor() as i64)
+        }
+        _ => None,
+    };
+    if let Some(q) = q {
+        out[0] = float_grid_bucket(q - 1);
+        out[1] = float_grid_bucket(q);
+        out[2] = float_grid_bucket(q + 1);
+        3
+    } else {
+        out[0] = bucket(value);
+        1
+    }
+}
+
+fn find_in_index<T>(
+    items: &[T],
+    index: &Index,
+    key: &Value,
+    key_of: impl Fn(&T) -> &Value,
+) -> Option<usize> {
+    let mut buckets = [0u64; 3];
+    let count = probe_buckets(key, &mut buckets);
+    // Epsilon equality is not transitive. A query may match entries in
+    // multiple buckets, so choose the earliest inserted matching entry.
+    buckets[..count]
+        .iter()
+        .filter_map(|b| index.get(b))
+        .filter_map(|slot| {
+            slot.iter()
+                .copied()
+                .find(|&i| structural_eq(key_of(&items[i]), key))
+        })
+        .min()
+}
+
 fn feed(value: &Value, h: &mut impl Hasher) {
     match value {
+        Value::Int(n) if (-3..=3).contains(n) => {
+            1u8.hash(h);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        Value::Int(n) if n.unsigned_abs() >= 9_000_000_000_000_000 => {
+            // Int-to-Float promotion can round large integers. Hash the
+            // promoted value so every equal Float reaches the same bucket.
+            2u8.hash(h);
+            (*n as f64).to_bits().hash(h);
+        }
         Value::Int(n) => {
             0u8.hash(h);
             n.hash(h);
         }
-        // A whole number is the `Int` it equals; any other `Float` is in the
-        // one bucket of fractions (see the module's comment).
+        // A whole number is the `Int` it equals; floats below `4.0` share a
+        // coarse bucket in nested values and use neighbor-probed grid buckets
+        // at top level; finite values `>= 4.0` hash uniquely.
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
         Value::Float(f) => {
-            if f.is_finite() && f.fract() == 0.0 && f.abs() < 9.0e15 {
+            if !f.is_finite() {
+                9u8.hash(h);
+            } else if f.abs() < FLOAT_GRID_LIMIT {
+                1u8.hash(h);
+            } else if f.fract() == 0.0 && f.abs() < 9.0e15 {
                 0u8.hash(h);
                 (*f as i64).hash(h);
             } else {
-                1u8.hash(h);
+                2u8.hash(h);
+                f.to_bits().hash(h);
             }
         }
         Value::Bool(b) => {
@@ -133,7 +218,7 @@ type Index = HashMap<u64, Vec<usize>>;
 fn index_of<'a>(keys: impl Iterator<Item = &'a Value>) -> Index {
     let mut index: Index = HashMap::new();
     for (i, k) in keys.enumerate() {
-        index.entry(bucket(k)).or_default().push(i);
+        index.entry(primary_bucket(k)).or_default().push(i);
     }
     index
 }
@@ -149,12 +234,10 @@ impl MapData {
         let mut out: Vec<(Value, Value)> = Vec::with_capacity(pairs.len());
         let mut index: Index = HashMap::new();
         for (k, v) in pairs {
-            let b = bucket(&k);
-            let slot = index.entry(b).or_default();
-            if let Some(&i) = slot.iter().find(|&&i| structural_eq(&out[i].0, &k)) {
+            if let Some(i) = find_in_index(&out, &index, &k, |(ek, _)| ek) {
                 out[i].1 = v;
             } else {
-                slot.push(out.len());
+                index.entry(primary_bucket(&k)).or_default().push(out.len());
                 out.push((k, v));
             }
         }
@@ -169,11 +252,13 @@ impl MapData {
         let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
         let mut index: Index = HashMap::new();
         for (k, item) in keyed {
-            let slot = index.entry(bucket(&k)).or_default();
-            if let Some(&i) = slot.iter().find(|&&i| structural_eq(&groups[i].0, &k)) {
+            if let Some(i) = find_in_index(&groups, &index, &k, |(ek, _)| ek) {
                 groups[i].1.push(item);
             } else {
-                slot.push(groups.len());
+                index
+                    .entry(primary_bucket(&k))
+                    .or_default()
+                    .push(groups.len());
                 groups.push((k, vec![item]));
             }
         }
@@ -209,11 +294,7 @@ impl MapData {
 
     fn position(&self, key: &Value) -> Option<usize> {
         let (pairs, index) = &*self.0;
-        index
-            .get(&bucket(key))?
-            .iter()
-            .copied()
-            .find(|&i| structural_eq(&pairs[i].0, key))
+        find_in_index(pairs, index, key, |(ek, _)| ek)
     }
 
     /// The value of `key`, if it has one.
@@ -229,7 +310,10 @@ impl MapData {
         if let Some(i) = self.position(&key) {
             pairs[i].1 = value;
         } else {
-            index.entry(bucket(&key)).or_default().push(pairs.len());
+            index
+                .entry(primary_bucket(&key))
+                .or_default()
+                .push(pairs.len());
             pairs.push((key, value));
         }
         Self(Arc::new((pairs, index)))
@@ -274,9 +358,11 @@ impl SetData {
         let mut out: Vec<Value> = Vec::with_capacity(items.len());
         let mut index: Index = HashMap::new();
         for item in items {
-            let slot = index.entry(bucket(&item)).or_default();
-            if !slot.iter().any(|&i| structural_eq(&out[i], &item)) {
-                slot.push(out.len());
+            if find_in_index(&out, &index, &item, |x| x).is_none() {
+                index
+                    .entry(primary_bucket(&item))
+                    .or_default()
+                    .push(out.len());
                 out.push(item);
             }
         }
@@ -305,9 +391,7 @@ impl SetData {
     #[must_use]
     pub fn contains(&self, item: &Value) -> bool {
         let (items, index) = &*self.0;
-        index
-            .get(&bucket(item))
-            .is_some_and(|slot| slot.iter().any(|&i| structural_eq(&items[i], item)))
+        find_in_index(items, index, item, |x| x).is_some()
     }
 
     /// The set with `item` in it.
@@ -317,7 +401,10 @@ impl SetData {
             return self.clone();
         }
         let (mut items, mut index) = (*self.0).clone();
-        index.entry(bucket(&item)).or_default().push(items.len());
+        index
+            .entry(primary_bucket(&item))
+            .or_default()
+            .push(items.len());
         items.push(item);
         Self(Arc::new((items, index)))
     }
@@ -350,9 +437,11 @@ impl SetData {
         }
         let (mut items, mut index) = (*self.0).clone();
         for item in other.items() {
-            let slot = index.entry(bucket(item)).or_default();
-            if !slot.iter().any(|&i| structural_eq(&items[i], item)) {
-                slot.push(items.len());
+            if find_in_index(&items, &index, item, |x| x).is_none() {
+                index
+                    .entry(primary_bucket(item))
+                    .or_default()
+                    .push(items.len());
                 items.push(item.clone());
             }
         }
@@ -484,5 +573,89 @@ mod tests {
         // Every key in its own bucket: the index holds one position each.
         assert!(m.0.1.values().all(|slot| slot.len() == 1));
         assert_eq!(m.get(&Value::Int(n - 1)), Some(&Value::Int((n - 1) * 2)));
+    }
+
+    #[test]
+    fn overlapping_float_matches_keep_insertion_order() {
+        let low = Value::Float(0.25 - 0.75 * f64::EPSILON);
+        let high = Value::Float(0.25 + 0.75 * f64::EPSILON);
+        let middle = Value::Float(0.25);
+        assert!(!structural_eq(&low, &high));
+        for (first, second) in [(high.clone(), low.clone()), (low, high)] {
+            let map = MapData::from_pairs(vec![
+                (first.clone(), Value::Int(1)),
+                (second.clone(), Value::Int(2)),
+                (middle.clone(), Value::Int(3)),
+            ]);
+            assert_eq!(map.len(), 2);
+            assert_eq!(map.get(&middle), Some(&Value::Int(3)));
+            assert_eq!(map.get(&second), Some(&Value::Int(2)));
+            assert_eq!(
+                map.set(middle.clone(), Value::Int(4)).pairs()[0].1,
+                Value::Int(4)
+            );
+            let grouped = MapData::grouped(vec![
+                (first.clone(), Value::Int(1)),
+                (second.clone(), Value::Int(2)),
+                (middle.clone(), Value::Int(3)),
+            ]);
+            assert_eq!(
+                grouped.get(&middle),
+                Some(&Value::List(vec![Value::Int(1), Value::Int(3)]))
+            );
+            let set = SetData::from_items(vec![first, second, middle.clone()]);
+            assert_eq!(set.len(), 2);
+            let (items, index) = &*set.0;
+            assert_eq!(find_in_index(items, index, &middle, |x| x), Some(0));
+        }
+    }
+
+    #[test]
+    fn large_integer_promotion_uses_the_same_bucket() {
+        for n in [
+            9_000_000_000_000_000_i64,
+            9_007_199_254_740_993,
+            i64::MAX,
+            i64::MIN,
+        ] {
+            let integer = Value::Int(n);
+            #[allow(clippy::cast_precision_loss)]
+            let float = Value::Float(n as f64);
+            assert!(structural_eq(&integer, &float));
+            let map = MapData::from_pairs(vec![(integer.clone(), Value::Bool(true))]);
+            assert_eq!(map.get(&float), Some(&Value::Bool(true)));
+            let nested = MapData::from_pairs(vec![(Value::List(vec![integer]), Value::Bool(true))]);
+            assert_eq!(
+                nested.get(&Value::List(vec![float])),
+                Some(&Value::Bool(true))
+            );
+        }
+    }
+
+    #[test]
+    fn float_bucket_boundaries_preserve_epsilon_equality_and_scale() {
+        let step = 1.0 / FLOAT_GRID_SCALE;
+        let edge = 1024.0 * step;
+        let set = SetData::from_items(vec![
+            Value::Float(0.0),
+            Value::Int(1),
+            Value::Float(edge - 1e-17),
+            Value::Float(2.0),
+            Value::Float(4.0),
+        ]);
+        assert!(set.contains(&Value::Float(-0.0)));
+        assert!(set.contains(&Value::Float(1e-17)));
+        assert!(set.contains(&Value::Float(1.0 - f64::EPSILON * 0.5)));
+        assert!(set.contains(&Value::Float(edge + 1e-17)));
+        assert!(set.contains(&Value::Float(2.0 - f64::EPSILON * 0.5)));
+        assert!(!set.contains(&Value::Float(4.0 - 2.0 * f64::EPSILON)));
+
+        let items: Vec<Value> = (0..40_000)
+            .map(|i| Value::Float(f64::from(i) * 0.000_07 + 0.123_45))
+            .collect();
+        let big = SetData::from_items(items);
+        assert_eq!(big.len(), 40_000);
+        assert!(big.0.1.len() > 10_000, "expected spread float buckets");
+        assert!(big.contains(&Value::Float(39_999.0 * 0.000_07 + 0.123_45)));
     }
 }

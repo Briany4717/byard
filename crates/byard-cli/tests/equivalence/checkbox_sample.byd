@@ -1,0 +1,4 @@
+//# toggle: 0
+View Main() {
+    Checkbox #[indeterminate: true]
+}

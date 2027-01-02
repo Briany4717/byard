@@ -13,7 +13,11 @@ use super::{Interpreter, RenderNode};
 use crate::Symbol;
 use crate::diagnostics::Span;
 use crate::interp::env::{Captured, Scope, SignalId, Value};
+use crate::interp::reactive::ScopeId;
 use crate::parser::ast::{Attr, AttrKind, Expr, Member};
+use byard_core::controls::scroll::{
+    DEFAULT_ROW_HEIGHT, OFFSET_SLACK, RowMetrics, can_scroll, offset_limit, scrolled,
+};
 
 /// RFC-0021 pull-to-refresh geometry, in logical px. The pull region resists with
 /// a diminishing-returns curve that asymptotes to [`PULL_MAX`]; releasing past
@@ -65,8 +69,14 @@ pub(super) struct ScrollTarget {
     /// Viewport rect in logical screen px (the wheel/drag hit region), as far
     /// as the views around it show it.
     pub(super) rect: crate::interp::intrinsics::Rect,
+    /// Whether it takes the pointer only where something it holds is (`input:
+    /// content`), which [`Interpreter::scroll_pieces`] says.
+    pub(super) content_only: bool,
     /// The whole viewport, wherever the views around it have put it.
     pub(super) view: crate::interp::intrinsics::Rect,
+    /// What moves it on its way to the window, if anything does: a drag is
+    /// measured before that.
+    pub(super) frame: Option<byard_core::frame::Transform>,
     /// The offsets the content was drawn at.
     pub(super) drawn_at: (f32, f32),
     /// The target of the scroll view around this one.
@@ -102,6 +112,58 @@ pub(super) struct ScrollTarget {
     pub(super) refreshing_sig: Option<SignalId>,
 }
 
+/// Something a wheel may turn, where it was drawn. What is drawn over the rest
+/// comes after it, so the last one under the pointer is the one it is on.
+pub(super) struct WheelStop {
+    area: HitArea,
+    pub(super) turns: WheelTurns,
+    /// The scroll view it is, or the one around it, by its place in
+    /// [`Interpreter::scroll_targets`].
+    pub(super) view: Option<usize>,
+}
+
+/// What a wheel turns in a [`WheelStop`].
+pub(super) enum WheelTurns {
+    /// The scroll view it is.
+    View,
+    /// A multiline field's text, while it can still move that way (RFC-0064).
+    Field(Box<super::editing::FieldHandle>),
+    /// A code editor's, likewise (RFC-0079).
+    #[cfg_attr(not(feature = "code-editor"), allow(dead_code))]
+    Code(super::WheelHandler),
+    /// Nothing, nor anything under it: a modal overlay covers the window.
+    Nothing,
+}
+
+/// Where something takes the pointer: a rect in the space it is laid out in,
+/// what moves that on its way to the window, and the viewports that cut it.
+#[derive(Clone, Copy)]
+pub(super) struct HitArea {
+    pub(super) rect: crate::interp::intrinsics::Rect,
+    pub(super) frame: Option<byard_core::frame::Transform>,
+    pub(super) clip: Option<u32>,
+}
+
+/// The last of `stops` under `pos`, which is the one drawn over the others.
+fn topmost<'a>(
+    interp: &Interpreter,
+    stops: &'a [WheelStop],
+    pos: (f32, f32),
+) -> Option<&'a WheelStop> {
+    stops.iter().rev().find(|stop| {
+        let HitArea { rect, frame, clip } = stop.area;
+        interp.router.hits_in_frame(rect, frame, clip, pos)
+            && !stop.view.is_some_and(|index| {
+                matches!(stop.turns, WheelTurns::View)
+                    && interp
+                        .scroll_targets
+                        .get(index)
+                        .is_some_and(|t| t.content_only)
+                    && !interp.target_holds(index, pos)
+            })
+    })
+}
+
 /// An in-flight smooth snap (RFC-0021 §2): a spring driving one `ScrollView`
 /// axis's offset signal to an exact page boundary. Seeded when scrolling settles
 /// (drag release or scroll-quiet), advanced each `render` from the shared engine
@@ -132,10 +194,20 @@ pub(super) struct WindowSpec {
     pub(super) start: usize,
     /// One past the last materialised row (`start..end` is the live slice).
     pub(super) end: usize,
-    /// Fixed per-row extent in logical px (spacing folded in).
+    /// Estimated per-row extent in logical px.
     pub(super) row_height: f32,
-    /// Total row count, so the trailing spacer covers `n − end` rows.
+    /// Leading spacer height covering rows `0..start`.
+    pub(super) top_spacer: f32,
+    /// Trailing spacer height covering rows `end..n`.
+    pub(super) bottom_spacer: f32,
+    /// Total row count.
     pub(super) n: usize,
+    /// Owning `ScrollView` element uid for row metric lookup.
+    pub(super) scroll_uid: u32,
+    /// Vertical scroll offset used to compute this window.
+    pub(super) offset_y: f32,
+    /// Signal backing vertical scroll offset, when writable.
+    pub(super) offset_y_sig: Option<SignalId>,
 }
 
 impl WindowSpec {
@@ -154,6 +226,12 @@ impl WindowSpec {
 pub(super) struct RecycledRows {
     pub(super) window: Option<WindowSpec>,
     pub(super) indices: Vec<SignalId>,
+    /// Last `Scope::changed` sequence for which a stateless keyed list was
+    /// checked for duplicate keys. `None` while unchecked or unkeyed.
+    pub(super) keyed_seq: Option<u64>,
+    /// Deduplicated source indices when a stateless keyed `for` contains
+    /// duplicate keys; `None` when every key is unique (`O(visible)` fast path).
+    pub(super) unique_rows: Option<Vec<usize>>,
 }
 
 /// Shifts a hit rect by the accumulated scroll displacement and clips it to
@@ -170,6 +248,21 @@ pub(super) fn shifted_rect(
 }
 
 impl Interpreter {
+    /// Viewport clip to pass to [`scrolled_hit_rect`] for a hit region in the
+    /// current router frame. When the region carries a non-identity transform
+    /// frame, the router's `HitClip` stack clips the pointer in the clip's own
+    /// frame instead of intersecting local coordinates with a window-space rect.
+    pub(super) fn hit_clip_rect(
+        &self,
+        cull_clip: Option<byard_core::frame::Rect>,
+    ) -> Option<byard_core::frame::Rect> {
+        if self.router.current_frame().is_some() {
+            None
+        } else {
+            cull_clip
+        }
+    }
+
     /// Tells the router where element `elem` is drawn when its hit area was
     /// grown past it (RFC-0003 E8), moved and clipped as its hit area is, so
     /// that a neighbour's grown area does not take a press on it. An element
@@ -185,8 +278,9 @@ impl Interpreter {
         if let Some(elem) = elem
             && (rect.w < HIT_MIN || rect.h < HIT_MIN)
         {
+            let clip = self.hit_clip_rect(viewport);
             self.router
-                .note_bounds(elem, scrolled_hit_rect(rect, shift, viewport));
+                .note_bounds(elem, scrolled_hit_rect(rect, shift, clip));
         }
     }
 }
@@ -228,6 +322,8 @@ pub(super) struct ScrollDragAxis {
 pub(super) struct ScrollDrag {
     /// Pointer position at the press, in logical screen px.
     pub(super) start_pos: (f32, f32),
+    /// The ancestor transform of the dragged `ScrollView`, if any.
+    pub(super) frame: Option<byard_core::frame::Transform>,
     /// Horizontal axis, present when `offset.x` is a writable `var`.
     pub(super) x: Option<ScrollDragAxis>,
     /// Vertical axis, present when `offset.y` is a writable `var`.
@@ -328,17 +424,35 @@ impl Interpreter {
         }
     }
 
-    /// How far a `ScrollView` moves on each axis, given how much more content
-    /// there is than room. An axis nothing moves goes nowhere: what sticks out
-    /// of a list at its side is cut, not scrolled to.
-    pub(super) fn scroll_reach(&self, attrs: &[Attr], over: (f32, f32)) -> (f32, f32) {
+    /// Report the offset actually drawn, even before the bound variable
+    /// catches up with a shorter list at the end of this frame.
+    pub(super) fn scroll_access(
+        &self,
+        attrs: &[Attr],
+        at: (f32, f32),
+        content: (f32, f32),
+        room: (f32, f32),
+    ) -> byard_core::access::AccessValue {
         let (sig_x, sig_y) = self.resolve_offset_sigs(attrs);
-        let (x, y) = scroll_axes(attrs);
-        let reach = |along: bool, over: f32| if along { over.max(0.0) } else { 0.0 };
-        (
-            reach(x || sig_x.is_some(), over.0),
-            reach(y || sig_y.is_some(), over.1),
-        )
+        let (horizontal, vertical) = scroll_axes(attrs);
+        let axis = |at: f32, content: f32, room: f32, enabled: bool, bound: bool| {
+            let max = if enabled || bound {
+                (content - room).max(0.0)
+            } else {
+                0.0
+            };
+            (
+                if bound && content > 0.0 {
+                    at.min(max)
+                } else {
+                    at
+                },
+                max,
+            )
+        };
+        let (x, max_x) = axis(at.0, content.0, room.0, horizontal, sig_x.is_some());
+        let (y, max_y) = axis(at.1, content.1, room.1, vertical, sig_y.is_some());
+        byard_core::access::AccessValue::Scroll { x, y, max_x, max_y }
     }
 
     /// The signals backing a `ScrollView`'s `offset.x` and `offset.y` (RFC-0005),
@@ -400,13 +514,10 @@ impl Interpreter {
     /// offset within one render, identically in build and render.
     pub(super) fn scroll_window(
         &mut self,
+        sv_uid: u32,
         sv_attrs: &[Attr],
         child_count: usize,
     ) -> Option<WindowSpec> {
-        // Overscan rows on each side keep a row that is only partly scrolled into
-        // view fully materialised, and hide the one-frame lag between an input
-        // and the re-render that follows it.
-        const OVERSCAN: usize = 2;
         if self.eval_bool_prop(sv_attrs, "windowed") != Some(true) {
             return None;
         }
@@ -419,11 +530,11 @@ impl Interpreter {
         ) {
             return None;
         }
-        #[allow(clippy::cast_precision_loss)]
-        let row_height = self.eval_px_prop(sv_attrs, "row_height").unwrap_or(0.0);
-        if !row_height.is_finite() || row_height <= 0.0 {
-            return None;
-        }
+        let row_height = if sv_attrs.iter().any(|a| a.name.as_str() == "row_height") {
+            self.eval_px_prop(sv_attrs, "row_height").unwrap_or(0.0)
+        } else {
+            DEFAULT_ROW_HEIGHT
+        };
         // The rows to build are chosen before layout has run, so the viewport's
         // own height is not known yet. An explicit `height` is exact. Without
         // one the view's size comes from `grow`, its parent, or min/max, none
@@ -435,20 +546,49 @@ impl Interpreter {
             .eval_px_prop(sv_attrs, "height")
             .unwrap_or(self.viewport.1);
         let (_, offset_y) = self.resolve_axis_pair(sv_attrs, "offset", (0.0, 0.0));
-
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let first = (offset_y / row_height).floor().max(0.0) as usize;
-        let start = first.saturating_sub(OVERSCAN).min(child_count);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let span = ((viewport_h / row_height).ceil() as usize).saturating_add(2 * OVERSCAN + 1);
-        let end = start.saturating_add(span).min(child_count);
+        let (_, offset_y_sig) = self.resolve_offset_sigs(sv_attrs);
+        let seq = self.frame_seq;
+        let entry = self
+            .row_metrics
+            .entry(sv_uid)
+            .or_insert_with(|| (RowMetrics::new(row_height, child_count), seq));
+        entry.1 = seq;
+        entry.0.sync(row_height, child_count);
+        let win = entry.0.window(offset_y, viewport_h)?;
         Some(WindowSpec {
             recycled: false,
-            start,
-            end,
+            start: win.range.start,
+            end: win.range.end,
             row_height,
+            top_spacer: win.top_spacer,
+            bottom_spacer: win.bottom_spacer,
             n: child_count,
+            scroll_uid: sv_uid,
+            offset_y,
+            offset_y_sig,
         })
+    }
+
+    /// Feeds laid-out heights of the visible slice back into `RowMetrics` and
+    /// preserves the scroll anchor when rows strictly above the viewport change
+    /// height.
+    pub(super) fn record_measured_rows(&mut self, win: WindowSpec, heights: &[f32]) {
+        let Some((metrics, seen)) = self.row_metrics.get_mut(&win.scroll_uid) else {
+            return;
+        };
+        *seen = self.frame_seq;
+        let (changed, anchor_shift) = metrics.record_batch(win.start, win.offset_y, heights);
+        if !changed {
+            return;
+        }
+        self.retained.invalidated = true;
+        self.any_active = true;
+        if anchor_shift.abs() > 0.5
+            && let Some(sig) = win.offset_y_sig
+        {
+            let next = (self.peek_scroll(sig) + anchor_shift).max(0.0);
+            self.write_scroll(sig, next);
+        }
     }
 
     /// The transform a `ScrollView` child is drawn under: the one it inherits
@@ -537,8 +677,8 @@ impl Interpreter {
             AttrKind::Prop { value } if a.name.as_str() == "snap_spring" => Some(value),
             _ => None,
         })?;
-        match crate::interp::anim::resolve_curve_in(value, Some(&self.theme)) {
-            Ok(curve) => Some(pack_curve(curve)),
+        match self.motion_spec(value) {
+            Ok(spec) => Some(pack_curve(spec.curve)),
             Err(e) => {
                 self.errors.push(e);
                 None
@@ -575,22 +715,175 @@ impl Interpreter {
         }
     }
 
+    /// Whether the `index`th scroll view takes the pointer at `at`: inside its
+    /// rectangle and, with `input: content`, on something it holds.
+    pub(super) fn target_holds(&self, index: usize, at: (f32, f32)) -> bool {
+        let holds = |r: &crate::interp::intrinsics::Rect| {
+            at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h
+        };
+        self.scroll_targets
+            .get(index)
+            .is_some_and(|t| holds(&t.rect) && !t.content_only)
+            || self
+                .scroll_pieces
+                .iter()
+                .any(|(of, r)| *of == index && holds(r))
+    }
+
+    /// Where the scroll views of the surface take the pointer.
+    pub(super) fn scrolling_rects(
+        &self,
+    ) -> impl Iterator<Item = crate::interp::intrinsics::Rect> + '_ {
+        let whole = self.scroll_targets.iter().filter(|t| !t.content_only);
+        whole
+            .map(|t| t.rect)
+            .chain(self.scroll_pieces.iter().map(|(_, r)| *r))
+    }
+
+    /// Notes that what is at `rect` of the layout is a piece of the `input:
+    /// content` view around it, and that what is inside it is that piece.
+    pub(super) fn note_piece(
+        &mut self,
+        rect: byard_core::frame::Rect,
+        transform: &byard_core::frame::Transform,
+        cull_clip: Option<byard_core::frame::Rect>,
+    ) {
+        let Some(target) = self.piece_of.take() else {
+            return;
+        };
+        let drawn = transform.bounds_of(rect);
+        let drawn =
+            crate::interp::intrinsics::Rect::new(drawn.x, drawn.y, drawn.width, drawn.height);
+        let shown = scrolled_hit_rect(drawn, (0.0, 0.0), cull_clip);
+        if shown.w > 0.0 && shown.h > 0.0 {
+            self.scroll_pieces.push((target, shown));
+        }
+    }
+
     /// Whether a wheel of `(dx, dy)` pixels would move `t` on one of its
     /// axes: not already at that end of its travel.
     pub(super) fn can_nudge(&self, t: &ScrollTarget, dx: f32, dy: f32) -> bool {
         let moves = |axis: Option<ScrollAxis>, delta: f32| {
-            axis.is_some_and(|a| {
-                let at = self.peek_scroll(a.sig);
-                ((at - delta).clamp(0.0, a.max) - at).abs() > 0.01
-            })
+            axis.is_some_and(|a| can_scroll(self.scrolled(a), delta, a.max))
         };
         moves(t.x, dx) || moves(t.y, dy)
+    }
+
+    /// Where `rect` takes the pointer, being what is registered right now.
+    pub(super) fn hit_area(&self, rect: crate::interp::intrinsics::Rect) -> HitArea {
+        HitArea {
+            rect,
+            frame: self.router.current_frame(),
+            clip: self.router.current_clip(),
+        }
+    }
+
+    /// Notes that a wheel over `area` turns `turns`, over all that was noted
+    /// before it. A scroll view is noted just before its target is.
+    pub(super) fn note_wheel(&mut self, area: HitArea, turns: WheelTurns) {
+        if !self.router.accepts_wheel() {
+            return;
+        }
+        let view = match turns {
+            WheelTurns::View => Some(self.scroll_targets.len()),
+            WheelTurns::Field(_) | WheelTurns::Code(_) => self.scroll_parent,
+            WheelTurns::Nothing => None,
+        };
+        self.wheel_stops.push(WheelStop { area, turns, view });
+    }
+
+    /// What a wheel at `pos` is on.
+    pub(super) fn wheel_stop_at(&self, pos: (f32, f32)) -> Option<&WheelStop> {
+        topmost(self, &self.wheel_stops, pos)
+    }
+
+    /// The scroll view a press at `pos` is in.
+    pub(super) fn scroll_view_at(&self, pos: (f32, f32)) -> Option<ScrollTarget> {
+        let view = self.wheel_stop_at(pos)?.view?;
+        self.scroll_targets.get(view).copied()
+    }
+
+    /// The first of scroll view `view` and those around it that a wheel of
+    /// `(dx, dy)` pixels would move.
+    pub(super) fn turnable(&self, view: Option<usize>, dx: f32, dy: f32) -> Option<ScrollTarget> {
+        let at = |view: Option<usize>| view.and_then(|i| self.scroll_targets.get(i));
+        std::iter::successors(at(view), |t| at(t.parent))
+            .find(|t| self.can_nudge(t, dx, dy))
+            .copied()
+    }
+
+    /// Gives a wheel of `(dx, dy)` pixels at `pos` to the text it is on, if
+    /// that can still move that way. Otherwise returns the scroll view that
+    /// moves: the innermost that can, or the innermost there is, which has
+    /// nothing to do but is the one the wheel is for.
+    pub(super) fn turn_wheel(
+        &mut self,
+        pos: (f32, f32),
+        (dx, dy): (f32, f32),
+        mods: byard_core::KeyModifiers,
+    ) -> Option<ScrollTarget> {
+        // The text is written through the context, so the stop is not looked
+        // at inside of `self` meanwhile.
+        let stops = std::mem::take(&mut self.wheel_stops);
+        let stop = topmost(self, &stops, pos);
+        let turned = match stop.map(|stop| &stop.turns) {
+            // Sideways with Shift held.
+            Some(WheelTurns::Code(turn)) if mods.shift && dx == 0.0 => {
+                turn(&mut self.ctx, (dy, 0.0), mods)
+            }
+            Some(WheelTurns::Code(turn)) => turn(&mut self.ctx, (dx, dy), mods),
+            Some(WheelTurns::Field(field)) => field.scroll_text(&mut self.ctx, dy),
+            Some(WheelTurns::View | WheelTurns::Nothing) | None => false,
+        };
+        let view = stop.and_then(|stop| stop.view).filter(|_| !turned);
+        self.wheel_stops = stops;
+        self.turnable(view, dx, dy)
+            .or_else(|| view.and_then(|i| self.scroll_targets.get(i)).copied())
+    }
+
+    /// How far along `axis` its view is: what the `var` says, or the end of
+    /// what the view holds when that is nearer.
+    pub(super) fn scrolled(&self, axis: ScrollAxis) -> f32 {
+        self.peek_scroll(axis.sig).min(axis.max)
+    }
+
+    /// Where a view of `content` in `room` is drawn when its offset is
+    /// `at`: there, but never past the end of what it holds.
+    pub(super) fn drawn_offset(&mut self, sig: SignalId, at: f32, content: f32, room: f32) -> f32 {
+        let end = offset_limit(content, room);
+        self.scroll_ends.push((sig, end));
+        if self.peek_scroll(sig) > end {
+            at.min(end)
+        } else {
+            at
+        }
+    }
+
+    /// Brings each offset's `var` back to the end, once a frame is drawn, when
+    /// what the views hold got shorter than that. Two views may share one, as
+    /// a table's head and its body do, and then it is the end of the longer.
+    pub(super) fn hold_offsets_to_the_end(&mut self) {
+        for index in 0..self.scroll_ends.len() {
+            let (sig, limit) = self.scroll_ends[index];
+            let at = self.peek_scroll(sig);
+            // Only look for a longer sibling when this viewport would clamp.
+            if at <= limit + OFFSET_SLACK {
+                continue;
+            }
+            let ends = self.scroll_ends.iter().filter(|(other, _)| *other == sig);
+            let end = ends.fold(0.0, |far: f32, (_, end)| far.max(*end));
+            if at > end + OFFSET_SLACK {
+                self.write_scroll(sig, end);
+                // Whoever reads it is drawn again.
+                self.any_active = true;
+            }
+        }
     }
 
     /// Nudges one scroll axis by `delta` logical px (wheel/trackpad), clamped to
     /// `[0, max]`. A forward delta reveals earlier content, so the offset shrinks.
     pub(super) fn nudge_scroll(&mut self, axis: ScrollAxis, delta: f32) {
-        let next = (self.peek_scroll(axis.sig) - delta).clamp(0.0, axis.max);
+        let next = scrolled(self.scrolled(axis), delta, axis.max);
         self.write_scroll(axis.sig, next);
     }
 
@@ -887,22 +1180,9 @@ impl Interpreter {
 
     /// On drag release, snap the `ScrollView` under the press point (RFC-0021).
     pub(super) fn snap_scroll_on_release(&mut self, start_pos: (f32, f32)) {
-        let (px, py) = start_pos;
-        let Some(t) = self
-            .scroll_targets
-            .iter()
-            .rev()
-            .find(|t| {
-                px >= t.rect.x
-                    && px < t.rect.x + t.rect.w
-                    && py >= t.rect.y
-                    && py < t.rect.y + t.rect.h
-            })
-            .copied()
-        else {
-            return;
-        };
-        self.begin_snap(&t);
+        if let Some(t) = self.scroll_view_at(start_pos) {
+            self.begin_snap(&t);
+        }
     }
 
     /// Reflects `page` for every scroll target after this tick's scroll writes
@@ -1038,7 +1318,7 @@ impl Interpreter {
         let is_int = matches!(self.peek(axis.sig), Value::Int(_));
         ScrollDragAxis {
             sig: axis.sig,
-            start_offset: self.peek_scroll(axis.sig),
+            start_offset: self.scrolled(axis),
             max: axis.max,
             is_int,
         }
@@ -1048,7 +1328,7 @@ impl Interpreter {
     /// content follows the pointer, so the offset is the press offset minus the
     /// travel, clamped to `[0, max]` (RFC-0005 drag-to-scroll).
     pub(super) fn write_drag_axis(&mut self, axis: ScrollDragAxis, travel: f32) {
-        let next = (axis.start_offset - travel).clamp(0.0, axis.max);
+        let next = scrolled(axis.start_offset, travel, axis.max);
         let value = if axis.is_int {
             #[allow(clippy::cast_possible_truncation)]
             Value::Int(next.round() as i64)
@@ -1310,7 +1590,6 @@ impl Interpreter {
             return;
         };
         if name.as_str() == "Column"
-            && self.for_pools[*pool].keyed.is_none()
             && attrs.iter().any(|a| a.name.as_str() == "windowed")
             && self.reusable_body(&self.for_pools[*pool].body, true, &mut 128)
         {
@@ -1318,10 +1597,69 @@ impl Interpreter {
         }
     }
 
+    /// Scans a stateless keyed list once per list mutation so duplicate keys
+    /// are reported and skipped while scrolling stays `O(visible)`.
+    fn check_stateless_keys(&mut self, pool: usize, list: ScopeId, seq: u64, len: usize) -> bool {
+        use super::layout::{KeyRepr, key_text};
+        use crate::diagnostics::CompileError;
+        use rustc_hash::{FxBuildHasher, FxHashSet};
+
+        let Some(mut keyed) = self.for_pools[pool].keyed.take() else {
+            return false;
+        };
+        let Some(mut key_fn) = keyed.key_fn.take() else {
+            self.for_pools[pool].keyed = Some(keyed);
+            return false;
+        };
+        let key_item = keyed.key_item;
+        let key_span = keyed.key_span;
+        let mut seen: FxHashSet<KeyRepr> = FxHashSet::with_capacity_and_hasher(len, FxBuildHasher);
+        let mut live: Vec<usize> = Vec::new();
+        let mut has_dups = false;
+        for i in 0..len {
+            let Some(mut snap) = self.ctx.list_row_snapshot(list, i) else {
+                continue;
+            };
+            self.ctx.swap_row(key_item, &mut snap);
+            let repr = KeyRepr::of(&key_fn(&mut self.ctx));
+            self.ctx.swap_row(key_item, &mut snap);
+            if let Some(dup) = seen.replace(repr) {
+                let key = key_text(&dup);
+                let already = self.errors.iter().any(|e| {
+                    matches!(e, CompileError::DuplicateForKey { span, key: k }
+                        if *span == key_span && *k == key)
+                });
+                if !already {
+                    self.errors.push(CompileError::DuplicateForKey {
+                        span: key_span,
+                        key,
+                    });
+                }
+                if !has_dups {
+                    has_dups = true;
+                    live.extend(0..i);
+                }
+            } else if has_dups {
+                live.push(i);
+            }
+        }
+        keyed.key_fn = Some(key_fn);
+        self.for_pools[pool].keyed = Some(keyed);
+        let next = has_dups.then_some(live);
+        let Some(rows) = &mut self.for_pools[pool].recycling else {
+            return false;
+        };
+        let changed = rows.unique_rows != next;
+        rows.unique_rows = next;
+        rows.keyed_seq = Some(seq);
+        changed
+    }
+
     /// Choose the slice before lowering rows. Layout and paint must use
     /// this exact window, even when adjacent items have equal values.
     pub(super) fn prepare_row_window(
         &mut self,
+        sv_uid: u32,
         attrs: &[Attr],
         children: &[RenderNode],
         env: Option<&Captured>,
@@ -1338,26 +1676,63 @@ impl Interpreter {
         // A screen lowered in the middle of a frame has its rows made in it. How
         // many there are has to be known here, or every one of them is made.
         self.ctx.compute_first(*list);
-        let window = if !self.has_surfaces()
-            && let Some(Value::List(items)) = self.ctx.binding_ref(*list)
-        {
-            let count = items.len();
+        let base = self.env.len();
+        self.env.restore(env);
+        let active = !self.has_surfaces()
+            && self.eval_bool_prop(attrs, "windowed") == Some(true)
+            && !matches!(Self::enum_prop(attrs, "axis"), Some("horizontal" | "both"));
+        self.env.truncate(base);
+        let raw_len = if active {
+            match self.ctx.binding_ref(*list) {
+                Some(Value::List(items)) => Some(items.len()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let mut keys_changed = false;
+        let window = if let Some(raw_len) = raw_len {
+            let count = if self.for_pools[*pool].keyed.is_some() {
+                let seq = self.ctx.scope_changed(*list);
+                let needs_check = self.for_pools[*pool]
+                    .recycling
+                    .as_ref()
+                    .is_some_and(|r| r.keyed_seq != Some(seq));
+                if needs_check {
+                    keys_changed = self.check_stateless_keys(*pool, *list, seq, raw_len);
+                }
+                self.for_pools[*pool]
+                    .recycling
+                    .as_ref()
+                    .and_then(|r| r.unique_rows.as_ref())
+                    .map_or(raw_len, Vec::len)
+            } else {
+                raw_len
+            };
             let base = self.env.len();
             self.env.restore(env);
-            let window = self.scroll_window(attrs, count).map(|w| WindowSpec {
-                recycled: true,
-                ..w
-            });
+            let window = self
+                .scroll_window(sv_uid, attrs, count)
+                .map(|w| WindowSpec {
+                    recycled: true,
+                    ..w
+                });
             self.env.truncate(base);
             window
         } else {
             None
         };
+        let was_windowed = self.for_pools[*pool]
+            .recycling
+            .as_ref()
+            .is_some_and(|r| r.window.is_some());
+        let now_windowed = window.is_some();
+        self.reset_keyed_transition(*pool, was_windowed, now_windowed);
         let Some(rows) = &mut self.for_pools[*pool].recycling else {
             return false;
         };
         if rows.window == window {
-            return false;
+            return keys_changed;
         }
         rows.window = window;
         let start = window.map_or(0, |w| w.start);
@@ -1388,6 +1763,7 @@ impl Interpreter {
 
     pub(super) fn list_window(
         &mut self,
+        sv_uid: u32,
         attrs: &[Attr],
         rows: &[RenderNode],
         pools: super::layout::Pools<'_>,
@@ -1398,7 +1774,7 @@ impl Interpreter {
         {
             return Some(window);
         }
-        self.scroll_window(attrs, count)
+        self.scroll_window(sv_uid, attrs, count)
     }
 }
 

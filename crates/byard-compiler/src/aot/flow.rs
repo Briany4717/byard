@@ -9,10 +9,15 @@ use super::{Failure, LetCode};
 use crate::Span;
 use std::collections::BTreeSet;
 
+pub(super) struct Write {
+    slot: usize,
+    field: Option<usize>,
+}
+
 #[derive(Default)]
 pub(super) struct Flow {
     /// The slots written, in order, as the ids of their code.
-    written: Vec<usize>,
+    written: Vec<Write>,
     /// Each `let` worked out again in a block that is still open, with how
     /// many writes there were by then. The last entry of a `let` counts.
     refreshed: Vec<(usize, usize)>,
@@ -30,13 +35,26 @@ impl Flow {
     /// The flow of a handler that begins after the slot `written` was written.
     pub fn after(written: Option<&Value>) -> Self {
         Self {
-            written: written.map(|slot| slot.code).into_iter().collect(),
+            written: written
+                .map(|slot| Write {
+                    slot: slot.code,
+                    field: None,
+                })
+                .into_iter()
+                .collect(),
             ..Self::default()
         }
     }
 
     pub fn write(&mut self, slot: usize) {
-        self.written.push(slot);
+        self.written.push(Write { slot, field: None });
+    }
+
+    pub fn write_field(&mut self, slot: usize, field: usize) {
+        self.written.push(Write {
+            slot,
+            field: Some(field),
+        });
     }
 
     pub fn open(&self) -> Mark {
@@ -53,12 +71,12 @@ impl Flow {
     /// Ends the first branch of a choice that began at `mark` and begins the
     /// second, which never runs after it. Gives what the first one wrote, for
     /// [`Self::join`] to add once both are done.
-    pub fn other_branch(&mut self, mark: Mark) -> Vec<usize> {
+    pub fn other_branch(&mut self, mark: Mark) -> Vec<Write> {
         self.close(mark);
         self.written.split_off(mark.written)
     }
 
-    pub fn join(&mut self, written: Vec<usize>) {
+    pub fn join(&mut self, written: Vec<Write>) {
         self.written.extend(written);
     }
 
@@ -99,9 +117,15 @@ impl Flow {
     /// Whether a slot that `code` reads was written after the first `seen`
     /// writes.
     fn wrote(&self, seen: usize, code: &str, x: &Expressions<'_>) -> bool {
-        self.written[seen..]
-            .iter()
-            .any(|&slot| mentions(code, x.code_by_id(slot)))
+        self.written[seen..].iter().any(|write| {
+            let slot = x.code_by_id(write.slot);
+            if let Some(field) = write.field
+                && let Some(read) = direct_field(code, slot)
+            {
+                return read == field;
+            }
+            mentions(code, slot)
+        })
     }
 
     /// Whether the slot `value` is read from was written since `mark`.
@@ -117,6 +141,16 @@ impl Flow {
             .find(|(id, _)| *id == let_id)
             .map_or(0, |&(_, seen)| seen)
     }
+}
+
+/// Recognize only a direct record projection as emitted by the expression
+/// compiler. A whole-record read or a more complex expression stays conservative.
+fn direct_field(code: &str, slot: &str) -> Option<usize> {
+    code.strip_prefix('(')?
+        .strip_prefix(slot)?
+        .strip_prefix(").f")?
+        .parse()
+        .ok()
 }
 
 /// Whether `code` names `name`, and not only a longer name that holds it.

@@ -1283,12 +1283,7 @@ impl FsProvider {
 
 impl PackageProvider for FsProvider {
     fn contract_writer(&self) -> Option<byard_compiler::resolve::ContractWriter> {
-        Some(|api| {
-            (
-                crate::controllers::digest(api),
-                crate::controllers::text(api),
-            )
-        })
+        Some(crate::controllers::written)
     }
 
     fn controllers(
@@ -1539,6 +1534,13 @@ pub fn project_source_files(manifest: &Manifest) -> Result<Vec<SourceFile>, Proj
         .into_iter()
         .map(|(name, path)| {
             let source = std::fs::read_to_string(&path).map_err(|e| ProjectError::io(&path, e))?;
+            let source = match &manifest.words {
+                Some(words) => match words.put_in(&source) {
+                    std::borrow::Cow::Borrowed(_) => source,
+                    std::borrow::Cow::Owned(changed) => changed,
+                },
+                None => source,
+            };
             Ok(SourceFile { name, source })
         })
         .collect()
@@ -1667,12 +1669,14 @@ mod tests {
             system: crate::manifest::SystemConfig::default(),
             desktop: None,
             watch_files: Vec::new(),
+            words: None,
             native_views: Vec::new(),
             platform_views: Vec::new(),
             icon: None,
             bundle: crate::manifest::BundleConfig::default(),
             edition: byard_compiler::edition::Edition::BASELINE,
             allowed_lints: Vec::new(),
+            controllers: Vec::new(),
         };
         let (program, provider) = resolve_project(&manifest).unwrap();
         assert!(program.errors.is_empty(), "{:?}", program.errors);

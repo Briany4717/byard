@@ -1,0 +1,46 @@
+// How an element looks while the pointer, a press or the keyboard is on it,
+// while it is disabled, selected or not valid, and while its window is wide.
+//# hover: 60 40
+//# hold: 60 40
+//# release: 60 40
+//# key: Tab
+//# key: Tab
+//# key: Space
+//# tap: Turn
+//# window: width=500
+//# window: width=1100 height=300
+View Main() {
+    var n = 0
+    var off = false
+    let press = style {
+        bg: 0x203040, radius: 6, p: 8,
+        on hover { bg: 0x304050 }
+        on pressed { bg: 0x405060, p: 12, opacity: 0.8 }
+        on hover+pressed { radius: 14 }
+        on focus_visible { border: 0xFFCC00, border_width: 2 }
+        on disabled { opacity: 0.4 }
+    }
+    let wide = style {
+        gap: 4,
+        on width >= 600 { gap: 16, p: (horizontal: 20) }
+        on height < 400 { gap: 1 }
+        on width < 600 { pt: 9 }
+    }
+    let words = style {
+        color: 0x808080,
+        on selected { color: 0xFFFFFF, size: 22 }
+        on invalid { color: 0xFF4040, weight: 700 }
+    }
+    let green = words merge style { on pressed { color: 0x00FF00 } }
+    Column #[..wide, p: 12] {
+        Button("Press") #[..press] => n++
+        Button("Other") #[..press, bg: 0x552211, disabled: off] => n += 10
+        Button("Turn") => off = !off
+        Row #[..press, a11y_role: button, disabled: off, tap => n += 100] {
+            Text("Row {n}") #[..words, selected: off]
+        }
+        Box #[..press] { Text("Box") #[..words, invalid: !off] }
+        Text("Press me") #[..green, tap => n += 1000]
+        Text("Say") #[color: 0x808080, tap => n += 1] { on pressed { color: 0x00FF00 } }
+    }
+}

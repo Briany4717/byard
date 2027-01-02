@@ -96,6 +96,10 @@ impl Interpreter {
                 let captured = self.env.capture(self.env.len());
                 Value::Fn(self.register_callback(params, body, captured))
             }
+            Expr::Member { base, field, .. } => match self.context_field(base, field) {
+                Some(callback @ Value::Fn(_)) => callback,
+                _ => Value::Unit,
+            },
             Expr::Ident(name, span) => match self.env.lookup(name).cloned() {
                 Some(value @ (Value::Fn(_) | Value::Unit)) => value,
                 _ => Value::Fn(self.noop_callback(arity, *span)),
@@ -171,7 +175,9 @@ impl Interpreter {
                         Some(d) if !is_none(d) => self.eval_pure(d),
                         _ => Value::Unit,
                     };
-                    (f.name.clone(), self.ctx.create_signal(start))
+                    let sig = self.ctx.create_signal(start);
+                    self.ctx.watch_store_signal(sig);
+                    (Symbol::intern(f.name.as_str()), sig)
                 })
                 .collect();
             self.stores.insert(store.clone(), signals);

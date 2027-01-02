@@ -1,0 +1,104 @@
+// Values that go over and over, wait before they go, say where they come from,
+// and begin again when another one changes.
+
+//# wait: 130
+//# wait: 333
+//# tap: Change
+//# wait: 90
+//# wait: 250
+//# tap: Again
+//# wait: 70
+//# wait: 400
+//# tap: Change
+//# wait: 45
+//# tap: Hide
+//# wait: 200
+//# tap: Hide
+//# wait: 75
+//# window: calm=1
+//# wait: 100
+
+View Main() {
+    var on = false
+    var plays = 0
+    var hidden = false
+
+    Column #[p: 20, gap: 10] {
+        when !hidden {
+            Box #[
+                width: 24,
+                height: 24,
+                bg: 0x58A6FF,
+                rotate: 360deg with anim.linear(800ms, from: 0deg, repeat: infinite),
+            ]
+        }
+        Box #[
+            width: 24,
+            height: 24,
+            bg: 0x3FB950
+                with anim.easeInOut(300ms, from: 0xF85149, repeat: infinite, reverse: true),
+            scale: 1.3 with anim.spring(from: 1.0, repeat: 3, reverse: true),
+        ]
+        Box #[
+            width: 40,
+            height: 24,
+            bg: 0x20242C,
+            opacity: (on ? 1.0 : 0.3) with anim.easeOut(200ms, delay: 60ms),
+            translate: (on ? 30 : 0, on ? 6 : 0) with anim.easeOut(200ms, delay: 120ms),
+        ]
+        Row #[gap: 6] {
+            for i, name in ["one", "two", "three"] key name {
+                Text(name) #[
+                    opacity: 1.0
+                        with anim.stagger(anim.easeOut(180ms, from: 0.0, restart: plays), 50ms, i),
+                    translate: (0, 0)
+                        with anim.easeOut(180ms, from: (0, 12), delay: i * 40ms, restart: plays),
+                ]
+            }
+        }
+        Box #[
+            width: 60,
+            height: 24,
+            bg: 0x30363D,
+            radius: (on ? 12 : 2) with anim.linear(300ms, repeat: 2),
+        ]
+        Box #[
+            width: 40,
+            height: 24,
+            bg: anim.keyframes(
+                0%: 0xF85149,
+                60%: 0x3FB950,
+                100%: 0x58A6FF,
+                duration: 500ms,
+                delay: 30ms,
+            ),
+            opacity: anim.keyframes(
+                0%: 0.2,
+                40%: 1.0 easeIn,
+                100%: 0.5,
+                duration: 400ms,
+                loop: true,
+                reverse: true,
+            ),
+            translate: anim.keyframes(
+                0%: (0, 0),
+                50%: (on ? 40 : 20, 4) easeOut,
+                100%: (0, 0) easeInOut,
+                duration: 600ms, repeat: 2, restart: plays
+            ),
+        ]
+        Canvas #[width: 60, height: 40] {
+            circle(
+                cx: 20 with anim.linear(300ms, from: 5, repeat: infinite, reverse: true),
+                cy: 20,
+                r: (on ? 12 : 6) with anim.easeOut(200ms),
+                fill: (on ? 0x58A6FF : 0xF85149) with anim.easeOut(200ms),
+            )
+        }
+        Row #[gap: 8] {
+            Button("Change") => on = !on
+            Button("Again") => plays += 1
+            Button("Hide") => hidden = !hidden
+        }
+    }
+}

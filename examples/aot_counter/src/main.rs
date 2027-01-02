@@ -18,15 +18,14 @@ impl History {
 
 fn main() -> Result<(), byard_core::ByardError> {
     use byard_platform::aot;
-    let mut registry = aot::ControllerRegistry::new();
+    let mut registry = services();
     registry.insert(std::sync::Arc::new(History { label: "Counter" }));
-    aot::run(
-        "Counter",
-        480,
-        360,
-        View::with_clock(aot::local_now),
-        registry,
-    )
+    let app = aot::App {
+        title: "Counter",
+        size: (480, 360),
+        ..APP
+    };
+    app.run(View::with_clock(aot::local_now), registry)
 }
 
 #[cfg(test)]
@@ -59,6 +58,13 @@ mod tests {
         }
     }
 
+    fn let_go(name: &str) -> InputEvent {
+        InputEvent {
+            kind: EventKind::KeyUp,
+            ..key(name)
+        }
+    }
+
     fn labels(frame: &RenderFrame) -> Vec<&str> {
         frame
             .texts()
@@ -67,12 +73,19 @@ mod tests {
             .collect()
     }
 
+    /// Where its two buttons are, by the background each has.
+    fn buttons(frame: &RenderFrame) -> [[f32; 4]; 2] {
+        let [.., add, reset] = frame.instances() else {
+            panic!("the counter has two buttons");
+        };
+        [add.rect, reset.rect]
+    }
+
     #[test]
     fn horizontal_controls_share_bounds_with_the_hit_tester() {
         let mut runtime = Runtime::new(View::default(), (480.0, 360.0));
         let frame = draw(&mut runtime, &[]);
-        let [x, y, w, h] = frame.instances()[1].rect;
-        let [right, top, _, _] = frame.instances()[2].rect;
+        let [[x, y, w, h], [right, top, _, _]] = buttons(&frame);
         assert!((top - y).abs() < f32::EPSILON && right > x + w);
         assert!((frame.texts()[0].font_size - 20.).abs() < f32::EPSILON);
         for (left, expected) in [(x, "Count 1"), (x + w + 2.0, "Count 1"), (right, "Count 0")] {
@@ -92,7 +105,7 @@ mod tests {
     fn compiled_counter_updates_every_label_and_resets_from_the_keyboard() {
         let mut runtime = Runtime::new(View::default(), (480.0, 360.0));
         let frame = draw(&mut runtime, &[]);
-        let [x, y, w, h] = frame.instances()[1].rect;
+        let [[x, y, w, h], _] = buttons(&frame);
         let pos = (x + w / 2.0, y + h / 2.0);
         let frame = draw(
             &mut runtime,
@@ -105,7 +118,7 @@ mod tests {
             labels(&frame),
             ["Count 1", "Add one", "Reset", "North: 1", "South: 1"]
         );
-        let frame = draw(&mut runtime, &[key("Tab"), key("Enter")]);
+        let frame = draw(&mut runtime, &[key("Tab"), key("Enter"), let_go("Enter")]);
         assert_eq!(
             labels(&frame),
             ["Count 0", "Add one", "Reset", "North: 0", "South: 0"]
@@ -143,7 +156,7 @@ mod tests {
     fn pointer_capture_and_resize_do_not_misroute_an_action() {
         let mut runtime = Runtime::new(View::default(), (480.0, 360.0));
         let frame = draw(&mut runtime, &[]);
-        let [x, y, w, h] = frame.instances()[1].rect;
+        let [[x, y, w, h], _] = buttons(&frame);
         let pos = (x + w / 2.0, y + h / 2.0);
         let down = || pointer(EventKind::PointerDown, pos);
         let up = || pointer(EventKind::PointerUp, pos);
@@ -174,7 +187,7 @@ mod tests {
             ],
         );
         assert_eq!(labels(&frame)[0], "Count 0");
-        let [x, _, w, _] = frame.instances()[1].rect;
+        let [[x, _, w, _], _] = buttons(&frame);
         assert!(x + w <= 180.0);
         let outside = (300.0, y + h / 2.0);
         let frame = draw(

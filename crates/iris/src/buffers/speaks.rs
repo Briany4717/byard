@@ -19,6 +19,7 @@ use super::{Buffers, Shared, outline};
 use crate::editor_link::EditorLink;
 use crate::lsp::client::{Client, Told};
 use crate::lsp::colours;
+use crate::words::{self, Language};
 
 /// The text of a document its server was last given, with its version.
 pub(super) type Sent = (u64, Arc<String>);
@@ -35,6 +36,7 @@ impl Speaks {
     /// Asks it `method` with `params` and waits for its answer for `most`.
     pub(super) fn ask(
         &self,
+        lang: Language,
         method: &'static str,
         params: Value,
         most: Duration,
@@ -55,7 +57,7 @@ impl Speaks {
             if let Some((client, id)) = asked {
                 client.cancel(&id);
             }
-            Err("the language server did not answer in time".to_owned())
+            Err(words::tr(lang, "the language server did not answer in time").to_owned())
         })
     }
 }

@@ -9,6 +9,8 @@
 //! Text scale and locale are not variants yet: the engine has neither a
 //! scale nor a locale a run can be given (RFC-0077 §7, "As built (G08)").
 
+use crate::words::{self, Arg, Language};
+
 /// A size a preview can be shown at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SizePreset {
@@ -129,9 +131,21 @@ impl Default for VariantSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownVariant(pub String);
 
+impl UnknownVariant {
+    /// Explains what was not a preset or scheme, in `lang`.
+    #[must_use]
+    pub fn message(&self, lang: Language) -> String {
+        words::say(
+            lang,
+            "`{name}` is not a size or a scheme of the canvas",
+            &[("name", Arg::from(self.0.as_str()))],
+        )
+    }
+}
+
 impl std::fmt::Display for UnknownVariant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "`{}` is not a size or a scheme of the canvas", self.0)
+        f.write_str(&self.message(Language::En))
     }
 }
 
@@ -208,8 +222,22 @@ impl Variant {
     /// What the canvas writes under it: `240 × 120, dark`.
     #[must_use]
     pub fn label(&self) -> String {
-        let scheme = if self.dark { "dark" } else { "light" };
-        format!("{} \u{d7} {}, {scheme}", self.size.0, self.size.1)
+        self.label_in(Language::En)
+    }
+
+    /// [`label`](Self::label) written in `lang`.
+    #[must_use]
+    pub fn label_in(&self, lang: Language) -> String {
+        let pattern = if self.dark {
+            "{w} \u{d7} {h}, dark"
+        } else {
+            "{w} \u{d7} {h}, light"
+        };
+        words::say(
+            lang,
+            pattern,
+            &[("w", Arg::from(self.size.0)), ("h", Arg::from(self.size.1))],
+        )
     }
 
     /// Its part of a cell's id: `240x120-d`.

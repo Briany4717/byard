@@ -29,21 +29,76 @@ pub struct TextureQuadInstance {
     /// `[uv_scale_x, uv_scale_y, uv_offset_x, uv_offset_y]`, the `fit`
     /// transform resolved against the texture's size.
     pub uv_xform: [f32; 4],
+    /// `[opacity, alpha]`, the second as [`TextureAlpha`] numbers it.
+    pub paint: [f32; 2],
+    /// The rounded box the quad is cut to, in logical pixels, or all zero.
+    pub cut: [f32; 4],
+    /// The corners of `cut`, `[tl, tr, br, bl]`.
+    pub cut_radii: [f32; 4],
+}
+
+/// How the fourth byte of a texture's pixels is read
+/// ([`TextureDraw::alpha`](crate::render::TextureDraw::alpha)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureAlpha {
+    /// How opaque the colour beside it is, as an image file keeps it.
+    #[default]
+    Straight,
+    /// Nothing: every pixel is opaque, whatever the byte holds.
+    Opaque,
+    /// How opaque the pixel is, already multiplied into the colour beside it,
+    /// byte by byte. It is how other programs' windows arrive.
+    Premultiplied,
+}
+
+impl TextureAlpha {
+    /// The number the shader tells it by.
+    const fn code(self) -> f32 {
+        match self {
+            Self::Straight => 0.0,
+            Self::Opaque => 1.0,
+            Self::Premultiplied => 2.0,
+        }
+    }
 }
 
 impl TextureQuadInstance {
     /// One quad at `rect`, sampling `uv_xform` of its texture.
     #[must_use]
     pub const fn new(rect: [f32; 4], uv_xform: [f32; 4]) -> Self {
-        Self { rect, uv_xform }
+        Self {
+            rect,
+            uv_xform,
+            paint: [1.0, TextureAlpha::Straight.code()],
+            cut: [0.0; 4],
+            cut_radii: [0.0; 4],
+        }
     }
 
-    /// Vertex buffer layout (locations 1 and 2; the static quad occupies 0).
+    /// The same quad, `opacity` opaque, with its fourth byte read as `alpha`.
+    #[must_use]
+    pub const fn painted(mut self, opacity: f32, alpha: TextureAlpha) -> Self {
+        self.paint = [opacity, alpha.code()];
+        self
+    }
+
+    /// The same quad, cut to the box `rect` with the corners `radii`.
+    #[must_use]
+    pub const fn cut_to(mut self, rect: [f32; 4], radii: [f32; 4]) -> Self {
+        self.cut = rect;
+        self.cut_radii = radii;
+        self
+    }
+
+    /// Vertex buffer layout (locations 1 to 5; the static quad occupies 0).
     #[must_use]
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             1 => Float32x4, // rect
             2 => Float32x4, // uv_xform
+            3 => Float32x2, // paint
+            4 => Float32x4, // cut
+            5 => Float32x4, // cut_radii
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
@@ -174,16 +229,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_instance_is_the_two_lanes_the_shader_reads() {
+    fn an_instance_is_the_lanes_the_shader_reads() {
         let instance = TextureQuadInstance::new([1.0, 2.0, 3.0, 4.0], [1.0, 1.0, 0.0, 0.0]);
         assert_eq!(instance.rect, [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(instance.uv_xform, [1.0, 1.0, 0.0, 0.0]);
         assert_eq!(
             std::mem::size_of::<TextureQuadInstance>(),
-            32,
-            "two vec4 lanes, no padding"
+            72,
+            "four vec4 lanes and a vec2, no padding"
         );
         let layout = TextureQuadInstance::layout();
-        assert_eq!(layout.attributes.len(), 2);
+        assert_eq!(layout.attributes.len(), 5);
     }
 }

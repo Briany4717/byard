@@ -1,0 +1,557 @@
+// Colours: the row of a paint, the sheet that changes one, and the colours of the
+// document.
+
+// A paint: a chip of what it is, its name or number, and how much is seen.
+View PaintRow(row: PanelRow) {
+    inject Theme as t
+    inject Do as act
+
+    var open = false
+    let first = row.stops.first()
+    let flat = row.value == "flat"
+    let name = row.value == "none"
+        ? "None"
+        : (row.value == "mixed" ? "Mixed" : (flat ? (first?.name ?? "")
+                : (row.options.filter(o => o.key == row.value).first()?.name ?? "")))
+
+    Labelled(label: row.label) {
+        Row #[
+            a11y_role: button,
+            a11y_label: "{row.label}, {name}",
+            a11y_expanded: open,
+            grow: 1,
+            basis: 0,
+            height: 30,
+            p: (left: 5, right: 8),
+            gap: 8,
+            radius: 9,
+            align: center,
+            bg: t.dark ? t.surface2 : t.sheet,
+            border: t.link.alpha(open ? 1.0 : 0.0),
+            border_width: 1.5,
+            cursor: pointer,
+            tap => open = !open,
+        ] as field {
+            PaintChip(row: row, size: 20)
+            Text(name) #[
+                typo: t.ui,
+                color: row.on ? t.ink : t.ink3,
+                grow: 1,
+                max_lines: 1,
+                overflow: ellipsis,
+            ]
+            when flat && (first?.alpha ?? 100.0) < 100 {
+                Text("{(first?.alpha ?? 100.0).round()}%") #[typo: t.note, color: t.ink3]
+            }
+        }
+        IconButton(
+            name: row.on ? "minus" : "plus",
+            label: row.on ? "No {row.label.toLower()}" : "Give it a {row.label.toLower()}",
+            size: 28,
+            glyph: 15,
+            on_tap: { act.set("{row.key}.kind", row.on ? "none" : "flat") },
+        )
+    }
+    when open {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: field,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 8,
+                dismiss => open = false,
+            ] {
+                PaintSheet(row: row)
+            }
+        }
+    }
+}
+
+// A small picture of a paint.
+View PaintChip(row: PanelRow, size: Float) {
+    inject Theme as t
+
+    let n = row.stops.len
+    Clip #[rrect: size * 0.32, width: size, height: size, shrink: 0] {
+        when n == 1 {
+            Box #[width: size, height: size, bg: stopColor(row.stops.first())] {}
+        } else when n > 1 {
+            Ramp(stops: row.stops, width: size, height: size)
+        } else {
+            Box #[width: size, height: size, bg: t.over.alpha(0.16)] {}
+        }
+    }
+}
+
+fn stopColor(stop: StopRow?) -> Color =>
+    (stop?.color ?? 0x808080).alpha((stop?.alpha ?? 100.0) / 100.0)
+
+// The colours of a gradient, from side to side.
+View Ramp(stops: List<StopRow>, width: Float, height: Float) {
+    Row #[width: width, height: height] {
+        for i, stop in stops.slice(0, stops.len - 1) {
+            let next = stops[i + 1]
+            let from = i == 0 ? 0.0 : stop.at
+            let to = i == stops.len - 2 ? 1.0 : (next?.at ?? 1.0)
+            Box #[
+                width: width * (to - from).max(0),
+                height: height,
+                gradient: (angle: 90deg, from: stopColor(stop), to: stopColor(next)),
+            ] {}
+        }
+    }
+}
+
+// All there is to change of a paint. Over a gradient it is about one of its
+// colours, the one that was pressed last.
+View PaintSheet(row: PanelRow) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Estela as estela
+
+    var picked = 0
+    let at = picked.min(row.stops.len - 1).max(0)
+    let stop: StopRow? = row.stops[at]
+    let ramp = row.stops.len > 1
+    let key = ramp ? "{row.key}.stop.{at}" : row.key
+
+    Sheet(width: 288, label: row.label) {
+        Column #[p: 8, gap: 10] {
+            Row #[gap: 2, justify: between] {
+                for o in row.options key o.key {
+                    let on = o.key == row.value
+                    Box #[
+                        a11y_role: radio,
+                        a11y_label: o.name,
+                        a11y_checked: on,
+                        height: 26,
+                        p: (horizontal: row.options.len > 5 ? 6 : 8),
+                        radius: 9,
+                        align: center,
+                        justify: center,
+                        bg: t.over.alpha(on ? 0.22 : 0.0),
+                        cursor: pointer,
+                        tap => act.set("{row.key}.kind", o.key),
+                    ] {
+                        on hover { bg: t.over.alpha(on ? 0.26 : 0.12) }
+                        Text(o.name) #[typo: t.noteStrong, color: on ? t.ink : t.ink2, wrap: false]
+                    }
+                }
+            }
+            when ramp {
+                RampBar(row: row, picked: at, on_pick: {|i| picked = i })
+            }
+            when let selected = stop {
+                ColorField(
+                    stop: selected,
+                    on_color: {|value| estela.set("{key}.color", value, desk.gesture) },
+                    on_alpha: {|value| estela.set("{key}.alpha", value, desk.gesture) },
+                )
+            }
+            when row.cells.len > 0 {
+                Grid #[columns: "1fr 1fr 1fr", gap: 6] {
+                    for cell in row.cells key cell.key {
+                        NumberField(cell: cell)
+                    }
+                }
+            }
+            SwatchGrid(
+                named: (stop?.named ?? false) ? (stop?.name ?? "") : "",
+                on_pick: {|name| act.set("{key}.color", name) },
+            )
+        }
+    }
+}
+
+// The colours of a gradient on a bar: press it for another, drag one along it, or
+// away from it to be rid of it.
+View RampBar(row: PanelRow, picked: Int, on_pick: Fn(Int)) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Estela as estela
+
+    let width = 260.0
+    Row #[gap: 6, align: center] {
+        ZStack #[width: width - 34, height: 30, alignment: top_start] {
+            Clip #[
+                a11y_role: button,
+                a11y_label: "Add a colour",
+                width: width - 34,
+                height: 14,
+                mt: 8,
+                rrect: 7,
+                cursor: copy,
+                pointer_down(e) => act.set("{row.key}.stop.add", "{e.x / e.width * 100}"),
+            ] {
+                Ramp(stops: row.stops, width: width - 34, height: 14)
+            }
+            for i, stop in row.stops {
+                Box #[
+                    a11y_role: slider,
+                    a11y_label: "Colour {i + 1}, at {(stop.at * 100).round()}%",
+                    width: 20,
+                    height: 20,
+                    mt: 5,
+                    ml: stop.at * (width - 34) - 10,
+                    radius: 10,
+                    bg: stop.color,
+                    border: i == picked ? t.azure : 0xFFFFFF,
+                    border_width: i == picked ? 3 : 2,
+                    shadow: (y: 2, blur: 6, color: t.shade.alpha(0.5)),
+                    cursor: grab,
+                    pointer_down => { desk.gesture = desk.gesture + 1 on_pick(i) },
+                    drag(e) => {
+                        if e.y > 46 || e.y < -30 {
+                            act.set("{row.key}.stop.{i}.remove", "")
+                        } else {
+                            let x = stop.at * (width - 34) - 10 + e.x
+                            estela.set(
+                                "{row.key}.stop.{i}.at",
+                                "{x / (width - 34) * 100}",
+                                desk.gesture,
+                            )
+                        }
+                    },
+                ] {}
+            }
+        }
+        IconButton(
+            name: "repeat",
+            label: "Turn it round",
+            size: 28,
+            glyph: 15,
+            on_tap: { act.set("{row.key}.turn", "") },
+        )
+    }
+}
+
+// A colour by how strong, how light and which: a field, two bars and its number.
+View ColorField(stop: StopRow, on_color: Fn(Str), on_alpha: Fn(Str)) {
+    inject Theme as t
+    inject Desk as desk
+
+    // A grey has no hue of its own, so the one that was picked is kept.
+    var hue = stop.hue
+    var full = stop.full
+    var light = stop.light
+    var held = false
+    on change(stop.color) => {
+        if !held {
+            if stop.full > 0.001 && stop.light > 0.001 { hue = stop.hue }
+            full = stop.full
+            light = stop.light
+        }
+    }
+    var draft = stop.name
+    on change(stop.name) => draft = stop.name
+    var much = "{stop.alpha.round()}"
+    on change(stop.alpha) => much = "{stop.alpha.round()}"
+
+    let send = () => { on_color("hsv {hue} {full} {light}") }
+    let start = () => { desk.gesture = desk.gesture + 1 held = true }
+    let field = (x: Float, y: Float, w: Float, h: Float) => {
+        full = (x / w).max(0).min(1)
+        light = 1 - (y / h).max(0).min(1)
+        send()
+    }
+    let wide = 256.0
+
+    Column #[gap: 10] {
+        ZStack #[
+            a11y_role: slider,
+            a11y_label: "How strong and how light",
+            width: wide,
+            height: 150,
+            alignment: top_start,
+            cursor: crosshair,
+            pointer_down(e) => { start() field(e.x, e.y, e.width, e.height) },
+            drag(e) => field(e.x, e.y, e.width, e.height),
+            pointer_up => held = false,
+            drag_end => held = false,
+        ] {
+            Box #[
+                width: wide,
+                height: 150,
+                radius: 12,
+                gradient: (angle: 90deg, from: 0xFFFFFFFF, to: hueColor(hue)),
+                interactive: false,
+            ] {}
+            Box #[
+                width: wide,
+                height: 150,
+                radius: 12,
+                gradient: (angle: 180deg, from: 0x00000000, to: 0xFF000000),
+                interactive: false,
+            ] {}
+            Box #[
+                width: 16,
+                height: 16,
+                radius: 8,
+                ml: full * wide - 8,
+                mt: (1 - light) * 150 - 8,
+                border: 0xFFFFFF,
+                border_width: 2.5,
+                shadow: (y: 1, blur: 4, color: 0x80000000),
+                interactive: false,
+            ] {}
+        }
+        SlideBar(
+            label: "Hue",
+            at: hue / 360,
+            on_start: { start() },
+            on_move: {|v| hue = v * 359.9 send() },
+            on_end: { held = false },
+        ) {
+            Box #[
+                width: wide,
+                height: 14,
+                gradient: (stops: [
+                    0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFF0000,
+                ]),
+            ] {}
+        }
+        SlideBar(
+            label: "How much is seen",
+            at: stop.alpha / 100,
+            on_start: { start() },
+            on_move: {|v| on_alpha("{(v * 100).round()}") },
+            on_end: { held = false },
+        ) {
+            Box #[
+                width: wide,
+                height: 14,
+                bg: t.over.alpha(0.2),
+                gradient: (angle: 90deg, from: stop.color.alpha(0.0), to: stop.color),
+            ] {}
+        }
+        Row #[gap: 6] {
+            FieldBox #[grow: 1, basis: 0] {
+                TextField #[
+                    bind: draft,
+                    grow: 1,
+                    height: 28,
+                    p: 0,
+                    indicator: none,
+                    typo: t.ui,
+                    color: stop.named ? t.link : t.ink,
+                    a11y_label: "Its number, or the name of a colour of the document",
+                    submit => { desk.gesture = desk.gesture + 1 on_color(draft) },
+                ]
+            }
+            FieldBox #[width: 70] {
+                TextField #[
+                    bind: much,
+                    grow: 1,
+                    height: 28,
+                    p: 0,
+                    indicator: none,
+                    typo: t.ui,
+                    color: t.ink,
+                    a11y_label: "How much is seen",
+                    submit => { desk.gesture = desk.gesture + 1 on_alpha(much) },
+                ]
+                Text("%") #[typo: t.note, color: t.ink3]
+            }
+        }
+    }
+}
+
+// A hue at its strongest.
+fn hueColor(hue: Float) -> Color => hueStep(hue / 60)
+
+let hues: List<Color> = [0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFF0000]
+
+fn hueStep(at: Float) -> Color => hueMix(at, at.floor() ?? 0)
+
+fn hueMix(at: Float, step: Int) -> Color =>
+    (hues[step] ?? 0xFF0000).mix(hues[step + 1] ?? 0xFF0000, at - step)
+
+// A bar with a knob, over what `content` draws.
+View SlideBar(
+    label: Str,
+    at: Float,
+    on_start: Fn() = {},
+    on_move: Fn(Float) = {|_| },
+    on_end: Fn() = {},
+    content,
+) {
+    inject Theme as t
+
+    let wide = 256.0
+    ZStack #[
+        a11y_role: slider,
+        a11y_label: label,
+        width: wide,
+        height: 18,
+        alignment: top_start,
+        cursor: pointer,
+        pointer_down(e) => { on_start() on_move((e.x / e.width).max(0).min(1)) },
+        drag(e) => on_move((e.x / e.width).max(0).min(1)),
+        pointer_up => on_end(),
+        drag_end => on_end(),
+    ] {
+        Clip #[width: wide, height: 14, mt: 2, rrect: 7, interactive: false] {
+            content
+        }
+        Box #[
+            width: 18,
+            height: 18,
+            radius: 9,
+            ml: at.max(0).min(1) * (wide - 18),
+            bg: 0xFFFFFF,
+            shadow: (y: 1, blur: 5, color: 0x70000000),
+            interactive: false,
+        ] {}
+    }
+}
+
+// The colours of the document, to paint with. One painted with a name follows it.
+View SwatchGrid(named: Str, on_pick: Fn(Str)) {
+    inject Theme as t
+    inject Desk as desk
+
+    Row #[wrap: true, gap: 6, p: (top: 2)] {
+        for s in desk.palette key s.name {
+            Tip(label: s.name) {
+                Box #[
+                    a11y_role: button,
+                    a11y_label: s.name,
+                    width: 24,
+                    height: 24,
+                    radius: 8,
+                    bg: desk.now.dark ? s.dark : s.light,
+                    border: s.name == named ? t.azure : t.over.alpha(0.3),
+                    border_width: s.name == named ? 2.5 : 1,
+                    cursor: pointer,
+                    tap => on_pick(s.name),
+                ] {}
+            }
+        }
+    }
+}
+
+// The colours of the document, to change them: all that is painted with one
+// changes with it.
+View PaletteSection() {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    Section(title: "Colours of the document") {
+        for s in desk.palette key s.name {
+            SwatchLine(swatch: s)
+        }
+        Row #[
+            a11y_role: button,
+            a11y_label: "Add a colour",
+            height: 32,
+            gap: 6,
+            align: center,
+            cursor: pointer,
+            tap => estela.setSwatch("colour{desk.palette.len + 1}", "#8A94A3", 0),
+        ] as add {
+            VectorIcon(icon("plus")) #[size: 16, color: t.ink3, a11y_hidden: true]
+            Text("Add a colour") #[typo: t.uiStrong, color: t.ink2] {
+                on add.hover { color: t.ink }
+            }
+        }
+    }
+}
+
+View SwatchLine(swatch: SwatchRow) {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    var open = false
+    var near = false
+    var draft = swatch.name
+    on change(swatch.name) => draft = swatch.name
+    let shown = desk.now.dark ? swatch.dark : swatch.light
+
+    Row #[
+        height: 34,
+        gap: 10,
+        align: center,
+        pointer_enter => near = true,
+        pointer_exit => near = false,
+    ] {
+        Box #[
+            a11y_role: button,
+            a11y_label: "Change {swatch.name}",
+            width: 22,
+            height: 22,
+            radius: 7,
+            bg: shown,
+            border: t.over.alpha(0.35),
+            border_width: 1,
+            cursor: pointer,
+            tap => open = !open,
+        ] as chip {}
+        TextField #[
+            bind: draft,
+            grow: 1,
+            height: 28,
+            p: 0,
+            indicator: none,
+            typo: t.ui,
+            color: t.ink,
+            a11y_label: "Name of the colour",
+            submit => estela.nameSwatch(swatch.name, draft),
+        ]
+        when near {
+            IconButton(
+                name: "close",
+                label: "Take {swatch.name} away",
+                size: 26,
+                glyph: 14,
+                on_tap: { estela.nameSwatch(swatch.name, "") },
+            )
+        }
+    }
+    when open {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: chip,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 8,
+                dismiss => open = false,
+            ] {
+                Sheet(width: 288, label: swatch.name) {
+                    Column #[p: 8, gap: 8] {
+                        Text(desk.now.dark ? "On a dark ground" : "On a light ground") #[
+                            typo: t.noteStrong,
+                            color: t.ink3,
+                        ]
+                        SwatchField(name: swatch.name)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The field of colour for one of the document's, as Rust has it.
+View SwatchField(name: Str) {
+    inject Desk as desk
+    inject Estela as estela
+
+    var stop: StopRow? = none
+    let read = () => {
+        estela.swatch(name)
+            ok reply => { stop = reply as StopRow }
+    }
+    on mount => read()
+    on change(desk.palette, desk.now.dark) => read()
+
+    when let s = stop {
+        ColorField(
+            stop: s,
+            on_color: {|value| estela.setSwatch(name, value, desk.gesture) },
+            on_alpha: {|_| },
+        )
+    }
+}

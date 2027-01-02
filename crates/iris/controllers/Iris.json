@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Iris",
   "version": 1,
-  "digest": "12525bad8fac80c637a71cec8119bd1f",
+  "digest": "47529a078fe7311bf100f50dc2ce1912",
   "needs": [],
   "types": {
     "Launch": {
@@ -13,6 +13,7 @@
         "protocol": "Str",
         "now": "SettingsNow",
         "recent": "List<Recent>",
+        "steps": "Int",
         "apple": "Bool",
         "framed": "Bool"
       }
@@ -28,6 +29,7 @@
     },
     "Prefs": {
       "record": {
+        "language": "Str",
         "themeMode": "Str",
         "themeLight": "Str",
         "themeDark": "Str",
@@ -117,6 +119,7 @@
         "confirmQuit": "Bool",
         "closeDeleted": "Bool",
         "editorCommand": "Str",
+        "metrics": "Bool",
         "scanExclusions": "List<Str>",
         "readOnlyFiles": "List<Str>",
         "tabBar": "Bool",
@@ -272,6 +275,7 @@
         "cargo": { "says": "Str" }
       }
     },
+    "Place": { "record": { "within": "Str", "shown": "Str", "problem": "Str" } },
     "Source": {
       "record": {
         "lines": "List<CodeLine>",
@@ -310,6 +314,7 @@
       "record": {
         "key": "Str",
         "kind": "Str",
+        "sectionId": "Str",
         "section": "Str",
         "group": "Str",
         "title": "Str",
@@ -323,7 +328,8 @@
         "step": "Float",
         "example": "Str",
         "from": "Str",
-        "clash": "Str"
+        "clash": "Str",
+        "search": "Str"
       }
     },
     "Choice": { "record": { "key": "Str", "value": "Str" } },
@@ -360,6 +366,7 @@
         "shown": "Str",
         "brings": "Str",
         "asks": "List<Str>",
+        "asksShown": "List<Str>",
         "problems": "List<Str>"
       }
     },
@@ -701,6 +708,90 @@
       "params": [{ "name": "path", "type": "Str" }],
       "ok": "Project",
       "err": "Failure"
+    },
+    "keepSteps": {
+      "doc": "Keeps that `seen` of the first steps were.",
+      "params": [{ "name": "seen", "type": "Int" }],
+      "ok": null
+    },
+    "did": {
+      "doc": "Counts that `what` was done, when the person said it may be.",
+      "params": [{ "name": "what", "type": "Str" }],
+      "ok": null
+    },
+    "numbers": {
+      "doc": "The numbers that may go with what a person thinks: this Iris, and what was counted.",
+      "params": [],
+      "ok": "Str"
+    },
+    "writeFeedback": {
+      "doc": "Writes a page at `path` with what a person thinks: what it is `about`, their `words`, the `numbers` they let in and their `pictures`. Gives where it is.",
+      "params": [
+        { "name": "path", "type": "Str" },
+        { "name": "about", "type": "Str" },
+        { "name": "words", "type": "Str" },
+        { "name": "numbers", "type": "Str" },
+        { "name": "pictures", "type": "List<Str>" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "placeProject": {
+      "doc": "Where a project called `title` would go in the folder `within`, and why it cannot. An empty `within` is where the last one is.",
+      "params": [{ "name": "title", "type": "Str" }, { "name": "within", "type": "Str" }],
+      "ok": "Place"
+    },
+    "createProject": {
+      "doc": "Makes the project called `title` in the folder `within`, beginning as `starter`, and gives its folder.",
+      "params": [
+        { "name": "title", "type": "Str" },
+        { "name": "within", "type": "Str" },
+        { "name": "starter", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "makeFile": {
+      "doc": "Makes the file `name` in the folder `within` of the project at `root`, and gives its id. A `.byd` file, which one with no ending is, begins with a view.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "within", "type": "Str" },
+        { "name": "name", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "makeFolder": {
+      "doc": "Makes the folder `name` in the folder `within` of the project at `root`, and gives its id.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "within", "type": "Str" },
+        { "name": "name", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "renameFile": {
+      "doc": "Calls the file or folder `id` of the project at `root` `name`, what is open of it saved, and gives its new id.",
+      "params": [
+        { "name": "root", "type": "Str" },
+        { "name": "id", "type": "Str" },
+        { "name": "name", "type": "Str" }
+      ],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "discardFile": {
+      "doc": "Puts the file or folder `id` of the project at `root` in the system's trash, with what is open of it saved.",
+      "params": [{ "name": "root", "type": "Str" }, { "name": "id", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
     },
     "source": {
       "doc": "The file `id` of the project at `root`, read for the editor.",

@@ -1,0 +1,7 @@
+View Main() {
+    var count = 1
+    let first = untrack(count)
+    let next = untrack(count + 1)
+    on mount => { count = 5 }
+    Text("{first} | {next} | {count}")
+}

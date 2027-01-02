@@ -19,7 +19,7 @@ fn every_look_that_comes_with_iris_can_be_read() {
     let tokens: Vec<String> = iris(true).colors.into_keys().collect();
     let mut faint = Vec::new();
     for text in SHIPPED {
-        looks(text, false).unwrap();
+        looks(Language::En, text, false).unwrap();
     }
     for look in shipped() {
         let of = |token: &str| look.colors[token];
@@ -106,7 +106,7 @@ fn four_colours_make_a_look_like_the_one_they_are_from() {
 #[test]
 fn a_file_that_is_no_theme_says_why() {
     let colors = "ground = \"#000\"\nsheet = \"#111\"\nink = \"#FFF\"\naccent = \"#08F\"\n";
-    let why = |text: &str| looks(text, true).unwrap_err();
+    let why = |text: &str| looks(Language::En, text, true).unwrap_err();
     assert_eq!(
         why("name = \"A\"\n[dark\n"),
         "line 2: unclosed table, expected `]`"
@@ -190,7 +190,7 @@ fn a_theme_is_copied_to_be_changed() {
         (path.file_name().unwrap().to_str(), name.as_str()),
         (Some("my-theme.toml"), "My theme")
     );
-    let copied = &read(&path, "").unwrap()[0];
+    let copied = &read(Language::En, &path, "").unwrap()[0];
     let from = wardrobe.look("Tokyo Night", true);
     assert_eq!(
         (copied.name.as_str(), copied.dark, copied.own),
@@ -202,7 +202,10 @@ fn a_theme_is_copied_to_be_changed() {
         (path.file_name().unwrap().to_str(), name.as_str()),
         (Some("my-theme-2.toml"), "My theme 2")
     );
-    assert_eq!(read(&path, "").unwrap()[0].colors, iris(false).colors);
+    assert_eq!(
+        read(Language::En, &path, "").unwrap()[0].colors,
+        iris(false).colors
+    );
 }
 
 #[test]

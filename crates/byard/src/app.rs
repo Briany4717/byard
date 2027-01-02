@@ -56,6 +56,7 @@ use byard_core::window::WindowViews;
 use byard_project::ProjectError;
 use byard_project::desktop::DesktopConfig;
 use byard_project::extension::StandsIn;
+use byard_project::words::Words;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
 use byard_core::{
@@ -125,6 +126,8 @@ pub struct App {
     /// Whether the running app follows its project's files: see
     /// [`hot_reload`](App::hot_reload).
     hot_reload: bool,
+    /// The language the program is in: see [`words`](App::words).
+    pub(crate) words: Option<Arc<Words>>,
     /// Whether a tool may attach to the running app: see
     /// [`inspect`](App::inspect).
     #[cfg(feature = "inspect")]
@@ -202,6 +205,7 @@ impl App {
             duplicate_views: Vec::new(),
             shared: byard_core::render::Shared::new(),
             hot_reload: false,
+            words: None,
             #[cfg(feature = "inspect")]
             inspect: false,
             trace: None,
@@ -426,6 +430,37 @@ impl App {
         self
     }
 
+    /// Shows the program in the language `words` says, now and each time that
+    /// changes, with its state kept.
+    ///
+    /// The views are written in one language, and a [`Catalog`] has what each
+    /// of their texts is in another. A text it does not have stays as it is
+    /// written, and so do those of packages. What the Rust half says is its own
+    /// to translate: [`Catalog::get`] has the same words for it.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// use std::sync::Arc;
+    ///
+    /// let spanish = [
+    ///     ("Save", "Guardar"),
+    ///     ("{files.len} files", "{files.len} archivos"),
+    /// ];
+    /// let words = Arc::new(byard::Words::new(Some(Arc::new(
+    ///     spanish.into_iter().collect(),
+    /// ))));
+    /// byard::App::new("src/main.byd").words(&words).run()
+    /// # }
+    /// ```
+    ///
+    /// [`Catalog`]: crate::Catalog
+    /// [`Catalog::get`]: crate::Catalog::get
+    #[must_use]
+    pub fn words(mut self, words: &Arc<Words>) -> Self {
+        self.words = Some(Arc::clone(words));
+        self
+    }
+
     /// Registers a native view so `byld` can name it as an element
     /// (RFC-0039).
     ///
@@ -578,11 +613,15 @@ impl App {
     /// A provided controller of a name already there replaces it, so the last
     /// provider wins.
     pub(crate) fn registry(&self) -> ControllerRegistry {
-        let mut registry = if self.defaults {
+        let registry = if self.defaults {
             byard_core::cap::default_registry(&self.app_id)
         } else {
             ControllerRegistry::new()
         };
+        self.register_controllers(registry)
+    }
+
+    fn register_controllers(&self, mut registry: ControllerRegistry) -> ControllerRegistry {
         if let Some(dir) = self.data_dir.as_deref().filter(|_| self.defaults) {
             registry.insert(Arc::new(byard_core::cap::Store::in_dir(dir)));
         }
@@ -590,6 +629,114 @@ impl App {
             registry.insert(Arc::clone(controller));
         }
         registry
+    }
+
+    fn compiled_shared_with_words(
+        words: Option<&Arc<Words>>,
+        mut shared: byard_core::render::Shared,
+    ) -> byard_core::render::Shared {
+        fn table_from(words: &Words) -> Option<Arc<byard_platform::aot::words::Table>> {
+            let catalog = words.catalog()?;
+            let mut table = byard_platform::aot::words::Table::from_entries(catalog.iter());
+            if let Some(locale) = catalog
+                .locale()
+                .and_then(|l| byard_core::i18n::Locale::parse(&l.to_tag()))
+            {
+                table = table.with_locale(locale);
+            }
+            for (key, forms) in catalog.plurals() {
+                let mut rebuilt = byard_core::i18n::PluralForms::new(forms.other());
+                if let Some(t) = forms.zero() {
+                    rebuilt = rebuilt.with_zero(t);
+                }
+                if let Some(t) = forms.one() {
+                    rebuilt = rebuilt.with_one(t);
+                }
+                if let Some(t) = forms.two() {
+                    rebuilt = rebuilt.with_two(t);
+                }
+                if let Some(t) = forms.few() {
+                    rebuilt = rebuilt.with_few(t);
+                }
+                if let Some(t) = forms.many() {
+                    rebuilt = rebuilt.with_many(t);
+                }
+                table = table.with_plural(key, rebuilt);
+            }
+            Some(Arc::new(table))
+        }
+        if let Some(words) = words {
+            let slot = Arc::new(byard_platform::aot::words::Slot::new(table_from(words)));
+            let weak = Arc::downgrade(words);
+            let target = Arc::clone(&slot);
+            words.on_change(move || {
+                let next = weak.upgrade().and_then(|w| table_from(&w));
+                target.replace(next);
+            });
+            shared.insert(slot);
+        }
+        shared
+    }
+
+    /// Builds a headless runtime for a compiled window model with the
+    /// controllers and shared native resources registered on this builder.
+    /// Contract checks run before the runtime or any surface is created.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registration or contract error if startup validation fails.
+    pub fn compiled_windows_runtime<P: byard_platform::aot::WindowProgram>(
+        self,
+        program: P,
+        services: ControllerRegistry,
+        relay: &byard_core::relay::Relay,
+    ) -> Result<byard_platform::aot::WindowRuntime<P>, ByardError> {
+        self.check_registrations()?;
+        let registry = self.register_controllers(if self.defaults {
+            services
+        } else {
+            ControllerRegistry::new()
+        });
+        byard_platform::aot::check_contracts(program.contracts(), &registry)?;
+        let shared = Self::compiled_shared_with_words(self.words.as_ref(), self.shared);
+        let dispatcher = byard_core::bridge::Dispatcher::new(
+            registry,
+            relay.io_handle(),
+            relay.io_result_sender(),
+        );
+        Ok(
+            byard_platform::aot::WindowRuntime::new_with_shared(program, shared)
+                .with_dispatcher(dispatcher),
+        )
+    }
+
+    /// Runs a compiled window model with the controllers and shared native
+    /// resources registered on this builder. Pass the generated module's
+    /// `APP`, `program()` and `services()`. The module supplies the window
+    /// declarations, service permissions and assets. Interpreter hooks and
+    /// source watching are not used; [`App::words`](Self::words) is applied
+    /// to translatable views at startup and on live changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registration, contract or platform error if startup fails.
+    pub fn run_compiled_windows<P: byard_platform::aot::WindowProgram + Send + 'static>(
+        self,
+        mut app: byard_platform::aot::App,
+        program: P,
+        services: ControllerRegistry,
+    ) -> Result<(), ByardError> {
+        self.check_registrations()?;
+        let registry = self.register_controllers(if self.defaults {
+            services
+        } else {
+            ControllerRegistry::new()
+        });
+        if let Some(size) = self.size {
+            app.size = size;
+        }
+        let shared = Self::compiled_shared_with_words(self.words.as_ref(), self.shared);
+        app.run_windows_with_shared(program, registry, shared)
     }
 
     /// Refuses a set of registrations [`run`](Self::run) could not honour: a
@@ -636,7 +783,22 @@ impl App {
     ///   produces; [`ByardError::Platform`] means the window, the surface or
     ///   the event loop failed, and little else.
     pub fn run(mut self) -> Result<(), ByardError> {
-        self.answer_arguments();
+        let inside = crate::is_inside();
+        #[cfg(not(all(unix, feature = "inside")))]
+        if inside {
+            return Err(ByardError::Platform(
+                "this program was built without the `inside` feature of `byard`, and so is not \
+                 shown in the panel of another"
+                    .into(),
+            ));
+        }
+        #[cfg(all(unix, feature = "inside"))]
+        if let Some(entry) = crate::inside::project().filter(|_| inside && self.runs_as.is_none()) {
+            self = self.guest(entry);
+        }
+        if !inside {
+            self.answer_arguments();
+        }
         // First, before the watcher, the relays or the host start a thread
         // (RFC-0072 §4).
         byard_core::telemetry::limit_heap_arenas();
@@ -644,7 +806,9 @@ impl App {
         if crate::controllers::maybe_describe(&self.provided)? {
             return Ok(());
         }
-        let program = load_program_and_previews(&self.entry, Some(&self.provided), self.check())
+        let words = self.words.as_deref();
+        let provided = Some(self.provided.as_slice());
+        let program = load_program_and_previews(&self.entry, words, provided, self.check())
             .map(|(program, _)| program)
             .map_err(announced)?;
         self.extend(&program.assets, program.desktop.as_deref())?;
@@ -664,6 +828,8 @@ impl App {
         root_name: Option<String>,
     ) -> Result<(), ByardError> {
         match self.prepare(program, root_name)? {
+            #[cfg(all(unix, feature = "inside"))]
+            Some((_, host)) if crate::is_inside() => crate::inside::serve(host),
             Some((launch, host)) => launch.run(host),
             None => Ok(()),
         }
@@ -691,6 +857,8 @@ impl App {
             source_map,
             #[cfg(feature = "inspect")]
             place,
+            #[cfg(feature = "process-controllers")]
+            process_controllers,
         } = program;
         let executable = executable_name();
         let project = self.runs_as.as_ref().map(|project| project.name.as_str());
@@ -698,19 +866,21 @@ impl App {
         let window_id = window_id(bundle_id.as_deref(), name);
         // Only with `system`: an app that did not ask for it forwards nothing,
         // and a second launch simply starts a second window.
-        let lock = match self.system.filter(|_| single_instance) {
+        // In a panel it is as many as there are panels.
+        let alone = single_instance && !crate::is_inside();
+        let lock = match self.system.filter(|_| alone) {
             Some(parts) => match parts.claim(&window_id) {
                 None => return Ok(None),
                 lock => lock,
             },
             None => None,
         };
-        let reloads = if self.hot_reload {
-            Some(self.follow_project()?)
-        } else {
-            None
-        };
+        let reloads = self.follow_changes()?;
         let mut registry = self.registry();
+        #[cfg(feature = "process-controllers")]
+        for pc in process_controllers {
+            registry.insert(pc);
+        }
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
         byard_core::cap::configure_system(&mut registry, &system.open_schemes);
         let trace = self.trace.as_deref().map(trace_to).transpose()?;
@@ -739,6 +909,7 @@ impl App {
             width_bits: Arc::new(AtomicU32::new(w0.to_bits())),
             height_bits: Arc::new(AtomicU32::new(h0.to_bits())),
             reloads,
+            words: self.words.as_ref().map(Arc::clone),
             trace,
             faults: FaultLog {
                 source_map,
@@ -762,6 +933,8 @@ impl App {
             system_dark: None,
             reduced_motion: false,
             early: None,
+            clipboard: None,
+            icons_drawn: None,
         };
         let launch = Launch {
             title: self.title.clone(),
@@ -780,6 +953,19 @@ impl App {
         Ok(Some((launch, host)))
     }
 
+    /// Project edits and language switches publish to the same reload queue.
+    fn follow_changes(&self) -> Result<Option<Reloads>, ByardError> {
+        let reloads = if self.hot_reload {
+            Some(self.follow_project()?)
+        } else {
+            self.words.as_ref().map(|_| Reloads::default())
+        };
+        if let (Some(words), Some(reloads)) = (&self.words, &reloads) {
+            self.follow_words(words, reloads)?;
+        }
+        Ok(reloads)
+    }
+
     /// Starts watching the project, and returns where its re-read program
     /// arrives. The watcher lives as long as the process, as under
     /// `byard dev`.
@@ -791,9 +977,7 @@ impl App {
         // Images the app draws are decoded by the engine, which a running app
         // already re-reads when they change; only the program is followed here.
         let (assets, _ignored) = crossbeam_channel::unbounded();
-        let mut project = byard_project::live::Reader::new(Some(&self.entry))
-            .since(&manifest)
-            .checked(self.check());
+        let mut project = self.reader(&manifest);
         let mut files = manifest.watch_files;
         if let Some(one) = &self.stands_in {
             project = project.beside(one.file.as_deref(), &one.read_again);
@@ -809,6 +993,28 @@ impl App {
         .map_err(|e| ByardError::Platform(format!("hot reload: {e}")))?;
         std::mem::forget(watcher);
         Ok(reloads)
+    }
+
+    /// What reads the project of `manifest` again while the app runs.
+    fn reader(&self, manifest: &byard_project::manifest::Manifest) -> byard_project::live::Reader {
+        byard_project::live::Reader::new(Some(&self.entry))
+            .since(manifest)
+            .checked(self.check())
+            .in_words(self.words.as_ref())
+    }
+
+    /// Sends the program to `reloads` each time `words` changes, in the new ones.
+    fn follow_words(&self, words: &Words, reloads: &Reloads) -> Result<(), ByardError> {
+        let manifest = byard_project::manifest::Manifest::discover(Some(&self.entry))?;
+        let project = std::sync::Mutex::new(self.reader(&manifest));
+        let reloads = Arc::clone(reloads);
+        words.on_change(move || {
+            let mut project = project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            reloads.publish(project.read());
+        });
+        Ok(())
     }
 }
 
@@ -979,6 +1185,10 @@ pub(crate) struct Program {
     /// Where the project is, for an inspect server (RFC-0077 §1).
     #[cfg(feature = "inspect")]
     pub(crate) place: crate::inspect::Place,
+    /// Process controllers started from `byard.toml` `[controllers]`
+    /// (RFC-0080 §14).
+    #[cfg(feature = "process-controllers")]
+    pub(crate) process_controllers: Vec<Arc<byard_core::bridge::process::ProcessController>>,
 }
 
 /// Prints a [`ByardError::Compile`]'s diagnostics, as `byard check` would, and
@@ -1008,17 +1218,19 @@ pub(crate) fn announced(error: ByardError) -> ByardError {
 pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
     // A running app draws no preview (RFC-0077 §7): they are dropped here,
     // right after the program is read.
-    load_program_and_previews(entry, None, None).map(|(program, _)| program)
+    load_program_and_previews(entry, None, None, None).map(|(program, _)| program)
 }
 
 /// [`load_program`], with the project's previews (RFC-0077 §7), for a shot of
 /// one of them. One in which `check` finds an error is not loaded.
 pub(crate) fn load_program_and_previews(
     entry: &Path,
+    words: Option<&Words>,
     provided: Option<&[Arc<dyn Controller>]>,
     check: Option<byard_project::live::Check>,
 ) -> Result<(Program, Vec<byard_compiler::preview::Preview>), ByardError> {
-    let manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
+    let mut manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
+    manifest.words = words.and_then(Words::catalog);
     let (mut program, packages) = byard_project::deps::resolve_project(&manifest)?;
     if let Some(check) = check {
         program.errors = check(&program, &manifest);
@@ -1036,9 +1248,23 @@ pub(crate) fn load_program_and_previews(
     let manifest_path = manifest.project_root.join("byard.toml");
     check_declared_views(&manifest.native_views, &manifest_path, false)?;
     check_declared_views(&manifest.platform_views, &manifest_path, true)?;
-    if let Some(provided) = provided {
-        crate::controllers::check_contracts(
+    #[cfg(feature = "process-controllers")]
+    let process_controllers = if let Some(provided) = provided {
+        prepare_controllers(
             provided,
+            std::mem::take(&mut manifest.controllers),
+            &program,
+            &manifest.project_root,
+            packages.resolved_roots(),
+        )?
+    } else {
+        Vec::new()
+    };
+    #[cfg(not(feature = "process-controllers"))]
+    if let Some(provided) = provided {
+        prepare_controllers(
+            provided,
+            std::mem::take(&mut manifest.controllers),
             &program,
             &manifest.project_root,
             packages.resolved_roots(),
@@ -1073,6 +1299,8 @@ pub(crate) fn load_program_and_previews(
     let loaded = Program {
         #[cfg(feature = "inspect")]
         place,
+        #[cfg(feature = "process-controllers")]
+        process_controllers,
         icon,
         views: program.views,
         theme: manifest.theme,
@@ -1091,6 +1319,53 @@ pub(crate) fn load_program_and_previews(
         source_map: program.source_map,
     };
     Ok((loaded, program_previews))
+}
+
+/// Validates controller conflicts and contracts and starts any configured
+/// process controllers (RFC-0080 §4, §14).
+#[cfg(feature = "process-controllers")]
+fn prepare_controllers(
+    provided: &[Arc<dyn Controller>],
+    configured: Vec<byard_project::manifest::ProcessControllerConfig>,
+    program: &byard_compiler::resolve::ResolvedProgram,
+    project_root: &Path,
+    package_roots: &std::collections::BTreeMap<String, PathBuf>,
+) -> Result<Vec<Arc<byard_core::bridge::process::ProcessController>>, ByardError> {
+    crate::controllers::check_no_conflicts(provided, &configured)?;
+    crate::controllers::check_contracts(provided, program, project_root, package_roots)?;
+    if configured.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::controllers::start_process_controllers(configured, program, project_root, package_roots)
+}
+
+/// Validates controller conflicts and contracts and rejects `[controllers]`
+/// when the `process-controllers` feature is disabled (RFC-0080 §4, §14).
+#[cfg(not(feature = "process-controllers"))]
+fn prepare_controllers(
+    provided: &[Arc<dyn Controller>],
+    configured: Vec<byard_project::manifest::ProcessControllerConfig>,
+    program: &byard_compiler::resolve::ResolvedProgram,
+    project_root: &Path,
+    package_roots: &std::collections::BTreeMap<String, PathBuf>,
+) -> Result<(), ByardError> {
+    crate::controllers::check_no_conflicts(provided, &configured)?;
+    crate::controllers::check_contracts(provided, program, project_root, package_roots)?;
+    if let Some(first) = configured.into_iter().next() {
+        let message = format!(
+            "byard.toml declares [controllers.{}], but this binary was built without \
+             the `process-controllers` feature; add \
+             `features = [\"process-controllers\"]` to `byard` in Cargo.toml",
+            first.name
+        );
+        return Err(ByardError::Registration(
+            RegistrationError::ProcessController(Box::new(byard_core::ProcessControllerError {
+                name: first.name,
+                message,
+            })),
+        ));
+    }
+    Ok(())
 }
 
 /// The URLs and files in this process's arguments: a link with a scheme, or an
@@ -1135,7 +1410,7 @@ pub(crate) fn declares_no_view(source_map: byard_compiler::resolve::SourceMap) -
 
 /// The `PlatformHost` half: owns the `Engine`, forwards OS input, and starts
 /// the logic thread once the surface exists.
-struct Host {
+pub(crate) struct Host {
     root_name: Option<String>,
     engine: Option<Engine>,
     views: Vec<ViewDecl>,
@@ -1151,6 +1426,8 @@ struct Host {
     height_bits: Arc<AtomicU32>,
     /// Where a re-read program arrives, when the app follows its project.
     reloads: Option<Reloads>,
+    /// Active translation catalog shared with the logic thread for RTL direction.
+    words: Option<Arc<Words>>,
     /// The trace every frame is written to, when the app was asked for one.
     trace: Option<byard_core::telemetry::trace::TraceWriter>,
     /// What to do with the program's faults: taken by the logic thread when it
@@ -1203,6 +1480,11 @@ struct Host {
     reduced_motion: bool,
     /// The engine, from when its pool was first needed until it begins.
     early: Option<Engine>,
+    /// The clipboard the program has in place of the system's: taken by the
+    /// logic thread when it starts.
+    clipboard: Option<Box<dyn byard_core::Clipboard>>,
+    /// Who is told which icons are on the graphics card, for a host with none.
+    icons_drawn: Option<crossbeam_channel::Sender<u64>>,
 }
 
 impl PlatformHost for Host {
@@ -1634,6 +1916,32 @@ impl PlatformHost for Host {
         self.push_event(event);
     }
 
+    fn on_unnamed_key(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        pressed: bool,
+        physical: byard_core::PhysicalKey,
+        repeat: bool,
+    ) {
+        let kind = if pressed {
+            byard_core::EventKind::KeyDown
+        } else {
+            byard_core::EventKind::KeyUp
+        };
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            kind,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            None,
+            now_ms(),
+            self.mods,
+        );
+        event.physical = physical;
+        event.repeat = repeat;
+        self.push_event(event);
+    }
+
     fn on_text(&mut self, surface: byard_core::SurfaceId, text: &str) {
         let payload = Some(byard_core::InputPayload::Key(text.to_string()));
         self.push_on(
@@ -1905,11 +2213,17 @@ impl Host {
         let width_bits = Arc::clone(&self.width_bits);
         let height_bits = Arc::clone(&self.height_bits);
         let reloads = self.reloads.take();
+        let words = self.words.take();
         if let Some(queue) = &reloads {
             queue.wake_on_change(engine.input_sender());
         }
         let title = self.title.clone();
         let app_id = self.app_id.clone();
+        let clipboard = self.clipboard.take();
+        // An icon goes with each frame until it is known to have arrived.
+        let (drawn, icons) = crossbeam_channel::unbounded();
+        engine.set_vector_ack_sender(crossbeam_channel::Sender::clone(&drawn));
+        self.icons_drawn = Some(drawn);
         let faults = std::mem::take(&mut self.faults);
         let on_memory_pressure = self.on_memory_pressure.take();
         let shared = std::mem::take(&mut self.shared);
@@ -1931,6 +2245,11 @@ impl Host {
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
+            // Apps that reload live (hot reload or language changes) keep
+            // child-view vars across compatible reloads as well as the root's.
+            if reloads.is_some() {
+                interp.keep_instance_state(true);
+            }
             // macOS has a real menu bar; elsewhere Byard draws it in the
             // window (RFC-0071 §3).
             interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
@@ -1948,7 +2267,10 @@ impl Host {
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
             // nothing until the first of them is used.
-            interp.set_clipboard(Box::new(byard_platform::SystemClipboard::new()));
+            interp.set_clipboard(
+                clipboard.unwrap_or_else(|| Box::new(byard_platform::SystemClipboard::new())),
+            );
+            interp.set_vector_ack_receiver(icons);
             // Before lowering, as `byard dev` does: `inject Theme` resolves
             // against the ambient chain at lower time.
             if let Some(theme) = theme {
@@ -1958,6 +2280,14 @@ impl Host {
                 interp.set_system_dark(dark);
             }
             interp.set_reduced_motion(reduced_motion);
+            if let Some(words) = &words {
+                let dir = words
+                    .catalog()
+                    .map_or(byard_core::i18n::LayoutDirection::Ltr, |catalog| {
+                        catalog.direction()
+                    });
+                interp.set_layout_direction(dir);
+            }
             // RFC-0077 §2: before lowering, so every element lowered is noted.
             #[cfg(feature = "inspect")]
             let inspect_source_dir = inspected.map(|(channel, source_dir)| {
@@ -1967,27 +2297,32 @@ impl Host {
             });
             let views = SharedViews::from(views);
             interp.load_views(&views);
-            let root = root_name
+            let (tree, errors_told, has_panel) = if let Some(root) = root_name
                 .as_deref()
                 .and_then(|name| views.iter().find(|v| v.name.as_str() == name))
                 .or_else(|| byard_compiler::parser::ast::root_view(&views))
-                .expect("a program with no views is rejected before this");
-            let shape = byard_compiler::surfaces::surface_shape_of(&views, root);
-            if shape.is_multi() {
-                interp.enable_surfaces();
-                interp.set_default_window_title(&title);
-                interp.set_default_namespace(&app_id);
-            }
-            let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
-            let tree = interp.lower_view(root, &known);
-            // The program resolved, and lowering can still refuse part of it
-            // (an attribute an element does not take). A shipped app has no
-            // overlay to show that in, so it says it where it will be read.
-            for error in interp.errors() {
-                eprintln!("  {}", error.headline());
-            }
-            let errors_told = interp.errors().len();
-            let has_panel = shape.has_panel;
+            {
+                let shape = byard_compiler::surfaces::surface_shape_of(&views, root);
+                if shape.is_multi() {
+                    interp.enable_surfaces();
+                    interp.set_default_window_title(&title);
+                    interp.set_default_namespace(&app_id);
+                }
+                let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+                let tree = interp.lower_view(root, &known);
+                // The program resolved, and lowering can still refuse part of it
+                // (an attribute an element does not take). A shipped app has no
+                // overlay to show that in, so it says it where it will be read.
+                for error in interp.errors() {
+                    eprintln!("  {}", error.headline());
+                }
+                let errors_told = interp.errors().len();
+                let has_panel = shape.has_panel;
+                (tree, errors_told, has_panel)
+            } else {
+                eprintln!("byard: this project has no views");
+                (Vec::new(), 0, false)
+            };
             interp.tick();
             Box::new(AppRuntime {
                 interp,
@@ -1998,6 +2333,7 @@ impl Host {
                 drawn: (0, 0),
                 views,
                 reloads,
+                words,
                 reloaded: std::cell::Cell::new(false),
                 errors_told,
                 faults,
@@ -2084,9 +2420,85 @@ impl Host {
     }
 
     /// Forwards one already-built event to the logic thread's queue.
-    fn push_event(&self, event: byard_core::InputEvent) {
+    pub(crate) fn push_event(&self, event: byard_core::InputEvent) {
         if let Some(engine) = self.engine.as_ref() {
             engine.push_input(event);
+        }
+    }
+}
+
+/// What the host of a program in a panel needs of it (RFC-0097).
+#[cfg(all(unix, feature = "inside"))]
+impl Host {
+    /// Gives the program `clipboard` in place of the system's, before it
+    /// starts.
+    pub(crate) fn lend_clipboard(&mut self, clipboard: Box<dyn byard_core::Clipboard>) {
+        self.clipboard = Some(clipboard);
+    }
+
+    /// Starts it, `logical` pixels large, with nothing to draw on.
+    pub(crate) fn start_inside(
+        &mut self,
+        waker: byard_core::relay::FrameWaker,
+        logical: (f32, f32),
+    ) -> Result<(), ByardError> {
+        let engine = self.make_engine()?;
+        self.begin(engine, waker, logical)
+    }
+
+    /// Tells it that `surface` is `logical` pixels large now, each of `scale`
+    /// of a screen's.
+    pub(crate) fn resize_inside(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        logical: (f32, f32),
+        scale: f32,
+    ) {
+        let mut screen = byard_core::ScreenInfo::new("panel", logical.0, logical.1);
+        screen.scale = scale;
+        self.on_screens(vec![screen]);
+        if self.multi {
+            let resized = byard_core::EventKind::SurfaceResized;
+            self.push_on(surface, resized, logical, (0.0, 0.0), None);
+        } else {
+            let (width, height) = (logical.0.to_bits(), logical.1.to_bits());
+            self.width_bits.store(width, Ordering::Relaxed);
+            self.height_bits.store(height, Ordering::Relaxed);
+        }
+        if let Some(engine) = &self.engine {
+            engine.wake_logic();
+        }
+    }
+
+    /// The last frame of `surface`, when it has not been drawn.
+    pub(crate) fn undrawn(&self, surface: byard_core::SurfaceId) -> Option<Arc<RenderFrame>> {
+        self.engine.as_ref()?.undrawn_frame(surface)
+    }
+
+    /// Counts the frame `version` of `surface` as drawn.
+    pub(crate) fn mark_drawn(&self, surface: byard_core::SurfaceId, version: u64) {
+        if let Some(engine) = &self.engine {
+            engine.mark_drawn(surface, version);
+        }
+    }
+
+    /// Counts the icons of `frame` as arrived.
+    pub(crate) fn icons_taken(&self, frame: &RenderFrame) {
+        if let Some(drawn) = &self.icons_drawn {
+            for upload in frame.atlas_uploads() {
+                // One that nobody waits for any more is no news.
+                let _ = drawn.send(upload.id);
+            }
+        }
+    }
+
+    /// Tells a view that the texture it keeps as `key` was lost.
+    pub(crate) fn lose_texture(&self, view: u64, key: u64) {
+        if let Some(engine) = &self.engine {
+            engine.lose_texture(byard_core::render::TextureLost {
+                view: byard_core::render::NativeViewId::new(view),
+                key: byard_core::render::TextureKey::new(key),
+            });
         }
     }
 }
@@ -2125,6 +2537,8 @@ struct AppRuntime {
     views: SharedViews,
     /// Where a re-read program arrives, when the app follows its project.
     reloads: Option<Reloads>,
+    /// Active translation catalog for refreshing RTL container direction on reload.
+    words: Option<Arc<Words>>,
     /// Whether a reload changed the frame since it was last asked for, with
     /// no input behind it to ask for the next one.
     reloaded: std::cell::Cell<bool>,
@@ -2209,6 +2623,14 @@ impl AppRuntime {
         #[cfg(feature = "inspect")]
         if let Some(dir) = &self.inspect_source_dir {
             self.interp.set_inspect_sources(&parsed.source_map, dir);
+        }
+        if let Some(words) = &self.words {
+            let dir = words
+                .catalog()
+                .map_or(byard_core::i18n::LayoutDirection::Ltr, |catalog| {
+                    catalog.direction()
+                });
+            self.interp.set_layout_direction(dir);
         }
         let started = std::time::Instant::now();
         let views = SharedViews::from(parsed.views);
@@ -2685,6 +3107,7 @@ mod tests {
             drawn: (0, 0),
             views: views.into(),
             reloads: Some(Arc::clone(reloads)),
+            words: None,
             reloaded: std::cell::Cell::new(false),
             errors_told: 0,
             faults: FaultLog::default(),
@@ -2966,6 +3389,211 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// Creates a `AppRuntime` from an already-loaded program and reload queue.
+    fn runtime_from(program: Program, reloads: &Reloads) -> AppRuntime {
+        let Program { views, theme, .. } = program;
+        let mut interp = Interpreter::new();
+        interp.keep_instance_state(true);
+        interp.set_theme(theme);
+        interp.load_views(&views);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let root = byard_compiler::parser::ast::root_view(&views).unwrap();
+        let tree = interp.lower_view(root, &known);
+        AppRuntime {
+            interp,
+            tree,
+            start: std::time::Instant::now(),
+            width_bits: Arc::new(AtomicU32::new(400.0_f32.to_bits())),
+            height_bits: Arc::new(AtomicU32::new(300.0_f32.to_bits())),
+            drawn: (0, 0),
+            views: views.into(),
+            reloads: Some(Arc::clone(reloads)),
+            words: None,
+            reloaded: std::cell::Cell::new(false),
+            errors_told: 0,
+            faults: FaultLog::default(),
+            has_panel: false,
+            #[cfg(feature = "inspect")]
+            inspect_source_dir: None,
+        }
+    }
+
+    #[test]
+    fn words_translates_from_the_first_frame_and_keeps_unknown_and_package_texts() {
+        let dir = std::env::temp_dir().join(format!("byard-words-pkg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app_dir = dir.join("app");
+        let kit_dir = dir.join("kit");
+        std::fs::create_dir_all(app_dir.join("src")).unwrap();
+        std::fs::create_dir_all(kit_dir.join("src")).unwrap();
+        std::fs::write(
+            app_dir.join("byard.toml"),
+            "[project]\nname = \"app\"\nentry = \"src/main.byd\"\n\n\
+             [dependencies]\nkit = { path = \"../kit\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.join("src/main.byd"),
+            "use kit as k\nView Main() { Text(\"Save\")\n Text(\"Other\")\n k.Chip() }",
+        )
+        .unwrap();
+        std::fs::write(kit_dir.join("byard.toml"), "[package]\nname = \"kit\"\n").unwrap();
+        std::fs::write(
+            kit_dir.join("src/chip.byd"),
+            "View Chip() { Text(\"Save\") }",
+        )
+        .unwrap();
+
+        let catalog = Arc::new(crate::Catalog::from_iter([("Save", "Guardar")]));
+        let words = Words::new(Some(catalog));
+        let (program, _) = load_program_and_previews(&app_dir, Some(&words), None, None).unwrap();
+        let reloads: Reloads = Arc::default();
+        let mut app = runtime_from(program, &reloads);
+        assert_eq!(texts(&mut app), ["Guardar", "Other", "Save"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn words_speak_changes_running_app_and_keeps_state() {
+        let dir = hot_project(
+            "words-state",
+            "View LanguagePane() {\n\
+                 var section: Str = \"general\"\n\
+                 Text(\"Section: {section}\")\n\
+             }\n\
+             View Main() {\n\
+                 var count: Int = 0\n\
+                 Text(\"Save\")\n\
+                 Text(\"{count} files\")\n\
+                 LanguagePane()\n\
+             }",
+        );
+        let words = Arc::new(Words::default());
+        let (program, _) = load_program_and_previews(&dir, Some(&words), None, None).unwrap();
+        let reloads: Reloads = Arc::default();
+        App::new(&dir)
+            .words(&words)
+            .follow_words(&words, &reloads)
+            .unwrap();
+        let mut app = runtime_from(program, &reloads);
+
+        let initial = texts(&mut app);
+        assert!(initial.iter().any(|t| t == "Save"), "{initial:?}");
+        assert!(initial.iter().any(|t| t == "0 files"), "{initial:?}");
+
+        let count = app
+            .interp
+            .var_signal(&byard_compiler::Symbol::intern("count"))
+            .unwrap();
+        app.interp
+            .write_var(count, byard_compiler::interp::env::Value::Int(5));
+        assert!(texts(&mut app).iter().any(|t| t == "5 files"));
+
+        let section = app
+            .interp
+            .var_signal(&byard_compiler::Symbol::intern("section"))
+            .unwrap();
+        app.interp.write_var(
+            section,
+            byard_compiler::interp::env::Value::Str(String::from("editor")),
+        );
+        assert!(texts(&mut app).iter().any(|t| t == "Section: editor"));
+
+        let spanish = Arc::new(crate::Catalog::from_iter([
+            ("Save", "Guardar"),
+            ("{count} files", "{count} archivos"),
+            ("Section: {section}", "Sección: {section}"),
+        ]));
+        words.speak(Some(spanish));
+        let after = texts(&mut app);
+        assert!(after.iter().any(|t| t == "Guardar"), "{after:?}");
+        assert!(after.iter().any(|t| t == "5 archivos"), "{after:?}");
+        assert!(after.iter().any(|t| t == "Sección: editor"), "{after:?}");
+
+        words.speak(None);
+        let back = texts(&mut app);
+        assert!(back.iter().any(|t| t == "Save"), "{back:?}");
+        assert!(back.iter().any(|t| t == "5 files"), "{back:?}");
+        assert!(back.iter().any(|t| t == "Section: editor"), "{back:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn words_works_with_hot_reload_on_and_off() {
+        for hot_reload in [false, true] {
+            let dir = hot_project(
+                if hot_reload {
+                    "words-hot-on"
+                } else {
+                    "words-hot-off"
+                },
+                "View Main() { Text(\"Save\") }",
+            );
+            let words = Arc::new(Words::default());
+            let program = load_program(&dir).unwrap();
+            let (_, mut host) = App::new(&dir)
+                .hot_reload(hot_reload)
+                .words(&words)
+                .prepare(program, None)
+                .unwrap()
+                .unwrap();
+            let reloads = host.reloads.take().unwrap();
+            let spanish = Arc::new(crate::Catalog::from_iter([("Save", "Guardar")]));
+            words.speak(Some(spanish));
+            let parsed = reloads.take().unwrap();
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            assert!(
+                format!("{:?}", parsed.views[0]).contains("Guardar"),
+                "hot_reload={hot_reload}: {:?}",
+                parsed.views[0]
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn words_speak_wakes_a_sleeping_app() {
+        use byard_core::relay::Relay;
+        use std::time::Duration;
+
+        let dir = hot_project("words-wake", "View Main() { Text(\"Save\") }");
+        let words = Arc::new(Words::default());
+        let (program, _) = load_program_and_previews(&dir, Some(&words), None, None).unwrap();
+        let relay = Arc::new(Relay::new().unwrap());
+        let reloads: Reloads = Arc::default();
+        reloads.wake_on_change(relay.input_sender());
+        App::new(&dir)
+            .words(&words)
+            .follow_words(&words, &reloads)
+            .unwrap();
+        let watched = Arc::clone(&reloads);
+        let thread = Relay::spawn_logic_from_view(&relay, move |_| {
+            Box::new(runtime_from(program, &watched))
+        })
+        .unwrap();
+
+        let start = std::time::Instant::now();
+        while relay.logic_wakes() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+
+        let spanish = Arc::new(crate::Catalog::from_iter([("Save", "Guardar")]));
+        words.speak(Some(spanish));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !reloads.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let consumed = reloads.is_empty();
+        relay.request_shutdown();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(consumed, "Words::speak must wake a sleeping app");
     }
 
     struct DriftGauge;
@@ -3708,5 +4336,33 @@ mod tests {
         }
         let app = App::new("src/main.byd").provide(Impostor);
         assert_eq!(app.reserved, vec!["Http"]);
+    }
+
+    #[test]
+    fn compiled_shared_words_preserves_locale_and_plurals() {
+        let ar = byard_core::i18n::Locale::parse("ar-SA").unwrap();
+        let forms = byard_core::i18n::PluralForms::new("{n} ملفات")
+            .with_zero("لا ملفات")
+            .with_one("ملف واحد")
+            .with_two("ملفان");
+        let catalog = Arc::new(
+            crate::Catalog::from_iter([("Save", "حفظ")])
+                .with_locale(ar)
+                .with_plural("files", forms),
+        );
+        let words = Arc::new(Words::new(Some(catalog)));
+        let shared =
+            App::compiled_shared_with_words(Some(&words), byard_core::render::Shared::new());
+        let slot = shared.get::<byard_platform::aot::words::Slot>().unwrap();
+        let table = slot.table().unwrap();
+        assert_eq!(table.direction(), byard_core::i18n::LayoutDirection::Rtl);
+        assert_eq!(
+            table.locale().map(byard_core::i18n::Locale::to_tag),
+            Some("ar-SA".to_string())
+        );
+        assert_eq!(table.plural("files", 0).as_deref(), Some("لا ملفات"));
+        assert_eq!(table.plural("files", 1).as_deref(), Some("ملف واحد"));
+        assert_eq!(table.plural("files", 2).as_deref(), Some("ملفان"));
+        assert_eq!(table.plural("files", 5).as_deref(), Some("5 ملفات"));
     }
 }

@@ -1,0 +1,266 @@
+use kit as k
+
+// The line round the screen, and what comes out of it. Everything in it is one surface:
+// a tab is the frame itself, pushed out from its edge.
+View Frame(s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    inject Look as look
+    inject Page as page
+    inject Hello as hello
+
+    let width = s.width * 1.0
+    let height = s.height * 1.0
+    // Further than the fusion reaches, so nothing of it is left at an edge.
+    let away = 64.0
+    let edge = edgesOf(desk.lay.bar)
+    let asking = desk.asking == s.name
+    let first = front(desk.bodies, s.name)
+    let tabs = asking ? [] : first == none ? [] : [first?.id ?? ""]
+
+    ZStack #[grow: 1, align_self: stretch, alignment: top_start, fuse: look.fuse.max(1.0)] {
+        // It waits out of the screen while the shell says hello, and closes round it after.
+        Box #[
+            interactive: false,
+            width: edge.left with t.springBecome,
+            height: height,
+            translate.x: hello.done ? 0.0 : -edge.left - away with t.springBecome,
+            bg: t.paper000,
+        ]
+        Box #[
+            interactive: false,
+            width: width,
+            height: edge.top with t.springBecome,
+            translate.y: hello.done ? 0.0 : -edge.top - away with t.springBecome,
+            bg: t.paper000,
+        ]
+        Box #[
+            interactive: false,
+            width: edge.right + 80.0,
+            height: height,
+            translate.x: hello.done ? width - edge.right : width + away with t.springBecome,
+            bg: t.paper000,
+        ]
+        Box #[
+            interactive: false,
+            width: width,
+            height: edge.bottom + 80.0,
+            translate.y: hello.done ? height - edge.bottom : height + away with t.springBecome,
+            bg: t.paper000,
+        ]
+        // Where the bar would go if it was let go now.
+        when desk.aim != "" && desk.aim != desk.lay.bar {
+            Box #[
+                interactive: false,
+                width: isFlat(desk.aim) ? width * 0.4 : barW,
+                height: isFlat(desk.aim) ? barW : height * 0.4,
+                translate.x: isFlat(desk.aim)
+                    ? width * 0.3
+                    : desk.aim == "left"
+                    ? 0.0
+                    : width - barW,
+                translate.y: !isFlat(desk.aim)
+                    ? height * 0.3
+                    : desk.aim == "top"
+                    ? 0.0
+                    : height - barW,
+                radius: 26,
+                bg: t.lit1,
+            ] { on enter { scale: 0.6 } }
+        }
+        for id in tabs key "top:{id}" {
+            Lit(hue: hueOf(id, look.light)) { Top(id: id, s: s) }
+        }
+        for id in tabs.filter(
+            id => sideAt(id, page.place, width, desk.lay) != "",
+        ) key "side:{id}" {
+            Lit(hue: hueOf(id, look.light)) {
+                Side(id: id, s: s, right: sideAt(id, page.place, width, desk.lay) == "right")
+            }
+        }
+        for id in tabs.filter(id => hasFoot(id, page.place)) key "foot:{id}" {
+            Lit(hue: hueOf(id, look.light)) { Foot(id: id, s: s) }
+        }
+        for name in desk.panelOn == s.name && desk.panel != "" && desk.panel != "notes"
+            ? [desk.panel]
+            : [] key "panel:{name}" { Panels(name: name, s: s) }
+        Level(s: s)
+        Said(s: s)
+    }
+}
+
+// The line at the top: what the app in front is worked with.
+private View Top(id: Str, s: Screen) {
+    inject Theme as t
+    inject Look as look
+    inject Desk as desk
+    inject Page as page
+    var w = 0.0
+
+    let b: Body? = desk.bodies.find(b => b.id == id)
+    let width = s.width * 1.0
+    let at: Spot = b == none ? nowhere : stand(b ?? desk.bodies[0], width, page.place, desk.lay)
+    let mid = b == none ? width / 2.0 : at.x + at.w / 2.0
+    let edge = edgesOf(desk.lay.bar)
+    let x = (mid - w / 2.0).min(width - edge.right - topH - w).max(edge.left + topH)
+    let up = desk.lay.tools == "top"
+    let high = topH + (up ? edge.top : edge.bottom)
+    let out = up ? -high : s.height + melt
+
+    Row #[
+        height: high,
+        p: up ? (edge.top - 2.0, 10, 2, 10) : (2, 10, edge.bottom - 2.0, 10),
+        gap: 2,
+        align: center,
+        radius: up ? (0, 0, 24, 24) : (24, 24, 0, 0),
+        bg: t.paper000,
+        opacity: w > 0.0 ? 1.0 : 0.0,
+        translate.x: x with t.springBecome,
+        translate.y: up ? 0.0 : s.height - high with t.springBecome,
+        a11y_role: group,
+        a11y_label: "{kindOf(id).name} controls",
+        pointer_down => {},
+    ] {
+        on enter { translate.y: out }
+        on leave { translate.y: out with t.springBecome }
+        on measure => w = it.w
+        match id {
+            "files" => { FilesTop() }
+            "iris" => { IrisTop() }
+            "web" => { WebTop() }
+            "calendar" => { CalendarTop() }
+            "notes" => { NotesTop() }
+            "clock" => { ClockTop() }
+            "weather" => { WeatherTop() }
+            "photos" => { PhotosTop() }
+            "programs" => { ProgramsTop() }
+            "terminal" => { TerminalTop() }
+            "monitor" => { MonitorTop() }
+            "keys" => { PasswordsTop() }
+            "settings" => { SettingsTop() }
+            "walls" => { WallsTop() }
+            else => {}
+        }
+        Tool(
+            icon: (b?.full ?? false) ? "collapse" : "fullscreen",
+            label: (b?.full ?? false) ? "Back to its size" : "Fill the screen", key: "e",
+            on_tap: { desk.bodies = spread(desk.bodies, id, !(b?.full ?? false)) },
+        )
+        shortcut "F11" => desk.bodies = spread(desk.bodies, id, !(b?.full ?? false))
+        Tool(
+            icon: "layers",
+            label: "Leave on the desktop", key: "d",
+            on_tap: {
+                desk.bodies = desk.bodies.filter(x => x.id == id).map(x => { ..x, low: true })
+                    + without(desk.bodies, id)
+            },
+        )
+        Tool(
+            icon: "minimize",
+            label: "Back into the bar", key: "w",
+            on_tap: {
+                desk.bodies = without(desk.bodies, id)
+                desk.dock = undocked(desk.dock, id, look.pinned)
+            },
+        )
+    }
+}
+
+private View Side(id: Str, s: Screen, right: Bool = false) {
+    inject Theme as t
+    inject Desk as desk
+    var h = 0.0
+
+    let height = s.height * 1.0
+    let edge = edgesOf(desk.lay.bar)
+    let wide = sideW + (right ? edge.right : edge.left)
+    // Beside its button when the bar is on the same side.
+    let beside = desk.lay.bar == (right ? "right" : "left")
+    let button = seatOf(desk.lay, desk.seats, desk.dock, id, s.name, s.width * 1.0, height)
+    let y = (beside ? button.y - 20.0 : 0.0).min(height - edge.bottom - 50.0 - h).max(
+        edge.top + 54.0,
+    )
+
+    Column #[
+        width: wide,
+        p: right ? (12, edge.right, 10, 12) : (12, 12, 10, edge.left),
+        gap: 2,
+        radius: right ? (30, 0, 0, 30) : (0, 30, 30, 0),
+        bg: t.paper000,
+        opacity: h > 0.0 ? 1.0 : 0.0,
+        translate.x: right ? s.width - wide : 0.0 with t.springBecome,
+        translate.y: y with t.springBecome,
+        pointer_down => {},
+    ] {
+        on enter { translate.x: right ? s.width * 1.0 : -sideW }
+        on leave { translate.x: right ? s.width * 1.0 : -sideW with t.springBecome }
+        on measure => h = it.h
+        match id {
+            "files" => { FilesSide() }
+            "settings" => { SettingsSide(tall: height - edge.top - edge.bottom - 112.0) }
+            else => { WebSide() }
+        }
+    }
+}
+
+private View Foot(id: Str, s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    inject Page as page
+    var w = 0.0
+
+    let b: Body? = desk.bodies.find(b => b.id == id)
+    let width = s.width * 1.0
+    let height = s.height * 1.0
+    let at: Spot = b == none ? nowhere : stand(b ?? desk.bodies[0], width, page.place, desk.lay)
+    let mid = b == none ? width / 2.0 : at.x + at.w / 2.0
+    let edge = edgesOf(desk.lay.bar)
+    let x = (mid - w / 2.0).min(width - edge.right - topH - w).max(edge.left + topH)
+    // Across from the other line.
+    let up = desk.lay.tools == "bottom"
+    let high = footH + (up ? edge.top : edge.bottom)
+    let out = up ? -high - melt : height + melt
+    // Some have a line there only for what is chosen.
+    inject Place as place
+    inject PhotoLine as photos
+    inject Watch as watch
+    let down = (id == "files" && place.sel.len == 0)
+        || (id == "photos" && photos.on == "")
+        || (id == "monitor" && watch.on == "")
+
+    provide Layer(name: down ? "none" : "")
+
+    Row #[
+        height: high,
+        p: up ? (edge.top, 12, 0, 12) : (0, 12, edge.bottom, 12),
+        gap: 2,
+        align: center,
+        radius: up ? (0, 0, 24, 24) : (24, 24, 0, 0),
+        bg: t.paper000,
+        opacity: w > 0.0 ? 1.0 : 0.0,
+        interactive: !down,
+        a11y_hidden: down,
+        translate.x: x with t.springBecome,
+        translate.y: down ? out : up ? 0.0 : height - high with t.springBecome,
+        pointer_down => {},
+    ] {
+        on enter { translate.y: out }
+        on leave { translate.y: out with t.springBecome }
+        on measure => w = it.w
+        match id {
+            "files" => { FilesFoot() }
+            "iris" => { IrisFoot() }
+            "music" => { MusicFoot() }
+            "video" => { MusicFoot() }
+            "calendar" => { CalendarFoot() }
+            "photos" => { PhotosFoot() }
+            "camera" => { CameraFoot() }
+            "recorder" => { RecorderFoot() }
+            "terminal" => { TerminalFoot() }
+            "monitor" => { MonitorFoot() }
+            "shot" => { CaptureFoot() }
+            "walls" => { WallsFoot() }
+            else => { WebFoot() }
+        }
+    }
+}

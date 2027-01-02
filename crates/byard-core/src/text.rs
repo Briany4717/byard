@@ -13,8 +13,10 @@ mod system;
 #[path = "text/page.rs"]
 mod system;
 
+mod laid;
 mod run;
 
+pub use laid::{LaidText, TextHit, TextSpan};
 pub use run::Axes;
 pub(crate) use run::Run;
 
@@ -974,6 +976,24 @@ impl Installed {
         let near = self.weights.iter().min_by_key(|w| w.abs_diff(wanted));
         near.copied().unwrap_or(wanted)
     }
+}
+
+/// The family the system writes code in, by the name its files give it, or any
+/// whose letters are all as wide when that one is not installed. `None` on a
+/// computer with no such family.
+#[must_use]
+pub fn monospace_family() -> Option<Arc<str>> {
+    static FAMILY: std::sync::OnceLock<Option<Arc<str>>> = std::sync::OnceLock::new();
+    let found = FAMILY.get_or_init(|| {
+        let wanted = system_fonts().1.family_name(&Family::Monospace);
+        Installed::find(wanted)
+            .map(|installed| installed.family)
+            .or_else(|| {
+                let first = installed_families(true).into_iter().next();
+                first.map(Arc::from)
+            })
+    });
+    found.as_ref().map(Arc::clone)
 }
 
 /// The names of the families of this computer, in order: those whose letters are
@@ -1952,5 +1972,24 @@ mod tests {
         let face = rebuilt.faces().next().expect("rebuilt face");
         assert_eq!(face.weight.0, 500);
         assert_eq!(face.stretch, glyphon::fontdb::Stretch::SemiExpanded);
+    }
+
+    #[test]
+    fn measures_arabic_hebrew_and_mixed_bidi_text_with_wrapping() {
+        let mut m = TextMeasurer::new();
+        for sample in [
+            "مرحبا بالعالم",
+            "שלום עולם",
+            "Order #42: مرحبا 2026",
+            "שלום Hello 123",
+        ] {
+            let (w, h) = m.measure(sample, 16.0, 400, None);
+            assert!(w.is_finite() && w > 0.0, "{sample}: width={w}");
+            assert!(h.is_finite() && h > 0.0, "{sample}: height={h}");
+
+            let (ww, wh) = m.measure_wrapped(sample, 16.0, Some(w * 0.45), 400, None);
+            assert!(ww.is_finite() && ww > 0.0, "{sample}: wrapped width={ww}");
+            assert!(wh.is_finite() && wh >= h, "{sample}: {wh} < {h}");
+        }
     }
 }

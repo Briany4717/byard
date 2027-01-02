@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 
 use super::CargoAsk;
+use crate::words::{self, Language};
 
 /// Something `cargo` builds, for the menu it is chosen from.
 #[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
@@ -93,7 +94,17 @@ impl Workspace {
     ///
     /// What `cargo` says is wrong with its files.
     pub fn read(root: &Path) -> Result<Self, String> {
-        let cargo = crate::programs::find("cargo").ok_or("`cargo` is not installed")?;
+        Self::read_in(Language::En, root)
+    }
+
+    /// [`read`](Self::read) with errors written in `lang`.
+    ///
+    /// # Errors
+    ///
+    /// What `cargo` says is wrong with its files.
+    pub fn read_in(lang: Language, root: &Path) -> Result<Self, String> {
+        let cargo = crate::programs::find("cargo")
+            .ok_or_else(|| words::tr(lang, "`cargo` is not installed"))?;
         let mut command = Command::new(cargo);
         crate::programs::with_its_own(&mut command);
         let out = command
@@ -106,7 +117,11 @@ impl Workspace {
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
             let said = said.trim().trim_start_matches("error: ");
-            return Err(said.lines().next().unwrap_or("it failed").to_owned());
+            return Err(said
+                .lines()
+                .next()
+                .unwrap_or_else(|| words::tr(lang, "it failed"))
+                .to_owned());
         }
         Self::parse(&out.stdout)
     }
@@ -229,6 +244,10 @@ mod tests {
                 target("test", "it", "/w/app/tests/it/main.rs"),
                 target("test", "one", "/w/app/tests/one.rs"),
             ] },
+            { "name": "inner", "manifest_path": "/w/app/crates/inner/Cargo.toml", "targets": [
+                target("lib", "inner", "/w/app/crates/inner/src/lib.rs"),
+                target("test", "it", "/w/app/crates/inner/tests/it/main.rs"),
+            ] },
         ] });
         Workspace::parse(json.to_string().as_bytes()).unwrap()
     }
@@ -292,6 +311,20 @@ mod tests {
         assert_eq!(of("/w/app/tests/one.rs"), ask("app", "test", "one"));
         assert_eq!(of("/w/app/examples/demo.rs"), ask("app", "example", "demo"));
         assert_eq!(of("/w/other/src/a.rs"), ask("other", "bin", "other"));
+        assert_eq!(
+            of("/w/app/crates/inner/src/a.rs"),
+            ask("inner", "lib", "inner")
+        );
+        assert_eq!(
+            of("/w/app/crates/inner/tests/it/helper.rs"),
+            ask("inner", "test", "it")
+        );
+        assert_eq!(
+            of("/w/app/crates/inner/tests/it-extra/a.rs"),
+            ask("inner", "", "")
+        );
+        assert_eq!(of("/w/app/crates/inner-extra/src/a.rs"), ask("app", "", ""));
+        assert_eq!(of("/w/app-extra/src/a.rs"), ask("", "", ""));
         assert_eq!(of("/elsewhere/a.rs"), ask("", "", ""));
     }
 }

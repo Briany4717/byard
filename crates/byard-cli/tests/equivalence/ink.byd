@@ -1,0 +1,56 @@
+//# hold: 40 35
+//# wait: 80
+//# release: 40 35
+//# wait: 40
+//# hold: 70 20
+//# wait: 120
+//# release: 70 20
+//# wait: 500
+//# hold: 50 100
+//# wait: 430
+//# release: 50 100
+//# wheel: 50 170 0 -1
+//# hold: 50 170
+//# wait: 70
+//# release: 50 170
+//# wait: 350
+//# window: calm=1
+//# hold: 20 20
+//# wait: 100
+//# release: 20 20
+
+View Main() {
+    Column {
+        Box #[
+            width: 160,
+            height: 70,
+            bg: 0xF2F2F2,
+            radius: 8,
+            smooth: 0.5,
+            ripple: 0x662244FF,
+            tap => {},
+        ] {
+            on pressed { ripple_active: true }
+        }
+        Box #[
+            width: 160,
+            height: 70,
+            ripple: 0x66FF8844,
+            ripple_duration: 400,
+            ripple_radius: 45,
+            ripple_active: true,
+            tap => {},
+        ]
+        ScrollView #[width: 160, height: 70] {
+            Box #[
+                width: 160,
+                height: 260,
+                opacity: 0.7,
+                bg: 0xDDDDDD,
+                ripple: 0x5533FF88,
+                ripple_active: true,
+                tap => {},
+            ]
+        }
+    }
+}

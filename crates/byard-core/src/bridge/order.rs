@@ -249,9 +249,16 @@ impl Drop for Starting {
 }
 
 /// Waits for `woken`, or for `at_most` to go by.
+#[cfg(feature = "runtime-io")]
 async fn wait_for(woken: impl Future<Output = ()>, at_most: Duration) {
     // Either way the caller looks again.
     let _ = crate::task::timeout(at_most, woken).await;
+}
+
+/// Without `runtime-io`, waits for `woken` directly.
+#[cfg(not(feature = "runtime-io"))]
+async fn wait_for(woken: impl Future<Output = ()>, _at_most: Duration) {
+    woken.await;
 }
 
 #[cfg(all(test, feature = "runtime-io"))]

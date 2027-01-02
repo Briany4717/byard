@@ -11,7 +11,8 @@
 //! project closing), the stream is dropped, and the session says `bye`, which
 //! the app answers by closing the connection, so the reader thread ends too.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use byard_inspect_protocol::{
     ClientHello, ClientMessage, ClientWriter, ElementInfo, Feature, Incoming, Instance, Mirror,
@@ -19,6 +20,7 @@ use byard_inspect_protocol::{
 };
 
 use crate::running::AppSource;
+use crate::words::{self, Arg, Language};
 
 pub mod sources;
 pub mod state;
@@ -234,6 +236,8 @@ pub struct Sessions {
     /// Where the attached app's elements are written, once an editor link
     /// asks for it (G16): its cursor outlines the element under it.
     written: Mutex<Option<crate::editor_link::app::Written>>,
+    /// Shared flag saying whether Iris currently speaks Spanish.
+    language: OnceLock<Arc<AtomicBool>>,
 }
 
 impl Sessions {
@@ -241,6 +245,18 @@ impl Sessions {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Follows the shared language flag for user-facing live messages.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.language.set(is_spanish);
+    }
+
+    pub(crate) fn lang(&self) -> Language {
+        match self.language.get() {
+            Some(flag) if flag.load(Ordering::Relaxed) => Language::Es,
+            _ => Language::En,
+        }
     }
 
     /// Sends a request to the app `key` names, with a fresh id that `make`
@@ -251,17 +267,28 @@ impl Sessions {
     /// A line saying why: Iris is not attached to that app, or the
     /// connection failed.
     pub fn send(&self, key: &str, make: impl FnOnce(u64) -> ClientMessage) -> Result<u64, String> {
+        let lang = self.lang();
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        let session = current
-            .as_mut()
-            .filter(|s| s.key == key)
-            .ok_or_else(|| format!("Iris is not attached to {key}"))?;
+        let session = current.as_mut().filter(|s| s.key == key).ok_or_else(|| {
+            words::say(
+                lang,
+                "Iris is not attached to {key}",
+                &[("key", Arg::from(key))],
+            )
+        })?;
         session.next_id += 1;
         let id = session.next_id;
-        session
-            .writer
-            .send(&make(id))
-            .map_err(|e| format!("cannot reach {key}: {e}"))?;
+        session.writer.send(&make(id)).map_err(|e| {
+            let error = e.to_string();
+            words::say(
+                lang,
+                "cannot reach {key}: {error}",
+                &[
+                    ("key", Arg::from(key)),
+                    ("error", Arg::from(error.as_str())),
+                ],
+            )
+        })?;
         Ok(id)
     }
 
@@ -334,12 +361,19 @@ impl Sessions {
     }
 
     fn with_session<T>(&self, key: &str, f: impl FnOnce(&mut Session) -> T) -> Result<T, String> {
+        let lang = self.lang();
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         current
             .as_mut()
             .filter(|s| s.key == key)
             .map(f)
-            .ok_or_else(|| format!("Iris is not attached to {key}"))
+            .ok_or_else(|| {
+                words::say(
+                    lang,
+                    "Iris is not attached to {key}",
+                    &[("key", Arg::from(key))],
+                )
+            })
     }
 
     /// The timeline of the app `key` names.
@@ -502,8 +536,13 @@ pub fn stream(
             .spawn(move || read(&*source, &thread_key, &events_tx));
         let mut live = Live::new(&key);
         if let Err(e) = spawned {
+            let error = e.to_string();
             "failed".clone_into(&mut live.status);
-            live.message = format!("cannot start the connection's thread: {e}");
+            live.message = words::say(
+                sessions.lang(),
+                "cannot start the connection's thread: {error}",
+                &[("error", Arg::from(error.as_str()))],
+            );
             let _ = tx.send(live).await;
             return;
         }
@@ -524,7 +563,7 @@ pub fn stream(
                 ended |= tree.take(event, &mut live, &sessions);
                 next = if ended { None } else { events.try_recv().ok() };
             }
-            tree.show(&mut live);
+            tree.show(sessions.lang(), &mut live);
             sessions.note_written(&live);
             if tx.send(live.clone()).await.is_err() || ended {
                 return;
@@ -612,8 +651,13 @@ impl Tree {
             Event::Ended { failed, message } => {
                 (if failed { "failed" } else { "ended" }).clone_into(&mut live.status);
                 if live.message.is_empty() {
+                    let lang = sessions.lang();
                     live.message = if message.is_empty() {
-                        format!("{} closed the connection.", app_name(live))
+                        words::say(
+                            lang,
+                            "{app} closed the connection.",
+                            &[("app", Arg::from(app_name(lang, live)))],
+                        )
                     } else {
                         message
                     };
@@ -649,7 +693,12 @@ impl Tree {
             }
             ServerMessage::Tree(tree) => {
                 if let Err(e) = self.mirror.set_tree(tree) {
-                    live.message = format!("the app sent a tree that does not read: {e}");
+                    let error = e.to_string();
+                    live.message = words::say(
+                        sessions.lang(),
+                        "the app sent a tree that does not read: {error}",
+                        &[("error", Arg::from(error.as_str()))],
+                    );
                     return false;
                 }
                 "live".clone_into(&mut live.status);
@@ -658,9 +707,14 @@ impl Tree {
             }
             ServerMessage::Ops(ops) => {
                 if let Err(e) = self.mirror.apply(ops) {
+                    let error = e.to_string();
                     // A batch that does not fit the tree kept: start over
                     // from a fresh one rather than show a wrong tree.
-                    live.message = format!("the tree fell out of step ({e}); asking for it again");
+                    live.message = words::say(
+                        sessions.lang(),
+                        "the tree fell out of step ({error}); asking for it again",
+                        &[("error", Arg::from(error.as_str()))],
+                    );
                     let _ = sessions.send(&live.key, |id| ClientMessage::Unwatch {
                         id,
                         what: Watch::Tree,
@@ -690,12 +744,22 @@ impl Tree {
             | ServerMessage::Pressure(_)
             | ServerMessage::Traced(_)) => {
                 if let Some(timeline) = &self.timeline {
-                    telemetry::lock(timeline).take(message, &live.files, &mut self.sources);
+                    telemetry::lock(timeline).take_in(
+                        sessions.lang(),
+                        message,
+                        &live.files,
+                        &mut self.sources,
+                    );
                     self.timeline_changed = true;
                 }
             }
             ServerMessage::Bye => {
-                live.message = format!("{} closed.", app_name(live));
+                let lang = sessions.lang();
+                live.message = words::say(
+                    lang,
+                    "{app} closed.",
+                    &[("app", Arg::from(app_name(lang, live)))],
+                );
                 "ended".clone_into(&mut live.status);
                 return true;
             }
@@ -794,12 +858,12 @@ impl Tree {
     }
 
     /// Brings `live` to the mirror, if it changed.
-    fn show(&mut self, live: &mut Live) {
+    fn show(&mut self, lang: Language, live: &mut Live) {
         if self.timeline_changed
             && let Some(timeline) = &self.timeline
         {
             self.timeline_changed = false;
-            live.telemetry = telemetry::lock(timeline).view(0);
+            live.telemetry = telemetry::lock(timeline).view_in(lang, 0);
         }
         if !self.dirty {
             return;
@@ -810,7 +874,7 @@ impl Tree {
         live.height = f64::from(height);
         live.frame = i64::try_from(self.mirror.frame()).unwrap_or(i64::MAX);
         live.elements = i64::try_from(self.mirror.len()).unwrap_or(i64::MAX);
-        rows(&self.mirror, &mut live.rows);
+        rows_in(lang, &self.mirror, &mut live.rows);
     }
 }
 
@@ -823,9 +887,9 @@ fn number(value: f32) -> String {
     }
 }
 
-fn app_name(live: &Live) -> &str {
+fn app_name(lang: Language, live: &Live) -> &str {
     if live.app.is_empty() {
-        "The app"
+        words::tr(lang, "The app")
     } else {
         &live.app
     }
@@ -844,9 +908,14 @@ enum Group {
 /// parent, and a run of siblings drawn by one view instance, or rooted in one
 /// row of a `for`, under a row of its own for that instance or `for` row.
 pub fn rows(mirror: &Mirror, out: &mut Vec<LiveRow>) {
+    rows_in(Language::En, mirror, out);
+}
+
+/// As [`rows`], with user-facing group names spoken in `lang`.
+pub fn rows_in(lang: Language, mirror: &Mirror, out: &mut Vec<LiveRow>) {
     out.clear();
     let mut ancestors = Vec::new();
-    walk(mirror, ROOT, 0, 0, &mut ancestors, out);
+    walk(lang, mirror, ROOT, 0, 0, &mut ancestors, out);
     // A row is expandable when the row after it is deeper.
     let deeper: Vec<bool> = out
         .windows(2)
@@ -861,6 +930,7 @@ pub fn rows(mirror: &Mirror, out: &mut Vec<LiveRow>) {
 /// Adds the rows of `parent`'s children, at `depth`, under `ancestors`.
 /// `parent_inst` is the view instance `parent` was written in.
 fn walk(
+    lang: Language,
     mirror: &Mirror,
     parent: u32,
     parent_inst: u32,
@@ -881,7 +951,15 @@ fn walk(
         ancestors.truncate(around + kept);
         for (n, group) in wanted.iter().enumerate().skip(kept) {
             let (prefix, name, inst) = match *group {
-                Group::Row(row) => ("r", format!("item {}", u64::from(row.slot) + 1), 0),
+                Group::Row(row) => (
+                    "r",
+                    words::say(
+                        lang,
+                        "item {index}",
+                        &[("index", Arg::from(u64::from(row.slot) + 1))],
+                    ),
+                    0,
+                ),
                 Group::View(inst) => (
                     "v",
                     mirror
@@ -936,7 +1014,7 @@ fn walk(
         });
         ancestors.push(id);
         let inner = depth + i64::try_from(open.len()).unwrap_or(i64::MAX) + 1;
-        walk(mirror, handle, element.inst, inner, ancestors, out);
+        walk(lang, mirror, handle, element.inst, inner, ancestors, out);
         ancestors.truncate(around + open.len());
     }
     ancestors.truncate(around);

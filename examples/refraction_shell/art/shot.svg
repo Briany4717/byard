@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="shot">
+<defs>
+<linearGradient id="b" x1="0.15" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#b57bff"/><stop offset="1" stop-color="#6a17e6"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="0.55" stop-color="#e2ceff" stop-opacity="0.34"/><stop offset="1" stop-color="#b57bff" stop-opacity="0.34"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0.8"/></linearGradient>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="8"/></filter>
+<filter id="d" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<clipPath id="g"><path d="M20 88Q20 70 38 70H160Q186 70 186 96V218Q186 236 168 236Q150 236 150 218V106H38Q20 106 20 88Z"/></clipPath>
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><g fill="#fff"><path d="M70 38Q70 20 88 20Q106 20 106 38V150H218Q236 150 236 168Q236 186 218 186H96Q70 186 70 160Z"/></g></mask>
+</defs>
+<g><path d="M70 38Q70 20 88 20Q106 20 106 38V150H218Q236 150 236 168Q236 186 218 186H96Q70 186 70 160Z" fill="url(#b)"/></g>
+<g mask="url(#m)"><path d="M20 88Q20 70 38 70H160Q186 70 186 96V218Q186 236 168 236Q150 236 150 218V106H38Q20 106 20 88Z" transform="translate(0 8)" fill="#6a17e6" opacity="0.5" filter="url(#d)"/></g>
+<g clip-path="url(#g)"><path d="M20 88Q20 70 38 70H160Q186 70 186 96V218Q186 236 168 236Q150 236 150 218V106H38Q20 106 20 88Z" fill="#e2ceff" opacity="0.92"/><g filter="url(#s)" opacity="1.0"><g transform="translate(128 128) scale(1.25) translate(-128 -128)"><path d="M70 38Q70 20 88 20Q106 20 106 38V150H218Q236 150 236 168Q236 186 218 186H96Q70 186 70 160Z" fill="url(#b)"/></g></g><path d="M20 88Q20 70 38 70H160Q186 70 186 96V218Q186 236 168 236Q150 236 150 218V106H38Q20 106 20 88Z" fill="url(#t)"/><path d="M20 88Q20 70 38 70H160Q186 70 186 96V218Q186 236 168 236Q150 236 150 218V106H38Q20 106 20 88Z" fill="none" stroke="url(#r)" stroke-width="9"/></g>
+
+</svg>

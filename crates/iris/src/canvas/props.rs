@@ -18,6 +18,8 @@ use byard_compiler::parser::ast::{
 };
 use byard_compiler::resolve::ViewDeclaration;
 
+use crate::words::{self, Arg as WordArg, Language};
+
 /// The section of the panel an attribute is listed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
@@ -39,14 +41,21 @@ impl Group {
     /// The group's title in the panel.
     #[must_use]
     pub fn title(self) -> &'static str {
-        match self {
+        self.title_in(Language::En)
+    }
+
+    /// The group's title in the panel, in `lang`.
+    #[must_use]
+    pub fn title_in(self, lang: Language) -> &'static str {
+        let key = match self {
             Self::Parameters => "Parameters",
             Self::Layout => "Layout",
             Self::Look => "Look",
-            Self::Text => "Text",
+            Self::Text => return words::label(lang, "group|Text"),
             Self::Events => "Events",
             Self::Other => "Other",
-        }
+        };
+        words::tr(lang, key)
     }
 }
 
@@ -146,12 +155,26 @@ pub enum Unfound {
     NoElement,
 }
 
+impl Unfound {
+    /// Explains why no properties are shown, in `lang`.
+    #[must_use]
+    pub fn message(&self, lang: Language) -> String {
+        match self {
+            Self::Syntax(message) => words::say(
+                lang,
+                "the file does not parse: {message}",
+                &[("message", WordArg::from(message.as_str()))],
+            ),
+            Self::NoElement => {
+                String::from(words::tr(lang, "no element of the file is written there"))
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for Unfound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Syntax(message) => write!(f, "the file does not parse: {message}"),
-            Self::NoElement => f.write_str("no element of the file is written there"),
-        }
+        f.write_str(&self.message(Language::En))
     }
 }
 

@@ -45,6 +45,7 @@ mod packages_example;
 mod performance_example;
 mod platform_views_declared;
 mod platform_views_headless;
+mod process_controllers;
 mod registry_http;
 mod shape_morph_example;
 mod shell_example;

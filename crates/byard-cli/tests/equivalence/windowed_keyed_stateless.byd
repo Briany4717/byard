@@ -1,0 +1,64 @@
+// Stateless keyed rows inside a windowed ScrollView recycle cleanly across
+// sort, filter, scroll, and toggling windowed mode.
+//# tap: Pick 2
+//# tap: Sort
+//# tap: Filter
+//# wheel: 90 80 0 -3
+//# tap: Whole
+//# tap: Whole
+
+type Entry = { id: Int, name: Str, keep: Bool }
+
+View Main() {
+    var items: List<Entry> = [
+        { id: 1, name: "Alpha", keep: true },
+        { id: 2, name: "Bravo", keep: true },
+        { id: 3, name: "Charlie", keep: false },
+        { id: 4, name: "Delta", keep: true },
+        { id: 5, name: "Echo", keep: false },
+        { id: 6, name: "Foxtrot", keep: true },
+        { id: 7, name: "Golf", keep: false },
+        { id: 8, name: "Hotel", keep: true },
+        { id: 9, name: "India", keep: false },
+        { id: 10, name: "Juliett", keep: true },
+    ]
+    var desc = false
+    var filtered = false
+    var selected_id = 1
+    var down = 0.0
+    var windowed = true
+
+    let active = filtered ? items.filter(e => e.keep) : items
+    let ordered = active.sortBy(e => e.name)
+    let shown = desc ? ordered.reverse() : ordered
+
+    Column #[gap: 6, p: 8] {
+        Row #[gap: 6] {
+            Button("Pick 2") => selected_id = 2
+            Button("Sort") => desc = !desc
+            Button("Filter") => filtered = !filtered
+            Button("Whole") => windowed = !windowed
+        }
+        ScrollView #[
+            width: 220,
+            height: 96,
+            offset: (0, down),
+            windowed: windowed,
+            row_height: 24,
+        ] {
+            Column {
+                for idx, entry in shown key entry.id {
+                    Row #[
+                        height: 24,
+                        bg: selected_id == entry.id ? 0x1F6FEB : 0x161B22,
+                        align: center,
+                        tap => selected_id = entry.id,
+                    ] {
+                        Text("{idx}:{entry.name}") #[size: 12, color: 0xE6EDF3]
+                    }
+                }
+            }
+        }
+        Text("{selected_id} {desc} {filtered} {windowed} {down.round()}")
+    }
+}

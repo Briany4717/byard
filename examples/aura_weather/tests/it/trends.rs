@@ -26,6 +26,15 @@ fn on_trends(week: &'static str) -> (App, Server) {
     (app, server)
 }
 
+#[test]
+fn an_incomplete_week_shows_an_error_instead_of_a_partial_curve() {
+    let (app, _server) = on_trends(
+        r#"{"daily":{"time":["2026-09-30"],"temperature_2m_max":[],"temperature_2m_min":[5.0]}}"#,
+    );
+    assert!(app.shows("The week did not arrive"));
+    assert!(app.shows("The forecast did not include seven complete days."));
+}
+
 /// Where the bar ends. The mark in it is filled paths of its own, so a fill of the
 /// chart is one that starts below it.
 const BAR: f32 = 60.0;

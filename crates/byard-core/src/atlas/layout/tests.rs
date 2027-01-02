@@ -1805,3 +1805,65 @@ fn a_root_below_other_nodes_keeps_their_offset() {
         atlas.resolved_rect_internal(leaf).unwrap()
     );
 }
+
+#[test]
+fn grid_rejects_invalid_sizes_and_excessive_track_counts_before_expansion() {
+    for invalid in [
+        "NaN",
+        "inf",
+        "-1fr",
+        "repeat(999999999, auto)",
+        "auto repeat(32767, 1fr)",
+    ] {
+        assert_eq!(parse_grid_template(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
+fn rtl_row_mirrors_child_order_and_horizontal_padding_and_margin() {
+    use crate::i18n::LayoutDirection;
+
+    let mut atlas = LayoutAtlas::new();
+    let first = atlas.add_leaf(LeafSize::new(40.0, 20.0)).unwrap();
+    let second = atlas.add_leaf(LeafSize::new(60.0, 20.0)).unwrap();
+    let inner = atlas
+        .add_container(
+            ContainerStyle::new(Some(200.0), Some(40.0))
+                .with_direction(FlexDir::Row)
+                .with_layout_direction(LayoutDirection::Rtl)
+                .with_padding(Spacing {
+                    top: 0.0,
+                    right: 30.0,
+                    bottom: 0.0,
+                    left: 10.0,
+                })
+                .with_margin(Spacing {
+                    top: 0.0,
+                    right: 24.0,
+                    bottom: 0.0,
+                    left: 8.0,
+                }),
+            &[first, second],
+        )
+        .unwrap();
+    let root = atlas
+        .add_container(ContainerStyle::new(Some(300.0), Some(100.0)), &[inner])
+        .unwrap();
+    atlas.set_root(root).unwrap();
+    atlas.compute(Viewport::new(300.0, 100.0)).unwrap();
+
+    let inner_rect = atlas.resolved_rect(inner).unwrap().unwrap();
+    assert_f32_eq(inner_rect.x, 24.0);
+    let inner_pad = atlas.padding_of(inner);
+    assert_f32_eq(inner_pad.left, 30.0);
+    assert_f32_eq(inner_pad.right, 10.0);
+
+    let first_rect = atlas.resolved_rect(first).unwrap().unwrap();
+    let second_rect = atlas.resolved_rect(second).unwrap().unwrap();
+    assert!(
+        first_rect.x > second_rect.x,
+        "RTL row must place first child to the right of second: {first_rect:?} vs {second_rect:?}"
+    );
+    assert_f32_eq(first_rect.x, 24.0 + 200.0 - 10.0 - 40.0);
+    assert_f32_eq(second_rect.x, 24.0 + 200.0 - 10.0 - 40.0 - 60.0);
+}

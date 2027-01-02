@@ -401,3 +401,44 @@ View Main() {
         ["named=15", "let=12"]
     );
 }
+
+/// A view sees the names it declares and the file's. Those of the view that calls it,
+/// or of the one that calls that, are not its own, whatever they are called.
+#[test]
+fn a_name_of_the_caller_does_not_hide_a_helper_or_a_constant_from_the_views_it_uses() {
+    let source = r#"
+let limit = 9
+fn total(n: Int) -> Int => n + 1
+View Main() {
+    var total = 50
+    let limit = 70
+    Column {
+        Text("main {total} {limit}")
+        Row_(n: 1)
+        Frame_ { Text("slot {total} {limit}") }
+    }
+}
+View Row_(n: Int) { Cell(n: n) }
+View Cell(n: Int) {
+    let more = total(n)
+    Text("cell {more} {total(5)} {limit}")
+    when n > 0 { Text("when {total(6)} {limit}") }
+    for i in [7] { Text("for {total(i)} {limit}") }
+}
+View Frame_(content) {
+    Text("frame {total(8)} {limit}")
+    content
+}
+"#;
+    assert_eq!(
+        render(&resolve(&[("main.byd", source)])),
+        [
+            "main 50 70",
+            "cell 2 6 9",
+            "when 7 9",
+            "for 8 9",
+            "frame 9 9",
+            "slot 50 70",
+        ]
+    );
+}

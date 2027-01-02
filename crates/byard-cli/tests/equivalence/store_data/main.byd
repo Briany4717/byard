@@ -1,0 +1,34 @@
+type Product = { sku: Str, qty: Int, price: Float, location: Str? }
+
+View Main() {
+    var products: List<Product> = [{ sku: "B", qty: 2, price: 1.5 }]
+    inject Store as store
+    var seeded = false
+    var problem = ""
+    on mount => {
+        store.get("seeded", false) ok raw => { seeded = raw as Bool }
+            err e => { problem = e.kind }
+        store.set("stock", 5)
+        store.set("products", [])
+        store.set("label", "Stockroom")
+        store.set("empty", none)
+        store.set("rows", products)
+        store.get("rows", []) ok raw => { products = raw as List<Product> }
+            err e => { problem = e.message }
+        store.get("bad", []) ok raw => { products = raw as List<Product> }
+            err e => { problem = e.message }
+    }
+    Column { Text("{seeded} {products[0].sku} {products[0].price} {problem}") }
+}
+
+preview "store" {
+    answer Store.get("seeded", false) after 100 => ok(true)
+    answer Store.set("stock", 5) => ok(none)
+    answer Store.set("products", _) => ok(none)
+    answer Store.set("label", "Stockroom") => ok(none)
+    answer Store.set("empty", _) => ok(none)
+    answer Store.set("rows", _) => ok(none)
+    answer Store.get("rows", _) after 100 => ok([{ sku: "A", qty: 1, price: 3.5 }])
+    answer Store.get("bad", _) after 200 => ok([{ sku: "Y", qty: 3, price: 2.0, location: 10 }])
+    Main()
+}

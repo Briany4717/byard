@@ -15,6 +15,7 @@ use byard_core::frame::Rect;
 use byard_core::platform::{EventKind, InputEvent, InputPayload};
 
 use super::panel::{PanelHost, Running, Wanted};
+use crate::words::{self, Arg};
 
 /// The one texture a panel is drawn into.
 const TEXTURE: TextureKey = TextureKey::new(1);
@@ -112,7 +113,11 @@ impl PluginPanel {
         self.running = match host.run(&self.panel, wanted, Wake::clone(wake)) {
             Ok(running) => running,
             Err(why) => {
-                host.say(format!("The panel cannot run: {why}"));
+                host.say(words::say(
+                    host.language(),
+                    "The panel cannot run: {error}",
+                    &[("error", Arg::from(why.as_str()))],
+                ));
                 None
             }
         };

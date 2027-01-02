@@ -8,10 +8,12 @@
 //! resolved to the `var` they name here.
 
 use super::Interpreter;
-use super::paint::dim_alpha;
 use crate::interp::env::{SignalId, Value};
 use crate::interp::reactive::ReactiveCtx;
 use crate::parser::ast::{Attr, AttrKind, Expr};
+use byard_core::controls;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Decimal places a `Slider` without an explicit `step` quantises its value to.
 ///
@@ -23,7 +25,22 @@ const SLIDER_DEFAULT_DECIMALS: i32 = 3;
 /// The key names a focused checkbox flips on, every spelling of Space.
 const SPACE_KEYS: &[&str] = &[" ", "Space", "Spacebar"];
 
-/// The key names a focused radio button or slider steps on.
+/// The key names a focused radio button picks one with.
+const RADIO_KEYS: &[&str] = &[
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "ArrowDown",
+    " ",
+    "Space",
+    "Spacebar",
+];
+
+/// The buttons that share a var, in the order they are drawn: the value of each
+/// and what picks it.
+pub(super) type RadioGroup = Rc<RefCell<Vec<(String, Rc<RefCell<super::events::Action>>)>>>;
+
+/// The key names a focused slider steps on.
 const ARROW_KEYS: &[&str] = &["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
 
 /// Whether the element wrote a `key_down` of its own. It then claims every key
@@ -89,41 +106,17 @@ fn set_number(
     ctx.write_signal(sig, value);
 }
 
-/// Pushes a single rounded stroke quad from `a` to `b` of thickness `t`,
-/// rotated to the segment angle about its midpoint and composed under
-/// `transform` (so an element/group transform carries the mark with it). Backs
-/// the RFC-0018 `Checkbox` checkmark. Emitted on the **decorated** pipeline so it
-/// paints above the checkbox's decorated (bordered) container, which is pushed
-/// first.
-fn push_stroke_quad(
-    frame: &mut byard_core::frame::RenderFrame,
-    a: [f32; 2],
-    b: [f32; 2],
-    t: f32,
-    color: [f32; 4],
+/// Where a control laid out at `rect` is drawn.
+fn spot(
+    rect: crate::interp::intrinsics::Rect,
     transform: byard_core::frame::Transform,
-) {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len = (dx * dx + dy * dy).sqrt();
-    let cx = f32::midpoint(a[0], b[0]);
-    let cy = f32::midpoint(a[1], b[1]);
-    let seg = byard_core::frame::Transform {
-        rotate: dy.atan2(dx),
-        origin: [cx, cy],
-        ..byard_core::frame::Transform::IDENTITY
-    };
-    frame.push_decorated(byard_core::frame::DecoratedBox {
-        base: byard_core::BoxInstance {
-            rect: [cx - len / 2.0, cy - t / 2.0, len, t],
-            color,
-            radii: [t / 2.0; 4],
-            transform: transform.compose(&seg),
-            smooth: 0.0,
-        },
-        dirty: true,
-        ..Default::default()
-    });
+    opacity: f32,
+) -> controls::Spot {
+    controls::Spot {
+        rect: [rect.x, rect.y, rect.w, rect.h],
+        transform,
+        opacity,
+    }
 }
 
 impl Interpreter {
@@ -143,6 +136,34 @@ impl Interpreter {
         self.first_bound(attrs, &["bind"])
     }
 
+    /// Puts what a controlled control is given in `sig`, which is what it shows.
+    ///
+    /// Before anything reads that, so that its layout and its `on checked` are
+    /// of what it is given now and not of what it was given a frame ago. One
+    /// that is held shows what the hand says, and a slider goes on with that
+    /// until it is given something else.
+    pub(super) fn follow_source(&mut self, name: &str, attrs: &[Attr], sig: SignalId, uid: u32) {
+        let Some(value) = attrs.iter().find_map(|attr| match &attr.kind {
+            AttrKind::Prop { value } if attr.name.as_str() == "value" => Some(value),
+            _ => None,
+        }) else {
+            return;
+        };
+        let source = self.eval_pure(value);
+        let held = self
+            .index_of_uid(uid)
+            .is_some_and(|at| self.router.press_gesture(at).is_some());
+        if !held && (name != "Slider" || self.controlled.get(&sig) != Some(&source)) {
+            match source {
+                Value::Bool(b) => self.ctx.write_signal(sig, Value::Bool(b)),
+                Value::Int(n) => self.ctx.write_signal(sig, Value::Int(n)),
+                Value::Float(f) => self.ctx.write_signal(sig, Value::Float(f)),
+                _ => (),
+            }
+        }
+        self.controlled.insert(sig, source);
+    }
+
     fn first_bound(&mut self, attrs: &[Attr], names: &[&str]) -> Option<SignalId> {
         attrs.iter().find_map(|attr| match &attr.kind {
             AttrKind::Prop { value } if names.contains(&attr.name.as_str()) => {
@@ -155,7 +176,7 @@ impl Interpreter {
     /// The signal a control bound to `target` reads and writes: a `var`'s or a
     /// binding's, the scheme flag of `theme.dark` (RFC-0022 §1), a store's, or
     /// a field of the record one of those holds (`form.name`).
-    fn bound_signal(&mut self, target: &Expr) -> Option<SignalId> {
+    pub(super) fn bound_signal(&mut self, target: &Expr) -> Option<SignalId> {
         let mut names = Vec::new();
         let mut at = target;
         let whole = loop {
@@ -226,8 +247,7 @@ impl Interpreter {
     ) {
         let is_on = bound_sig.is_some_and(|s| self.ctx.peek_signal(s).as_bool().unwrap_or(false));
 
-        // The full-height pill track. `bg` is the ON accent (default: theme
-        // primary); OFF is a muted surface tint.
+        // `bg` is the ON accent (default: theme primary).
         let accent = self
             .eval_color_prop(attrs, "bg")
             .unwrap_or(self.theme.primary());
@@ -235,36 +255,8 @@ impl Interpreter {
         // that owns its visuals: the layered pieces (thumb over track, dot
         // under ring, disc under disc) are composed for an opaque accent and
         // sit on the SolidBox pass. Fading a control is `opacity:`'s job.
-        let track_color = if is_on {
-            super::intrinsics::color_to_rgba(accent, false)
-        } else {
-            [0.40_f32, 0.42, 0.48, 1.0]
-        };
-        let radius = rect.h / 2.0;
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [rect.x, rect.y, rect.w, rect.h],
-            color: dim_alpha(track_color, opacity),
-            radii: [radius; 4],
-            transform,
-            smooth: 0.0,
-        });
-
-        // Thumb: a white circle inset from the track edges, sliding L↔R.
-        let pad = (rect.h * 0.12).max(2.0);
-        let thumb_size = (rect.h - pad * 2.0).max(2.0);
-        let thumb_y = rect.y + pad;
-        let thumb_x = if is_on {
-            rect.x + rect.w - thumb_size - pad
-        } else {
-            rect.x + pad
-        };
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [thumb_x, thumb_y, thumb_size, thumb_size],
-            color: dim_alpha([1.0, 1.0, 1.0, 1.0], opacity),
-            radii: [thumb_size / 2.0; 4],
-            transform,
-            smooth: 0.0,
-        });
+        let accent = super::intrinsics::color_to_rgba(accent, false);
+        controls::toggle(frame, &spot(rect, transform, opacity), is_on, accent);
 
         // Tap handler to flip the bool.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
@@ -324,21 +316,15 @@ impl Interpreter {
     ) {
         let is_on = bound_sig.is_some_and(|s| self.ctx.peek_signal(s).as_bool().unwrap_or(false));
         let indeterminate = self.eval_bool_prop(attrs, "indeterminate").unwrap_or(false);
-        // A checkbox is square: use the smaller side so a non-square rect still
-        // yields crisp, proportional geometry, centred in the laid-out box.
-        let side = rect.w.min(rect.h);
-        let ox = rect.x + (rect.w - side) / 2.0;
-        let oy = rect.y + (rect.h - side) / 2.0;
-        let radius = (side * 0.18).max(2.0);
-        let filled = is_on || indeterminate;
+        let mark = match (indeterminate, is_on) {
+            (true, _) => controls::Mark::Mixed,
+            (false, true) => controls::Mark::On,
+            (false, false) => controls::Mark::Off,
+        };
 
-        // The container is a rounded `DecoratedBox` so it can carry a `border`
-        // (RFC-0024 lets a style set `border`/`on checked { border }`). `bg` is
-        // the checked accent (default: theme primary); when unchecked, a styled
-        // `border` yields an outlined box with a transparent interior (the M3
-        // look), otherwise a muted filled slot (`Toggle`'s OFF tint). The
-        // container is pushed *before* the mark, both on the decorated pipeline,
-        // so the mark lands on top.
+        // It can carry a `border` (RFC-0024 lets a style set `border`/`on checked
+        // { border }`): unchecked, that is an outlined box with nothing inside
+        // (the M3 look).
         let bg = self.eval_color_prop(attrs, "bg");
         let border = self.eval_color_prop(attrs, "border");
         let border_width = if border.is_some() {
@@ -349,92 +335,25 @@ impl Interpreter {
         };
         // A border is a plain stroke on the blended pass, so its alpha byte
         // counts, as on any `Box`.
-        let border_rgba = border.map_or([0.0; 4], |c| {
-            dim_alpha(super::intrinsics::color_rgba_auto(c), opacity)
-        });
+        let border = border.map(|c| (border_width, super::intrinsics::color_rgba_auto(c)));
         // Opaque accent, as for `Toggle`.
         let accent = bg.unwrap_or_else(|| self.theme.primary());
-        let fill = if filled {
-            dim_alpha(super::intrinsics::color_to_rgba(accent, false), opacity)
-        } else if border.is_some() {
-            [0.0; 4]
+        let accent = super::intrinsics::color_to_rgba(accent, false);
+        // Resolve the ink of the mark only when there is one.
+        let ink = if mark == controls::Mark::Off {
+            None
         } else {
-            dim_alpha([0.40, 0.42, 0.48, 1.0], opacity)
-        };
-        frame.push_decorated(byard_core::frame::DecoratedBox {
-            base: byard_core::BoxInstance {
-                rect: [ox, oy, side, side],
-                color: fill,
-                radii: [radius; 4],
-                transform,
-                smooth: 0.0,
-            },
-            border_width,
-            border_color: border_rgba,
-            dirty: true,
-            ..Default::default()
-        });
-
-        // Resolve the mark only when drawing a tick or dash.
-        let mut mark = || {
-            let ink = self.eval_color_prop(attrs, "color").or_else(|| {
+            self.eval_color_prop(attrs, "color").or_else(|| {
                 if bg.is_none() {
                     self.theme.color("onPrimary", self.theme.active_dark)
                 } else {
                     None
                 }
-            });
-            let rgba = ink.map_or_else(
-                || {
-                    // The fill is already linear RGB. Choose the higher WCAG
-                    // contrast: black wins when (L + 0.05)^2 >= 1.05 * 0.05.
-                    let l = 0.2126 * fill[0] + 0.7152 * fill[1] + 0.0722 * fill[2];
-                    if (l + 0.05).powi(2) >= 1.05 * 0.05 {
-                        [0.0, 0.0, 0.0, 1.0]
-                    } else {
-                        [1.0; 4]
-                    }
-                },
-                super::intrinsics::color_rgba_auto,
-            );
-            dim_alpha(rgba, opacity)
+            })
         };
-        if indeterminate {
-            // Mixed state: a single horizontal bar (checked overrides mixed only
-            // in the container fill; the dash renders whenever `indeterminate`).
-            let bar_w = side * 0.5;
-            let bar_h = (side * 0.12).max(2.0);
-            frame.push_decorated(byard_core::frame::DecoratedBox {
-                base: byard_core::BoxInstance {
-                    rect: [
-                        ox + (side - bar_w) / 2.0,
-                        oy + (side - bar_h) / 2.0,
-                        bar_w,
-                        bar_h,
-                    ],
-                    color: mark(),
-                    radii: [bar_h / 2.0; 4],
-                    transform,
-                    smooth: 0.0,
-                },
-                dirty: true,
-                ..Default::default()
-            });
-        } else if is_on {
-            // A two-stroke checkmark: canonical vertices in the unit square,
-            // each segment a rounded quad rotated to its angle.
-            let mark = mark();
-            let t = (side * 0.13).max(2.0);
-            let pts = [
-                [ox + side * 0.26, oy + side * 0.52], // short-stroke start
-                [ox + side * 0.44, oy + side * 0.70], // bottom vertex
-                [ox + side * 0.76, oy + side * 0.32], // long-stroke end
-                [ox + side * 0.41, oy + side * 0.70], // long-stroke start
-            ];
-            for (a, b) in [(pts[0], pts[1]), (pts[3], pts[2])] {
-                push_stroke_quad(frame, a, b, t, mark, transform);
-            }
-        }
+        let ink = ink.map(super::intrinsics::color_rgba_auto);
+        let spot = spot(rect, transform, opacity);
+        controls::checkbox(frame, &spot, mark, accent, border, ink);
 
         // Handlers: Tap + Space flip the bool; `change` write-back; focusable.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
@@ -514,13 +433,13 @@ impl Interpreter {
 
     /// Renders a `RadioButton` widget (RFC-0018): an outer ring plus an inner
     /// filled dot when selected. Selection is `bind == value`: the bound group
-    /// `var`'s current string equals this button's `value`. Tapping writes this
-    /// button's `value` to the group var, so the previously selected sibling
-    /// deselects reactively (automatic mutual exclusion, every radio in the
-    /// group reads the same var). Registers the group ordering for arrow-key
-    /// navigation, a Tap handler, arrow KeyDown handlers (move selection within
-    /// the group, wrapping), a `change` write-back (RFC-0003 E1), and a focus
-    /// target so Tab/click reach it. Owns its visuals, `bg` is the selected
+    /// `var`'s current string equals this button's `value`. A tap, or Space,
+    /// writes this button's `value` to the group var, so the previously selected
+    /// sibling deselects reactively (automatic mutual exclusion, every radio in
+    /// the group reads the same var), and tells its `change`. Registers the group
+    /// ordering for arrow-key navigation, a Tap handler, a KeyDown handler (the
+    /// arrows move the selection within the group, wrapping), a `change`
+    /// write-back (RFC-0003 E1), and a focus target so Tab/click reach it. Owns its visuals, `bg` is the selected
     /// accent. The ring is the radio's defining affordance (unlike `Checkbox`,
     /// whose square border was dropped); its interior is transparent so the dot
     /// shows through and it composes over any background.
@@ -542,68 +461,41 @@ impl Interpreter {
             _ => false,
         });
 
-        // A radio is circular: use the smaller side, centred in the laid-out box.
-        let side = rect.w.min(rect.h);
-        let ox = rect.x + (rect.w - side) / 2.0;
-        let oy = rect.y + (rect.h - side) / 2.0;
-        let r = side / 2.0;
-
         let accent = self
             .eval_color_prop(attrs, "bg")
             .unwrap_or(self.theme.primary());
         // Opaque accent, as for `Toggle`.
         let accent_rgba = super::intrinsics::color_to_rgba(accent, false);
-        let ring_color = if selected {
-            accent_rgba
-        } else {
-            [0.55, 0.57, 0.62, 1.0]
-        };
-
-        // Inner dot FIRST (solid pipeline) so it sits beneath the ring; the ring's
-        // interior is transparent, so the dot shows through regardless. Only drawn
-        // when selected.
-        if selected {
-            let dot = side * 0.5;
-            let inset = (side - dot) / 2.0;
-            frame.push_instance(byard_core::BoxInstance {
-                rect: [ox + inset, oy + inset, dot, dot],
-                color: dim_alpha(accent_rgba, opacity),
-                radii: [dot / 2.0; 4],
-                transform,
-                smooth: 0.0,
-            });
-        }
-
-        // Outer ring: a transparent-interior DecoratedBox with a full-radius
-        // border. Width scales with size so it reads as a ring, not a hairline.
-        let ring_w = (side * 0.12).max(2.0);
-        frame.push_decorated(byard_core::frame::DecoratedBox {
-            base: byard_core::BoxInstance {
-                rect: [ox, oy, side, side],
-                color: [0.0; 4],
-                radii: [r; 4],
-                transform,
-                smooth: 0.0,
-            },
-            border_width: ring_w,
-            border_color: dim_alpha(ring_color, opacity),
-            dirty: true,
-            ..Default::default()
-        });
+        let spot = spot(rect, transform, opacity);
+        controls::radio(frame, &spot, selected, accent_rgba);
 
         // ── Group registration + handlers ────────────────────────────────────
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
-            // Record this button's value in its group's ordered list (shared via
-            // an Rc so the arrow handlers below see the whole group once the
-            // render has finished populating it).
-            let group = self.radio_groups.entry(sig).or_default().clone();
-            group.borrow_mut().push(value.clone());
-
-            // Tap → select this button (write its value to the group var).
-            let val = value.clone();
-            let select: super::events::Action = Box::new(move |ctx, _| {
-                ctx.write_signal(sig, Value::Str(val.clone()));
+            // Picks this button: what is written for a `change` hears of it, and
+            // its value goes to the group's var. Nothing when it is the one
+            // picked already.
+            let mut told = self.composed(
+                attrs,
+                "change",
+                super::events::EventKind::Change,
+                rect,
+                super::events::write_back_action(sig),
+            );
+            let mine = Value::Str(String::clone(&value));
+            let pick: super::events::Action = Box::new(move |ctx, _| {
+                if ctx.peek_signal(sig) != mine {
+                    told(ctx, Some(&mine));
+                }
             });
+            let pick = Rc::new(RefCell::new(pick));
+            // The buttons of the group, in the order they are drawn. The arrows
+            // see all of them, as they are pressed when the drawing is over, and
+            // go past one that takes no input.
+            let group = Rc::clone(self.radio_groups.entry(sig).or_default());
+            if self.eval_bool_prop(attrs, "disabled") != Some(true) {
+                group.borrow_mut().push((value, Rc::clone(&pick)));
+            }
+
             self.register_event_attrs_except(
                 attrs,
                 hit_rect,
@@ -611,54 +503,51 @@ impl Interpreter {
                 elem_idx,
                 &["tap", "key_down", "change"],
             );
+            let space = Rc::clone(&pick);
+            let select: super::events::Action = Box::new(move |ctx, _| {
+                (pick.borrow_mut())(ctx, None);
+            });
             let select = self.composed(attrs, "tap", super::events::EventKind::Tap, rect, select);
             self.router
                 .on(idx, hit_rect, super::events::EventKind::Tap, select);
 
-            // Arrow keys → move selection to the next/previous value in the group,
-            // wrapping at both ends (WAI-ARIA radio group). Down/Right advance;
-            // Up/Left retreat.
-            let grp = group.clone();
-            let arrows: super::events::Action = Box::new(move |ctx, payload| {
+            // The arrows pick the next button or the one before, and Space the
+            // one that has the keyboard (WAI-ARIA radio group).
+            let keys: super::events::Action = Box::new(move |ctx, payload| {
                 let Some(Value::Str(key)) = payload else {
                     return;
                 };
                 let forward = match key.as_str() {
                     "ArrowDown" | "ArrowRight" => true,
                     "ArrowUp" | "ArrowLeft" => false,
+                    " " | "Space" | "Spacebar" => {
+                        (space.borrow_mut())(ctx, None);
+                        return;
+                    }
                     _ => return,
                 };
-                let vals = grp.borrow();
-                let n = vals.len();
-                if n == 0 {
-                    return;
+                let buttons = group.borrow();
+                let picked = ctx.peek_signal(sig);
+                let picked = buttons
+                    .iter()
+                    .position(|(value, _)| matches!(&picked, Value::Str(now) if now == value));
+                let next = controls::next_radio(picked, buttons.len(), forward);
+                if let Some((_, pick)) = next.map(|at| &buttons[at]) {
+                    (pick.borrow_mut())(ctx, None);
                 }
-                let cur = match ctx.peek_signal(sig) {
-                    Value::Str(s) => s,
-                    _ => String::new(),
-                };
-                let here = vals.iter().position(|v| *v == cur).unwrap_or(0);
-                // Wrap-around in unsigned arithmetic (no signed casts): forward is
-                // `+1`, backward is `+ (n − 1)`, both mod `n`.
-                let next = if forward {
-                    (here + 1) % n
-                } else {
-                    (here + n - 1) % n
-                };
-                ctx.write_signal(sig, Value::Str(vals[next].clone()));
             });
-            let arrows = self.composed(
+            let keys = self.composed(
                 attrs,
                 "key_down",
                 super::events::EventKind::KeyDown,
                 rect,
-                arrows,
+                keys,
             );
             if has_key_down(attrs) {
                 self.router
-                    .on(idx, hit_rect, super::events::EventKind::KeyDown, arrows);
+                    .on(idx, hit_rect, super::events::EventKind::KeyDown, keys);
             } else {
-                self.router.on_named_key(idx, hit_rect, ARROW_KEYS, arrows);
+                self.router.on_named_key(idx, hit_rect, RADIO_KEYS, keys);
             }
 
             // Change write-back from the platform (RFC-0003 E1).
@@ -699,6 +588,7 @@ impl Interpreter {
         attrs: &[Attr],
         rect: crate::interp::intrinsics::Rect,
         hit_rect: crate::interp::intrinsics::Rect,
+        bounds: crate::interp::intrinsics::Rect,
         elem_idx: Option<u32>,
         transform: byard_core::frame::Transform,
         opacity: f32,
@@ -719,11 +609,7 @@ impl Interpreter {
             Value::Int(n) => n as f32,
             _ => min,
         });
-        let t = if (max - min).abs() > f32::EPSILON {
-            ((cur_val - min) / (max - min)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let along = controls::along(cur_val, min, max);
 
         // `bg` is the fill accent (default: theme primary); the unfilled track
         // is a muted tint.
@@ -733,58 +619,17 @@ impl Interpreter {
         // Opaque accent, as for `Toggle`.
         let accent_rgba = super::intrinsics::color_to_rgba(accent, false);
 
-        // Track (unfilled remainder).
-        let track_h = (rect.h * 0.28).clamp(4.0, 8.0);
-        let track_y = rect.y + (rect.h - track_h) / 2.0;
-        let track_r = track_h / 2.0;
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [rect.x, track_y, rect.w, track_h],
-            color: dim_alpha([0.40, 0.42, 0.48, 1.0], opacity),
-            radii: [track_r; 4],
-            transform,
-            smooth: 0.0,
-        });
-
-        // Fill up to the thumb.
-        let fill_w = t * rect.w;
-        if fill_w > 0.0 {
-            frame.push_instance(byard_core::BoxInstance {
-                rect: [rect.x, track_y, fill_w, track_h],
-                color: dim_alpha(accent_rgba, opacity),
-                radii: [track_r; 4],
-                transform,
-                smooth: 0.0,
-            });
-        }
-
-        // Thumb: white circle with a thin accent ring (drawn as accent disc
-        // under a slightly smaller white disc).
-        let thumb_size = (rect.h * 0.85).clamp(14.0, 22.0);
-        let thumb_x = rect.x + t * (rect.w - thumb_size);
-        let thumb_y = rect.y + (rect.h - thumb_size) / 2.0;
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [thumb_x, thumb_y, thumb_size, thumb_size],
-            color: dim_alpha(accent_rgba, opacity),
-            radii: [thumb_size / 2.0; 4],
-            transform,
-            smooth: 0.0,
-        });
-        let inner = thumb_size - 5.0;
-        frame.push_instance(byard_core::BoxInstance {
-            rect: [thumb_x + 2.5, thumb_y + 2.5, inner, inner],
-            color: dim_alpha([1.0, 1.0, 1.0, 1.0], opacity),
-            radii: [inner / 2.0; 4],
-            transform,
-            smooth: 0.0,
-        });
+        let spot = spot(rect, transform, opacity);
+        controls::slider(frame, &spot, along, accent_rgba);
 
         // Handlers: PointerDown + PointerDrag.
         if let (Some(sig), Some(idx)) = (bound_sig, elem_idx) {
-            let track_x = rect.x;
-            let track_w = rect.w;
-            let changes = self.field_actions(attrs, rect, &["change"]);
-            let drag_changes = self.field_actions(attrs, rect, &["change"]);
-            let mut key_changes = self.field_actions(attrs, rect, &["change"]);
+            let track_x = bounds.x;
+            let track_w = bounds.w;
+            let drawn = self.router.current_frame();
+            let changes = self.field_actions(attrs, bounds, &["change"]);
+            let drag_changes = self.field_actions(attrs, bounds, &["change"]);
+            let mut key_changes = self.field_actions(attrs, bounds, &["change"]);
             let make_drag_action = |min: f64,
                                     max: f64,
                                     step: Option<f64>,
@@ -792,6 +637,7 @@ impl Interpreter {
              -> super::events::Action {
                 Box::new(move |ctx, _| {
                     let pos = super::events::CURRENT_EVENT_POS.with(std::cell::Cell::get);
+                    let pos = super::events::local_point(drawn, pos);
                     // Pixel positions are `f32`; widen before the value math so
                     // the stored value never carries `f32` rounding noise.
                     let t = ((f64::from(pos.0) - f64::from(track_x)) / f64::from(track_w))
@@ -806,7 +652,7 @@ impl Interpreter {
             self.register_event_attrs_except(
                 attrs,
                 hit_rect,
-                rect,
+                bounds,
                 elem_idx,
                 &["pointer_down", "key_down", "change"],
             );
@@ -814,7 +660,7 @@ impl Interpreter {
                 attrs,
                 "pointer_down",
                 super::events::EventKind::PointerDown,
-                rect,
+                bounds,
                 make_drag_action(min_f, max_f, step_f, changes),
             );
             self.router
@@ -833,7 +679,7 @@ impl Interpreter {
             } else {
                 (max_f, min_f)
             };
-            let mut access_changes = self.field_actions(attrs, rect, &["change"]);
+            let mut access_changes = self.field_actions(attrs, bounds, &["change"]);
             let change: super::events::Action = Box::new(move |ctx, payload| {
                 #[allow(clippy::cast_precision_loss)]
                 let asked = match payload {
@@ -876,7 +722,7 @@ impl Interpreter {
                 attrs,
                 "key_down",
                 super::events::EventKind::KeyDown,
-                rect,
+                bounds,
                 arrows,
             );
             if has_key_down(attrs) {
@@ -890,7 +736,7 @@ impl Interpreter {
             let fsig = self.focus_signal(attrs);
             self.router.focusable(idx, hit_rect, fsig);
         } else {
-            self.register_event_attrs(attrs, hit_rect, rect, elem_idx);
+            self.register_event_attrs(attrs, hit_rect, bounds, elem_idx);
             self.register_focusable(attrs, hit_rect, elem_idx);
         }
     }

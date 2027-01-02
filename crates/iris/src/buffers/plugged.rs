@@ -10,6 +10,7 @@ use super::language::{Completion, word_before};
 use crate::controller::Failure;
 use crate::plugins::manifest::Reads;
 use crate::plugins::{Came, Place};
+use crate::words;
 
 impl Buffers {
     /// Adds to `kept` the snippets for document `key` that begin as the word
@@ -88,9 +89,10 @@ impl Buffers {
         };
         doc.update(|b| {
             if b.version() != version {
-                return Err(Failure::changed(
+                return Err(Failure::changed(words::tr(
+                    self.shared.lang(),
                     "What was typed while it ran is kept, and what it wrote is not.",
-                ));
+                )));
             }
             match (reads, range) {
                 (Reads::Nothing, _) => {

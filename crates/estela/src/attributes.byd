@@ -1,0 +1,448 @@
+// The attributes of what is chosen. Rust says which rows there are and what each
+// holds; a row only knows its key, and sends back what is typed or dragged.
+
+View AttributesSide() {
+    inject Theme as t
+    inject Desk as desk
+
+    let panel = desk.panel
+
+    Column #[a11y_role: group, a11y_label: "Attributes"] {
+        PanelTop(panel: panel)
+        ScrollView #[grow: 1, basis: 0, align_self: stretch] {
+            Column #[p: (bottom: 20)] {
+                when !panel.board {
+                    ArrangeRow()
+                }
+                for i, group in panel.groups key group.id {
+                    when group.id != "effects" || group.rows.len > 0 {
+                        Section(title: group.title, rule: i > 0 || !panel.board) {
+                            for row in group.rows key "{row.kind} {row.key}" {
+                                PanelRowView(row: row)
+                            }
+                        }
+                    }
+                }
+                when panel.board {
+                    PaletteSection()
+                }
+            }
+        }
+    }
+}
+
+// What is chosen, by a name that can be written over.
+View PanelTop(panel: Panel) {
+    inject Theme as t
+    inject Do as act
+
+    var draft = panel.title
+    on change(panel.title) => draft = panel.title
+
+    Row #[height: 48, p: (left: 14, right: 10), gap: 10, align: center, shrink: 0] {
+        VectorIcon(icon(panel.icon == "" ? "layers" : panel.icon)) #[
+            size: 18,
+            color: t.ink2,
+            a11y_hidden: true,
+        ]
+        when panel.named {
+            TextField #[
+                bind: draft,
+                grow: 1,
+                height: 30,
+                p: 0,
+                indicator: none,
+                typo: t.name,
+                color: t.ink,
+                a11y_label: "Name",
+                submit => act.set("name", draft),
+                blur => { if draft != panel.title { act.set("name", draft) } },
+            ]
+        } else {
+            Text(panel.title) #[typo: t.name, color: t.ink, grow: 1, wrap: false]
+        }
+        Text(panel.note) #[typo: t.note, color: t.ink3, wrap: false]
+    }
+}
+
+// Lining up and turning over, always at hand.
+View ArrangeRow() {
+    Row #[p: (horizontal: 11, bottom: 6), justify: between] {
+        for id in ["align.left", "align.center", "align.right", "align.top", "align.middle",
+            "align.bottom", "flip.across", "flip.down"] key id {
+            CommandButton(id: id, size: 30, glyph: 17)
+        }
+    }
+}
+
+View PanelRowView(row: PanelRow) {
+    inject Theme as t
+    inject Do as act
+    inject Estela as estela
+
+    match row.kind {
+        "numbers" => {
+            Labelled(label: row.label, key: row.key, step: row.cells.first()?.step ?? 1.0) {
+                Grid #[
+                    columns: row.cells.len > 2
+                        ? row.cells.map(c => "1fr").join(" ")
+                        : (row.cells.len == 1 ? "1fr" : "1fr 1fr"),
+                    gap: 5,
+                    grow: 1,
+                    basis: 0,
+                ] {
+                    for cell in row.cells key cell.key {
+                        NumberField(cell: cell, small: row.cells.len > 2)
+                    }
+                }
+            }
+        }
+        "fields" => {
+            Grid #[columns: "1fr 1fr", gap: 6, p: (left: 26, bottom: 8)] {
+                for cell in row.cells key cell.key {
+                    NumberField(cell: cell, long: true)
+                }
+            }
+        }
+        "choice" => {
+            Labelled(label: row.label) {
+                Segment(
+                    names: row.options.map(o => o.name),
+                    picked: row.options.map(o => o.key).indexOf(row.value),
+                    label: row.label,
+                    height: 30,
+                    small: true,
+                    on_pick: {|i| act.set(row.key, row.options[i]?.key ?? "") },
+                ) #[grow: 1, basis: 0]
+            }
+        }
+        "menu" => {
+            Labelled(label: row.label) { MenuField(row: row) }
+        }
+        "switch" => {
+            Labelled(label: row.label) {
+                Spacer
+                Switch(
+                    on: row.on,
+                    label: row.label,
+                    on_tap: { act.set(row.key, row.on ? "false" : "true") },
+                )
+            }
+        }
+        "text" => {
+            Labelled(label: row.label) { WordField(row: row) }
+        }
+        "note" => {
+            Text(row.value) #[typo: t.note, color: t.bad, p: (vertical: 4)]
+        }
+        "actions" => {
+            Row #[gap: 6, p: (vertical: 4), justify: end] {
+                for o in row.options key o.key {
+                    Action(
+                        label: o.name,
+                        name: o.icon,
+                        says: o.says,
+                        height: 30,
+                        on_tap: { act.run(o.key) },
+                    )
+                }
+            }
+        }
+        "paint" => { PaintRow(row: row) }
+        "effect" => { EffectHead(row: row) }
+        "adds" => { AddEffect(row: row) }
+        else => { Box #[height: 0] {} }
+    }
+}
+
+// A row with its name. The name of a number can be dragged to change it.
+View Labelled(label: Str, key: Str = "", step: Float = 1.0, content) {
+    inject Theme as t
+    inject Desk as desk
+    inject Estela as estela
+
+    Row #[
+        min_height: 36,
+        p: (vertical: 3),
+        gap: 8,
+        align: center,
+        a11y_role: group,
+        a11y_label: label,
+    ] {
+        Text(label) #[
+            typo: t.ui,
+            color: t.ink2,
+            width: 78,
+            shrink: 0,
+            max_lines: 1,
+            overflow: ellipsis,
+            cursor: key == "" ? default : resize_ew,
+            drag_start => desk.gesture = desk.gesture + 1,
+            drag(e) => { if key != "" { estela.scrub(key, e.dx, step, desk.gesture) } },
+        ]
+        content
+    }
+}
+
+// A number: it is typed, as a sum too, or dragged by its letter, and the arrows
+// change it by one.
+View NumberField(cell: Cell, small: Bool = false, long: Bool = false) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+    inject Estela as estela
+
+    var draft = cell.shown
+    var inside = false
+    on change(cell.shown) => { if !inside || draft != cell.shown { draft = cell.shown } }
+    let send = () => { if draft != cell.shown { act.set(cell.key, draft) } }
+    let nudge = (by: Float) => {
+        desk.gesture = desk.gesture + 1
+        estela.scrub(cell.key, by, cell.step.max(small || long ? 0.05 : 0.1), desk.gesture)
+    }
+
+    FieldBox(on_ground: true, tight: small) {
+        when cell.label != "" {
+            Text(cell.label) #[
+                typo: t.note,
+                color: t.ink3,
+                max_lines: 1,
+                overflow: ellipsis,
+                shrink: long ? 1 : 0,
+                cursor: resize_ew,
+                drag_start => desk.gesture = desk.gesture + 1,
+                drag(e) => estela.scrub(cell.key, e.dx, cell.step, desk.gesture),
+            ]
+        }
+        TextField #[
+            bind: draft,
+            placeholder: "Mixed",
+            placeholder_color: t.ink3,
+            grow: 1,
+            min_width: small ? 20 : 28,
+            height: 28,
+            p: 0,
+            indicator: none,
+            typo: t.ui,
+            color: t.ink,
+            align: long ? end : start,
+            a11y_label: cell.label == "" ? cell.key : cell.label,
+            focus => inside = true,
+            blur => { inside = false send() },
+            submit => send(),
+            key_down(key) => {
+                if key == "Up" || key == "ArrowUp" { nudge(1.0) }
+                if key == "Down" || key == "ArrowDown" { nudge(-1.0) }
+            },
+        ]
+    }
+}
+
+// Words.
+View WordField(row: PanelRow) {
+    inject Theme as t
+    inject Do as act
+
+    var draft = row.value
+    on change(row.value) => draft = row.value
+
+    FieldBox(on_ground: true) #[grow: 1, basis: 0] {
+        TextField #[
+            bind: draft,
+            placeholder: "None",
+            placeholder_color: t.ink3,
+            grow: 1,
+            height: 28,
+            p: 0,
+            indicator: none,
+            typo: t.ui,
+            color: t.ink,
+            a11y_label: row.label,
+            submit => act.set(row.key, draft),
+            blur => { if draft != row.value { act.set(row.key, draft) } },
+        ]
+    }
+}
+
+// One of many, in a menu.
+View MenuField(row: PanelRow) {
+    inject Theme as t
+    inject Do as act
+
+    var open = false
+    let picked = row.options.filter(o => o.key == row.value).first()?.name ?? "Mixed"
+
+    Row #[
+        a11y_role: button,
+        a11y_label: "{row.label}, {picked}",
+        a11y_expanded: open,
+        grow: 1,
+        basis: 0,
+        height: 30,
+        p: (left: 10, right: 7),
+        gap: 6,
+        radius: 9,
+        align: center,
+        bg: t.dark ? t.surface2 : t.sheet,
+        cursor: pointer,
+        tap => open = !open,
+    ] as field {
+        Text(picked) #[typo: t.ui, color: t.ink, grow: 1, max_lines: 1, overflow: ellipsis]
+        VectorIcon(icon("chevron-down")) #[size: 14, color: t.ink3, a11y_hidden: true]
+    }
+    when open {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: field,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 6,
+                dismiss => open = false,
+            ] {
+                Sheet(width: 200, label: row.label) {
+                    for o in row.options key o.key {
+                        MenuRow(
+                            label: o.name,
+                            on: o.key == row.value,
+                            on_tap: { open = false act.set(row.key, o.key) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+View Switch(on: Bool, label: Str, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        a11y_role: switch,
+        a11y_label: label,
+        a11y_checked: on,
+        width: 38,
+        height: 22,
+        radius: 11,
+        p: 3,
+        bg: on ? t.azure : t.over.alpha(0.24),
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        Box #[
+            width: 16,
+            height: 16,
+            radius: 8,
+            bg: 0xFFFFFF,
+            translate: (on ? 16 : 0, 0) with t.springSettle,
+            interactive: false,
+        ] {}
+    }
+}
+
+// An effect: whether it is on, what it is, and where it goes.
+View EffectHead(row: PanelRow) {
+    inject Theme as t
+    inject Do as act
+
+    var near = false
+    Row #[
+        height: 34,
+        gap: 8,
+        align: center,
+        pointer_enter => near = true,
+        pointer_exit => near = false,
+    ] {
+        Box #[
+            a11y_role: checkbox,
+            a11y_label: row.label,
+            a11y_checked: row.on,
+            width: 18,
+            height: 18,
+            radius: 6,
+            align: center,
+            justify: center,
+            bg: row.on ? t.azure : t.over.alpha(0.2),
+            cursor: pointer,
+            tap => act.set("{row.key}.on", row.on ? "false" : "true"),
+        ] {
+            when row.on {
+                VectorIcon(icon("check")) #[size: 13, color: t.onAzure, a11y_hidden: true]
+            }
+        }
+        Tip(label: row.value) #[shrink: 1] {
+            Text(row.label) #[typo: t.uiStrong, color: row.on ? t.ink : t.ink3, wrap: false]
+        }
+        Spacer
+        when near {
+            IconButton(
+                name: "arrow-up",
+                label: "Before the one over it",
+                size: 26,
+                glyph: 15,
+                on_tap: { act.set("{row.key}.up", "") },
+            )
+            IconButton(
+                name: "close",
+                label: "Take {row.label} away",
+                size: 26,
+                glyph: 15,
+                on_tap: { act.set("{row.key}.remove", "") },
+            )
+        }
+    }
+}
+
+View AddEffect(row: PanelRow) {
+    inject Theme as t
+    inject Do as act
+
+    var open = false
+    Row #[
+        a11y_role: button,
+        a11y_label: row.label,
+        a11y_expanded: open,
+        height: 32,
+        gap: 6,
+        align: center,
+        cursor: pointer,
+        tap => open = !open,
+    ] as add {
+        VectorIcon(icon("plus")) #[size: 16, color: t.ink3, a11y_hidden: true]
+        Text(row.label) #[typo: t.uiStrong, color: t.ink2, wrap: false] {
+            on add.hover { color: t.ink }
+        }
+    }
+    when open {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: add,
+                anchor_edge: above,
+                anchor_align: end,
+                anchor_gap: 6,
+                dismiss => open = false,
+            ] {
+                Sheet(width: 330, label: row.label) {
+                    ScrollView #[max_height: 440] {
+                        Column {
+                            for o in row.options key o.key {
+                                Column #[
+                                    a11y_role: menu_item,
+                                    a11y_label: o.name,
+                                    p: (horizontal: 12, vertical: 6),
+                                    radius: 12,
+                                    bg: t.surface3.alpha(0.0),
+                                    cursor: pointer,
+                                    tap => { open = false act.set(row.key, o.key) },
+                                ] {
+                                    on hover { bg: t.surface3 }
+                                    Text(o.name) #[typo: t.uiStrong, color: t.ink]
+                                    Text(o.says) #[typo: t.note, color: t.ink3]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

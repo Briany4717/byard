@@ -8,6 +8,7 @@
 //! palette's entry).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
@@ -29,6 +30,7 @@ use crate::controller::Failure;
 use crate::editor_link::canvas::{Shown, follow_editor, select_at, show_selections};
 use crate::editor_link::{EditorLink, LinkedSink, Subscription};
 use crate::finder::locations::{Locations, NotingSink};
+use crate::words::{self, Arg, Language};
 
 /// The design canvas's controller. Cloned for every call, so what it holds
 /// is shared.
@@ -79,6 +81,8 @@ struct Inner {
     buffers: OnceLock<(Arc<Buffers>, Listening)>,
     /// The file on the canvas, by id.
     file: Mutex<String>,
+    /// Shared flag indicating whether Iris speaks Spanish.
+    is_spanish: OnceLock<Arc<AtomicBool>>,
 }
 
 impl Drop for Inner {
@@ -114,21 +118,23 @@ fn write_gestures(
     editor: &Mutex<Option<Arc<Editor>>>,
 ) {
     while let Ok(request) = requests.recv() {
+        let lang = inspector.language();
         // The editor is opened with the project (`show`); a gesture before
         // that has no file to write.
         let open = || lock(editor).as_ref().map(Arc::clone);
+        let no_project = || Refused::Nothing(words::tr(lang, "no project is open").to_owned());
         let done = match request {
             Request::Quit => return,
             Request::Place { cell, at, source } => open()
-                .ok_or(Refused::Nothing("no project is open".to_string()))
+                .ok_or_else(no_project)
                 .and_then(|editor| inspector.place(&editor, &cell, at, &source)),
             Request::Move { at } => open()
-                .ok_or(Refused::Nothing("no project is open".to_string()))
+                .ok_or_else(no_project)
                 .and_then(|editor| inspector.move_to(&editor, at)),
         };
         inspector
             .selection()
-            .refuse(done.err().map(|e| e.to_string()).unwrap_or_default());
+            .refuse(done.err().map(|e| e.message(lang)).unwrap_or_default());
     }
 }
 
@@ -208,7 +214,36 @@ impl Designer {
                 noting: OnceLock::new(),
                 buffers: OnceLock::new(),
                 file: Mutex::new(String::new()),
+                is_spanish: OnceLock::new(),
             }),
+        }
+    }
+
+    /// Reads the UI language from `is_spanish`.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        if self.inner.is_spanish.set(Arc::clone(&is_spanish)).is_ok() {
+            if let Ok(host) = &self.inner.host {
+                host.follow_language(Arc::clone(&is_spanish));
+            }
+            if let Some(inspector) = &self.inner.inspector {
+                inspector.follow_language(Arc::clone(&is_spanish));
+            }
+            if let Some(editor) = lock(&self.inner.editor).as_ref() {
+                editor.follow_language(is_spanish);
+            }
+        }
+    }
+
+    fn language(&self) -> Language {
+        if self
+            .inner
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
         }
     }
 
@@ -250,10 +285,9 @@ impl Designer {
     }
 
     fn inspecting(&self) -> Result<&Arc<Inspector>, Failure> {
-        self.inner
-            .inspector
-            .as_ref()
-            .ok_or_else(|| Failure::canvas("the previews are not running".to_string()))
+        self.inner.inspector.as_ref().ok_or_else(|| {
+            Failure::canvas(words::tr(self.language(), "the previews are not running").to_owned())
+        })
     }
 
     /// The editor of the project open now, if one was asked for.
@@ -269,7 +303,7 @@ impl Designer {
         edit: impl FnOnce(&Inspector, &Editor) -> Result<(), Refused>,
     ) -> Result<(), Failure> {
         let editor = self.editor(root);
-        edit(self.inspecting()?, &editor).map_err(Failure::from)
+        edit(self.inspecting()?, &editor).map_err(|e| Failure::edit(e.message(self.language())))
     }
 
     /// Writes `input` for the selected element's `name`.
@@ -277,7 +311,7 @@ impl Designer {
         let editor = self.editor(root);
         self.inspecting()?
             .set(&editor, name, input)
-            .map_err(Failure::from)
+            .map_err(|e| Failure::edit(e.message(self.language())))
     }
 
     /// The preview thread, for the canvas's native views, when it started.
@@ -322,6 +356,9 @@ impl Designer {
                     None => sink,
                 };
                 let made = Arc::new(Editor::with_sink(root, sink));
+                if let Some(flag) = self.inner.is_spanish.get() {
+                    made.follow_language(Arc::clone(flag));
+                }
                 *editor = Some(Arc::clone(&made));
                 made
             }
@@ -465,8 +502,8 @@ impl Designer {
         matrix: String,
         pinned: Vec<String>,
     ) -> Result<(), Failure> {
-        let variants =
-            VariantSet::parse(&sizes, &schemes).map_err(|e| Failure::canvas(e.to_string()))?;
+        let variants = VariantSet::parse(&sizes, &schemes)
+            .map_err(|e| Failure::canvas(e.message(self.language())))?;
         // The gestures the canvas's views end write with this project's
         // editor, so it is open before the first one.
         self.editor(&root);
@@ -517,7 +554,7 @@ impl Designer {
     fn write_preview(&self, root: String, file: String, view: String) -> Result<(), Failure> {
         let editor = self.editor(&root);
         crate::canvas::edits::write_made_up_preview(&editor, &file, &view)
-            .map_err(|e| Failure::edit(e.to_string()))?;
+            .map_err(|e| Failure::edit(e.message(self.language())))?;
         self.redraw();
         Ok(())
     }
@@ -607,7 +644,7 @@ impl Designer {
         let editor = self.editor(&root);
         self.inspecting()?
             .set_part(&editor, &name, &part, value)
-            .map_err(Failure::from)
+            .map_err(|e| Failure::edit(e.message(self.language())))
     }
 
     /// Writes the selected element's `name` as a tuple of its sides.
@@ -617,7 +654,7 @@ impl Designer {
         let editor = self.editor(&root);
         self.inspecting()?
             .split(&editor, &name)
-            .map_err(Failure::from)
+            .map_err(|e| Failure::edit(e.message(self.language())))
     }
 
     /// Moves the handle `name` to `delta` preview pixels from where the
@@ -635,7 +672,7 @@ impl Designer {
         let editor = self.editor(&root);
         self.inspecting()?
             .drag(&editor, &name, delta, u64::try_from(gesture).unwrap_or(0))
-            .map_err(Failure::from)
+            .map_err(|e| Failure::edit(e.message(self.language())))
     }
 
     /// Lets the handle `name` go at `delta` from where the drag `gesture`
@@ -652,7 +689,7 @@ impl Designer {
         let editor = self.editor(&root);
         self.inspecting()?
             .release(&editor, &name, delta, u64::try_from(gesture).unwrap_or(0))
-            .map_err(Failure::from)
+            .map_err(|e| Failure::edit(e.message(self.language())))
     }
 
     /// Drops the dragged handle without writing.
@@ -692,7 +729,9 @@ impl Designer {
                 Ok(())
             }
             Some(Kept::Canvas) => {
-                editor.undo().map_err(Failure::from)?;
+                editor
+                    .undo()
+                    .map_err(|e| Failure::edit(e.message(self.language())))?;
                 self.redraw();
                 Ok(())
             }
@@ -711,7 +750,9 @@ impl Designer {
                 Ok(())
             }
             Some(Kept::Canvas) => {
-                editor.redo().map_err(Failure::from)?;
+                editor
+                    .redo()
+                    .map_err(|e| Failure::edit(e.message(self.language())))?;
                 self.redraw();
                 Ok(())
             }
@@ -722,11 +763,11 @@ impl Designer {
     /// What the palette lists: the intrinsics, the project's views and its
     /// packages', each with what a drop writes or why it cannot be dropped.
     fn palette(&self) -> Result<Vec<PaletteItem>, Failure> {
-        let program = self
-            .running()?
-            .program()
-            .ok_or_else(|| Failure::canvas("the previews have not run yet".to_string()))?;
-        Ok(structure::palette(&program))
+        let lang = self.language();
+        let program = self.running()?.program().ok_or_else(|| {
+            Failure::canvas(words::tr(lang, "the previews have not run yet").to_owned())
+        })?;
+        Ok(structure::palette_in(lang, &program))
     }
 
     /// Picks the palette's entry `name`, which writes `source`: the next
@@ -746,7 +787,13 @@ impl Designer {
             "Row" => Wrapper::Row,
             "Column" => Wrapper::Column,
             "Box" => Wrapper::Box,
-            other => return Err(Failure::edit(format!("cannot wrap in `{other}`"))),
+            other => {
+                return Err(Failure::edit(words::say(
+                    self.language(),
+                    "cannot wrap in `{wrapper}`",
+                    &[("wrapper", Arg::from(other))],
+                )));
+            }
         };
         self.structure(&root, |inspector, editor| inspector.wrap(editor, wrapper))
     }
@@ -775,7 +822,10 @@ impl Designer {
     /// Puts the selected elements on the clipboard as byld, formatted, and
     /// answers the text.
     fn copy(&self) -> Result<String, Failure> {
-        let text = self.inspecting()?.copy().map_err(Failure::from)?;
+        let text = self
+            .inspecting()?
+            .copy()
+            .map_err(|e| Failure::edit(e.message(self.language())))?;
         lock(&self.inner.clipboard).write_text(&text);
         Ok(text)
     }
@@ -784,9 +834,9 @@ impl Designer {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn paste(&self, root: String) -> Result<(), Failure> {
-        let text = lock(&self.inner.clipboard)
-            .read_text()
-            .ok_or_else(|| Failure::edit("the clipboard holds no text".to_string()))?;
+        let text = lock(&self.inner.clipboard).read_text().ok_or_else(|| {
+            Failure::edit(words::tr(self.language(), "the clipboard holds no text").to_owned())
+        })?;
         self.structure(&root, |inspector, editor| inspector.paste(editor, &text))
     }
 
@@ -801,7 +851,9 @@ impl Designer {
     /// Selects, in place of the selected item of a `for`, the same element
     /// in its first item.
     fn select_first(&self) -> Result<(), Failure> {
-        self.inspecting()?.select_first().map_err(Failure::from)
+        self.inspecting()?
+            .select_first()
+            .map_err(|e| Failure::edit(e.message(self.language())))
     }
 
     /// Enters the view the selection is drawn in, as a double click on it
@@ -815,9 +867,13 @@ impl Designer {
     /// selection a breadcrumb goes back to.
     #[allow(clippy::needless_pass_by_value)]
     fn select_element(&self, cell: String, key: String) -> Result<(), Failure> {
-        let key = key
-            .parse::<u64>()
-            .map_err(|_| Failure::canvas(format!("`{key}` names no element")))?;
+        let key = key.parse::<u64>().map_err(|_| {
+            Failure::canvas(words::say(
+                self.language(),
+                "`{key}` names no element",
+                &[("key", Arg::from(key.as_str()))],
+            ))
+        })?;
         self.inspecting()?.selection().select(
             &cell,
             Some(byard_core::inspect::ElementKey(key)),
@@ -835,8 +891,17 @@ impl Designer {
         let path = crate::controller::inside(root, &file)?;
         let text = match self.open_document(&root.to_string_lossy()) {
             Some(doc) => doc.snapshot().text,
-            None => std::fs::read_to_string(&path)
-                .map_err(|e| Failure::canvas(format!("cannot read {file}: {e}")))?,
+            None => std::fs::read_to_string(&path).map_err(|e| {
+                let err = e.to_string();
+                Failure::canvas(words::say(
+                    self.language(),
+                    "cannot read {path}: {error}",
+                    &[
+                        ("path", Arg::from(file.as_str())),
+                        ("error", Arg::from(err.as_str())),
+                    ],
+                ))
+            })?,
         };
         let Some(offset) = first_written(&text, line) else {
             return Ok(());
@@ -855,13 +920,23 @@ impl Designer {
         let (file, at) = id
             .rsplit_once(':')
             .and_then(|(file, at)| Some((file, at.parse::<u32>().ok()?)))
-            .ok_or_else(|| Failure::canvas(format!("`{id}` names no `when`")))?;
+            .ok_or_else(|| {
+                Failure::canvas(words::say(
+                    self.language(),
+                    "`{id}` names no `when`",
+                    &[("id", Arg::from(id.as_str()))],
+                ))
+            })?;
         let take = match take.as_str() {
             "then" => Some(true),
             "else" => Some(false),
             "" => None,
             other => {
-                return Err(Failure::canvas(format!("a `when` has no `{other}` branch")));
+                return Err(Failure::canvas(words::say(
+                    self.language(),
+                    "a `when` has no `{branch}` branch",
+                    &[("branch", Arg::from(other))],
+                )));
             }
         };
         self.inspecting()?.force_branch(&cell, file, at, take);
@@ -877,14 +952,17 @@ impl Designer {
         let (file, line, column) = self
             .inspecting()?
             .add_handler(&editor, &name)
-            .map_err(Failure::from)?;
+            .map_err(|e| Failure::edit(e.message(self.language())))?;
         Ok(Place { file, line, column })
     }
 
     /// The members of `file` with no visual form, for the code strip.
     #[allow(clippy::needless_pass_by_value)]
     fn code(&self, root: String, file: String) -> Result<Vec<CodeLine>, Failure> {
-        let text = self.editor(&root).read(&file).map_err(Failure::from)?;
+        let text = self
+            .editor(&root)
+            .read(&file)
+            .map_err(|e| Failure::edit(e.message(self.language())))?;
         code_lines(&text).map_err(Failure::canvas)
     }
 }

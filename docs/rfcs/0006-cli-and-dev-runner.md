@@ -145,6 +145,10 @@ $ byard new my_app
 a reactive counter and a text input, matching the hello_world demo already in
 the repo. It compiles and runs without errors from the first keystroke.
 
+> **Amended.** The starters are now three, chosen with `--starter`: `screen` (the default), a
+> view with previews, `list`, a list kept in a store, and `blank`. They live in
+> `byard_project::starter`, which Iris uses to make a project too.
+
 ### `byard dev`
 
 ```

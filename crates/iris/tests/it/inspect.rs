@@ -98,11 +98,11 @@ fn an_element_shows_its_layout_and_each_style_value_with_its_tier_and_line() {
     assert!(glow.shows("width"), "{:?}", glow.texts());
     let at = |needle: &str| format!("main.byd:{}", line_of(STYLED, needle));
     for (name, tier, line) in [
-        ("radius", "style", at("radius: 8")),
-        ("bg", "style", at("bg: 0x202020")),
-        ("width", "inline", at("width: 120")),
-        ("height", "inline", at("width: 120")),
-        ("p", "inline", at("width: 120")),
+        ("radius", "Style", at("radius: 8")),
+        ("bg", "Style", at("bg: 0x202020")),
+        ("width", "Inline", at("width: 120")),
+        ("height", "Inline", at("width: 120")),
+        ("p", "Inline", at("width: 120")),
     ] {
         let lines = glow.named(&format!("{name} "));
         assert!(
@@ -122,10 +122,10 @@ fn an_element_shows_its_layout_and_each_style_value_with_its_tier_and_line() {
     for (label, _) in &values {
         let tier = label.split(", ").nth(1).unwrap_or("");
         assert!(
-            ["theme", "style", "inline"].contains(&tier) || tier.starts_with("state"),
+            ["Theme", "Style", "State", "Inline"].contains(&tier) || tier.starts_with("state"),
             "{label}"
         );
-        if tier != "theme" {
+        if tier != "Theme" {
             assert!(label.contains("main.byd:"), "{label}");
         }
     }
@@ -139,7 +139,7 @@ fn a_text_shows_the_theme_colour_it_takes_and_the_colour_written_on_another() {
         g.shows("color")
     });
     assert_eq!(selected_line(&mut glow).as_deref(), Some("Text Battery"));
-    assert!(glow.shows("theme"), "{:?}", glow.texts());
+    assert!(glow.shows("Theme"), "{:?}", glow.texts());
     tap_line(&mut glow, "Text Below");
     glow.wait_until(
         "the other text's attributes",
@@ -151,7 +151,7 @@ fn a_text_shows_the_theme_colour_it_takes_and_the_colour_written_on_another() {
     assert!(
         lines
             .iter()
-            .any(|l| l.contains(&format!(", inline, {line}"))),
+            .any(|l| l.contains(&format!(", Inline, {line}"))),
         "{lines:?}"
     );
 }

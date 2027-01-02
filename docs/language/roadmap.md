@@ -15,8 +15,7 @@ So every step below ends the same way: **its cases lose their `gap:` line, the r
 loses its note, and this file loses the step.** When this file is empty and the suite has no
 gap, the language is where this document wanted it.
 
-As written, the suite has 1186 cases. 1185 hold, and one is a gap: step 1's
-`a-view-with-a-syntax-error-still-tells-its-attributes`.
+As written, the suite has 1187 cases. All 1187 hold, with 0 open gaps.
 
 ```sh
 cargo test -p byard-cli --test it conformance -- --nocapture
@@ -63,16 +62,14 @@ This part closes that. Nothing here adds syntax.
 
 ### 1. One mistake, one error
 
-*Left:* one bullet, with a case. Its nine cases (`int-literal-too-large-is-an-error`, `identifier-unicode-is-rejected`,
+*Done.* Its ten cases (`int-literal-too-large-is-an-error`, `identifier-unicode-is-rejected`,
 `string-interpolation-unclosed`, `attribute-with-equals`, `type-without-braces`,
 `lambda-without-a-body`, `one-mistake-is-one-error-in-a-call`,
-`deeply-nested-interpolation-is-refused`, `constant-self-cycle-is-one-error`; issues #358 and
-#359) hold, and so do the cases added with them. Attribute errors are told in the same run as
-the others: where a view has another error, those that the element's own text settles.
-
-- A view that does not parse has nothing told about its attributes until it does:
-  `#[bgg: 1]` beside `let = 2` is one `UnexpectedToken`, and `UnknownAttribute` waits for
-  the next run (`a-view-with-a-syntax-error-still-tells-its-attributes`).
+`deeply-nested-interpolation-is-refused`, `constant-self-cycle-is-one-error`,
+`a-view-with-a-syntax-error-still-tells-its-attributes`; issues #358 and #359) hold, and so do
+the cases added with them. Attribute errors are told in the same run as the others: where a view
+has another error (including a syntax error inside the view), those that the element's own text
+settles are reported away from the existing error.
 
 ### 2. Editions, and `byard fix`
 
@@ -112,11 +109,8 @@ nothing else of them changed.
 
 ### 9. Writing a field
 
-*Left:* one bullet, with a case, `index-assignment`. `field-assignment` and `nested-field-assignment` hold,
-and so do the eight cases added with them.
-
-- `xs[i] = v` is still accepted and changes nothing. It wants a list update to rebuild the
-  list with (`updateAt`, step 17).
+*Left:* nothing. `field-assignment`, `nested-field-assignment` and `index-assignment`
+all hold (`index-assignment` was closed in step 17 with `updateAt`).
 
 ### 10. Faults a developer can see
 
@@ -328,12 +322,10 @@ format has a width, a fill, an alignment and a percentage. What stays open:
 
 As of the last step:
 
-- `cargo test -p byard-cli --test it conformance` prints `0 gaps open`. **Nearly done:**
-  one gap is open, step 1's view that does not parse.
-- No `Not yet` is left in the language reference. **Nearly done:** one narrow note
-  remains in the reference (attribute checks waiting on syntax errors in a malformed view).
-  The other, a name a sibling view of a package never reads, no longer held: a view's lints
-  read its own body, and two cases pin that (`12_state.byd`). All the earlier gaps (`///` doc
+- `cargo test -p byard-cli --test it conformance` prints `0 gaps open`. **Done:**
+  all 1,187 cases pass with 0 gaps open across 55/55 sections.
+- No `Not yet` is left in the language reference. **Done:** no `Not yet` notes remain
+  in the language reference. All the earlier gaps (`///` doc
   comments, `T?` and declared record/enum checking, `when let`, hashed `Map`/`Set` and set
   operations, `as` validation on enum cases with data and `T?`, `store persist`, and `var`s
   only written or self-updated) are closed.

@@ -189,6 +189,11 @@ Text("{(-3).abs()} {3.abs()} {3.max(5)} {3.min(2)} {3.toFloat()}")
 //# text: 3 2 3 -3 -2 2.5
 Text("{2.5.round()} {2.5.floor()} {2.5.ceil()} {(-2.5).round()} {(-2.5).ceil()} {(-2.5).abs()}")
 
+//# case: no-arithmetic-gives-a-negative-zero
+//# fragment
+//# text: 0 0 0 0
+Text("{0.0 * -3} {-(0.5 - 0.5)} {-4.0 % 2} {0.0 / -2}")
+
 //# case: round-half-away-from-zero
 //# fragment
 //# text: 1 2 -1 -2

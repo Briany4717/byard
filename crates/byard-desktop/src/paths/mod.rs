@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::ServiceError;
 
-mod allow;
+pub(crate) mod allow;
 #[cfg(unix)]
 pub(crate) mod open;
 #[cfg(windows)]

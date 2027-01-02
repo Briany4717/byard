@@ -829,3 +829,123 @@ fn a_bundle_leaves_the_previews_out_and_keeps_the_line_numbers() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[test]
+fn relocated_bundle_checks_and_starts_its_vendored_python_controller() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let root = workspace("clean-room");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let controllers = root.join("app/controllers");
+    copy_dir_recursive(&repo.join("sdks/python/byard"), &controllers.join("byard"));
+    std::fs::copy(
+        repo.join("examples/inventory/controllers/stockroom.py"),
+        controllers.join("stockroom.py"),
+    )
+    .unwrap();
+    write(&controllers.join("byard/__pycache__/old.pyc"), "ignored");
+    write(&controllers.join("old.pyc"), "ignored");
+    let (ok, text) = bundle(&root, "linux");
+    assert!(ok, "{text}");
+
+    let clean = std::env::temp_dir().join(format!("byard-bundle-clean-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&clean);
+    std::fs::create_dir_all(&clean).unwrap();
+    let bundled_src = root.join("out/dials-bin/share/dials-bin/project");
+    let bundled_dst = clean.join("project");
+    copy_dir_recursive(&bundled_src, &bundled_dst);
+
+    // Remove the entire original source workspace before checking the copy.
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(!root.exists());
+    assert!(!bundled_dst.join("controllers/byard/__pycache__").exists());
+    assert!(!bundled_dst.join("controllers/old.pyc").exists());
+    let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .args(["-I", "-B", "-S", "controllers/stockroom.py"])
+        .current_dir(&bundled_dst)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"t":"hello","protocol":[1,0],"controller":"Stockroom"}
+{"t":"bye"}
+"#,
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let hello: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(hello["t"], "hello");
+    assert_eq!(hello["descriptor"]["name"], "Stockroom");
+
+    let empty_path = clean.join("empty-bin");
+    std::fs::create_dir_all(&empty_path).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .env("PATH", &empty_path)
+        .arg("check")
+        .arg(&bundled_dst)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run byard check: {e}"));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "clean-room check failed:\n{said}");
+    let _ = std::fs::remove_dir_all(&clean);
+}
+
+#[test]
+fn bundle_with_missing_resource_reports_reproducible_error() {
+    let root = workspace("missing-res");
+    let (ok, text) = bundle(&root, "dir");
+    assert!(ok, "{text}");
+
+    let project = root.join("out/dials/project");
+    let entry = project.join("src/main.byd");
+    std::fs::remove_file(&entry).unwrap();
+
+    let empty_path = root.join("empty-bin");
+    std::fs::create_dir_all(&empty_path).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .env("PATH", &empty_path)
+        .arg("check")
+        .arg(&project)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run byard check: {e}"));
+    assert!(!out.status.success(), "expected failure for missing entry");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        said.contains("main.byd"),
+        "expected missing resource name in error, got:\n{said}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            copy_dir_recursive(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}

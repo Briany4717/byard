@@ -1,0 +1,12 @@
+[project]
+name = "shell_controls"
+entry = "src/main.byd"
+
+[desktop]
+services = ["Files", "Processes", "Mail"]
+
+[desktop.processes]
+allow = ["bash", "zsh", "fish", "sh"]
+
+[desktop.files]
+read = ["*"]

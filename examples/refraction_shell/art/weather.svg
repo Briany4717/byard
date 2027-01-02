@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="weather">
+<defs>
+<linearGradient id="b" x1="0.15" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#ffd24a"/><stop offset="1" stop-color="#f58a00"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="0.55" stop-color="#dcecff" stop-opacity="0.6"/><stop offset="1" stop-color="#dcecff" stop-opacity="0.6"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0.8"/></linearGradient>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="13"/></filter>
+<filter id="d" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<clipPath id="g"><path d="M 81 223 C 47 223 23 200 23 170 C 23 142 44 121 71 118 C 80 91 104 74 133 74 C 169 74 197 100 200 135 C 219 139 233 155 233 177 C 233 203 212 223 186 223 Z"/></clipPath>
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><g fill="#fff"><path d="M83 103a70 70 0 1 1 140 0a70 70 0 1 1 -140 0Z"/></g></mask>
+</defs>
+<g><path d="M83 103a70 70 0 1 1 140 0a70 70 0 1 1 -140 0Z" fill="url(#b)"/></g>
+<g mask="url(#m)"><path d="M 81 223 C 47 223 23 200 23 170 C 23 142 44 121 71 118 C 80 91 104 74 133 74 C 169 74 197 100 200 135 C 219 139 233 155 233 177 C 233 203 212 223 186 223 Z" transform="translate(0 8)" fill="#f58a00" opacity="0.5" filter="url(#d)"/></g>
+<g clip-path="url(#g)"><path d="M 81 223 C 47 223 23 200 23 170 C 23 142 44 121 71 118 C 80 91 104 74 133 74 C 169 74 197 100 200 135 C 219 139 233 155 233 177 C 233 203 212 223 186 223 Z" fill="#dcecff" opacity="0.92"/><g filter="url(#s)" opacity="0.55"><g transform="translate(135 133) scale(1) translate(-153 -103)"><path d="M83 103a70 70 0 1 1 140 0a70 70 0 1 1 -140 0Z" fill="url(#b)"/></g></g><path d="M 81 223 C 47 223 23 200 23 170 C 23 142 44 121 71 118 C 80 91 104 74 133 74 C 169 74 197 100 200 135 C 219 139 233 155 233 177 C 233 203 212 223 186 223 Z" fill="url(#t)"/><path d="M 81 223 C 47 223 23 200 23 170 C 23 142 44 121 71 118 C 80 91 104 74 133 74 C 169 74 197 100 200 135 C 219 139 233 155 233 177 C 233 203 212 223 186 223 Z" fill="none" stroke="url(#r)" stroke-width="9"/></g>
+
+</svg>

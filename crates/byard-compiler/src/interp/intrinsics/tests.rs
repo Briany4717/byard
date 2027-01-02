@@ -103,7 +103,7 @@ fn ripple_props_are_accepted_on_the_box_render_path() {
 fn blur_props_are_accepted_and_quality_is_a_closed_token_set() {
     // RFC-0023 §2: the four backdrop props on the box render path.
     assert_clean(
-        "View V() { Box #[blur: 20, backdrop_tint: 0x80FFFFFF, \
+        "View V() { Box #[blur: 20, refract: 14, backdrop_tint: 0x80FFFFFF, \
                  blur_saturation: 1.8, blur_quality: high] {} }",
     );
     // An unknown quality token is rejected against the closed set.

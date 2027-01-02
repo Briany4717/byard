@@ -1,0 +1,61 @@
+//# key: Tab
+//# key: ArrowRight
+//# key: ArrowUp
+//# key: ArrowLeft
+//# key: Tab
+//# key: End
+//# key: Enter
+//# key: Home
+//# key: ArrowLeft
+//# key: Tab
+View Main() {
+    var size = "m"
+    var page = "a"
+    Column {
+        Row #[a11y_role: radio_group, a11y_label: "Size"] {
+            Box #[
+                a11y_role: radio,
+                a11y_label: "S",
+                a11y_checked: size == "s",
+                width: 32,
+                height: 32,
+                tap => size = "s",
+            ]
+            Box #[
+                a11y_role: radio,
+                a11y_label: "M",
+                a11y_checked: size == "m",
+                width: 32,
+                height: 32,
+                tap => size = "m",
+            ]
+            Box #[
+                a11y_role: radio,
+                a11y_label: "L",
+                disabled: true,
+                width: 32,
+                height: 32,
+                tap => size = "l",
+            ]
+        }
+        Row #[a11y_role: tab_list, a11y_label: "Pages"] {
+            Box #[
+                a11y_role: tab,
+                a11y_label: "A",
+                a11y_selected: page == "a",
+                width: 32,
+                height: 32,
+                tap => page = "a",
+            ]
+            Box #[
+                a11y_role: tab,
+                a11y_label: "B",
+                a11y_selected: page == "b",
+                width: 32,
+                height: 32,
+                tap => page = "b",
+            ]
+        }
+        Text("{size} {page}")
+    }
+}

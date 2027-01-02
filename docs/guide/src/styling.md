@@ -289,6 +289,29 @@ washes it with a colour. Together they make glass. A tint alone is a plain
 translucent wash, which is cheaper. `blur_saturation` boosts colour, and
 `blur_quality` is `auto`, `high` or `low`.
 
+`refract` gives the glass a thick, rounded edge, which bends what is behind it.
+It is how far, in pixels: with `refract: 14`, the edge shows what is 14 pixels
+further in, and less and less of it over the next 28. It works with a small
+`blur`, or with none for clear glass, and like the others it can be animated:
+
+```byld
+View Main() {
+    ZStack #[width: 320, height: 200] {
+        Column #[gap: 12, p: 12, width: 320, height: 200] {
+            for line in 0..7 key line {
+                Text("What is behind the glass, line ${line}") #[size: 14]
+            }
+        }
+        Box #[
+            width: 200, height: 120, translate: (60, 40), radius: 28,
+            blur: 2, refract: 16 with anim.ease(200ms), backdrop_tint: 0x33FFFFFF
+        ] {
+            on hover { refract: 24 }
+        }
+    }
+}
+```
+
 `ripple` is Material's ink. Give an element a `ripple` colour, and turn
 `ripple_active` on in `on pressed`, and ink spreads from where it was tapped:
 
@@ -526,6 +549,11 @@ element after it in the same view, can name them: `on name.hover`, `on name.focu
 A floating label and an indicator follow a field this way, with no `var` and no handler:
 
 ```byld
+View Main() {
+    var name = ""
+    LabelledField(label: "Name", bind value: name)
+}
+
 View LabelledField(label: Str, bind value: Str) {
     ZStack #[width: 300, height: 64, alignment: top_start] {
         Text(label) #[color: 0x79747E, ml: 16, mt: 18] {

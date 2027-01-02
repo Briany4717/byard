@@ -12,10 +12,9 @@ use super::canvas::{ShapeGroupSink, attr_span, transformed_rrect_outline};
 use super::fusion::FusionMember;
 use super::layout::{Concrete, Pools};
 use super::navigation::NavKind;
-use super::props::ShadowSpec;
 use super::scroll::{
-    PULL_THRESHOLD, ScrollAxis, ScrollTarget, SnapAlign, SnapMode, WindowSpec, scrolled_hit_rect,
-    shifted_rect,
+    HitArea, PULL_THRESHOLD, ScrollAxis, ScrollTarget, SnapAlign, SnapMode, WheelTurns, WindowSpec,
+    scrolled_hit_rect, shifted_rect,
 };
 use super::states::{resolve_state_attrs, viewport_holds};
 use super::wiring::NativeTarget;
@@ -24,36 +23,6 @@ use crate::interp::env::{Captured, Value};
 use crate::parser::ast::{Attr, AttrKind, Expr, StyleStateKind};
 use crate::symbol::Symbol;
 use byard_core::access::AccessRole;
-
-/// A shadow-only [`DecoratedBox`](byard_core::frame::DecoratedBox): the box's
-/// geometry (rect/radii/transform) with a transparent fill and no border, so it
-/// casts `sh` beneath the surface. Emitted per shadow (RFC-0011 layered shadows).
-fn shadow_decorated(
-    base: byard_core::BoxInstance,
-    opacity: f32,
-    sh: &ShadowSpec,
-) -> byard_core::frame::DecoratedBox {
-    byard_core::frame::DecoratedBox {
-        base: byard_core::BoxInstance {
-            color: [0.0; 4],
-            ..base
-        },
-        border_width: 0.0,
-        border_color: [0.0; 4],
-        shadow_dx: sh.dx,
-        shadow_dy: sh.dy,
-        shadow_blur: sh.blur,
-        shadow_spread: sh.spread,
-        shadow_color: sh.color,
-        opacity,
-        // A shadow cast is geometry, not fill: the element's own ramp belongs to
-        // its surface, never to the blurred silhouette beneath it.
-        gradient: None,
-        border_gap: [0.0; 2],
-        light: None,
-        dirty: true,
-    }
-}
 
 /// One live ripple ink reveal (RFC-0023): spawned on a press gesture over an
 /// element whose resolved `ripple_active` is true, expanded and faded over
@@ -69,17 +38,7 @@ pub(super) struct ActiveRipple {
     /// latch ([`Interpreter::ripple_spawned`]) is the only reader of gesture
     /// identity, and a launched ripple's lifecycle is purely time-based.
     elem: u32,
-    /// Tap point relative to the element rect's origin (RFC-0023 §1),
-    /// relative, so the ink stays anchored if layout shifts the element.
-    center_rel: [f32; 2],
-    /// Ink colour, resolved at spawn.
-    color: [f32; 4],
-    /// Engine time at activation.
-    pub(super) start_ms: u32,
-    /// Total expand/fade duration in ms (`ripple_duration`, default 300).
-    pub(super) duration_ms: f32,
-    /// `ripple_radius` override; `None` auto-expands to the farthest corner.
-    max_radius: Option<f32>,
+    pub(super) ink: byard_core::frame::RippleMotion,
 }
 
 impl ActiveRipple {
@@ -104,23 +63,7 @@ pub(super) fn dim_alpha(mut color: [f32; 4], opacity: f32) -> [f32; 4] {
     color
 }
 
-/// Pushes a plain fill onto the pass its alpha belongs to: an opaque one onto
-/// `SolidBox`, which writes depth and occludes, and a translucent one onto the
-/// blended decorated pass, which only tests it. A translucent fill on the solid
-/// pass would stamp a nearer depth over its whole rect and cull whatever later
-/// passes draw beneath it.
-pub(super) fn push_fill(frame: &mut byard_core::frame::RenderFrame, fill: byard_core::BoxInstance) {
-    if fill.color[3] < 1.0 {
-        frame.push_decorated(byard_core::frame::DecoratedBox {
-            base: fill,
-            opacity: 1.0,
-            dirty: true,
-            ..Default::default()
-        });
-    } else {
-        frame.push_instance(fill);
-    }
-}
+pub(super) use byard_core::controls::push_fill;
 
 impl Interpreter {
     /// Renders one node, with its hit regions registered under its
@@ -141,7 +84,7 @@ impl Interpreter {
         node: &RenderNode,
         atlas_node: byard_core::atlas::layout::AtlasNodeId,
         frame: &mut byard_core::frame::RenderFrame,
-        flat_ids: &[byard_core::atlas::layout::AtlasNodeId],
+        flat_ids: &[super::layout::FlatNode],
         flat_idx: &mut usize,
         parent_rect: crate::interp::intrinsics::Rect,
         inherited_opacity: f32,
@@ -155,7 +98,7 @@ impl Interpreter {
         // painted. Layout gave it one 0x0 leaf and nothing for its subtree, so
         // step past that one id and the nodes after it keep their own rects.
         if matches!(node, RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str())) {
-            debug_assert_eq!(flat_ids.get(*flat_idx), Some(&atlas_node));
+            debug_assert_eq!(flat_ids.get(*flat_idx).map(|n| n.id), Some(atlas_node));
             *flat_idx += 1;
             return;
         }
@@ -169,6 +112,8 @@ impl Interpreter {
         // input, is out of the Tab order and out of the accessibility tree.
         let leaving = self.anim_slot.leave != 0;
         let was_inert = leaving.then(|| self.router.set_inert(true));
+        // The frame after the last of its motion is the one it is gone from.
+        self.any_active |= leaving;
         if leaving && self.access.on {
             self.access.hide();
         }
@@ -198,6 +143,16 @@ impl Interpreter {
             None
         };
         let around = self.scroll_parent;
+        let piece_of = self.piece_of;
+        if piece_of.is_some()
+            && !matches!(
+                node,
+                RenderNode::Box { .. } | RenderNode::Spacer { .. } | RenderNode::Overlay { .. }
+            )
+            && let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node)
+        {
+            self.note_piece(rect, &inherited_transform, cull_clip);
+        }
         // RFC-0084 §5: a fusing container fuses its own children only, and the
         // walk's depth is how a child knows it is one.
         self.paint_level = self.paint_level.saturating_add(1);
@@ -217,6 +172,7 @@ impl Interpreter {
         );
         self.paint_level = self.paint_level.saturating_sub(1);
         self.scroll_parent = around;
+        self.piece_of = piece_of;
         if let Some(saved) = recorded {
             self.inspect_leave(saved);
         }
@@ -264,6 +220,83 @@ impl Interpreter {
         let _ = self.router.set_hit_frame(hit);
     }
 
+    /// What a container of screens is painted with under them: all that a box
+    /// is, as it takes the same attributes.
+    fn emit_nav_surface(
+        &mut self,
+        attrs: &[Attr],
+        uid: u32,
+        elem: Option<u32>,
+        (rect, transform, opacity): (
+            crate::interp::intrinsics::Rect,
+            byard_core::frame::Transform,
+            f32,
+        ),
+        scroll_shift: (f32, f32),
+        frame: &mut byard_core::frame::RenderFrame,
+    ) {
+        let bg = self.eval_color_prop(attrs, "bg");
+        let color = bg.map_or([0.0; 4], super::intrinsics::color_rgba_auto);
+        let gradient = self.resolve_gradient(attrs);
+        let border = self.eval_color_prop(attrs, "border");
+        let radii = self.resolve_radii(attrs, "radius");
+        let smooth = self.resolve_smooth(attrs);
+        if bg.is_some() || gradient.is_some() || border.is_some() {
+            let shadows = self.resolve_shadows(attrs);
+            let border_width = match border {
+                #[allow(clippy::cast_possible_truncation)]
+                Some(_) => self
+                    .eval_float_prop(attrs, "border_width")
+                    .map_or(2.0, |v| v as f32),
+                None => 0.0,
+            };
+            let border_gap = match border {
+                Some(_) => self.resolve_border_gap(attrs),
+                None => [0.0; 2],
+            };
+            Surface {
+                base: byard_core::BoxInstance {
+                    rect: [rect.x, rect.y, rect.w, rect.h],
+                    color,
+                    radii,
+                    transform,
+                    smooth,
+                },
+                filled: bg.is_some(),
+                translucent: (opacity - 1.0).abs() > f32::EPSILON
+                    || (bg.is_some() && color[3] < 1.0),
+                gradient,
+                shadows: &shadows,
+                border: border.map(super::intrinsics::color_rgba_auto),
+                border_width,
+                border_gap,
+                opacity,
+            }
+            .push(frame);
+        }
+        self.emit_backdrop(attrs, rect, radii, smooth, transform, opacity, frame);
+        self.emit_overlay_and_outline(attrs, rect, radii, smooth, transform, opacity, frame);
+        let piece = super::light::Piece {
+            rect,
+            radii,
+            smooth,
+            transform,
+            opacity,
+        };
+        self.emit_light(attrs, uid, elem, piece, frame);
+        self.emit_ripples(
+            attrs,
+            elem,
+            rect,
+            radii,
+            smooth,
+            transform,
+            opacity,
+            scroll_shift,
+            frame,
+        );
+    }
+
     /// The body of [`render_node_with_atlas`](Self::render_node_with_atlas),
     /// which owns the hit-frame bookkeeping around it.
     #[allow(clippy::similar_names)]
@@ -273,7 +306,7 @@ impl Interpreter {
         node: &RenderNode,
         atlas_node: byard_core::atlas::layout::AtlasNodeId,
         frame: &mut byard_core::frame::RenderFrame,
-        flat_ids: &[byard_core::atlas::layout::AtlasNodeId],
+        flat_ids: &[super::layout::FlatNode],
         flat_idx: &mut usize,
         parent_rect: crate::interp::intrinsics::Rect,
         // Opacity inherited from ancestors (RFC-0011 T4 approximation): folded
@@ -309,7 +342,7 @@ impl Interpreter {
         // RFC-0018: the reactive `for` pools, for expanding `when`/`for` children.
         pools: Pools<'_>,
     ) {
-        debug_assert_eq!(flat_ids[*flat_idx], atlas_node);
+        debug_assert_eq!(flat_ids[*flat_idx].id, atlas_node);
         *flat_idx += 1;
 
         // RFC-0069 §6: anything that is not an `Overlay` and is drawn where a
@@ -508,13 +541,10 @@ impl Interpreter {
                         Some(room * transform.uniform_scale())
                     };
                     if clipped {
-                        let tl = transform.apply_point([rect.x, rect.y]);
-                        frame.begin_clip(byard_core::frame::Rect::new(
-                            tl[0],
-                            tl[1],
-                            rect.width * transform.scale[0],
-                            rect.height * transform.scale[1],
-                        ));
+                        let cell =
+                            byard_core::frame::Rect::new(rect.x, rect.y, rect.width, rect.height);
+                        let cut = frame.upright(transform).bounds_of(cell);
+                        frame.begin_clip(cut);
                     }
                     // `bg` and `radius`: a fill behind the glyphs, over the
                     // whole box including its `p`. Looked at only when written.
@@ -544,24 +574,34 @@ impl Interpreter {
                             }
                         }
                     }
-                    frame.push_text_wrapped(
-                        byard_core::TextLine {
-                            align,
-                            max_lines,
-                            ellipsis,
-                            x: anchor[0],
-                            y: anchor[1],
-                            text,
-                            font_size: scaled_size,
-                            weight: face.weight,
-                            spacing: face.spacing,
-                            family,
-                            variations,
-                            color: rgba,
-                            dirty: true,
-                        },
-                        wrap_w,
-                    );
+                    let line = byard_core::TextLine {
+                        align,
+                        max_lines,
+                        ellipsis,
+                        x: anchor[0],
+                        y: anchor[1],
+                        text,
+                        font_size: scaled_size,
+                        weight: face.weight,
+                        spacing: face.spacing,
+                        family,
+                        variations,
+                        color: rgba,
+                        dirty: true,
+                    };
+                    let selects = elem_idx.filter(|_| self.is_selectable(attrs)).map(|elem| {
+                        super::reading::Drawn {
+                            elem,
+                            at: [rect.x + pad.left, rect.y + pad.top],
+                            transform,
+                            wrap: wrap_w,
+                        }
+                    });
+                    let look = selects.map(|drawn| {
+                        self.paint_picked(attrs, &line, drawn, text_opacity, frame);
+                        (drawn, super::reading::look_of(&line))
+                    });
+                    frame.push_text_wrapped(line, wrap_w);
                     let scale = transform.uniform_scale();
                     let tall = (rect.height - pad.top - pad.bottom).max(0.0);
                     frame.size_last_text(room * scale, tall * scale);
@@ -592,6 +632,10 @@ impl Interpreter {
                         cull_clip,
                         None,
                     );
+                    if let Some((drawn, look)) = look {
+                        let hit_rect = scrolled_hit_rect(self_rect, scroll_shift, cull_clip);
+                        self.register_reading(*content, look, drawn, hit_rect);
+                    }
                     let has_events = attrs
                         .iter()
                         .any(|a| matches!(a.kind, AttrKind::Event { .. }));
@@ -599,7 +643,7 @@ impl Interpreter {
                         let hit_rect = scrolled_hit_rect(
                             crate::interp::intrinsics::inflate_hit_rect(self_rect, parent_rect),
                             scroll_shift,
-                            cull_clip,
+                            self.hit_clip_rect(cull_clip),
                         );
                         self.note_hit_bounds(elem_idx, self_rect, scroll_shift, cull_clip);
                         self.register_event_attrs(
@@ -629,7 +673,8 @@ impl Interpreter {
                 uid,
                 inst,
             } => {
-                let prev_inst = std::mem::replace(&mut self.cur_inst, *inst);
+                let view = self.instances.view(*inst);
+                let prev_inst = std::mem::replace(&mut self.cur_inst, view);
                 let before = frame.cursor();
                 // RFC-0019 §2: restore the instance environment captured at lower
                 // time so event actions re-lowered below (a forwarded callback,
@@ -694,33 +739,15 @@ impl Interpreter {
                         self.anchor_uid_rects.insert(*uid, landed);
                     }
                     let elem_idx = self.atlas.node_index(atlas_node);
-                    if let Some(sig) = bound_sig.filter(|sig| self.controlled.contains_key(sig))
-                        && let Some(value) = attrs.iter().find_map(|a| match &a.kind {
-                            AttrKind::Prop { value } if a.name.as_str() == "value" => Some(value),
-                            _ => None,
-                        })
-                    {
-                        let source = self.eval_pure(value);
-                        let held = elem_idx.is_some_and(|i| self.router.press_gesture(i).is_some());
-                        if !held
-                            && (name.as_str() != "Slider"
-                                || self.controlled.get(&sig) != Some(&source))
-                        {
-                            match source {
-                                Value::Bool(b) => self.ctx.write_signal(sig, Value::Bool(b)),
-                                Value::Int(n) => self.ctx.write_signal(sig, Value::Int(n)),
-                                Value::Float(f) => self.ctx.write_signal(sig, Value::Float(f)),
-                                _ => (),
-                            }
-                        }
-                        self.controlled.insert(sig, source);
-                    }
                     // RFC-0012 S5: a `disabled:` element still lays out and paints,
                     // but the router gates every handler it registers below and
                     // reports the `DISABLED` interaction state. Marked here, before
                     // resolving state styles, so an `on disabled { … }` block takes
                     // effect on the very frame the element becomes disabled.
-                    if self.eval_bool_prop(attrs, "disabled") == Some(true) {
+                    if self.eval_bool_prop(attrs, "disabled") == Some(true)
+                        || (name.as_str() == "MenuItem"
+                            && self.eval_bool_prop(attrs, "enabled") == Some(false))
+                    {
                         if let Some(idx) = elem_idx {
                             self.router.set_disabled(idx);
                         }
@@ -770,6 +797,9 @@ impl Interpreter {
                     if self.inspect.recording {
                         let r = current_rect;
                         self.inspect_transform(&transform, [r.x, r.y, r.w, r.h]);
+                    }
+                    if self.piece_of.is_some() && is_a_piece(name.as_str(), paint_attrs) {
+                        self.note_piece(rect, &transform, cull_clip);
                     }
                     let bg = self.eval_color_prop(paint_attrs, "bg");
                     let radii = self.resolve_radii(paint_attrs, "radius");
@@ -906,55 +936,18 @@ impl Interpreter {
                             transform,
                             smooth,
                         };
-                        let border_rgba =
-                            border_color.map_or([0.0; 4], super::intrinsics::color_rgba_auto);
-                        // Cast the shadows first so they sit *beneath* the fill.
-                        // Reversed: first-listed is pushed last → nearest z → on
-                        // top of later shadows (CSS box-shadow order), all still
-                        // behind the surface pushed after them.
-                        for sh in shadows.iter().rev() {
-                            frame.push_decorated(shadow_decorated(base, opacity, sh));
+                        Surface {
+                            base,
+                            filled: bg.is_some(),
+                            translucent,
+                            gradient,
+                            shadows: &shadows,
+                            border: border_color.map(super::intrinsics::color_rgba_auto),
+                            border_width,
+                            border_gap,
+                            opacity,
                         }
-                        if translucent || gradient.is_some() || bg.is_none() {
-                            // A translucent or gradient-filled box blends its fill
-                            // as one unit on the decorated pipeline; keep it whole.
-                            frame.push_decorated(byard_core::frame::DecoratedBox {
-                                base,
-                                border_width,
-                                border_color: border_rgba,
-                                border_gap,
-                                opacity,
-                                gradient,
-                                // Re-walked and re-emitted every tick;
-                                // mirror Text's always-dirty lowering.
-                                dirty: true,
-                                ..Default::default()
-                            });
-                        } else if border_color.is_some() {
-                            // Paint the opaque fill on the SolidBox pass so it stays
-                            // *behind* this container's children (they also paint as
-                            // solids, pushed after it, and the decorated pass runs
-                            // after every solid). Then add the border as a decorated
-                            // overlay whose interior is transparent: it only strokes
-                            // the edge, so it can never occlude the children drawn
-                            // beneath it (fixes the parent-card-over-child-widget
-                            // z-order bug).
-                            frame.push_instance(base);
-                            frame.push_decorated(byard_core::frame::DecoratedBox {
-                                base: byard_core::BoxInstance {
-                                    color: [0.0; 4],
-                                    ..base
-                                },
-                                border_width,
-                                border_color: border_rgba,
-                                border_gap,
-                                opacity: 1.0,
-                                dirty: true,
-                                ..Default::default()
-                            });
-                        } else {
-                            frame.push_instance(base);
-                        }
+                        .push(frame);
                     }
 
                     // RFC-0023 §2: backdrop blur, emitted right after this
@@ -1030,7 +1023,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(current_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_clip_rect(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, current_rect, scroll_shift, cull_clip);
 
@@ -1081,7 +1074,7 @@ impl Interpreter {
                         self.router.drag_region(scrolled_hit_rect(
                             current_rect,
                             scroll_shift,
-                            cull_clip,
+                            self.hit_clip_rect(cull_clip),
                         ));
                     }
 
@@ -1105,6 +1098,7 @@ impl Interpreter {
                                 paint_attrs,
                                 current_rect,
                                 hit_rect,
+                                shifted_rect(current_rect, scroll_shift),
                                 elem_idx,
                                 transform,
                                 opacity,
@@ -1247,13 +1241,24 @@ impl Interpreter {
                     if !self.native_menus {
                         if element_name == "Menu" {
                             let toggle =
-                                self.menus.as_ref().and_then(|m| m.titles.get(uid).copied());
-                            if let (Some(sig), Some(idx)) = (toggle, elem_idx) {
+                                self.menus.as_ref().and_then(|m| m.titles.get(uid).cloned());
+                            if let (Some(title), Some(idx)) = (toggle, elem_idx) {
                                 self.router.on(
                                     idx,
                                     hit_rect,
                                     crate::interp::events::EventKind::Tap,
                                     Box::new(move |ctx, _| {
+                                        let sig = title.open;
+                                        if let Some(other) = title
+                                            .selected
+                                            .replace(Some(sig))
+                                            .filter(|id| *id != sig)
+                                        {
+                                            ctx.write_signal(
+                                                other,
+                                                crate::interp::env::Value::Bool(false),
+                                            );
+                                        }
                                         let on = matches!(
                                             ctx.peek_signal(sig),
                                             crate::interp::env::Value::Bool(true)
@@ -1385,7 +1390,10 @@ impl Interpreter {
                 // Clips are cut where their content is stored: inside a rotated
                 // group that is upright, and the composite turns clip and content
                 // together (RFC-0011 text transforms).
-                let clip_transform = frame.upright(inherited_transform);
+                // The transform is the element's own over its ancestors': a clip that
+                // is itself turned or scaled goes with what it holds.
+                let clip_transform = frame.upright(child_transform);
+                let own_scale = child_transform.scale;
                 let mask_clip = if name.as_str() == "Clip" && clip_transform.rotate != 0.0 {
                     // RFC-0011: under a rotated ancestor the clip's outline is
                     // a rotated rectangle, which neither the scissor nor an
@@ -1400,14 +1408,8 @@ impl Interpreter {
                     let outline = transformed_rrect_outline(current_rect, radii, &clip_transform);
                     let opened = self.begin_clip_commands(&outline, frame);
                     let pathed = clip_path.as_ref().is_some_and(|p| {
-                        let tl = clip_transform.apply_point([current_rect.x, current_rect.y]);
-                        let rect = byard_core::frame::Rect::new(
-                            tl[0],
-                            tl[1],
-                            current_rect.w * clip_transform.scale[0],
-                            current_rect.h * clip_transform.scale[1],
-                        );
-                        self.begin_clip_path_mask(p, rect, frame)
+                        let corner = [current_rect.x, current_rect.y];
+                        self.begin_clip_path_mask(p, corner, &clip_transform, frame)
                     });
                     match (opened, pathed) {
                         (true, pathed) => Some(pathed),
@@ -1437,15 +1439,33 @@ impl Interpreter {
                     // coverages multiply and `rrect` still means what it says
                     // on a clip that also has a path. Two entries, closed in
                     // reverse below.
-                    let pathed = clip_path
-                        .as_ref()
-                        .is_some_and(|p| self.begin_clip_path_mask(p, rect, frame));
+                    let corner = [current_rect.x, current_rect.y];
+                    let pathed = clip_path.as_ref().is_some_and(|p| {
+                        self.begin_clip_path_mask(p, corner, &clip_transform, frame)
+                    });
                     Some(pathed)
                 } else {
                     None
                 };
+                let mut prev_hit_clip: Option<Option<u32>> = None;
+                let mut scroll_untransformed = false;
                 let scroll_clip = if name.as_str() == "ScrollView" {
-                    let (ox, oy) = self.resolve_axis_pair(attrs, "offset", (0.0, 0.0));
+                    let (mut ox, mut oy) = self.resolve_axis_pair(attrs, "offset", (0.0, 0.0));
+                    let (sig_x, sig_y) = self.resolve_offset_sigs(attrs);
+                    let (content_w, content_h) = self
+                        .atlas
+                        .content_size(atlas_node)
+                        .ok()
+                        .flatten()
+                        .unwrap_or((current_rect.w, current_rect.h));
+                    let x_max = (content_w - current_rect.w).max(0.0);
+                    let y_max = (content_h - current_rect.h).max(0.0);
+                    if let Some(sig) = sig_x {
+                        ox = self.drawn_offset(sig, ox, content_w, current_rect.w);
+                    }
+                    if let Some(sig) = sig_y {
+                        oy = self.drawn_offset(sig, oy, content_h, current_rect.h);
+                    }
                     let tl = clip_transform.apply_point([current_rect.x, current_rect.y]);
                     let clip = byard_core::frame::Rect::new(
                         tl[0],
@@ -1459,23 +1479,40 @@ impl Interpreter {
                         *r *= clip_transform.scale[0];
                     }
                     frame.begin_clip_rounded(clip, radii);
-                    child_transform.translate[0] -= ox * inherited_transform.scale[0];
-                    child_transform.translate[1] -= oy * inherited_transform.scale[1];
-                    // Hit rects travel with the content (paint rides the
-                    // transform above; hit-testing rides this, see the
-                    // `scroll_shift` parameter docs).
-                    child_scroll_shift.0 -= ox * inherited_transform.scale[0];
-                    child_scroll_shift.1 -= oy * inherited_transform.scale[1];
                     // RFC-0021 pull-to-refresh: shift the content down by the pull
                     // region and draw the default indicator in the revealed gap.
                     let pull_elem = self.atlas.node_index(atlas_node);
                     let pull = pull_elem
                         .and_then(|e| self.pull_distance.get(&e).copied())
                         .unwrap_or(0.0);
+                    // Compose scroll offset in the ScrollView's local frame so
+                    // paint and hit-testing match under translate, scale, and rotate.
+                    let scroll_tf = byard_core::frame::Transform {
+                        translate: [-ox, -oy + pull],
+                        ..byard_core::frame::Transform::IDENTITY
+                    };
+                    child_transform = child_transform.compose(&scroll_tf);
+                    // Keep the untransformed fast path (no framed regions) when
+                    // nothing above or on the ScrollView scales, rotates, or shifts.
+                    #[allow(clippy::float_cmp)]
+                    let untransformed = child_transform.scale == [1.0, 1.0]
+                        && child_transform.rotate == 0.0
+                        && child_transform.translate[0] == scroll_shift.0 - ox
+                        && child_transform.translate[1] == scroll_shift.1 - oy + pull;
+                    scroll_untransformed = untransformed;
+                    if untransformed {
+                        child_scroll_shift.0 -= ox;
+                        child_scroll_shift.1 += -oy + pull;
+                    } else {
+                        child_scroll_shift = (0.0, 0.0);
+                    }
+                    // Hit-test clip uses `inherited_transform` (not `clip_transform`,
+                    // which strips ancestor rotation inside rotated groups).
+                    let outer_hit_clip =
+                        self.router.push_hit_clip(current_rect, inherited_transform);
+                    prev_hit_clip = Some(outer_hit_clip);
                     if pull > 0.0 {
-                        let gap_px = pull * inherited_transform.scale[1];
-                        child_transform.translate[1] += gap_px;
-                        child_scroll_shift.1 += gap_px;
+                        let gap_px = pull * own_scale[1];
                         let progress = (pull / PULL_THRESHOLD).clamp(0.0, 1.0);
                         let active = pull_elem
                             .and_then(|e| self.refreshing_seen.get(&e).copied())
@@ -1510,24 +1547,18 @@ impl Interpreter {
                             self.ctx
                                 .write_signal(frac_sig, Value::Float(f64::from(frac)));
                         }
-                        header_pin = Some(oy * inherited_transform.scale[1]);
+                        header_pin = Some(oy);
                     }
                     // Record a wheel/drag scroll target for whichever of
                     // `offset.x`/`offset.y` is a writable signal (e.g.
                     // `offset: (panX, scrollY)`): the input scrolls by writing it,
                     // clamped to the content extent. `dispatch_events` consumes
                     // these next tick (render-then-dispatch handshake).
-                    let (sig_x, sig_y) = self.resolve_offset_sigs(attrs);
+                    //
                     // A `pull_refresh` view needs a target even with no `offset`
                     // var, its pull region is engine state, driven by the drag.
                     let pull_refresh = self.eval_bool_prop(attrs, "pull_refresh").unwrap_or(false);
                     if sig_x.is_some() || sig_y.is_some() || pull_refresh {
-                        let (content_w, content_h) = self
-                            .atlas
-                            .content_size(atlas_node)
-                            .ok()
-                            .flatten()
-                            .unwrap_or((current_rect.w, current_rect.h));
                         let refreshing_sig = self.resolve_named_var_sig(attrs, "refreshing");
                         // RFC-0021 behaviours resolved from props.
                         let snap = match Self::enum_prop(attrs, "snap") {
@@ -1552,8 +1583,6 @@ impl Interpreter {
                                 .map_or(0.8, |v| v as f32)
                         });
                         let sv_elem = self.atlas.node_index(atlas_node);
-                        let x_max = (content_w - current_rect.w).max(0.0);
-                        let y_max = (content_h - current_rect.h).max(0.0);
                         // RFC-0021 `snap: item`: precompute the rest offset for each
                         // direct child on the scrolling axis (vertical preferred,
                         // matching `scrollable_axis`), aligned per `snap_align`.
@@ -1575,21 +1604,40 @@ impl Interpreter {
                             clip.width,
                             clip.height,
                         );
+                        let axis = |sig: Option<_>, max| sig.map(|sig| ScrollAxis { sig, max });
+                        let (x, y) = (axis(sig_x, x_max), axis(sig_y, y_max));
                         let drawn_at = (
-                            sig_x.map_or(0.0, |s| self.peek_scroll(s)),
-                            sig_y.map_or(0.0, |s| self.peek_scroll(s)),
+                            x.map_or(0.0, |x| self.scrolled(x)),
+                            y.map_or(0.0, |y| self.scrolled(y)),
                         );
                         let parent = self.scroll_parent;
                         self.scroll_parent = Some(self.scroll_targets.len());
+                        let content_only = Self::enum_prop(attrs, "input") == Some("content");
+                        if content_only {
+                            self.piece_of = Some(self.scroll_targets.len());
+                        }
+                        // A view that is itself scrolled away takes no pointer
+                        // where it is not shown, and one on its way out none.
+                        let mut rect = scrolled_hit_rect(view, (0.0, 0.0), cull_clip);
+                        if self.anim_slot.leave != 0 {
+                            (rect.w, rect.h) = (0.0, 0.0);
+                        }
+                        let moved = crate::interp::events::normalize_frame(inherited_transform);
+                        let area = HitArea {
+                            rect: current_rect,
+                            frame: moved,
+                            clip: outer_hit_clip,
+                        };
+                        self.note_wheel(area, WheelTurns::View);
                         self.scroll_targets.push(ScrollTarget {
-                            // A view that is itself scrolled away takes no
-                            // pointer where it is not shown.
-                            rect: scrolled_hit_rect(view, (0.0, 0.0), cull_clip),
+                            rect,
+                            content_only,
                             view,
+                            frame: moved,
                             drawn_at,
                             parent,
-                            x: sig_x.map(|sig| ScrollAxis { sig, max: x_max }),
-                            y: sig_y.map(|sig| ScrollAxis { sig, max: y_max }),
+                            x,
+                            y,
                             elem: sv_elem,
                             snap,
                             snap_spring,
@@ -1607,7 +1655,12 @@ impl Interpreter {
                 // a `ScrollView`, otherwise against whatever viewport an ancestor
                 // `ScrollView` established, so rows nested under an inner `Column`
                 // are culled too, not just the `ScrollView`'s direct child.
-                let child_clip = scroll_clip.or(cull_clip);
+                // One inside another shows, and takes a press, only where both
+                // do.
+                let child_clip = match (scroll_clip, cull_clip) {
+                    (Some(own), Some(around)) => Some(own.intersect(around)),
+                    (own, around) => own.or(around),
+                };
                 // A windowed `ScrollView` hands its computed row window to its
                 // single list child (mirrors the build pass); nothing else
                 // propagates one.
@@ -1617,7 +1670,7 @@ impl Interpreter {
                             // RFC-0018: count the expanded rows (a reactive `for`
                             // is one node that expands to N), mirroring the build.
                             let n = self.expand_concrete(rows, pools).len();
-                            self.list_window(attrs, rows, pools, n)
+                            self.list_window(*uid, attrs, rows, pools, n)
                         }
                         _ => None,
                     }
@@ -1638,7 +1691,7 @@ impl Interpreter {
                     // written span shared by all of them.
                     this.anim_slot = child.slot;
                     let child = child.node;
-                    let child_id = flat_ids[*flat_idx];
+                    let child_id = flat_ids[*flat_idx].id;
                     // RFC-0005 emission culling (north star): a child the
                     // scroll has pushed entirely out of the viewport is never
                     // pushed to the frame, a long list costs only its visible
@@ -1646,7 +1699,7 @@ impl Interpreter {
                     // reachable. Advance the cursor past the skipped subtree so
                     // the remaining children stay aligned.
                     if left_out {
-                        *flat_idx += this.flat_len(child, pools);
+                        *flat_idx = flat_ids[*flat_idx].after(*flat_idx);
                         return;
                     }
                     this.render_node_with_atlas(
@@ -1681,11 +1734,19 @@ impl Interpreter {
                         child_clip,
                         pools,
                     );
+                    let mut measured: smallvec::SmallVec<[f32; 64]> = smallvec::SmallVec::new();
                     for (i, row) in rows.visible(win).enumerate() {
+                        let child_id = flat_ids[*flat_idx].id;
+                        let h = self
+                            .atlas
+                            .unrounded_outer_height(child_id)
+                            .unwrap_or(win.row_height);
+                        measured.push(h);
                         let out = left_out.get(i) == Some(&true);
                         render_child(self, row, out, frame, flat_idx);
                     }
                     *flat_idx += 1;
+                    self.record_measured_rows(win, &measured);
                 } else if let Some(pin) = header_pin {
                     // RFC-0021 collapsing header: the first child (the header) is
                     // pinned to the viewport top (its scroll translate undone on Y)
@@ -1697,7 +1758,7 @@ impl Interpreter {
                     let concrete = self.expand_concrete_in(children, pools, self.anim_slot);
                     if let Some((&header, rest)) = concrete.split_first() {
                         let header_start = *flat_idx;
-                        *flat_idx += self.flat_len(header.node, pools);
+                        *flat_idx = flat_ids[*flat_idx].after(*flat_idx);
                         let left_out = self.left_out(
                             rest.iter().copied(),
                             *flat_idx,
@@ -1714,9 +1775,16 @@ impl Interpreter {
                         let over = frame.cursor();
                         let after = *flat_idx;
                         *flat_idx = header_start;
-                        let mut pin_tf = child_transform;
-                        pin_tf.translate[1] += pin;
-                        let child_id = flat_ids[*flat_idx];
+                        let pin_tf = child_transform.compose(&byard_core::frame::Transform {
+                            translate: [0.0, pin],
+                            ..byard_core::frame::Transform::IDENTITY
+                        });
+                        let pin_shift = if scroll_untransformed {
+                            (child_scroll_shift.0, child_scroll_shift.1 + pin)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        let child_id = flat_ids[*flat_idx].id;
                         // Bind `scroll_fraction` in the *render* env so the header's
                         // prop expressions (`opacity: 1.0 - scroll_fraction`, …)
                         // resolve it to the live signal, `eval_pure` re-lowers
@@ -1741,7 +1809,7 @@ impl Interpreter {
                             // The pin undoes the vertical scroll translate, so
                             // the header's hit rects stay at the viewport top
                             // exactly like its pixels do.
-                            (child_scroll_shift.0, child_scroll_shift.1 + pin),
+                            pin_shift,
                             child_window,
                             pools,
                         );
@@ -1769,13 +1837,20 @@ impl Interpreter {
                     for (i, child) in concrete.iter().enumerate() {
                         let out = left_out.get(i) == Some(&true);
                         let at = frame.cursor();
-                        let place = self.atlas.resolved_rect(flat_ids[*flat_idx]).ok().flatten();
+                        let place = self
+                            .atlas
+                            .resolved_rect(flat_ids[*flat_idx].id)
+                            .ok()
+                            .flatten();
                         render_child(self, child, out, frame, flat_idx);
                         if at != start && (stacked || laid_over(previous, place)) {
                             frame.layer_if_over(start, at);
                         }
                         previous = place;
                     }
+                }
+                if let Some(prev) = prev_hit_clip {
+                    self.router.pop_hit_clip(prev);
                 }
                 if scroll_clip.is_some() {
                     frame.end_clip();
@@ -1844,21 +1919,32 @@ impl Interpreter {
                 let paint_attrs = paint_attrs.as_ref();
                 let own_transform = self.resolve_transform(paint_attrs, nav_rect);
                 let transform = inherited_transform.compose(&own_transform);
+                self.hit_where_drawn(&own_transform, &inherited_transform, scroll_shift);
                 let opacity = inherited_opacity * self.eval_opacity(paint_attrs);
-                if let Some(bg) = self.eval_color_prop(paint_attrs, "bg") {
-                    push_fill(
-                        frame,
-                        byard_core::BoxInstance {
-                            rect: [rect.x, rect.y, rect.width, rect.height],
-                            color: dim_alpha(super::intrinsics::color_rgba_auto(bg), opacity),
-                            radii: self.resolve_radii(paint_attrs, "radius"),
-                            transform,
-                            smooth: self.resolve_smooth(paint_attrs),
-                        },
+                // Its screens fade and turn with it as one picture, as what is
+                // in a box does.
+                let rotated = transform.rotate.abs() > f32::EPSILON;
+                let grouped = ((opacity - 1.0).abs() > f32::EPSILON || rotated)
+                    && frame.begin_group_rotated(
+                        opacity,
+                        if rotated { transform.rotate } else { 0.0 },
+                        [
+                            transform.origin[0] + transform.translate[0],
+                            transform.origin[1] + transform.translate[1],
+                        ],
                     );
-                }
+                let opacity = if grouped { 1.0 } else { opacity };
+                self.emit_nav_surface(
+                    paint_attrs,
+                    p.uid,
+                    elem_idx,
+                    (nav_rect, transform, opacity),
+                    scroll_shift,
+                    frame,
+                );
                 // `route_change` and any pointer handlers on the container.
-                let hit_rect = scrolled_hit_rect(nav_rect, scroll_shift, cull_clip);
+                let hit_rect =
+                    scrolled_hit_rect(nav_rect, scroll_shift, self.hit_clip_rect(cull_clip));
                 self.register_event_attrs(
                     &p.attrs,
                     hit_rect,
@@ -1877,13 +1963,16 @@ impl Interpreter {
                 // A screen mid-transition is partly outside the container, so
                 // everything it paints is clipped to the container's bounds,
                 // otherwise a sliding screen would smear across its siblings.
-                let clip = byard_core::frame::Rect::new(
-                    transform.apply_point([nav_rect.x, nav_rect.y])[0],
-                    transform.apply_point([nav_rect.x, nav_rect.y])[1],
-                    nav_rect.w * transform.scale[0],
-                    nav_rect.h * transform.scale[1],
-                );
+                // Inside a rotated group that is upright, as its content is.
+                let clip = frame
+                    .upright(transform)
+                    .bounds_of(byard_core::frame::Rect::new(
+                        nav_rect.x, nav_rect.y, nav_rect.w, nav_rect.h,
+                    ));
                 frame.begin_clip(clip);
+                // A sliding screen cannot take input beyond the same viewport
+                // that clips its drawing.
+                let previous_clip = self.router.push_hit_clip(nav_rect, transform);
                 for screen in &p.live {
                     let motion = p.transition.screen_motion(
                         p.progress,
@@ -1903,7 +1992,7 @@ impl Interpreter {
                         scroll_shift.0 + motion.dx * transform.scale[0],
                         scroll_shift.1 + motion.dy * transform.scale[1],
                     );
-                    let screen_id = flat_ids[*flat_idx];
+                    let screen_id = flat_ids[*flat_idx].id;
                     *flat_idx += 1;
                     let screen_rect = self
                         .atlas
@@ -1929,7 +2018,7 @@ impl Interpreter {
                         .expand_concrete(&p.entries[screen.entry].nodes, pools)
                         .iter()
                     {
-                        let child_id = flat_ids[*flat_idx];
+                        let child_id = flat_ids[*flat_idx].id;
                         self.anim_slot = child.slot;
                         self.render_node_with_atlas(
                             child.node,
@@ -1948,7 +2037,11 @@ impl Interpreter {
                     }
                     self.access_leave(frame, tab_scope);
                 }
+                self.router.pop_hit_clip(previous_clip);
                 frame.end_clip();
+                if grouped {
+                    frame.end_group();
+                }
                 self.access_leave(frame, nav_scope);
                 // The element index a settled `route_change` fires against.
                 if let Some(nav) = self.nav_elems.get_mut(*pool) {
@@ -1956,7 +2049,9 @@ impl Interpreter {
                 }
                 // Every container is a target; each gesture checks its own
                 // switch (`swipe_back`, `gestures`) when it begins.
-                self.nav_targets.push((hit_rect, *pool));
+                if self.anim_slot.leave == 0 {
+                    self.nav_targets.push((hit_rect, *pool));
+                }
             }
             RenderNode::Image {
                 attrs,
@@ -2133,6 +2228,76 @@ impl Interpreter {
                         rect.width,
                         rect.height,
                     );
+                    let mut raised = Vec::new();
+                    if let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) {
+                        if entry.wake_slot.take_dirty() {
+                            self.wake_state.last_tick_woken = true;
+                        }
+                        if self.surfaces.is_some() {
+                            self.rendered_native_slots.push(*slot);
+                        }
+                        // What is scrolled, moved or scaled round a view takes
+                        // it along, as it does an `Image`. What it draws can't
+                        // be turned.
+                        let drawn_at = inherited_transform.apply_point([rect.x, rect.y]);
+                        let outcome = frame.render_native_in(
+                            entry.id,
+                            entry.view.as_mut(),
+                            byard_core::render::Layout::new([
+                                drawn_at[0],
+                                drawn_at[1],
+                                rect.width * inherited_transform.scale[0],
+                                rect.height * inherited_transform.scale[1],
+                            ]),
+                            byard_core::render::NativeHost {
+                                measurer: Some(&*self.text_measurer),
+                                focused: elem_idx.is_some_and(|idx| self.router.is_focused(idx)),
+                                scale: super::surfaces::sharpest(&self.screens),
+                                dark: self.theme.active_dark,
+                                reduced_motion: self.reduced_motion,
+                            },
+                        );
+                        raised = std::mem::take(&mut entry.raised);
+                        raised.extend(outcome.raised);
+                        if outcome.repaint {
+                            self.any_active = true;
+                            // The view is animating from state the engine
+                            // cannot see, so it says so once per frame rather
+                            // than holding a subscription open (RFC-0032).
+                            frame.request_full_redraw();
+                        }
+                        // RFC-0069 §10c: the view's caret, in its own pixels,
+                        // becomes the IME's place for this frame. The last
+                        // view to ask wins, as the last text field's caret
+                        // does, and there is one focus: a view that is not
+                        // focused does not move the IME of the one that is.
+                        if let Some(area) = outcome.ime_area {
+                            if elem_idx.is_some_and(|idx| self.router.is_focused(idx)) {
+                                frame.set_text_input(byard_core::frame::TextInputState {
+                                    caret: byard_core::frame::Rect::new(
+                                        drawn_at[0] + area[0],
+                                        drawn_at[1] + area[1],
+                                        area[2],
+                                        area[3],
+                                    ),
+                                    secret: false,
+                                });
+                            }
+                        }
+                        // Whose calls these are is known here and nowhere
+                        // else: a view is handed a context, never an identity
+                        // (RFC-0039).
+                        if !outcome.calls.is_empty() {
+                            self.native_call_owners.push((*slot, outcome.calls));
+                        }
+                        if let Some(icon) = outcome.cursor
+                            && let Some(kept) = self.native_cursors.get_mut(*slot)
+                        {
+                            *kept = Some(icon);
+                        }
+                    }
+
+                    // After it drew, which may have said another cursor.
                     let native_cursor = self.native_cursors.get(*slot).copied().flatten();
                     let through = paint_attrs.iter().any(|a| a.name.as_str() == "interactive")
                         && self.eval_bool_prop(paint_attrs, "interactive") == Some(false);
@@ -2152,52 +2317,10 @@ impl Interpreter {
                         self.router.leave_pass_through();
                     }
                     self.env.truncate(env_base);
-                    if let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) {
-                        if entry.wake_slot.take_dirty() {
-                            self.wake_state.last_tick_woken = true;
-                        }
-                        if self.surfaces.is_some() {
-                            self.rendered_native_slots.push(*slot);
-                        }
-                        let outcome = frame.render_native(
-                            entry.id,
-                            entry.view.as_mut(),
-                            byard_core::render::Layout::new([
-                                rect.x,
-                                rect.y,
-                                rect.width,
-                                rect.height,
-                            ]),
-                        );
-                        if outcome.repaint {
-                            // The view is animating from state the engine
-                            // cannot see, so it says so once per frame rather
-                            // than holding a subscription open (RFC-0032).
-                            frame.request_full_redraw();
-                        }
-                        // RFC-0069 §10c: the view's caret, in its own pixels,
-                        // becomes the IME's place for this frame. The last
-                        // view to ask wins, as the last text field's caret
-                        // does, and there is one focus: a view that is not
-                        // focused does not move the IME of the one that is.
-                        if let Some(area) = outcome.ime_area {
-                            if elem_idx.is_some_and(|idx| self.router.is_focused(idx)) {
-                                frame.set_text_input(byard_core::frame::TextInputState {
-                                    caret: byard_core::frame::Rect::new(
-                                        view_rect.x + area[0],
-                                        view_rect.y + area[1],
-                                        area[2],
-                                        area[3],
-                                    ),
-                                });
-                            }
-                        }
-                        // Whose calls these are is known here and nowhere
-                        // else: a view is handed a context, never an identity
-                        // (RFC-0039).
-                        if !outcome.calls.is_empty() {
-                            self.native_call_owners.push((*slot, outcome.calls));
-                        }
+                    if !raised.is_empty() {
+                        self.env.restore(env_snapshot.as_ref());
+                        self.queue_raised(attrs, raised);
+                        self.env.truncate(env_base);
                     }
 
                     // Events: the view's rect, under the same hit-rect rules an
@@ -2207,13 +2330,16 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_clip_rect(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
                     self.native_targets.push(NativeTarget {
                         slot: *slot,
                         elem: elem_idx,
                         rect: hit_rect,
+                        own: shifted_rect(view_rect, scroll_shift),
+                        frame: self.router.current_frame(),
+                        clip: self.router.current_clip(),
                         drawn_at: self.router.handler_count(),
                     });
                     if self.access.on {
@@ -2524,7 +2650,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(canvas_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_clip_rect(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, canvas_rect, scroll_shift, cull_clip);
                     // RFC-0016: an `on hover`/`on pressed` block with no handler
@@ -2706,12 +2832,15 @@ impl Interpreter {
         let blur = self
             .eval_float_prop(attrs, "blur")
             .map_or(0.0, |v| (v as f32).clamp(0.0, BLUR_MAX_RADIUS));
+        let refract = self
+            .eval_float_prop(attrs, "refract")
+            .map_or(0.0, |v| (v as f32).max(0.0));
         let tint = self.eval_color_prop(attrs, "backdrop_tint");
         // Alpha auto-detect (lexer tag or magnitude, RFC-0011): a tint is
         // translucent by nature, `0x00FFFFFF` included.
         let tint_rgba = tint.map_or([0.0; 4], super::intrinsics::color_rgba_auto);
 
-        if blur <= 0.0 {
+        if blur <= 0.0 && refract <= 0.0 {
             // Tint-only: a translucent wash over the (unblurred) content
             // behind, a plain alpha-blended fill composites identically.
             if tint_rgba[3] > 0.0 {
@@ -2731,9 +2860,16 @@ impl Interpreter {
             return;
         }
 
+        // The boost makes up for what a blur washes out, and clear glass washes
+        // nothing out.
+        let usual = if blur > 0.0 {
+            BLUR_DEFAULT_SATURATION
+        } else {
+            1.0
+        };
         let saturation = self
             .eval_float_prop(attrs, "blur_saturation")
-            .map_or(BLUR_DEFAULT_SATURATION, |v| (v as f32).max(0.0));
+            .map_or(usual, |v| (v as f32).max(0.0));
         let quality = attrs
             .iter()
             .find(|a| a.name.as_str() == "blur_quality")
@@ -2752,6 +2888,7 @@ impl Interpreter {
             radii,
             smooth,
             blur,
+            refract,
             tint: tint_rgba,
             saturation,
             quality,
@@ -2795,7 +2932,7 @@ impl Interpreter {
         scroll_shift: (f32, f32),
         frame: &mut byard_core::frame::RenderFrame,
     ) {
-        use byard_core::frame::{Motion, MotionCurve, RippleInstance};
+        use byard_core::frame::{BoxInstance, RippleMotion};
 
         let Some(color) = self.eval_color_prop(attrs, "ripple") else {
             return;
@@ -2820,16 +2957,18 @@ impl Interpreter {
                         .map(|v| v as f32);
                     self.ripples.push(ActiveRipple {
                         elem,
-                        center_rel: [
-                            (pos.0 - scroll_shift.0 - rect.x).clamp(0.0, rect.w),
-                            (pos.1 - scroll_shift.1 - rect.y).clamp(0.0, rect.h),
-                        ],
-                        // Alpha auto-detect (lexer tag or magnitude), ripple
-                        // ink is typically translucent.
-                        color: super::intrinsics::color_rgba_auto(color),
-                        start_ms: self.now_ms,
-                        duration_ms,
-                        max_radius,
+                        ink: RippleMotion {
+                            center_rel: [
+                                (pos.0 - scroll_shift.0 - rect.x).clamp(0.0, rect.w),
+                                (pos.1 - scroll_shift.1 - rect.y).clamp(0.0, rect.h),
+                            ],
+                            // Alpha auto-detect (lexer tag or magnitude), ripple
+                            // ink is typically translucent.
+                            color: super::intrinsics::color_rgba_auto(color),
+                            start_ms: self.now_ms,
+                            duration_ms,
+                            max_radius,
+                        },
                     });
                 }
             }
@@ -2844,47 +2983,14 @@ impl Interpreter {
             if r.elem != elem {
                 continue;
             }
-            // Auto max radius: the distance from the tap point to the farthest
-            // element corner, so the ink always covers the whole surface
-            // (RFC-0023 §"Ripple properties").
-            let max_r = r.max_radius.unwrap_or_else(|| {
-                let dx = r.center_rel[0].max(rect.w - r.center_rel[0]);
-                let dy = r.center_rel[1].max(rect.h - r.center_rel[1]);
-                dx.hypot(dy)
-            });
-            let curve = |kind: u32| MotionCurve {
-                kind,
-                params: [r.duration_ms, 0.0, 0.0],
-            };
-            let expand = Motion {
-                from: 0.0,
-                to: max_r,
-                start_ms: r.start_ms,
-                curve: curve(MotionCurve::EASE_OUT),
-            };
-            let fade = Motion {
-                from: 1.0,
-                to: 0.0,
-                start_ms: r.start_ms,
-                curve: curve(MotionCurve::LINEAR),
-            };
-            frame.push_ripple(RippleInstance {
+            let base = BoxInstance {
                 rect: [rect.x, rect.y, rect.w, rect.h],
-                params: [
-                    rect.x + r.center_rel[0],
-                    rect.y + r.center_rel[1],
-                    expand.sample(now),
-                    fade.sample(now) * opacity,
-                ],
-                color: r.color,
+                color: [0.0; 4],
                 radii,
                 smooth,
-                t_translate: transform.translate,
-                t_scale: transform.scale,
-                t_rotate: transform.rotate,
-                t_origin: transform.origin,
-                depth: 0.0, // stamped by `push_ripple`
-            });
+                transform,
+            };
+            frame.push_ripple(r.ink.sample(now, base, opacity));
             emitted_any = true;
         }
         if emitted_any {
@@ -2938,7 +3044,7 @@ impl Interpreter {
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
             scroll_shift,
-            cull_clip,
+            self.hit_clip_rect(cull_clip),
         );
         self.paint_platform_view(
             frame,
@@ -2954,7 +3060,7 @@ impl Interpreter {
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
             scroll_shift,
-            cull_clip,
+            self.hit_clip_rect(cull_clip),
         );
         self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
         // RFC-0069 §7: a platform view is one stop in the Tab order, at its
@@ -2995,6 +3101,96 @@ impl Interpreter {
             self.router.track_region(idx, hit_rect);
         }
         self.env.truncate(env_base);
+    }
+}
+
+/// What is painted of an element itself, before what is in it: its shadows, its
+/// fill and its border.
+struct Surface<'a> {
+    /// The box, in the colour of its fill.
+    base: byard_core::BoxInstance,
+    /// Whether it has a colour, and not only a border or a gradient.
+    filled: bool,
+    /// Whether what is behind it shows through.
+    translucent: bool,
+    gradient: Option<byard_core::frame::Gradient>,
+    shadows: &'a [byard_core::frame::Shadow],
+    border: Option<[f32; 4]>,
+    border_width: f32,
+    border_gap: [f32; 2],
+    opacity: f32,
+}
+
+impl Surface<'_> {
+    fn push(self, frame: &mut byard_core::frame::RenderFrame) {
+        let Self {
+            base,
+            filled,
+            translucent,
+            gradient,
+            shadows,
+            border,
+            border_width,
+            border_gap,
+            opacity,
+        } = self;
+        // Cast the shadows first so they sit *beneath* the fill. Reversed:
+        // first-listed is pushed last → nearest z → on top of later shadows
+        // (CSS box-shadow order), all still behind the surface pushed after
+        // them.
+        for shadow in shadows.iter().rev() {
+            frame.push_decorated(shadow.cast(base, opacity));
+        }
+        let edge = byard_core::frame::DecoratedBox {
+            base,
+            border_width,
+            border_color: border.unwrap_or_default(),
+            border_gap,
+            opacity,
+            gradient,
+            // Re-walked and re-emitted every tick; mirror Text's always-dirty
+            // lowering.
+            dirty: true,
+            ..Default::default()
+        };
+        if translucent || gradient.is_some() || !filled {
+            // A translucent or gradient-filled box blends its fill as one unit
+            // on the decorated pipeline; keep it whole.
+            frame.push_decorated(edge);
+            return;
+        }
+        // An opaque fill goes on the SolidBox pass so it stays *behind* this
+        // container's children: they also paint as solids, pushed after it, and
+        // the decorated pass runs after every solid.
+        frame.push_instance(base);
+        if border.is_some() {
+            // The border is a decorated overlay whose interior is transparent:
+            // it only strokes the edge, so it never hides the children drawn
+            // beneath it.
+            frame.push_decorated(byard_core::frame::DecoratedBox {
+                base: byard_core::BoxInstance {
+                    color: [0.0; 4],
+                    ..base
+                },
+                opacity: 1.0,
+                ..edge
+            });
+        }
+    }
+}
+
+/// Whether an element in an `input: content` view is one of the things the view
+/// holds, and not only how they are laid out: it draws something of its own,
+/// listens to something, or is more than a container.
+fn is_a_piece(name: &str, attrs: &[Attr]) -> bool {
+    match name {
+        "Box" | "Column" | "Row" | "Grid" | "Stack" | "ZStack" | "Clip" => attrs.iter().any(|a| {
+            matches!(a.kind, AttrKind::Event { .. })
+                || crate::interp::intrinsics::draws_itself(a.name.as_str())
+        }),
+        // One that takes the pointer where its own pieces are is none.
+        "ScrollView" => Interpreter::enum_prop(attrs, "input") != Some("content"),
+        _ => true,
     }
 }
 

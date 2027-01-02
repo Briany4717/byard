@@ -30,7 +30,7 @@ View CallsPane() {
                     typo: t.note,
                     color: t.ink3,
                     wrap: false,
-                    a11y_label: counted(ins.calls.len, "call", "calls"),
+                    a11y_label: ins.calls.len == 1 ? "1 call" : "{ins.calls.len} calls",
                 ]
             }
         }
@@ -60,17 +60,22 @@ View CallLine(call: LiveCall, longest: Int) {
     let failed = call.status == "failed"
     let waiting = call.status == "pending"
     let answer = call.items > 0
-        ? "{counted(call.items, "item", "items")}, last {call.result}"
+        ? (call.items == 1
+                ? "1 item, last {call.result}"
+                : "{call.items} items, last {call.result}")
         : call.result
+    let callLabel = match call.status {
+        "sent" => "{call.name} sent {call.ms} ms",
+        "streaming" => "{call.name} streaming {call.ms} ms",
+        "pending" => "{call.name} pending {call.ms} ms",
+        "done" => "{call.name} done {call.ms} ms",
+        "failed" => "{call.name} failed {call.ms} ms",
+        else => "{call.name} {call.ms} ms",
+    }
 
     var room = 0.0
 
-    Column #[
-        p: (vertical: 6),
-        gap: 3,
-        a11y_role: list_item,
-        a11y_label: "{call.name} {call.status} {call.ms} ms",
-    ] {
+    Column #[p: (vertical: 6), gap: 3, a11y_role: list_item, a11y_label: callLabel] {
         on measure => { room = it.w }
         Row #[gap: 10, align: center] {
             Text("{call.name}({call.args})") #[

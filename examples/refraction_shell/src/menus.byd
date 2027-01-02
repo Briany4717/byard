@@ -1,0 +1,144 @@
+// What can be done to a thing, next to it.
+View Menus(s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    inject Place as place
+    inject Look as look
+    inject Processes as processes
+
+    let m = desk.menu
+    let e: Entry? = place.list.find(e => e.id == m.id)
+    let close = () => desk.menu = noMenu
+    let some = place.sel.len > 1
+
+    provide Layer(name: "menu")
+    when m.of == "file" && m.screen == s.name && e != none {
+        Box #[grow: 1, align_self: stretch, pointer_down => close()]
+        Column #[
+            width: 222,
+            p: 8,
+            radius: 26,
+            bg: t.paper000,
+            outline: t.line100,
+            outline_width: 1,
+            shadow: (y: 14, blur: 36, color: 0x40000000),
+            origin: top_left,
+            translate: (m.x.min(s.width - 236.0), (m.y - 6.0).min(s.height - 330.0)),
+            scale: 1.0 with t.springSettle,
+            opacity: 1.0 with t.springPress,
+            a11y_role: menu,
+            a11y_label: "What to do with {e?.name ?? ""}",
+        ] {
+            on enter { scale: 0.3, opacity: 0.0 }
+            on leave { scale: 0.3, opacity: 0.0 }
+            when !some {
+                Choice(icon: "open", name: "Open", on_tap: {
+                    place.opening = m.id
+                    close()
+                })
+            }
+            Choice(icon: "check", name: "Choose several", on_tap: {
+                place.many = true
+                close()
+            })
+            when !some && isPicture(e?.name ?? "") {
+                Choice(icon: "image", name: "Use as wallpaper", on_tap: {
+                    look.wall = fullPath(place.root, place.path, m.id)
+                    close()
+                })
+            }
+            when !some {
+                Choice(icon: "edit", name: "Rename", on_tap: {
+                    place.naming = true
+                    close()
+                })
+                Choice(icon: "copy", name: "Copy its path", on_tap: {
+                    processes.run(["wl-copy", "--", fullPath(place.root, place.path, m.id)])
+                        ok r => desk.said = "Its path is copied"
+                        err said => desk.said = said.message
+                    close()
+                })
+            }
+            Choice(icon: "delete", name: "Move to the trash", bad: true, on_tap: {
+                processes.run(
+                    ["gio", "trash", "--"] + place.sel.map(x => "./{x}"),
+                    { cwd: place.path },
+                )
+                    ok r => desk.said = r.code == 0 ? "In the trash" : r.stderr.trim()
+                    err said => desk.said = said.message
+                place.sel = []
+                close()
+            })
+        }
+        shortcut "Escape" => close()
+    }
+}
+
+private View Choice(icon: Str, name: Str, bad: Bool = false, key: Str = "",
+    on_tap: Fn()) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+
+    Row #[
+        height: 42,
+        radius: 19,
+        p: (0, 14),
+        gap: 12,
+        align: center,
+        bg: t.paper000,
+        a11y_role: menu_item,
+        a11y_label: name,
+        tap => on_tap(),
+    ] as me {
+        on hover { bg: t.paper200 }
+        on focused { bg: t.paper200 }
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: -28,
+                    interactive: false,
+                ] { Mark(word: name, key: key, quick: true, on_press: { on_tap() }) }
+            }
+        }
+        when key != "" { Quick(key: key, on_press: { on_tap() }) }
+        Glyph(name: icon, color: bad ? t.glowText4 : t.ink200)
+        Text(name) #[typo: t.labelLg, color: bad ? t.glowText4 : t.ink100, max_lines: 1]
+    }
+}
+
+// A line that says what just happened, out of the frame, and goes.
+View Said(s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    inject Places as places
+    var w = 0.0
+
+    let edge = edgesOf(desk.lay.bar)
+    let up = places.said == "top"
+    let high = 52.0 + (up ? edge.top : edge.bottom)
+
+    when desk.said != "" && s.name == (screens.first()?.name ?? "") {
+        Row #[
+            height: high,
+            p: up ? (edge.top, 18, 0, 18) : (0, 18, edge.bottom, 18),
+            align: center,
+            radius: up ? (0, 0, 24, 24) : (24, 24, 0, 0),
+            bg: t.paper000,
+            interactive: false,
+            opacity: w > 0.0 ? 1.0 : 0.0,
+            translate.x: (s.width - w) / 2.0,
+            translate.y: up ? 0.0 : s.height - high with t.springBecome,
+            a11y_role: alert,
+        ] {
+            on enter { translate.y: up ? -high : s.height * 1.0 }
+            on leave { translate.y: up ? -high : s.height * 1.0 with t.springBecome }
+            on measure => w = it.w
+            Text(desk.said) #[typo: t.labelLg, color: t.ink200, max_lines: 1, max_width: 620]
+        }
+        for now in [desk.said] key now { Ending(ms: 2800, on_end: { desk.said = "" }) }
+    }
+}

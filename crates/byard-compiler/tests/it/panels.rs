@@ -13,8 +13,8 @@ use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
 use byard_core::frame::RenderFrame;
 use byard_core::surface::Size;
-use byard_core::surface::placement::arrange;
-use byard_core::surface::{Exclusive, InputRegion, KeyboardMode, Rect};
+use byard_core::surface::placement::{Layer, arrange};
+use byard_core::surface::{Exclusive, InputMode, InputRegion, KeyboardMode, Rect};
 use byard_core::{
     EventKind, InputEvent, KeyModifiers, ScreenInfo, SurfaceChange, SurfaceId, SurfaceSpec,
 };
@@ -200,6 +200,32 @@ impl Shell {
         self.settle();
     }
 
+    fn int(&self, name: &str) -> i64 {
+        let sig = self.interp.var_signal(&Symbol::intern(name)).unwrap();
+        self.interp.peek(sig).as_int().unwrap()
+    }
+
+    fn float(&self, name: &str) -> f64 {
+        let sig = self.interp.var_signal(&Symbol::intern(name)).unwrap();
+        match self.interp.peek(sig) {
+            Value::Float(f) => f,
+            other => panic!("{name} is {other:?}"),
+        }
+    }
+
+    fn wheel(&mut self, name: &str, pos: (f32, f32), lines: f32) {
+        let event = InputEvent {
+            surface: self.panel(name),
+            kind: EventKind::Wheel,
+            pos,
+            delta: (0.0, lines),
+            time_ms: self.t + 5,
+            ..InputEvent::default()
+        };
+        self.step(&[event]);
+        self.settle();
+    }
+
     fn set_screens(&mut self, screens: Vec<ScreenInfo>) {
         self.interp.set_screens(screens);
         self.settle();
@@ -346,6 +372,25 @@ View Main() {{
         ));
         assert!(ok.is_empty(), "{kb}: {ok:?}");
     }
+}
+
+/// A launcher that shares its panel with the rest of a shell takes every key while
+/// it is open and only the ones of a click when it is not.
+#[test]
+fn a_keyboard_worked_out_as_the_program_runs_may_take_the_keys() {
+    let chosen = errors_of(
+        r#"
+View Main() {
+    var asking = false
+    var q = ""
+    Panel #[edge: top, keyboard: asking ? exclusive : on_demand] {
+        TextField #[bind: q]
+        Button("Ask") => asking = true
+    }
+}
+"#,
+    );
+    assert!(chosen.is_empty(), "{chosen:?}");
 }
 
 #[test]
@@ -629,6 +674,68 @@ fn only_what_takes_the_pointer_is_in_the_input_region() {
     assert!(b.y >= 0 && b.height > 0);
 }
 
+/// Notes in a column down a panel, with room between them.
+const NOTES: &str = r#"
+View Main() {
+    var y = 0.0
+    var under = 0
+    var last = -1
+    Panel #[anchor: (top, left), width: 200, height: 100, namespace: "p"] {
+        Box #[width: 200, height: 100, tap => under += 1] {
+            ScrollView #[width: 200, height: 100, offset: (0, y), input: content] {
+                Column #[gap: 20, p: (left: 50)] {
+                    for n in [0, 1, 2, 3] {
+                        Box #[width: 100, height: 40, bg: 0xFFFFFF, tap => last = n] {}
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_list_takes_the_pointer_where_its_pieces_are() {
+    let mut s = Shell::new(NOTES);
+    // On the second note, and between it and the first.
+    s.tap("p", 100.0, 70.0);
+    assert_eq!((s.int("last"), s.int("under")), (1, 0));
+    s.tap("p", 100.0, 50.0);
+    assert_eq!((s.int("last"), s.int("under")), (1, 1));
+    // The wheel scrolls from a note and does nothing beside them.
+    s.wheel("p", (20.0, 20.0), -1.0);
+    assert_eq!(s.float("y"), 0.0);
+    s.wheel("p", (100.0, 20.0), -1.0);
+    assert_eq!(s.float("y"), 40.0);
+    s.tap("p", 100.0, 30.0);
+    assert_eq!(s.int("last"), 1, "the pieces moved with the list");
+}
+
+#[test]
+fn only_the_pieces_of_a_list_are_in_the_input_region() {
+    // With nothing that listens, whose own regions would be in it too.
+    let src = NOTES
+        .replace(", tap => under += 1", "")
+        .replace(", tap => last = n", "");
+    let mut s = Shell::new(&src);
+    let rows = |s: &Shell| {
+        let Some(InputRegion::Rects(rects)) = s.region("p") else {
+            panic!("a region was expected, got {:?}", s.region("p"));
+        };
+        rects
+            .iter()
+            .map(|r| (r.x, r.y, r.width, r.height))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&s), [(50, 0, 100, 40), (50, 60, 100, 40)]);
+    // Cut where the list shows them.
+    s.set("y", Value::Float(20.0));
+    assert_eq!(rows(&s), [(50, 0, 100, 20), (50, 40, 100, 40)]);
+    // A list that says nothing takes all of its rectangle.
+    let s = Shell::new(&src.replace(", input: content", ""));
+    assert_eq!(rows(&s), [(0, 0, 200, 100)]);
+}
+
 #[test]
 fn the_region_is_sent_when_it_changes_and_not_otherwise() {
     let mut s = Shell::new(
@@ -708,6 +815,91 @@ fn a_tap_reaches_the_button_of_a_panel() {
     assert_eq!(s.texts("bar"), ["one", "clock 1", "ghost"]);
 }
 
+// ── the lock ────────────────────────────────────────────────────────────
+
+const LOCK: &str = r#"
+View Main() {
+    var locked = false
+    var open = true
+    Panel #[edge: top, height: 40, namespace: "bar"] { Text("bar") as bar }
+    when locked {
+        for s in screens key s.name {
+            Panel #[screen: s, layer: lock, namespace: s.name, close => locked = false] {
+                Text("Locked") as title
+                when open {
+                    Overlay #[modal: false] {
+                        Box #[anchor_to: title] { Text("menu") }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_lock_panel_has_its_whole_screen_every_key_and_no_popups() {
+    let mut s = Shell::new(LOCK);
+    s.set("locked", Value::Bool(true));
+    let spec = s.spec("screen-1");
+    assert!(spec.handles_close);
+    let layer = spec.layer.unwrap();
+    assert_eq!(layer.layer, Layer::Lock);
+    assert_eq!(layer.screen.as_deref(), Some("screen-1"));
+    assert_eq!(layer.keyboard, KeyboardMode::Exclusive);
+    assert_eq!(layer.input, InputMode::All);
+    assert_eq!(s.size("screen-1"), (1280.0, 800.0));
+    assert_eq!(s.texts("screen-1"), ["Locked", "menu"]);
+    assert_eq!(s.known.len(), 2, "the bar and the lock: {:?}", s.known);
+}
+
+#[test]
+fn a_lock_that_is_refused_runs_close_and_every_screen_has_one() {
+    let two = vec![
+        ScreenInfo::new("a", 1280.0, 800.0),
+        ScreenInfo::new("b", 1280.0, 800.0),
+    ];
+    let mut s = Shell::with_screens(LOCK, two);
+    s.set("locked", Value::Bool(true));
+    let (a, _) = (s.panel("a"), s.panel("b"));
+    s.step(&[InputEvent {
+        surface: a,
+        kind: EventKind::CloseRequest,
+        ..InputEvent::default()
+    }]);
+    s.settle();
+    assert_eq!(s.known.len(), 1, "only the bar is left: {:?}", s.known);
+}
+
+#[test]
+fn a_panel_that_starts_to_lock_is_made_again() {
+    let mut s = Shell::new(
+        r#"
+View Main() {
+    var locks = false
+    Panel #[layer: locks ? lock : top, namespace: "p"] { Text("x") }
+}
+"#,
+    );
+    let first = s.panel("p");
+    s.set("locks", Value::Bool(true));
+    assert_ne!(s.panel("p"), first);
+    assert_eq!(s.size("p"), (1280.0, 800.0));
+}
+
+#[test]
+fn a_lock_panel_says_nothing_of_where_it_is() {
+    let src = r"
+View Main() {
+    Panel #[layer: lock, edge: top, keyboard: none] { TextField #[width: 10] }
+}
+";
+    let all = "InvalidAttributeCombination";
+    assert_eq!(lowered_kinds(src), [all, all]);
+    // It has the keys, so its field is no mistake.
+    assert_eq!(kinds(&errors_of(src)), [""; 0]);
+}
+
 // ── screens ─────────────────────────────────────────────────────────────
 
 #[test]
@@ -770,6 +962,36 @@ fn the_hosts_list_of_screens_arrives_as_an_event_and_makes_the_panels() {
     s.step(&[event(list[..1].to_vec())]);
     s.settle();
     assert_eq!(s.interp.surface_ids().len(), 1);
+}
+
+#[test]
+fn a_program_of_one_window_is_told_of_the_screens_too() {
+    let parsed = byard_compiler::parser::parse(
+        "View Main() { Text(\"{screens.len} {screens.first()?.name ?? \"none\"}\") }",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = byard_compiler::interp::eval::Interpreter::new();
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    let says = |interp: &mut byard_compiler::interp::eval::Interpreter| {
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        frame
+            .texts()
+            .iter()
+            .map(|t| t.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(says(&mut interp), ["0 none"]);
+    interp.dispatch_events(&[InputEvent {
+        kind: EventKind::Screens,
+        payload: Some(byard_core::InputPayload::Screens(vec![ScreenInfo::new(
+            "DP-1", 2560.0, 1440.0,
+        )])),
+        ..InputEvent::default()
+    }]);
+    assert_eq!(says(&mut interp), ["1 DP-1"]);
 }
 
 #[test]
@@ -1011,4 +1233,16 @@ View Main() {
     );
     let id = s.panel("p");
     assert_eq!(s.interp.focused_element_of(id), None, "the scope went");
+}
+
+#[test]
+fn losing_the_last_screen_keeps_the_shell_alive_for_reconnection() {
+    let mut shell = Shell::new(PER_SCREEN);
+    let first = shell.panel("bar-screen-1");
+    shell.set_screens(Vec::new());
+    assert_eq!(shell.interp.surface_ids(), []);
+    assert!(!shell.interp.quit_requested());
+    shell.set_screens(vec![ScreenInfo::new("screen-1", 1280.0, 800.0)]);
+    assert_ne!(shell.panel("bar-screen-1"), first);
+    assert!(!shell.interp.quit_requested());
 }

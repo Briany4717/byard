@@ -1159,3 +1159,36 @@ fn a_steady_frame_of_an_idle_editor_allocates_within_budget() {
          it, over {limit}"
     );
 }
+
+#[test]
+fn a_panel_over_the_editor_keeps_the_wheel() {
+    let source = r#"
+View Main() {
+    var top = 1
+    var list = 0.0
+    ZStack #[width: 800, height: 600, alignment: top_start] {
+        CodeEditor #[
+            document: "main.byd",
+            width: 800,
+            height: 600,
+            scroll(s) => top = s.line,
+        ]
+        Overlay #[scrim: 0x80000000] {
+            Box #[anchor: center, width: 300, height: 200] {
+                ScrollView #[width: 300, height: 200, offset: (0, list)] {
+                    Column { Box #[width: 300, height: 1000, bg: 0x404040] }
+                }
+            }
+        }
+    }
+}
+"#;
+    let mut app = App::with_source(source, &lines(500));
+    app.wheel((400.0, 300.0), (0.0, -100.0), none());
+    assert_eq!(app.var("list"), Value::Float(100.0));
+    // Past its end, and beside it: the code stays where it was.
+    app.wheel((400.0, 300.0), (0.0, -5_000.0), none());
+    app.wheel((400.0, 300.0), (0.0, -100.0), none());
+    app.wheel((20.0, 20.0), (0.0, -2_200.0), none());
+    assert_eq!(app.int("top"), 1);
+}

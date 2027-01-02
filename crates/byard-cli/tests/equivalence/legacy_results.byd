@@ -1,0 +1,11 @@
+//# edition: 2026
+type Point = { x: Int, y: Int }
+fn point(x: Int) -> Point => { x: x }
+View Main() {
+    var a = false
+    var b = true
+    Column {
+        Text(a || b ? "on" : "off")
+        Text("{point(42).x}")
+    }
+}

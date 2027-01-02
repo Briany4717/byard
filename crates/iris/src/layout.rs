@@ -212,6 +212,26 @@ impl Shelf {
             .join(format!("{}-{seconds}.json", project_stem(root)))
     }
 
+    fn steps_file(&self) -> PathBuf {
+        self.dir.join("first-steps.json")
+    }
+
+    /// How many of the first steps were seen.
+    #[must_use]
+    pub fn steps(&self) -> i64 {
+        let seen = read_json(&self.steps_file()).and_then(|seen| seen.as_i64());
+        seen.unwrap_or_default()
+    }
+
+    /// Keeps that `seen` of the first steps were.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, when the file cannot be written.
+    pub fn keep_steps(&self, seen: i64) -> std::io::Result<()> {
+        write_json(&self.steps_file(), &seen.into())
+    }
+
     /// The layout kept for `root`, or `None` for one that was never open.
     #[must_use]
     pub fn layout(&self, root: &Path) -> Option<Layout> {

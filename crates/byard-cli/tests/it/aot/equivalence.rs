@@ -144,16 +144,23 @@ fn documented(out: &mut Vec<Entry>) {
 fn fixtures(out: &mut Vec<Entry>) {
     let mut files = Vec::new();
     files_under(&suite_dir(), "byd", &mut files);
-    // Descriptor projects have their own scripted hosts below.
-    files.retain(|p| !p.with_file_name("byard.toml").is_file());
-    for path in files {
+    for mut path in files {
         let text = fs::read_to_string(&path).unwrap();
         let name = from_root(&path);
         let (steps, editions) = directives(&name, &text);
+        let source = if !path.with_file_name("byard.toml").is_file() {
+            Source::Sample(text, crate::conformance::web_view())
+        } else if !steps.is_empty() {
+            path.pop();
+            Source::Path(path)
+        } else {
+            // One with a descriptor has a scripted host of its own below.
+            continue;
+        };
         out.push(Entry {
             name,
             line: None,
-            source: Source::Sample(text, crate::conformance::web_view()),
+            source,
             editions,
             steps,
         });
@@ -258,14 +265,38 @@ fn native_byld_matches_the_interpreter_or_refuses() {
     }
     let started = std::time::Instant::now();
     let tally = run("equivalence", &entries);
-    let refused: usize = tally.refused.values().map(BTreeMap::len).sum();
+    let refused: BTreeSet<_> = tally.refused.values().flat_map(BTreeMap::keys).collect();
     println!(
-        "{} programs, compiled {:?}, {refused} refused for {} reasons, in {:.1} s",
+        "{} programs, {} refused in at least one edition, {} distinct reasons, in {:.1} s",
         entries.len(),
-        tally.compiled,
+        refused.len(),
         tally.refused.len(),
         started.elapsed().as_secs_f32()
     );
+    for edition in byard_compiler::edition::Edition::ALL {
+        let eligible = entries
+            .iter()
+            .filter(|entry| entry.editions.contains(&edition))
+            .count();
+        let compiled = tally
+            .compiled
+            .get(edition.as_str())
+            .copied()
+            .unwrap_or_default();
+        let rejected = tally
+            .refused
+            .values()
+            .flat_map(BTreeMap::values)
+            .filter(|editions| editions.contains(&edition))
+            .count();
+        println!(
+            "edition {}: {compiled}/{eligible} compiled, {rejected} refused",
+            edition.as_str()
+        );
+        if tally.problems.is_empty() {
+            assert_eq!(compiled + rejected, eligible, "missing edition outcome");
+        }
+    }
     assert!(
         tally.problems.is_empty(),
         "native Byld and the interpreter differ, or a program is neither compiled nor refused:\n\n{}\n",
@@ -289,32 +320,145 @@ fn native_byld_matches_the_interpreter_or_refuses() {
     );
 }
 
+fn conformance_entries() -> Vec<Entry> {
+    byard_desktop::link();
+    let entries: Vec<Entry> = crate::conformance::all_cases()
+        .into_iter()
+        .filter(crate::conformance::Case::is_valid_program)
+        .map(|case| Entry {
+            name: case.corpus_name(),
+            line: None,
+            editions: vec![case.edition()],
+            steps: if case.preview().is_some() {
+                // Match the conformance clock. Check every frame, including
+                // intermediate stream items and the last partial interval.
+                let wait = case.wait_ms();
+                (0..wait)
+                    .step_by(16)
+                    .map(|at| super::compare::Step::Wait((wait - at).min(16)))
+                    .collect()
+            } else if case.wait_ms() == 0 {
+                Vec::new()
+            } else {
+                vec![super::compare::Step::Wait(case.wait_ms())]
+            },
+            source: Source::Conformance(Box::new(case)),
+        })
+        .collect();
+    assert!(entries.len() >= 600, "the conformance corpus is incomplete");
+    let names: BTreeSet<_> = entries.iter().map(|entry| &entry.name).collect();
+    assert_eq!(
+        names.len(),
+        entries.len(),
+        "duplicate conformance case names"
+    );
+    entries
+}
+
+#[test]
+fn preview_programs_match_on_every_tick() {
+    let mut entries = conformance_entries();
+    entries.retain(
+        |entry| matches!(&entry.source, Source::Conformance(case) if case.preview().is_some()),
+    );
+    assert!(!entries.is_empty());
+    assert_all_equivalent("preview-equivalence", &entries);
+}
+
+#[test]
+fn untyped_reply_displays_match_the_interpreter() {
+    let mut entries = conformance_entries();
+    entries.retain(|entry| {
+        entry
+            .name
+            .ends_with(":a-field-read-out-of-the-json-of-an-http-answer-is-a-warning")
+            || entry
+                .name
+                .ends_with(":a-reply-passed-on-whole-is-not-a-read")
+            || entry
+                .name
+                .ends_with(":reading-a-field-of-a-reply-nothing-checks-is-a-warning")
+    });
+    assert_eq!(entries.len(), 3);
+    assert_all_equivalent("untyped-display", &entries);
+}
+
+#[test]
+fn legacy_display_assignments_match_the_interpreter() {
+    let mut entries = conformance_entries();
+    entries.retain(|entry| {
+        entry
+            .name
+            .ends_with(":before-2027-a-callback-lambda-is-held-to-nothing-more")
+            || entry.name.ends_with(":stream-arms-on-a-controller")
+    });
+    assert_eq!(entries.len(), 2);
+    assert_all_equivalent("legacy-display", &entries);
+}
+
+#[test]
+fn native_view_commands_match_the_interpreter() {
+    let mut entries = conformance_entries();
+    entries.retain(|entry| entry.name.starts_with("conformance/17_commands.byd:"));
+    assert!(entries.len() >= 3);
+    assert_all_equivalent("native-commands", &entries);
+}
+
+fn assert_all_equivalent(name: &str, entries: &[Entry]) {
+    let tally = run(name, entries);
+    assert_eq!(
+        tally.compiled.values().sum::<usize>(),
+        entries.len(),
+        "{}",
+        listed(&tally, entries)
+    );
+    assert!(tally.problems.is_empty(), "{}", tally.problems.join("\n\n"));
+}
+
+/// Compare every valid conformance program in the edition it declares.
+/// Warnings and runtime faults are valid language behavior and are included.
+#[test]
+#[ignore = "strict native audit, including programs that need preview and controller hosts"]
+fn conformance_programs_match_natively() {
+    let mut entries = conformance_entries();
+    let only = std::env::var_os("BYARD_EQUIVALENCE_ONLY");
+    if let Some(only) = &only {
+        let only = only.to_string_lossy();
+        entries.retain(|entry| entry.name.contains(&*only));
+        assert!(
+            !entries.is_empty(),
+            "no conformance program has `{only}` in its name"
+        );
+    }
+    let started = std::time::Instant::now();
+    let tally = run("conformance-equivalence", &entries);
+    let refused: usize = tally.refused.values().map(BTreeMap::len).sum();
+    let compiled: usize = tally.compiled.values().sum();
+    println!(
+        "{} conformance programs, {compiled} compiled, {refused} refused or unsupported, {} comparison problems in {:.1} s",
+        entries.len(),
+        tally.problems.len(),
+        started.elapsed().as_secs_f32(),
+    );
+    let list = listed(&tally, &entries);
+    assert_eq!(
+        compiled + refused,
+        entries.len(),
+        "missing conformance outcome"
+    );
+    assert!(
+        tally.problems.is_empty() && refused == 0,
+        "conformance differences:\n{}\nrefusals and unsupported cases:\n{list}",
+        tally.problems.join("\n\n")
+    );
+}
+
 fn compare_replies(name: &str, script: &str) {
     use byard_compiler::interp::eval::Interpreter;
     use byard_core::frame::RenderFrame;
     let dir = suite_dir().join(name);
     let mut manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
-    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let module = byard_compiler::aot::emit_rust(&program).unwrap();
-    let mut interp = Interpreter::new();
-    interp.load_views(&program.views);
-    let preview = &program.previews[0];
-    interp.use_preview(preview);
-    let tree = interp.lower_view(&preview.root, &["Main"]);
-    let mut expected = String::new();
-    for ms in [0, 100, 200] {
-        interp.set_now_ms(ms);
-        interp.tick();
-        let mut frame = RenderFrame::new();
-        interp.render(&tree, &mut frame, 400., 400.);
-        for label in frame.texts() {
-            writeln!(expected, "{}", label.text).unwrap();
-        }
-    }
-    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     let project = super::Project::new(name);
-    fs::write(project.0.join("byard.toml"), "").unwrap();
-    fs::write(project.0.join("main.byd"), "").unwrap();
     let host = [
         r#"
 #[allow(dead_code)]
@@ -329,15 +473,31 @@ fn main() {
         "}",
     ]
     .concat();
-    let actual = project.printed(module.as_bytes(), &host, "2027");
-    assert_eq!(actual, expected);
-    manifest.edition = byard_compiler::edition::Edition::E2026;
-    let (old, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    assert!(
-        byard_compiler::aot::emit_rust(&old)
-            .unwrap_err()
-            .contains("error[aot]: native controller calls require edition 2027")
-    );
+    for edition in byard_compiler::edition::Edition::ALL {
+        fs::write(project.0.join("byard.toml"), "").unwrap();
+        fs::write(project.0.join("main.byd"), "").unwrap();
+        manifest.edition = edition;
+        let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+        let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
+        let mut interp = Interpreter::new();
+        interp.load_views(&program.views);
+        let preview = &program.previews[0];
+        interp.use_preview(preview);
+        let tree = interp.lower_view(&preview.root, &["Main"]);
+        let mut expected = String::new();
+        for ms in [0, 100, 200] {
+            interp.set_now_ms(ms);
+            interp.tick();
+            let mut frame = RenderFrame::new();
+            interp.render(&tree, &mut frame, 400., 400.);
+            for label in frame.texts() {
+                writeln!(expected, "{}", label.text).unwrap();
+            }
+        }
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        let actual = project.printed(module.as_bytes(), &host, edition.as_str());
+        assert_eq!(actual, expected, "{name} in {}", edition.as_str());
+    }
 }
 
 #[test]
@@ -385,6 +545,24 @@ fn replies_settle_once_and_a_retired_scope_ignores_late_answers() {
 }
 
 #[test]
+fn capture_only_the_locals_read_by_the_reply() {
+    let dir = suite_dir().join("records_reply");
+    let manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
+    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
+    // list uses offset in its success arm. save and both error paths do not.
+    let captures = module
+        .split_once("enum Resume {")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap();
+    assert_eq!(captures.matches("f0:").count(), 1, "{captures}");
+    assert_eq!(module.matches("let _c0 = ").count(), 1);
+}
+
+#[test]
 fn record_list_reply_keeps_action_locals_and_retires_a_complete_call_without_cancel() {
     compare_replies(
         "records_reply",
@@ -401,6 +579,48 @@ fn record_list_reply_keeps_action_locals_and_retires_a_complete_call_without_can
     show(&view);
     view.advance(200);
     assert!(view.answer(vec![(2,Answer::M1(Ok(9)))]).is_none());
+    show(&view);
+"#,
+    );
+}
+
+#[test]
+fn records_go_to_a_controller_as_they_were_when_it_was_called() {
+    compare_replies(
+        "records_sent",
+        r#"
+    let mut view = View::default();
+    let line = |name: &str, qty, price| Data::Record(vec![
+        ("name".into(), Data::Str(name.into())), ("qty".into(), Data::Int(qty)),
+        ("price".into(), Data::Float(price)),
+    ]);
+    let names = ["bolt", "nut"].map(|name| Data::Str(name.into()));
+    let lines = [line("bolt", 2, 0.5), line("nut", 4, 1.0)];
+    fn same(a: &Data, b: &Data) -> bool {
+        match (a, b) {
+            (Data::Int(a), Data::Int(b)) => a == b,
+            (Data::Float(a), Data::Float(b)) => a == b,
+            (Data::Str(a), Data::Str(b)) => a == b,
+            (Data::List(a), Data::List(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+            (Data::Record(a), Data::Record(b)) => a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && same(&a.1, &b.1)),
+            _ => false,
+        }
+    }
+    match view.take_orders().as_slice() {
+        [Order::Start{id:1,call:Call::M0{p0,p1}}, Order::Start{id:2,call:Call::M1{p0:kept}}] => {
+            assert!(same(p0, &Data::List(lines.into())));
+            assert!(same(p1, &Data::List(names.into())));
+            assert!(same(kept, &line("nut", 4, 1.0)));
+        }
+        _ => panic!("not what was called"),
+    }
+    show(&view);
+    view.advance(100);
+    assert!(view.answer(vec![(1, Answer::M0(Ok(5.0)))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(2, Answer::M1(Ok(4)))]).unwrap().changed);
     show(&view);
 "#,
     );
@@ -450,11 +670,70 @@ fn a_checked_reply_runs_the_error_arm_on_the_first_wrong_field() {
 }
 
 #[test]
+fn a_reply_is_read_only_where_the_action_gets_to_reading_it() {
+    compare_replies(
+        "guarded_reply",
+        r#"
+    let mut view=View::default();
+    assert_eq!(view.take_orders().len(), 3);
+    show(&view);
+    let reply=|v|Answer::M0(Ok(Data::Record(vec![("count".into(),v)])));
+    let text=|said: &str|reply(Data::Str(said.into()));
+    view.advance(100);
+    let update=view.answer(vec![(1,reply(Data::Int(3))),(2,text("two"))]).unwrap();
+    assert!(update.changed && update.unhandled.is_none());
+    show(&view);
+    view.advance(200);
+    assert!(view.answer(vec![(3,text("three"))]).unwrap().changed);
+    assert!(view.answer(vec![(3,text("three"))]).is_none());
+    show(&view);
+"#,
+    );
+}
+
+#[test]
+fn what_a_server_says_is_read_to_the_bottom_or_told_where_it_is_wrong() {
+    compare_replies(
+        "http_reply",
+        r#"
+    fn text(said: &str) -> Data { Data::Str(said.into()) }
+    fn record<const N: usize>(fields: [(&str, Data); N]) -> Data {
+        Data::Record(fields.into_iter().map(|(name, value)| (name.into(), value)).collect())
+    }
+    fn day(name: &str, max: Data, notes: Vec<Data>) -> Data {
+        record([("name", text(name)), ("max", max), ("notes", Data::List(notes))])
+    }
+    fn reply(body: &str, json: Data) -> Answer {
+        Answer::M0(Ok(Payload0 { f0: 200, f1: true, f2: body.into(), f3: json }))
+    }
+    fn forecast(days: Vec<Data>) -> Data {
+        record([("place", record([("city", text("Lima"))])), ("days", Data::List(days))])
+    }
+    let mut view = View::default();
+    assert_eq!(view.take_orders().len(), 3);
+    show(&view);
+    view.advance(100);
+    let days = vec![
+        day("Mon", Data::Int(21), vec![text("wind"), Data::Unit]),
+        day("Tue", Data::Float(19.5), Vec::new()),
+    ];
+    assert!(view.answer(vec![(1, reply("", forecast(days)))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    let days = vec![day("Mon", Data::Int(21), Vec::new()), day("Tue", text("hot"), Vec::new())];
+    let late = vec![(2, reply("", forecast(days))), (3, reply("plain", Data::Unit))];
+    assert!(view.answer(late).unwrap().changed);
+    show(&view);
+"#,
+    );
+}
+
+#[test]
 fn keyed_rows_cancel_only_the_removed_subscription() {
     let dir = suite_dir().join("row_reply");
     let manifest = byard_project::manifest::Manifest::discover(Some(&dir)).unwrap();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-    let module = byard_compiler::aot::emit_rust(&program).unwrap();
+    let module = byard_compiler::aot::emit_rust(&program, &manifest.theme).unwrap();
     super::Project::new("row_reply").run(module.as_bytes(),r#"
 pub mod native;
 use native::*;
@@ -469,4 +748,100 @@ fn main(){
  v.visit(|node| if let Node::Text{label,..}=node {assert_eq!(format!("{label}"),"5")});
 }
 "#);
+}
+
+#[test]
+fn built_in_store_uses_its_real_contract_without_a_descriptor_file() {
+    compare_replies(
+        "store_data",
+        r#"
+    let mut view = View::default();
+    assert_eq!(CONTRACTS.len(), 1);
+    assert_eq!(CONTRACTS[0].name, "Store");
+    assert!(matches!(view.take_orders().as_slice(), [
+        Order::Start{id:1,call:Call::M0{p0:key,p1:Data::Bool(false)}},
+        Order::Start{id:2,call:Call::M1{p0:_,p1:Data::Int(5)}},
+        Order::Start{id:3,call:Call::M1{p0:_,p1:Data::List(items)}},
+        Order::Start{id:4,call:Call::M1{p0:_,p1:Data::Str(label)}},
+        Order::Start{id:5,call:Call::M1{p0:_,p1:Data::Unit}},
+        Order::Start{id:6,call:Call::M1{p0:_,p1:Data::List(rows)}},
+        Order::Start{id:7,call:Call::M0{p0:_,p1:Data::List(_)}},
+        Order::Start{id:8,call:Call::M0{p0:_,p1:Data::List(_)}},
+    ] if key == "seeded" && items.is_empty() && label == "Stockroom"
+        && matches!(rows.as_slice(), [Data::Record(fields)] if matches!(fields.as_slice(),
+            [(sku, Data::Str(s)), (qty, Data::Int(2)), (price, Data::Float(1.5)), (location, Data::Unit)]
+            if sku == "sku" && s == "B" && qty == "qty" && price == "price" && location == "location"))));
+    show(&view);
+    view.advance(100);
+    let row = |sku: &str, qty, price| Data::Record(vec![
+        ("sku".into(), Data::Str(sku.into())), ("qty".into(), qty), ("price".into(), Data::Float(price))
+    ]);
+    let list = |rows| Answer::M0(Ok(Data::List(rows)));
+    assert!(view.answer(vec![(1,Answer::M0(Ok(Data::Bool(true)))), (7,list(vec![row("A",Data::Int(1),3.5)]))]).unwrap().changed);
+    show(&view);
+    view.advance(200);
+    let bad = Data::Record(vec![
+        ("sku".into(), Data::Str("Y".into())),
+        ("qty".into(), Data::Int(3)),
+        ("price".into(), Data::Float(2.0)),
+        ("location".into(), Data::Int(10)),
+    ]);
+    assert!(view.answer(vec![(8, list(vec![bad]))]).unwrap().changed);
+    show(&view);
+"#,
+    );
+}
+
+#[test]
+fn mount_overflow_empty_cursor_and_menus_match_interpreter() {
+    use byard_compiler::edition::Edition;
+    let cases = [
+        (
+            "mount-add-overflow-2026",
+            vec![Edition::E2026],
+            "View Main() {\nvar n = 9223372036854775807\non mount => { n += 1 }\nText(\"{n}\")\n}\n",
+        ),
+        (
+            "mount-step-overflow-2027",
+            vec![Edition::E2027],
+            "View Main() {\nvar a = 9223372036854775807\nvar b = 9223372036854775807\nvar c = -9223372036854775807 - 1\non mount => { a += 1 b++ c-- }\nText(\"{a} {b} {c}\")\n}\n",
+        ),
+        (
+            "empty-cursor-box-pressed",
+            vec![Edition::E2026, Edition::E2027],
+            "View Main() {\nvar busy = false\nColumn #[cursor: default] {\n    Text(\"link\") #[cursor: busy ? wait : pointer]\n    Box #[cursor: grab] {\n        on pressed { cursor: grabbing }\n    }\n}\n}\n",
+        ),
+        (
+            "menu-bar-draws-and-dismisses",
+            vec![Edition::E2026, Edition::E2027],
+            "View Main() {\nMenuBar { Menu(\"File\") { MenuItem(\"New\") } }\nText(\"body\")\n}\n",
+        ),
+        (
+            "menu-item-checked-attribute",
+            vec![Edition::E2026, Edition::E2027],
+            "View Main() {\nvar on = true\nMenuBar {\n    Menu(\"File\") {\n        MenuItem(\"Open\") #[enabled: on, checked: true, role: copy] => { }\n    }\n}\nText(\"View\")\n}\n",
+        ),
+        (
+            "menu-item-shortcut-binding",
+            vec![Edition::E2026, Edition::E2027],
+            "View Main() {\nvar hits = 0\nMenuBar {\n    Menu(\"File\") {\n        MenuItem(\"New\") #[shortcut: \"mod+t\"] => { hits += 1 }\n    }\n}\nText(\"{hits}\")\n}\n",
+        ),
+    ];
+    let entries: Vec<Entry> = cases
+        .into_iter()
+        .map(|(name, editions, src)| Entry {
+            name: name.to_owned(),
+            line: None,
+            source: Source::Text(src.to_owned()),
+            editions,
+            steps: Vec::new(),
+        })
+        .collect();
+    let tally = run("g4_regressions", &entries);
+    assert!(
+        tally.refused.is_empty() && tally.problems.is_empty(),
+        "refused: {:?}\nproblems:\n{}",
+        tally.refused,
+        tally.problems.join("\n")
+    );
 }

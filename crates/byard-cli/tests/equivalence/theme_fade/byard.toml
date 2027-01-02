@@ -1,0 +1,29 @@
+[project]
+name = "theme_fade"
+entry = "main.byd"
+
+[theme]
+extends = "byard-base"
+scheme = "system"
+transition = 400
+
+[theme.color.light]
+ink = "#101820"
+paper = "#FFFFFF"
+same = "#3B82F6"
+veil = "#A0B0C0"
+
+[theme.color.dark]
+ink = "#F2F4F8"
+paper = "#0B0D10"
+same = "#3B82F6"
+veil = "#203040"
+
+[theme.typography]
+note = { size = 13 }
+
+[theme.shape]
+card = 14
+
+[theme.motion]
+blink = 250

@@ -52,6 +52,16 @@ impl Shared {
         false
     }
 
+    /// Shares what `other` does too, but for a type that is shared already:
+    /// what an app shares itself wins over what it is lent.
+    pub fn join(&mut self, other: Self) {
+        for (id, value) in other.values {
+            if self.values.iter().all(|(t, _)| *t != id) {
+                self.values.push((id, value));
+            }
+        }
+    }
+
     /// The value of type `T`, if one was shared.
     #[must_use]
     pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {

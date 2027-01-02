@@ -1,0 +1,70 @@
+// Values on their way to others, looked at in the middle of it: numbers, sides
+// and corners, colours, ramps and shadows. One that is sent back goes back from
+// where it is, and a state goes as it came.
+//# tap: Go
+//# wait: 80
+//# tap: Go
+//# wait: 60
+//# wait: 2000
+//# tap: Add
+//# tap: Go
+//# wait: 100
+//# window: calm=1
+//# tap: Go
+//# wait: 50
+//# window: calm=0
+//# hover: 60 260
+//# wait: 90
+//# hold: 60 260
+//# wait: 50
+//# release: 60 260
+//# hover: 2 2
+//# wait: 70
+View Main() {
+    var on = false
+    var rows = [1, 2]
+
+    let row = style {
+        bg: 0xFFFFFF, p: 8
+        on hover { bg: 0xDDE6FF with anim.ease(200ms), outline: 0x3B82F6 with anim.linear(200ms) }
+        on pressed { bg: 0x99AAFF, scale: 0.9 with anim.spring() }
+    }
+
+    Column #[gap: 12, p: 16, align: start] {
+        Button("Go") => on = !on
+        Button("Add") => rows = rows.push(rows.len + 1)
+        Box #[
+            width: on ? 200 : 60 with anim.linear(200ms),
+            height: 24,
+            bg: on ? 0xFF0000 : 0x800000FF with anim.easeOut(200ms),
+            radius: on ? (12, 0, 12, 0) : 4 with anim.spring(),
+            m: on ? (4, 20) : 0 with anim.linear(300ms),
+        ] {}
+        Row #[gap: on ? 24 : 4 with anim.spring(stiffness: 120, damping: 14), p: 4] {
+            Text("One") #[color: on ? 0xFF0000 : 0x000000 with anim.linear(200ms)]
+            Text("Two") #[opacity: on ? 1.0 : 0.2 with anim.easeIn(200ms)]
+            Box #[
+                width: 20,
+                height: 20,
+                bg: 0x000000,
+                translate: on ? (12, 6) : (0, 0) with anim.easeInOut(200ms),
+                rotate: on ? 90deg : 0deg with anim.spring(),
+                scale: (1, on ? 1.5 : 1.0 with anim.linear(100ms)),
+            ] {}
+        }
+        for n in rows key n {
+            Box #[..row, tap => on = !on] { Text("Row {n}") }
+        }
+        Box #[
+            width: 120,
+            height: 40,
+            bg: 0xFFFFFF,
+            gradient: on
+                ? (angle: 0deg, from: 0xFF0000, to: 0x0000FF)
+                : (angle: 90deg, from: 0x00FF00, to: 0xFFFFFF)
+                with anim.linear(200ms),
+            shadow: on ? [(y: 8, blur: 16), (y: 2, blur: 4)] : (y: 1, blur: 2)
+                with anim.linear(200ms),
+        ] {}
+    }
+}

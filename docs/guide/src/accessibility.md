@@ -181,6 +181,8 @@ The switch is named by the `Text` beside it, as a built-in `Toggle` is. A `butto
 | `dialog`, `alert` | Dialog, alert |
 | `navigation`, `toolbar` | Navigation, toolbar |
 | `group`, `image`, `heading` | Group, image, heading |
+| `table`, `column_header`, `row_header`, `cell` | Table, column header, row header, cell |
+| `tree`, `tree_item` | Tree, tree item |
 
 A misspelt one is an error that names the closest, so it cannot be a silent no-op:
 
@@ -191,7 +193,7 @@ View Main() {
 ```
 
 ```diagnostic
-error[AttributeTypeMismatch]: expected one of ["button", "toggle_button", "switch", "checkbox", "radio", "radio_group", "slider", "tab", "tab_list", "menu_item", "menu", "menu_bar", "link", "text_field", "progress_bar", "list", "list_item", "dialog", "alert", "navigation", "toolbar", "group", "image", "heading", "spin_button", "grid", "row", "grid_cell"] (did you mean `checkbox`?)
+error[AttributeTypeMismatch]: expected one of ["button", "toggle_button", "switch", "checkbox", "radio", "radio_group", "slider", "tab", "tab_list", "menu_item", "menu", "menu_bar", "link", "text_field", "progress_bar", "list", "list_item", "dialog", "alert", "navigation", "toolbar", "group", "image", "heading", "spin_button", "grid", "row", "grid_cell", "table", "column_header", "row_header", "cell", "tree", "tree_item"] (did you mean `checkbox`?)
 ```
 
 The role can come from a value, so a control that is a toggle button or a plain button

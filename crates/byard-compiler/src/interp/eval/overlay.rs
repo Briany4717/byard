@@ -13,10 +13,7 @@ use super::{Interpreter, RenderNode, access};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::intrinsics::color_rgba_auto;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, ViewDecl};
-
-/// How opaque the theme's `scrim` colour is drawn over the page (the Material 3
-/// scrim opacity).
-const SCRIM_ALPHA: f32 = 0.32;
+use byard_core::controls::overlay::{self, Anchor, SCRIM_ALPHA};
 
 impl Interpreter {
     /// The colour a modal overlay dims the page with when it names none: the
@@ -64,18 +61,13 @@ pub(super) struct OverlayLayout<'a> {
 struct OverlayChildSlot<'a> {
     node: &'a RenderNode,
     id: byard_core::atlas::layout::AtlasNodeId,
-    flat_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
+    flat_ids: Vec<super::layout::FlatNode>,
     /// The `for` row and view instance the child belongs to, for the emission
     /// pass, which runs away from where the child was written and starts from
     /// none.
     anim: super::animation::AnimSlot,
 }
 
-/// The absolute, inset-0 anchor wrapper style for an overlay child (RFC-0017
-/// §Positioning). Direction is `Column`, so `justify` drives the vertical edge
-/// and `align` the horizontal one. An unanchored child keeps the default
-/// (`Start`/`Stretch`), so a `grow` scrim fills the viewport; an anchored child
-/// is pinned to the requested edge/centre.
 /// Where an anchored overlay's box goes, given its anchor's rect (RFC-0036).
 ///
 /// Pure, and separated from the render walk on purpose: placement is the part
@@ -188,33 +180,6 @@ fn closest_anchor(name: &str, declared: &[String]) -> Option<String> {
         })
         .min_by_key(|d| d.len().abs_diff(name.len()))
         .cloned()
-}
-
-fn anchor_wrapper_style(anchor: Option<&str>) -> byard_core::atlas::layout::ContainerStyle {
-    use byard_core::atlas::layout::{Align, ContainerStyle, FlexDir, Justify};
-    let mut style = ContainerStyle::default()
-        .with_absolute(true)
-        .with_direction(FlexDir::Column);
-    let (justify, align) = match anchor {
-        Some("center") => (Some(Justify::Center), Some(Align::Center)),
-        Some("top") => (Some(Justify::Start), Some(Align::Center)),
-        Some("bottom") => (Some(Justify::End), Some(Align::Center)),
-        Some("start") => (Some(Justify::Center), Some(Align::Start)),
-        // RFC-0036: an element-anchored child sizes to its content and is
-        // moved into place afterwards, so it pins to the origin and stretches
-        // on neither axis.
-        Some("__anchored") => (Some(Justify::Start), Some(Align::Start)),
-        Some("end") => (Some(Justify::Center), Some(Align::End)),
-        // No anchor (a scrim): keep flow defaults so `grow` fills the viewport.
-        _ => (None, None),
-    };
-    if let Some(j) = justify {
-        style = style.with_justify(j);
-    }
-    if let Some(a) = align {
-        style = style.with_align(a);
-    }
-    style
 }
 
 impl Interpreter {
@@ -342,9 +307,9 @@ impl Interpreter {
             // measures against: a panel stretched to the viewport would be
             // "placed" correctly and still cover the screen.
             let style = if self.is_pass_placed(child) {
-                anchor_wrapper_style(Some("__anchored"))
+                overlay::loose()
             } else {
-                anchor_wrapper_style(self.anchor_token(child).as_deref())
+                overlay::around(Self::anchor_of(child))
             };
             let Ok(anchor_id) = self.atlas.add_container(style, &[cid]) else {
                 continue;
@@ -440,9 +405,11 @@ impl Interpreter {
 
     /// The `anchor:` token of an overlay child (RFC-0017), or `None` for an
     /// unanchored child (a scrim, which fills the viewport via `grow`).
-    fn anchor_token(&mut self, child: &RenderNode) -> Option<String> {
+    fn anchor_of(child: &RenderNode) -> Option<Anchor> {
         match child {
-            RenderNode::Box { attrs, .. } => Self::enum_prop(attrs, "anchor").map(str::to_string),
+            RenderNode::Box { attrs, .. } => {
+                Self::enum_prop(attrs, "anchor").and_then(Anchor::from_token)
+            }
             _ => None,
         }
     }
@@ -587,6 +554,16 @@ impl Interpreter {
             self.env.truncate(env_base);
             let elem = self.atlas.node_index(ol.wrapper_id).unwrap_or(u32::MAX);
             self.router.push_modal_scrim(elem, viewport, dismiss);
+            if !leaving {
+                // It covers the window, whatever it was opened from.
+                let whole = super::scroll::HitArea {
+                    rect: viewport,
+                    frame: None,
+                    clip: None,
+                };
+                self.note_wheel(whole, super::scroll::WheelTurns::Nothing);
+                self.nav_targets.clear();
+            }
             if !overlay_through && let Some(icon) = overlay_cursor {
                 self.router.register_cursor(Some(elem), viewport, icon);
             }
@@ -776,7 +753,7 @@ impl Interpreter {
     fn fills(&self, slot: &OverlayChildSlot<'_>, width: f32, height: f32) -> bool {
         matches!(
             self.atlas.resolved_rect(slot.id),
-            Ok(Some(r)) if r.width >= width - 0.5 && r.height >= height - 0.5
+            Ok(Some(r)) if overlay::covers([r.width, r.height], [width, height])
         )
     }
 

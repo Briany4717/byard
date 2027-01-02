@@ -119,7 +119,7 @@ View Main() {
                         a11y_label: "Tempo",
                         a11y_value: "{bpm} beats a minute",
                         drag_start => dragFrom = bpm,
-                        drag(e) => setBpm(dragFrom - (e.dy / 6.0).round() * 2),
+                        drag(e) => setBpm(dragFrom - ((e.dy / 6.0).round() ?? 0) * 2),
                     ] {
                         Dial(bpm: bpm)
                         Column #[align: center] {

@@ -14,6 +14,7 @@ use crate::interp::env::{Captured, SignalId, Value};
 use crate::interp::reactive::ScopeId;
 use crate::parser::ast::{Arg, Attr, ElementNode, Expr, Member, RouteKind, StateBlock, StrPart};
 use crate::symbol::Symbol;
+use byard_core::controls::screens::{SWIPE_COMMIT, SWIPE_EDGE};
 
 /// Which navigation container a [`NavPool`] backs (RFC-0026).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,6 +167,8 @@ pub(super) struct NavPool {
     views: Option<std::rc::Rc<super::instance::ViewChain>>,
     /// The view instance the container was written in (see `WhenPool::inst`).
     pub(super) inst: u32,
+    /// Its identity, as any element's.
+    pub(super) uid: u32,
     /// The live history stack (a `NavHost`'s instantiated, preserved tabs).
     pub(super) entries: Vec<NavEntry>,
     /// Index into `entries` of the screen the navigation state names.
@@ -237,68 +240,6 @@ impl NavPool {
 /// screen hierarchy. `max_depth: 0` disables the guard.
 const DEFAULT_NAV_MAX_DEPTH: i64 = 10;
 
-/// Fraction of the viewport an edge-swipe must cross to complete a pop on
-/// release (RFC-0026 §"Swipe-back gesture"); short of it, the screen snaps back.
-const NAV_SWIPE_COMMIT: f32 = 0.5;
-
-/// Width of the left-edge strip an interactive swipe-back may start in, in
-/// logical px, the iOS convention, and narrow enough that a horizontally
-/// scrolling child in the middle of the screen is never stolen from.
-const NAV_SWIPE_EDGE: f32 = 24.0;
-
-/// The progress curve for the *remaining* `fraction` of a transition, what a
-/// released swipe-back hands over to (RFC-0026): the same ramp, shortened to the
-/// distance still to travel, with a floor so a hand-off at the very end is still
-/// a frame or two of motion rather than a snap.
-fn nav_transition_tail(
-    transition: crate::interp::nav::NavTransition,
-    fraction: f32,
-) -> byard_core::frame::MotionCurve {
-    /// Shortest tail worth animating: one 60 Hz frame.
-    const MIN_TAIL_MS: f32 = 16.0;
-    let mut curve = nav_progress_curve(transition);
-    curve.params[0] = (curve.params[0] * fraction.clamp(0.0, 1.0)).max(MIN_TAIL_MS);
-    curve
-}
-
-/// The `0 → 1` progress curve driving a route transition (RFC-0026
-/// §"Transitions"): a **fixed-duration, monotone** ramp, decelerating into
-/// place for the positional transitions, symmetric for the cross-fade.
-///
-/// Deliberately *not* a spring, even though a spring drives every other
-/// animation in the engine. A spring is the right primitive for a value that
-/// may be retargeted mid-flight; it is the wrong one for normalized progress.
-/// RFC-0010's default spring is underdamped (`ζ ≈ 0.69`), and a screen's
-/// arrival must not overshoot: past `p = 1` the incoming screen would slide off
-/// its own leading edge, and the undershoot that follows would walk it visibly
-/// back out again, a wobble at the exact moment the transition is meant to be
-/// over. Clamping `p` hides the overshoot but not the undershoot, and it makes
-/// the settle test (which reads the *unclamped* curve) disagree with what is on
-/// screen, so the engine keeps asking for frames long after the motion looks
-/// finished and can park with the screen a few pixels out of place.
-///
-/// A duration ramp has none of those problems: bounded to `0..=1` by
-/// construction, monotone, and landing on exactly `1.0` at exactly
-/// [`duration_ms`](crate::interp::nav::NavTransition::duration_ms). The
-/// decelerating cubic is the shape a *critically damped* spring traces, the
-/// feel RFC-0026 asks for, without the asymptotic tail that never ends.
-fn nav_progress_curve(
-    transition: crate::interp::nav::NavTransition,
-) -> byard_core::frame::MotionCurve {
-    use crate::interp::nav::NavTransition;
-    let kind = match transition {
-        // Decelerate into place: fast off the mark, easing to a stop.
-        NavTransition::Slide | NavTransition::SlideUp => byard_core::frame::MotionCurve::EASE_OUT,
-        // A cross-fade has no direction to decelerate along.
-        NavTransition::Fade | NavTransition::None => byard_core::frame::MotionCurve::EASE_IN_OUT,
-    };
-    byard_core::frame::MotionCurve {
-        kind,
-        #[allow(clippy::cast_precision_loss)]
-        params: [transition.duration_ms() as f32, 0.0, 0.0],
-    }
-}
-
 /// The navigable path inside a deep-link URL (RFC-0026 §"Deep linking"): the
 /// scheme and authority belong to the platform, the path to the route table.
 /// `byard://item/42` → `/item/42`; a bare `/item/42` passes through unchanged.
@@ -352,6 +293,7 @@ impl Interpreter {
     pub(super) fn lower_nav(
         &mut self,
         el: &ElementNode,
+        uid: u32,
         attrs: &[Attr],
         state_blocks: Vec<StateBlock>,
         known_views: &[&str],
@@ -461,6 +403,7 @@ impl Interpreter {
             ctx: self.ctx_chain.clone(),
             views: self.views.clone(),
             inst: self.cur_inst,
+            uid,
             entries: Vec::new(),
             current: 0,
             anim: None,
@@ -790,7 +733,7 @@ impl Interpreter {
                 from: 0.0,
                 to: 1.0,
                 start_ms: self.now_ms,
-                curve: nav_progress_curve(transition),
+                curve: transition.curve(),
             },
             gesture: false,
             gesture_p: 0.0,
@@ -1039,7 +982,7 @@ impl Interpreter {
     pub(super) fn begin_nav_swipe(&mut self, pos: (f32, f32)) -> bool {
         let (px, py) = pos;
         let Some(&(_, pool)) = self.nav_targets.iter().rev().find(|(r, _)| {
-            px >= r.x && px < r.x + NAV_SWIPE_EDGE.min(r.w) && py >= r.y && py < r.y + r.h
+            px >= r.x && px < r.x + SWIPE_EDGE.min(r.w) && py >= r.y && py < r.y + r.h
         }) else {
             return false;
         };
@@ -1132,7 +1075,7 @@ impl Interpreter {
         }
     }
 
-    /// Releases an edge swipe (RFC-0026): past [`NAV_SWIPE_COMMIT`] the pop
+    /// Releases an edge swipe (RFC-0026): past [`SWIPE_COMMIT`] the pop
     /// completes, otherwise it springs back. Either way the hand-off is the
     /// same, the gesture's progress becomes a spring's starting point, so the
     /// screen never jumps at the moment the finger lifts.
@@ -1140,7 +1083,8 @@ impl Interpreter {
         let Some((pool, _)) = self.nav_swipe.take() else {
             return;
         };
-        let Some(anim) = self.nav_pools[pool].anim else {
+        // Another navigation may have taken the place of the one the finger had.
+        let Some(anim) = self.nav_pools[pool].anim.filter(|anim| anim.gesture) else {
             return;
         };
         let p = anim.gesture_p;
@@ -1148,9 +1092,9 @@ impl Interpreter {
         // finishes (or undoes) it runs only for the fraction still to travel: a
         // finger released a hair from the end must not sit through a whole
         // transition's worth of frames to cross the last few pixels.
-        let remaining = if p >= NAV_SWIPE_COMMIT { 1.0 - p } else { p };
-        let curve = nav_transition_tail(self.nav_pools[pool].transition, remaining);
-        if p >= NAV_SWIPE_COMMIT {
+        let remaining = if p >= SWIPE_COMMIT { 1.0 - p } else { p };
+        let curve = self.nav_pools[pool].transition.tail(remaining);
+        if p >= SWIPE_COMMIT {
             // Commit: finish the pop the finger started, and reflect the new
             // path so app state and screen agree (`current` is already there).
             self.nav_pools[pool].anim = Some(NavAnim {

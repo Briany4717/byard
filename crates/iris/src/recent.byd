@@ -170,7 +170,7 @@ View LocationCard(place: Location, on: Bool, on_tap: Fn() = {}) {
                 Text(place.view) #[typo: t.note, color: t.ink2, wrap: false]
             }
             when place.edited {
-                Text("changed") #[typo: t.note, color: t.care, wrap: false]
+                Text("Changed") #[typo: t.note, color: t.care, wrap: false]
             }
             Spacer
             Text(place.ago) #[typo: t.note, color: t.ink3, wrap: false]

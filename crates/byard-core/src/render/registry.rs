@@ -44,6 +44,8 @@ pub enum NativePropType {
     Vec2,
     /// A list of numbers, the shape a chart's data takes.
     Floats,
+    /// A list of strings, as the words of a command.
+    Strs,
 }
 
 /// One prop a native view declares.
@@ -114,7 +116,8 @@ pub trait NativeViewMeta: NativeView {
 /// One registered view: its catalog entry and the factory that makes one.
 struct Entry {
     info: NativeViewInfo,
-    factory: fn() -> Box<dyn NativeView>,
+    /// What makes one, once the view itself is linked and not only known.
+    factory: Option<fn() -> Box<dyn NativeView>>,
     access_role: crate::access::AccessRole,
     origin: std::any::TypeId,
 }
@@ -132,12 +135,31 @@ static REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 /// again (a second app in the same process, as tests run) is `true` and
 /// changes nothing.
 pub fn register<V: NativeViewMeta>() -> bool {
+    add::<V>(Some(V::create))
+}
+
+/// Has `byld` know `V` by its name, for a program that checks projects and
+/// runs none: an element of it is checked as any, and drawn as a [`StandIn`]
+/// until [`register`] brings the view.
+///
+/// A program that only announces a view takes none of its code.
+#[inline]
+pub fn announce<V: NativeViewMeta>() {
+    add::<V>(None);
+}
+
+#[inline]
+fn add<V: NativeViewMeta>(factory: Option<fn() -> Box<dyn NativeView>>) -> bool {
     let Ok(mut registry) = REGISTRY.write() else {
         return false;
     };
     let origin = std::any::TypeId::of::<V>();
-    if let Some(entry) = registry.iter().find(|e| e.info.name == V::INFO.name) {
-        return entry.origin == origin;
+    if let Some(entry) = registry.iter_mut().find(|e| e.info.name == V::INFO.name) {
+        if entry.origin != origin {
+            return false;
+        }
+        entry.factory = entry.factory.or(factory);
+        return true;
     }
     let mut info = V::INFO;
     // The commands are the Rust type's, read off the view itself: the catalog
@@ -146,7 +168,7 @@ pub fn register<V: NativeViewMeta>() -> bool {
     info.commands = <V as NativeView>::commands();
     registry.push(Entry {
         info,
-        factory: V::create,
+        factory,
         access_role: V::ACCESS_ROLE,
         origin,
     });
@@ -244,7 +266,10 @@ pub fn names() -> Vec<&'static str> {
 pub fn create(name: &str) -> Option<Box<dyn NativeView>> {
     let registry = REGISTRY.read().ok()?;
     let factory = registry.iter().find(|e| e.info.name == name)?.factory;
-    let mut view = factory();
+    let mut view = match factory {
+        Some(make) => make(),
+        None => Box::new(StandIn),
+    };
     view.on_mount();
     Some(view)
 }

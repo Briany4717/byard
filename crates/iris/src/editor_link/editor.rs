@@ -2,10 +2,12 @@
 //! [`Editor`] the controller uses when Iris has an editor link.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use super::EditorLink;
 use crate::editor::{CommandEditor, Editor};
+use crate::words::{self, Arg, Language};
 
 /// Shows a place in the connected editor, which takes the focus; with no
 /// editor connected, or one that cannot show it, runs the `editor_command`
@@ -14,6 +16,7 @@ use crate::editor::{CommandEditor, Editor};
 pub struct LinkedEditor {
     link: Arc<EditorLink>,
     command: Arc<CommandEditor>,
+    language: OnceLock<Arc<AtomicBool>>,
 }
 
 impl LinkedEditor {
@@ -23,6 +26,20 @@ impl LinkedEditor {
         Self {
             link,
             command: Arc::new(command),
+            language: OnceLock::new(),
+        }
+    }
+
+    /// Follows the shared language flag for user-facing messages.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        self.command.follow_language(Arc::clone(&is_spanish));
+        let _ = self.language.set(is_spanish);
+    }
+
+    fn lang(&self) -> Language {
+        match self.language.get() {
+            Some(flag) if flag.load(Ordering::Relaxed) => Language::Es,
+            _ => Language::En,
         }
     }
 }
@@ -53,12 +70,21 @@ impl Editor for LinkedEditor {
         if !status.connected {
             return self.command.reveal(file, line, column);
         }
+        let lang = self.lang();
         let text = match self.link.buffer(file) {
             Some((_, text)) => text,
-            None => Arc::new(
-                std::fs::read_to_string(file)
-                    .map_err(|e| format!("cannot read {}: {e}", file.display()))?,
-            ),
+            None => Arc::new(std::fs::read_to_string(file).map_err(|e| {
+                let path = file.display().to_string();
+                let error = e.to_string();
+                words::say(
+                    lang,
+                    "cannot read {file}: {error}",
+                    &[
+                        ("file", Arg::from(path.as_str())),
+                        ("error", Arg::from(error.as_str())),
+                    ],
+                )
+            })?),
         };
         let at = offset_of(&text, line, column);
         let command = Arc::clone(&self.command);
@@ -68,14 +94,21 @@ impl Editor for LinkedEditor {
             let _ = command.reveal(&owned, line, column);
         });
         match self.link.reveal(file, at, at, true, Some(fallback)) {
-            Ok(()) => Ok(format!(
-                "Showed {}:{line} in {}",
-                file.file_name().map_or_else(
+            Ok(()) => {
+                let name = file.file_name().map_or_else(
                     || file.display().to_string(),
-                    |n| n.to_string_lossy().into_owned()
-                ),
-                status.editor
-            )),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                Ok(words::say(
+                    lang,
+                    "Showed {file}:{line} in {editor}",
+                    &[
+                        ("file", Arg::from(name.as_str())),
+                        ("line", Arg::from(line)),
+                        ("editor", Arg::from(status.editor.as_str())),
+                    ],
+                ))
+            }
             // The link closed between the two: the command does it.
             Err(_) => self.command.reveal(file, line, column),
         }

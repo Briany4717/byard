@@ -408,7 +408,7 @@ View Main() { Text("{broken()}") #[colr: 1] }
 //# diagnostics: 1
 View Main() {
     Column {
-        Text("a") #[colr: 1]
+        Text("a") #[size: "bad"]
         let = 3
     }
 }
@@ -416,7 +416,7 @@ View Main() {
 //# case: a-view-with-a-syntax-error-still-tells-its-attributes
 //# error: UnexpectedToken
 //# error: UnknownAttribute
-//# gap: a view that does not parse has nothing told about its attributes
+//# diagnostics: 2
 View Main() {
     Text("a") #[bgg: 1]
     let = 2

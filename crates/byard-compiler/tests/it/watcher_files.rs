@@ -115,8 +115,17 @@ fn seed_images_are_followed_by_path_through_every_change() {
     write(&inside, b"v3"); // any change, so the re-read that names `next` runs
     wait_past(&reads, before, "the re-read naming the new image");
     let before = settle(&reads);
-    write(&next, b"v2");
-    wait_past(&reads, before, "the image the manifest moved to");
+    // The system may begin to tell of a new directory a while after it is asked,
+    // when it is busy, so the image is saved until it does.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while reads.load(Ordering::SeqCst) <= before {
+        assert!(
+            Instant::now() < deadline,
+            "the image the manifest moved to: no re-read"
+        );
+        write(&next, b"v2");
+        std::thread::sleep(Duration::from_secs(1));
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

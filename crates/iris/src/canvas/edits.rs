@@ -9,7 +9,8 @@
 //! editor's undo does the rest; nothing else here changes.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use byard_compiler::code::history::next_step;
 use byard_compiler::edit::{Change, Document, EditError, NodePath};
@@ -18,6 +19,7 @@ use byard_compiler::symbol::Symbol;
 
 use super::made_up;
 use super::project::{Overlay, ProjectFiles};
+use crate::words::{self, Arg, Language};
 
 /// Where an edit's text goes, and where a file's text is read from.
 pub trait Sink: Send + Sync {
@@ -58,13 +60,34 @@ pub trait Sink: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct DiskSink {
     root: PathBuf,
+    is_spanish: Arc<OnceLock<Arc<AtomicBool>>>,
 }
 
 impl DiskSink {
     /// Files under `root`.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            is_spanish: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Reads the UI language from `is_spanish`.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.is_spanish.set(is_spanish);
+    }
+
+    fn language(&self) -> Language {
+        if self
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
+        }
     }
 
     fn path(&self, id: &str) -> Result<PathBuf, String> {
@@ -75,20 +98,45 @@ impl DiskSink {
 impl Sink for DiskSink {
     fn read(&self, id: &str) -> Result<String, String> {
         let path = self.path(id)?;
-        std::fs::read_to_string(&path).map_err(|e| format!("cannot read {id}: {e}"))
+        let lang = self.language();
+        std::fs::read_to_string(&path).map_err(|e| {
+            let err = e.to_string();
+            words::say(
+                lang,
+                "cannot read {path}: {error}",
+                &[("path", Arg::from(id)), ("error", Arg::from(err.as_str()))],
+            )
+        })
     }
 
     fn write(&self, id: &str, before: &str, _edits: &[Edit], after: &str) -> Result<(), String> {
         let path = self.path(id)?;
+        let lang = self.language();
         // The file is written whole: a file on disk takes no range edits.
         // It must still be what the edit was computed on.
-        let now = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {id}: {e}"))?;
+        let now = std::fs::read_to_string(&path).map_err(|e| {
+            let err = e.to_string();
+            words::say(
+                lang,
+                "cannot read {path}: {error}",
+                &[("path", Arg::from(id)), ("error", Arg::from(err.as_str()))],
+            )
+        })?;
         if now != before {
-            return Err(format!(
-                "{id} changed on disk since it was read; nothing was written"
+            return Err(words::say(
+                lang,
+                "{path} changed on disk since it was read; nothing was written",
+                &[("path", Arg::from(id))],
             ));
         }
-        write_atomically(&path, after).map_err(|e| format!("cannot write {id}: {e}"))
+        write_atomically(&path, after).map_err(|e| {
+            let err = e.to_string();
+            words::say(
+                lang,
+                "cannot write {path}: {error}",
+                &[("path", Arg::from(id)), ("error", Arg::from(err.as_str()))],
+            )
+        })
     }
 }
 
@@ -123,6 +171,21 @@ pub enum Refused {
     Nothing(String),
 }
 
+impl Refused {
+    /// Renders the refusal reason in `lang`.
+    #[must_use]
+    pub fn message(&self, lang: Language) -> String {
+        match self {
+            Self::Edit(why) | Self::Io(why) | Self::Nothing(why) => why.as_str().to_owned(),
+            Self::Check(why) => words::say(
+                lang,
+                "the edit would leave an error: {error}",
+                &[("error", Arg::from(why.as_str()))],
+            ),
+        }
+    }
+}
+
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -153,6 +216,7 @@ pub struct Editor {
     root: PathBuf,
     sink: Box<dyn Sink>,
     history: Mutex<History>,
+    is_spanish: OnceLock<Arc<AtomicBool>>,
 }
 
 #[derive(Default)]
@@ -181,6 +245,7 @@ impl Editor {
             sink: Box::new(DiskSink::new(&root)),
             root,
             history: Mutex::new(History::default()),
+            is_spanish: OnceLock::new(),
         }
     }
 
@@ -191,6 +256,26 @@ impl Editor {
             root: root.into(),
             sink,
             history: Mutex::new(History::default()),
+            is_spanish: OnceLock::new(),
+        }
+    }
+
+    /// Reads the UI language from `is_spanish`.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.is_spanish.set(is_spanish);
+    }
+
+    /// The language this editor formats messages in.
+    #[must_use]
+    pub fn language(&self) -> Language {
+        if self
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
         }
     }
 
@@ -254,7 +339,9 @@ impl Editor {
         after: &str,
     ) -> Result<(), Refused> {
         if edits.is_empty() {
-            return Err(Refused::Nothing("the edit changes nothing".to_string()));
+            return Err(Refused::Nothing(
+                words::tr(self.language(), "the edit changes nothing").to_owned(),
+            ));
         }
         self.check(file, before, after)?;
         self.sink
@@ -301,10 +388,9 @@ impl Editor {
     /// changed since; [`Refused::Io`] when it cannot be written.
     pub fn undo(&self) -> Result<String, Refused> {
         let mut history = self.history();
-        let done = history
-            .undo
-            .pop()
-            .ok_or_else(|| Refused::Nothing("there is nothing to undo".to_string()))?;
+        let done = history.undo.pop().ok_or_else(|| {
+            Refused::Nothing(words::tr(self.language(), "there is nothing to undo").to_owned())
+        })?;
         match self.replay(&done.file, &done.back, done.after_hash) {
             Ok(()) => {
                 let file = done.file.clone();
@@ -322,10 +408,9 @@ impl Editor {
     /// As [`undo`](Self::undo).
     pub fn redo(&self) -> Result<String, Refused> {
         let mut history = self.history();
-        let done = history
-            .redo
-            .pop()
-            .ok_or_else(|| Refused::Nothing("there is nothing to redo".to_string()))?;
+        let done = history.redo.pop().ok_or_else(|| {
+            Refused::Nothing(words::tr(self.language(), "there is nothing to redo").to_owned())
+        })?;
         match self.replay(&done.file, &done.edits, done.before_hash) {
             Ok(()) => {
                 let file = done.file.clone();
@@ -357,8 +442,10 @@ impl Editor {
     fn replay(&self, file: &str, edits: &[Edit], expected: u64) -> Result<(), Refused> {
         let now = self.read(file)?;
         if hash(&now) != expected {
-            return Err(Refused::Nothing(format!(
-                "{file} changed since the edit; it was not undone"
+            return Err(Refused::Nothing(words::say(
+                self.language(),
+                "{file} changed since the edit; it was not undone",
+                &[("file", Arg::from(file))],
             )));
         }
         let after = splice(&now, edits);
@@ -374,7 +461,9 @@ impl Editor {
         let errors_with = |text: &str| -> Result<Vec<String>, Refused> {
             let mut overlay = Overlay::new();
             overlay.insert(file.to_string(), Arc::new(text.to_string()));
-            let resolved = project.resolve(&overlay).map_err(Refused::Io)?;
+            let resolved = project
+                .resolve_in(self.language(), &overlay)
+                .map_err(Refused::Io)?;
             let mut lines: Vec<String> = resolved
                 .program
                 .errors
@@ -497,22 +586,30 @@ fn describe(error: &EditError) -> String {
 /// Why it was not written: no such view, values that cannot be made, or a
 /// refused edit.
 pub fn write_made_up_preview(editor: &Editor, file: &str, view: &str) -> Result<(), Refused> {
+    let lang = editor.language();
     let text = editor.read(file)?;
     let doc = Document::new(text).map_err(|e| Refused::Edit(e.to_string()))?;
     let parsed = doc.parsed();
+    let no_view = || {
+        Refused::Edit(words::say(
+            lang,
+            "{file} has no view {view}",
+            &[("file", Arg::from(file)), ("view", Arg::from(view))],
+        ))
+    };
     let decl = parsed
         .views
         .iter()
         .find(|v| v.name.as_str() == view)
-        .ok_or_else(|| Refused::Edit(format!("{file} has no view {view}")))?;
+        .ok_or_else(no_view)?;
     let mut decl = decl.clone();
     decl.records = std::sync::Arc::new(parsed.records.clone());
     decl.enums = std::sync::Arc::new(parsed.enums.clone());
-    let source =
-        made_up::preview_source(&decl, made_up::NAME).map_err(|e| Refused::Edit(e.to_string()))?;
+    let source = made_up::preview_source(&decl, made_up::NAME)
+        .map_err(|e| Refused::Edit(e.message(lang)))?;
     let node = doc
         .node(&NodePath::view(Symbol::intern(view)))
-        .ok_or_else(|| Refused::Edit(format!("{file} has no view {view}")))?;
+        .ok_or_else(no_view)?;
     editor.apply(file, &Change::InsertPreview { view: node, source })?;
     Ok(())
 }

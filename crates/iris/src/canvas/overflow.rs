@@ -8,9 +8,11 @@ use std::collections::HashMap;
 use byard_core::frame::{RenderFrame, TextLine};
 use byard_core::inspect::{FrameRecord, ROOT, RecordedElement};
 
-/// Half a pixel: what layout's rounding can leave between a box and what it
-/// holds without anything being cut.
-const SLACK: f32 = 0.5;
+use crate::words::{self, Arg, Language};
+
+/// Room for rounding. Layout puts both edges of a box on whole pixels, and each
+/// may move by half of one, so a box is up to a pixel less than what it holds.
+const SLACK: f32 = 1.0;
 
 /// Containers whose children reach past them by design: a scroll view's
 /// content is as long as it is, and an overlay is placed against its anchor.
@@ -42,6 +44,17 @@ pub fn find(
     record: &FrameRecord,
     frame: &RenderFrame,
     size: (f32, f32),
+    measure: impl FnMut(&TextLine, Option<f32>) -> (f32, f32),
+) -> Vec<Overflow> {
+    find_in(Language::En, record, frame, size, measure)
+}
+
+/// [`find`] with notes written in `lang`.
+pub fn find_in(
+    lang: Language,
+    record: &FrameRecord,
+    frame: &RenderFrame,
+    size: (f32, f32),
     mut measure: impl FnMut(&TextLine, Option<f32>) -> (f32, f32),
 ) -> Vec<Overflow> {
     let Some(dictionary) = record.dictionary.as_deref() else {
@@ -63,17 +76,23 @@ pub fn find(
         // box cuts it, on its side or at its foot.
         let cut = (natural_w > w + SLACK && wrapped_h > h + SLACK) || natural_h > h + SLACK;
         if cut {
+            let nat_w = format!("{}", natural_w.ceil());
+            let box_w = format!("{}", w.round());
+            let box_h = format!("{}", h.round());
             out.push(Overflow {
                 x: f64::from(x),
                 y: f64::from(y),
                 w: f64::from(w),
                 h: f64::from(h),
-                what: "text".to_string(),
-                note: format!(
-                    "Text cut: {} px wide on one line, in a box of {} × {}",
-                    natural_w.ceil(),
-                    w.round(),
-                    h.round()
+                what: "text".to_owned(),
+                note: words::say(
+                    lang,
+                    "Text cut: {width} px wide on one line, in a box of {box_w} \u{d7} {box_h}",
+                    &[
+                        ("width", Arg::from(nat_w.as_str())),
+                        ("box_w", Arg::from(box_w.as_str())),
+                        ("box_h", Arg::from(box_h.as_str())),
+                    ],
                 ),
             });
         }
@@ -85,7 +104,7 @@ pub fn find(
             continue;
         }
         let (bounds, around) = if element.parent == ROOT {
-            ([0.0, 0.0, size.0, size.1], "the preview")
+            ([0.0, 0.0, size.0, size.1], words::tr(lang, "the preview"))
         } else {
             let Some(parent) = at.get(&element.parent) else {
                 continue;
@@ -118,16 +137,26 @@ pub fn find(
         // A line that does not wrap is as wide as its text, and runs past
         // the box that holds it.
         let text = kind == "Text";
+        let px = format!("{}", most.ceil());
+        let pattern = if text {
+            "{kind} runs {px} px past {around}"
+        } else {
+            "{kind} reaches {px} px past {around}"
+        };
         out.push(Overflow {
             x: f64::from(outside[0]),
             y: f64::from(outside[1]),
             w: f64::from(outside[2]),
             h: f64::from(outside[3]),
-            what: if text { "text" } else { "box" }.to_string(),
-            note: format!(
-                "{kind} {} {} px past {around}",
-                if text { "runs" } else { "reaches" },
-                most.ceil()
+            what: if text { "text" } else { "box" }.to_owned(),
+            note: words::say(
+                lang,
+                pattern,
+                &[
+                    ("kind", Arg::from(kind)),
+                    ("px", Arg::from(px.as_str())),
+                    ("around", Arg::from(around)),
+                ],
             ),
         });
     }

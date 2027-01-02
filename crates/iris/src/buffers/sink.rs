@@ -10,6 +10,7 @@ use byard_compiler::fmt::Edit;
 
 use super::Buffers;
 use crate::canvas::edits::Sink;
+use crate::words::{self, Arg};
 
 /// A file open in Iris's Code mode is read from its document and edited
 /// there; any other goes to `inner` (the disk, or the user's editor).
@@ -61,8 +62,10 @@ impl BufferSink {
             .and_then(|k| self.buffers.shared.docs.get(&k))?;
         Some(doc.update(|b| {
             if b.to_text() != before {
-                return Err(format!(
-                    "{id} changed in the editor since it was read; nothing was written"
+                return Err(words::say(
+                    self.buffers.shared.lang(),
+                    "{id} changed in the editor since it was read; nothing was written",
+                    &[("id", Arg::from(id))],
                 ));
             }
             let t = b.text();

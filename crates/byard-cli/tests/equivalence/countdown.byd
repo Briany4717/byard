@@ -1,0 +1,14 @@
+View Countdown(n: Int) {
+    Text("{n}")
+    when n >= 2 {
+        Countdown(n: n - 2)
+    } else {
+        Text("end")
+    }
+}
+View Main() {
+    Column {
+        Countdown(15)
+        Countdown(0)
+    }
+}

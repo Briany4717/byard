@@ -137,6 +137,17 @@ impl<T: Send + Sync + 'static> Reader<T> {
             .and_then(|v| v.as_ref().cloned())
             .ok_or_else(|| crate::ServiceError::refused("the source ended"))
     }
+    /// Waits for a value of which `found` finds what it looks for.
+    #[cfg(feature = "mail")]
+    pub async fn until<U>(&mut self, found: impl Fn(&T) -> Option<U>) -> Option<U> {
+        loop {
+            let now = self.0.borrow_and_update().as_ref().and_then(&found);
+            if now.is_some() || self.0.changed().await.is_err() {
+                return now;
+            }
+        }
+    }
+
     /// The value now, as `show` gives it, and again whenever it changes.
     pub fn each<U: Send + 'static>(
         self,

@@ -79,6 +79,37 @@
     "hour": "2026-12-22T09:00:00",
     "day": "2026-12-22T00:00:00"
   },
+  "Mail": {
+    "accounts": [
+      {
+        "name": "Home",
+        "address": "ana@example.org",
+        "unread": 1,
+        "status": { "state": "ready" }
+      }
+    ],
+    "inbox": [
+      {
+        "id": "Home/2",
+        "account": "Home",
+        "from": "Leo",
+        "address": "leo@example.org",
+        "subject": "The photos of Sunday",
+        "date": "2026-12-22T09:12:00",
+        "unread": true,
+        "files": true
+      },
+      {
+        "id": "Home/1",
+        "account": "Home",
+        "from": "Library",
+        "address": "desk@library.example.org",
+        "subject": "Your book is here",
+        "date": "2026-12-21T16:40:00",
+        "starred": true
+      }
+    ]
+  },
   "Media": {
     "player": {
       "id": "org.mpris.MediaPlayer2.spotify",
@@ -192,6 +223,33 @@
       }
     ]
   },
+  "OpenWindows": {
+    "list": [
+      {
+        "id": "1",
+        "app_id": "foot",
+        "title": "~/src",
+        "screens": ["eDP-1"],
+        "workspace": "1",
+        "active": true
+      },
+      {
+        "id": "2",
+        "app_id": "org.gnome.Nautilus",
+        "title": "Downloads",
+        "screens": ["eDP-1"],
+        "workspace": "2"
+      }
+    ],
+    "active": {
+      "id": "1",
+      "app_id": "foot",
+      "title": "~/src",
+      "screens": ["eDP-1"],
+      "workspace": "1",
+      "active": true
+    }
+  },
   "Power": {
     "battery": {
       "id": "/org/freedesktop/UPower/devices/DisplayDevice",
@@ -220,6 +278,19 @@
         "screen": "eDP-1",
         "level": 0.6
       }
+    ]
+  },
+  "Workspaces": {
+    "list": [
+      {
+        "id": "1",
+        "name": "1",
+        "screen": "eDP-1",
+        "active": true,
+        "focused": true,
+        "windows": 1
+      },
+      { "id": "2", "name": "2", "screen": "eDP-1", "windows": 1 }
     ]
   }
 }

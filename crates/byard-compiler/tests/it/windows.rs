@@ -115,8 +115,8 @@ impl Windows {
                 None => self.frames.push((id, frame)),
             }
         }
-        self.frames
-            .retain(|(id, _)| self.interp.surface_ids().contains(id));
+        let live = self.interp.surface_ids();
+        self.frames.retain(|(id, _)| live.contains(id));
         self.changes.extend(self.interp.take_surface_changes());
     }
 
@@ -1340,4 +1340,90 @@ fn a_window_opens_in_the_colours_there_are() {
         fading[0] > 0.01 && fading[2] > 0.0 && fading[2] < 0.99,
         "{fading:?}"
     );
+}
+
+#[test]
+fn a_launcher_can_hand_off_to_a_workspace_that_defers_close() {
+    let mut w = Windows::resolved(
+        r#"
+View Main() {
+    var screen = ""
+    var confirming = false
+    when screen == "welcome" {
+        Window #[title: "Iris", width: 800, height: 450] {
+            Button("Open") #[width: 100, height: 100] => screen = "project"
+        }
+    }
+    when screen == "project" {
+        Window #[title: "Iris", width: 1280, height: 720, close => confirming = true] {
+            when confirming {
+                Button("Save and quit") #[width: 150, height: 100] => screen = ""
+            } else {
+                Text("Workspace")
+            }
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(w.interp.surface_ids(), []);
+    assert!(!w.interp.quit_requested());
+    w.set("screen", Value::Str("welcome".into()));
+    w.settle();
+    let welcome = w.surface("Iris");
+    assert_eq!(w.texts("Iris"), ["Open"]);
+    w.tap("Iris", 50.0, 50.0);
+    let project = w.surface("Iris");
+    assert_ne!(project, welcome);
+    assert_eq!(w.destroyed(), [welcome]);
+    assert_eq!(w.texts("Iris"), ["Workspace"]);
+    assert!(!w.interp.quit_requested());
+    w.close("Iris");
+    assert_eq!(w.interp.surface_ids(), [project]);
+    assert_eq!(w.texts("Iris"), ["Save and quit"]);
+    assert!(!w.interp.quit_requested());
+    w.tap("Iris", 50.0, 50.0);
+    assert_eq!(w.destroyed(), [welcome, project]);
+    assert_eq!(w.interp.surface_ids(), []);
+    assert!(w.interp.quit_requested());
+}
+
+#[test]
+fn an_unmounted_panel_keeps_the_shell_alive_after_the_last_window() {
+    let mut w = Windows::resolved(
+        r#"
+View Main() {
+    var open = true
+    when open {
+        Window #[title: "Setup", close => open = false] { Text("Setup") }
+    }
+    for s in screens key s.name {
+        Panel #[screen: s, edge: top, height: 30] { Text(s.name) }
+    }
+}
+"#,
+    );
+    w.close("Setup");
+    assert_eq!(w.interp.surface_ids(), []);
+    assert!(!w.interp.quit_requested());
+}
+
+#[test]
+fn a_panel_outside_the_entry_does_not_keep_an_app_running() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    var open = true
+    when open {
+        Window #[title: "Editor", close => open = false] { Text("Editor") }
+    }
+}
+View Unused() {
+    Panel #[edge: top, height: 30] { Text("Bar") }
+}
+"#,
+    );
+    w.close("Editor");
+    assert_eq!(w.interp.surface_ids(), []);
+    assert!(w.interp.quit_requested());
 }

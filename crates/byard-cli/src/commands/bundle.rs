@@ -92,7 +92,15 @@ fn compile_native(
     manifest: &Manifest,
     program: &byard_compiler::resolve::ResolvedProgram,
 ) -> Result<PathBuf, String> {
-    let source = byard_compiler::aot::compile(program)?.executable()?;
+    let icon = byard_project::native::icon(manifest).map_err(|e| e.to_string())?;
+    let app = byard_project::native::app(manifest, &icon);
+    let view = byard_compiler::aot::compile_project_with_includes(
+        program,
+        &manifest.theme,
+        &manifest.project_root,
+        &manifest.vector_includes,
+    )?;
+    let source = view.executable(&app)?;
     if manifest.name.is_empty()
         || !manifest
             .name
@@ -106,13 +114,14 @@ fn compile_native(
         manifest.name,
         std::env::consts::EXE_SUFFIX
     ));
-    super::build::compile_window(&source, &compiled)?;
+    super::build::compile_window(&source, &compiled, view.uses_code_editor())?;
     Ok(compiled)
 }
 
 pub fn run(
     file: Option<&Path>,
     bin: Option<&Path>,
+    aot: bool,
     out: Option<&Path>,
     layout: Layout,
     archive: bool,
@@ -121,7 +130,6 @@ pub fn run(
         return Err("--archive packs the Linux layout: add `--layout linux`".to_string());
     }
     let (manifest, provider, program) = load(file)?;
-    let native = bin.is_none();
     let compiled;
     let bin = if let Some(bin) = bin {
         bin
@@ -155,14 +163,14 @@ pub fn run(
     let written = write_bundle(
         &manifest,
         &naming,
-        (!native).then_some(deps.as_slice()),
+        (!aot).then_some(deps.as_slice()),
         bin,
         &out,
         layout,
     )?;
 
     // Load the copy as the app will, with the checks the original passed.
-    if !native {
+    if !aot {
         load(Some(&written.project)).map_err(|e| {
             format!(
                 "the bundle's project does not load: {e}\n\
@@ -772,13 +780,12 @@ fn io(what: &Path, e: &std::io::Error) -> String {
 /// where the resolver does not look beyond.
 fn left_out(name: &str, is_dir: bool, rust_crate: bool) -> bool {
     name.starts_with('.')
-        || (is_dir && name == "target")
+        || (is_dir && matches!(name, "target" | "__pycache__"))
         || (is_dir && rust_crate && matches!(name, "tests" | "benches" | "examples"))
         || (!is_dir
-            && (Path::new(name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-                || matches!(name, "Cargo.toml" | "Cargo.lock" | "byard.lock")))
+            && (Path::new(name).extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("rs") || ext.eq_ignore_ascii_case("pyc")
+            }) || matches!(name, "Cargo.toml" | "Cargo.lock" | "byard.lock")))
 }
 
 fn copy_project(from: &Path, to: &Path) -> Result<(), String> {
@@ -942,7 +949,7 @@ fn icns_from(picture: image::DynamicImage) -> Result<Vec<u8>, String> {
             .map_err(|e| e.to_string())?;
         chunks.push((kind, png.into_inner()));
     }
-    Ok(icns(&chunks))
+    icns(&chunks)
 }
 
 /// The sizes of a freedesktop.org icon theme a Linux desktop looks for.
@@ -968,18 +975,22 @@ fn write_hicolor_icons(
 
 /// The `.icns` container: `icns`, its length, then each chunk as its type,
 /// its length (header included) and its data, lengths big-endian.
-fn icns(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
-    let len = |n: usize| u32::try_from(n).expect("an icon under 4 GiB").to_be_bytes();
+fn icns(chunks: &[(&[u8; 4], Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let len = |n: usize| {
+        u32::try_from(n)
+            .map(u32::to_be_bytes)
+            .map_err(|_| "icon exceeds 4 GiB".to_string())
+    };
     let body: usize = chunks.iter().map(|(_, data)| 8 + data.len()).sum();
     let mut out = Vec::with_capacity(8 + body);
     out.extend_from_slice(b"icns");
-    out.extend_from_slice(&len(8 + body));
+    out.extend_from_slice(&len(8 + body)?);
     for (kind, data) in chunks {
         out.extend_from_slice(*kind);
-        out.extend_from_slice(&len(8 + data.len()));
+        out.extend_from_slice(&len(8 + data.len())?);
         out.extend_from_slice(data);
     }
-    out
+    Ok(out)
 }
 
 /// Text for an XML element's content.
@@ -1251,7 +1262,7 @@ mod tests {
 
     #[test]
     fn the_icns_container_is_typed_and_sized() {
-        let bytes = icns(&[(b"ic07", vec![1, 2, 3]), (b"ic08", vec![4])]);
+        let bytes = icns(&[(b"ic07", vec![1, 2, 3]), (b"ic08", vec![4])]).unwrap();
         assert_eq!(&bytes[..4], b"icns");
         assert_eq!(
             u32::from_be_bytes(bytes[4..8].try_into().unwrap()),

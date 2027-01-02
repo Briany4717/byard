@@ -40,7 +40,8 @@ fn shoot(name: &str, mode: &str, png: &Path, plan: &Shot) -> bool {
             project: Some(inventory()),
             attach: None,
         },
-    );
+    )
+    .with_system_language(iris::words::Language::En);
     let res = iris::with(iris).size(1280, 800).shot(png, plan);
     if let Err(ByardError::Platform(msg)) = &res {
         if msg.starts_with("no GPU") {

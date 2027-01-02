@@ -1,0 +1,607 @@
+{
+  "Clock": {
+    "minute": "2027-01-01T10:42:00",
+    "second": "2027-01-01T10:42:08"
+  },
+  "Files": {
+    "dir": {
+      "~": [
+        {
+          "id": "Desktop",
+          "name": "Desktop",
+          "dir": true,
+          "modified": "2026-12-20T10:00:00"
+        },
+        {
+          "id": "Documents",
+          "name": "Documents",
+          "dir": true,
+          "modified": "2026-12-22T10:00:00"
+        },
+        {
+          "id": "Downloads",
+          "name": "Downloads",
+          "dir": true,
+          "modified": "2026-12-31T18:20:00"
+        },
+        {
+          "id": "Music",
+          "name": "Music",
+          "dir": true,
+          "modified": "2026-11-02T10:00:00"
+        },
+        {
+          "id": "Pictures",
+          "name": "Pictures",
+          "dir": true,
+          "modified": "2026-12-28T10:00:00"
+        },
+        {
+          "id": "Projects",
+          "name": "Projects",
+          "dir": true,
+          "modified": "2027-01-01T09:10:00"
+        },
+        {
+          "id": "Videos",
+          "name": "Videos",
+          "dir": true,
+          "modified": "2026-10-12T10:00:00"
+        },
+        {
+          "id": "notes.md",
+          "name": "notes.md",
+          "dir": false,
+          "size": 4210,
+          "modified": "2026-12-30T21:14:00"
+        },
+        {
+          "id": "budget.pdf",
+          "name": "budget.pdf",
+          "dir": false,
+          "size": 184320,
+          "modified": "2026-12-29T12:02:00"
+        },
+        {
+          "id": "cover.png",
+          "name": "cover.png",
+          "dir": false,
+          "size": 2411724,
+          "modified": "2026-12-27T16:40:00"
+        },
+        {
+          "id": "main.rs",
+          "name": "main.rs",
+          "dir": false,
+          "size": 1904,
+          "modified": "2026-12-31T23:51:00"
+        },
+        {
+          "id": "demo.flac",
+          "name": "demo.flac",
+          "dir": false,
+          "size": 31457280,
+          "modified": "2026-12-11T08:30:00"
+        }
+      ],
+      "~/Projects": [
+        {
+          "id": "byard",
+          "name": "byard",
+          "dir": true,
+          "modified": "2027-01-01T09:10:00"
+        },
+        {
+          "id": "shell",
+          "name": "shell",
+          "dir": true,
+          "modified": "2027-01-01T09:12:00"
+        },
+        {
+          "id": "todo.txt",
+          "name": "todo.txt",
+          "dir": false,
+          "size": 640,
+          "modified": "2026-12-30T09:10:00"
+        }
+      ],
+      "~/Pictures": [
+        {
+          "id": "coast.png",
+          "name": "coast.png",
+          "dir": false,
+          "size": 900000,
+          "modified": "2026-12-28T10:00:00"
+        },
+        {
+          "id": "desk.jpg",
+          "name": "desk.jpg",
+          "dir": false,
+          "size": 900000,
+          "modified": "2026-12-28T10:00:00"
+        }
+      ],
+      "~/Pictures/Screenshots": [
+        {
+          "id": "2026-12-30 21-40-12.png",
+          "name": "2026-12-30 21-40-12.png",
+          "dir": false,
+          "size": 400000,
+          "modified": "2026-12-30T21:40:12"
+        }
+      ],
+      "~/Videos": [
+        {
+          "id": "Azotea.mp4",
+          "name": "Azotea.mp4",
+          "dir": false,
+          "size": 90000000,
+          "modified": "2026-12-28T10:00:00"
+        },
+        {
+          "id": "Marea.mkv",
+          "name": "Marea.mkv",
+          "dir": false,
+          "size": 90000000,
+          "modified": "2026-12-28T10:00:00"
+        }
+      ],
+      "~/Pictures/Camera": [
+        {
+          "id": "2026-12-31 10-00-00.jpg",
+          "name": "2026-12-31 10-00-00.jpg",
+          "dir": false,
+          "size": 300000,
+          "modified": "2026-12-31T10:00:00"
+        }
+      ],
+      "~/Music/Recordings": [
+        {
+          "id": "2026-12-31 10-00-00.wav",
+          "name": "2026-12-31 10-00-00.wav",
+          "dir": false,
+          "size": 4200000,
+          "modified": "2026-12-31T10:00:00"
+        }
+      ]
+    },
+    "text": {
+      "~/notes.md": "# Byard shell\n\nThe apps are the shell: no window of their own, no ground behind.\n\n- What one looks at floats in pieces.\n- What one works with comes out of the frame.\n",
+      "~/main.rs": "fn main() {\n    println!(\"hello\");\n}\n"
+    }
+  },
+  "Apps": {
+    "search": {
+      "fi": [
+        {
+          "id": "firefox.desktop",
+          "name": "Firefox",
+          "icon": "icon:firefox"
+        },
+        {
+          "id": "filelight.desktop",
+          "name": "Filelight",
+          "icon": "icon:filelight"
+        }
+      ]
+    }
+  },
+  "Media": {
+    "player": {
+      "id": "org.mpris.MediaPlayer2.sffer",
+      "name": "sffer",
+      "icon": "icon:sffer",
+      "playback": "playing",
+      "title": "Midnight City",
+      "artist": "M83",
+      "album": "Hurry Up, We're Dreaming",
+      "length": 243000,
+      "volume": 0.75,
+      "can_seek": true,
+      "can_next": true,
+      "can_previous": true
+    },
+    "position": {
+      "org.mpris.MediaPlayer2.sffer": 84000
+    }
+  },
+  "Commands": {
+    "on": {
+      "launcher": [],
+      "open": [],
+      "keys": [],
+      "away": []
+    }
+  },
+  "Network": {
+    "connection": {
+      "kind": "wifi",
+      "name": "Casa 5G",
+      "bars": 4,
+      "reach": "internet",
+      "vpn": false
+    },
+    "radio": true,
+    "wifi": [
+      {
+        "id": "a",
+        "name": "Casa 5G",
+        "bars": 4,
+        "secure": true,
+        "known": true,
+        "active": true
+      },
+      {
+        "id": "b",
+        "name": "Cafe Azul",
+        "bars": 3,
+        "secure": false,
+        "known": false,
+        "active": false
+      },
+      {
+        "id": "c",
+        "name": "Vecinos",
+        "bars": 2,
+        "secure": true,
+        "known": false,
+        "active": false
+      }
+    ]
+  },
+  "Bluetooth": {
+    "radio": true,
+    "devices": [
+      {
+        "id": "h",
+        "name": "WH-1000XM5",
+        "icon": "audio-headphones",
+        "connected": true,
+        "paired": true,
+        "level": 0.8
+      },
+      {
+        "id": "k",
+        "name": "Keychron K2",
+        "icon": "input-keyboard",
+        "connected": false,
+        "paired": true
+      }
+    ]
+  },
+  "Audio": {
+    "output": {
+      "id": "o1",
+      "name": "Desk speakers",
+      "kind": "speakers",
+      "volume": 0.55,
+      "muted": false,
+      "default": true
+    },
+    "outputs": [
+      {
+        "id": "o1",
+        "name": "Desk speakers",
+        "kind": "speakers",
+        "volume": 0.55,
+        "muted": false,
+        "default": true
+      },
+      {
+        "id": "o2",
+        "name": "WH-1000XM5",
+        "kind": "headphones",
+        "volume": 0.4,
+        "muted": false,
+        "default": false
+      }
+    ],
+    "input": {
+      "id": "i1",
+      "name": "Yeti",
+      "kind": "microphone",
+      "volume": 0.7,
+      "muted": false,
+      "default": true
+    },
+    "inputs": [
+      {
+        "id": "i1",
+        "name": "Yeti",
+        "kind": "microphone",
+        "volume": 0.7,
+        "muted": false,
+        "default": true
+      }
+    ],
+    "playing": [
+      {
+        "id": "s1",
+        "app": "sffer",
+        "title": "Midnight City",
+        "icon": "icon:sffer",
+        "volume": 0.9,
+        "muted": false
+      }
+    ]
+  },
+  "Power": {
+    "profiles": {
+      "active": "balanced",
+      "all": [
+        "power-saver",
+        "balanced",
+        "performance"
+      ]
+    }
+  },
+  "Notifications": {
+    "list": [
+      {
+        "id": "n1",
+        "app": "Chat",
+        "icon": "",
+        "summary": "Dante",
+        "body": "Should we play tonight?",
+        "fresh": true,
+        "actions": [
+          {
+            "id": "reply",
+            "label": "Reply"
+          }
+        ]
+      },
+      {
+        "id": "n2",
+        "app": "System",
+        "icon": "",
+        "summary": "12 updates",
+        "body": "They can wait for tomorrow",
+        "fresh": false,
+        "actions": []
+      }
+    ]
+  },
+  "Processes": {
+    "run": {
+      "pwd": {
+        "stdout": "/home/brian\n",
+        "code": 0
+      },
+      "id -un": {
+        "stdout": "brian\n"
+      },
+      "df -B1 --output=avail,size .": {
+        "stdout": "  Avail  1B-blocks\n412000000000 1000000000000\n"
+      },
+      "df -B1 --output=avail,size /": {
+        "stdout": "  Avail  1B-blocks\n412000000000 1000000000000\n"
+      },
+      "cat /etc/os-release": {
+        "stdout": "NAME=\"CachyOS Linux\"\nPRETTY_NAME=\"CachyOS\"\n"
+      },
+      "uname -nr": {
+        "stdout": "desk 7.1.2-cachyos\n"
+      },
+      "cat /proc/cpuinfo": {
+        "stdout": "processor : 0\nmodel name\t: AMD Ryzen 5 5600G\n"
+      },
+      "cat /proc/meminfo": {
+        "stdout": "MemTotal:       32768000 kB\n"
+      },
+      "find /dev -maxdepth 1 -name video*": {
+        "stdout": "/dev/video0\n/dev/video1\n"
+      },
+      "which kitty ghostty foot alacritty wezterm konsole": {
+        "stdout": "/usr/bin/kitty\n",
+        "code": 1
+      },
+      "checkupdates": {
+        "stdout": "linux 7.1.2-1 -> 7.1.3-1\nmesa 27.0 -> 27.1\n"
+      },
+      "pacman -Qe": {
+        "stdout": "firefox 151.0-1\nhyprland 0.57.0-1\nkitty 0.50-1\n"
+      },
+      "pacman -Ss --color never blender": {
+        "stdout": "extra/blender 17:5.2-1\n    A fully integrated 3D graphics creation suite\nextra/blender-manual 5.2-1 [installed]\n    The manual of Blender\n"
+      },
+      "find .password-store -name *.gpg -printf %P\n": {
+        "stdout": "mail/personal.gpg\ngithub.gpg\nbanco.gpg\n"
+      },
+      "sh -c tr -dc 'A-Za-z0-9!#%+:=?@_' < /dev/urandom | head -c \"$1\" sh 20": {
+        "stdout": "k7T!p2_Zq9:aLm4#Rw=s"
+      },
+      "xdg-mime query default x-scheme-handler/mailto": {
+        "stdout": "thunderbird.desktop\n"
+      },
+      "date +%H:%M Asia/Tokyo": {
+        "stdout": "01:42 Asia/Tokyo\n"
+      },
+      "date +%H:%M Europe/Berlin": {
+        "stdout": "17:42 Europe/Berlin\n"
+      },
+      "date +%H:%M America/Argentina/Buenos_Aires": {
+        "stdout": "13:42 America/Argentina/Buenos_Aires\n"
+      },
+      "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits": {
+        "stdout": "23\n"
+      },
+      "cat /proc/stat /proc/meminfo /proc/net/dev": {
+        "stdout": "cpu  100 0 50 800 10 0 5 0 0 0\nMemTotal:       32768000 kB\nMemFree: 1 kB\nMemAvailable:   20000000 kB\n  eth0: 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0\n"
+      },
+      "top -b -n 2 -d 0.8 -w 200": {
+        "stdout": "top\n\n    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n      1 root      20   0   1 1 1 S   0.0   0.1   0:01.00 systemd\ntop\n\n    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n   2210 brian     20   0   5000000 800000 2000 S  12.5   2.6   9:01.00 firefox\n    812 brian     20   0   2000000 300000 2000 S   6.0   1.1   3:01.00 Hyprland\n   3301 brian     20   0   1000000 120000 2000 S   1.2   0.4   0:11.00 refraction-shell\n"
+      },
+      "hyprctl version": {
+        "stdout": "Hyprland 0.57.0 built from branch v0.57.0\n",
+        "code": 0
+      },
+      "hyprctl getoption general:gaps_in": {
+        "stdout": "custom type: 5 5 5 5\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption general:gaps_out": {
+        "stdout": "custom type: 12 12 12 12\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption general:border_size": {
+        "stdout": "int: 2\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption decoration:rounding": {
+        "stdout": "int: 18\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption decoration:blur:enabled": {
+        "stdout": "int: 1\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption decoration:shadow:enabled": {
+        "stdout": "int: 1\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption decoration:inactive_opacity": {
+        "stdout": "float: 0.940000\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption animations:enabled": {
+        "stdout": "int: 1\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption input:kb_layout": {
+        "stdout": "str: latam\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption input:repeat_rate": {
+        "stdout": "int: 35\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption input:repeat_delay": {
+        "stdout": "int: 300\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption input:sensitivity": {
+        "stdout": "float: 0.000000\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption input:natural_scroll": {
+        "stdout": "int: 0\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption input:left_handed": {
+        "stdout": "int: 0\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption input:follow_mouse": {
+        "stdout": "int: 1\nset: true\n",
+        "code": 0
+      },
+      "hyprctl getoption input:numlock_by_default": {
+        "stdout": "int: 1\nset: true\n",
+        "code": 0
+      },
+      "du -sb Documents Downloads Music Pictures Videos Projects .cache .local/share/Trash /var/cache/pacman/pkg": {
+        "stdout": "2400000000\tDocuments\n18200000000\tDownloads\n31400000000\tMusic\n9800000000\tPictures\n44100000000\tVideos\n61300000000\tProjects\n12700000000\t.cache\n830000000\t.local/share/Trash\n15900000000\t/var/cache/pacman/pkg\n",
+        "code": 1
+      },
+      "xdg-mime query default x-scheme-handler/https": {
+        "stdout": "zen.desktop\n",
+        "code": 0
+      },
+      "gio mime x-scheme-handler/https": {
+        "stdout": "Default application for “x-scheme-handler/https”: zen.desktop\nRegistered applications:\n\tzen.desktop\n\tfirefox.desktop\n\tchromium.desktop\nRecommended applications:\n\tzen.desktop\n\tfirefox.desktop\n\tchromium.desktop\n",
+        "code": 0
+      },
+      "gio mime x-scheme-handler/mailto": {
+        "stdout": "Default application for “x-scheme-handler/mailto”: None\nRegistered applications:\n\tthunderbird.desktop\nRecommended applications:\n\tthunderbird.desktop\n",
+        "code": 0
+      },
+      "xdg-mime query default image/png": {
+        "stdout": "org.gnome.Loupe.desktop\n",
+        "code": 0
+      },
+      "gio mime image/png": {
+        "stdout": "Default application for “image/png”: org.gnome.Loupe.desktop\nRegistered applications:\n\torg.gnome.Loupe.desktop\n\tgimp.desktop\nRecommended applications:\n\torg.gnome.Loupe.desktop\n\tgimp.desktop\n",
+        "code": 0
+      },
+      "xdg-mime query default video/mp4": {
+        "stdout": "mpv.desktop\n",
+        "code": 0
+      },
+      "gio mime video/mp4": {
+        "stdout": "Default application for “video/mp4”: mpv.desktop\nRegistered applications:\n\tmpv.desktop\n\tvlc.desktop\nRecommended applications:\n\tmpv.desktop\n\tvlc.desktop\n",
+        "code": 0
+      },
+      "xdg-mime query default audio/flac": {
+        "stdout": "mpv.desktop\n",
+        "code": 0
+      },
+      "gio mime audio/flac": {
+        "stdout": "Default application for “audio/flac”: mpv.desktop\nRegistered applications:\n\tmpv.desktop\n\tvlc.desktop\nRecommended applications:\n\tmpv.desktop\n\tvlc.desktop\n",
+        "code": 0
+      },
+      "xdg-mime query default application/pdf": {
+        "stdout": "org.pwmt.zathura.desktop\n",
+        "code": 0
+      },
+      "gio mime application/pdf": {
+        "stdout": "Default application for “application/pdf”: org.pwmt.zathura.desktop\nRegistered applications:\n\torg.pwmt.zathura.desktop\n\tfirefox.desktop\nRecommended applications:\n\torg.pwmt.zathura.desktop\n\tfirefox.desktop\n",
+        "code": 0
+      },
+      "xdg-mime query default text/plain": {
+        "stdout": "helix.desktop\n",
+        "code": 0
+      },
+      "gio mime text/plain": {
+        "stdout": "Default application for “text/plain”: helix.desktop\nRegistered applications:\n\thelix.desktop\n\tnvim.desktop\nRecommended applications:\n\thelix.desktop\n\tnvim.desktop\n",
+        "code": 0
+      },
+      "xdg-mime query default inode/directory": {
+        "stdout": "org.kde.dolphin.desktop\n",
+        "code": 0
+      },
+      "gio mime inode/directory": {
+        "stdout": "Default application for “inode/directory”: org.kde.dolphin.desktop\nRegistered applications:\n\torg.kde.dolphin.desktop\nRecommended applications:\n\torg.kde.dolphin.desktop\n",
+        "code": 0
+      },
+      "xdg-mime query default application/zip": {
+        "stdout": "org.kde.ark.desktop\n",
+        "code": 0
+      },
+      "gio mime application/zip": {
+        "stdout": "Default application for “application/zip”: org.kde.ark.desktop\nRegistered applications:\n\torg.kde.ark.desktop\nRecommended applications:\n\torg.kde.ark.desktop\n",
+        "code": 0
+      },
+      "hyprctl eval hl.config({ decoration = { blur = { enabled = false } } })": {
+        "stdout": "ok\n"
+      },
+      "hyprctl reload": {
+        "stdout": "ok\n"
+      },
+      "sh -c readlink -f /proc/$PPID/exe": {
+        "stdout": "/home/brian/byard/target/release/refraction-shell\n"
+      },
+      "hyprctl eval for _, b in ipairs(refraction_binds or {}) do b:set_enabled(false) end refraction_binds = { hl.bind('Super_L', hl.dsp.exec_cmd('/home/brian/byard/target/release/refraction-shell --call keys hold'), { long_press = true, submap_universal = true }), hl.bind('Super_L', hl.dsp.exec_cmd('/home/brian/byard/target/release/refraction-shell --call keys tap'), { release = true, submap_universal = true }) } if not refraction_map then refraction_map = true hl.define_submap('refraction', function() hl.bind('Escape', hl.dsp.submap('reset'), { non_consuming = true }) end) end pcall(hl.gesture, { fingers = 4, direction = 'up', action = 'unset' }) hl.gesture({ fingers = 4, direction = 'up', action = function() hl.exec_cmd('/home/brian/byard/target/release/refraction-shell --call launcher') end }) pcall(hl.gesture, { fingers = 4, direction = 'down', action = 'unset' }) hl.gesture({ fingers = 4, direction = 'down', action = function() hl.exec_cmd('/home/brian/byard/target/release/refraction-shell --call away') end })": {
+        "stdout": "ok\n"
+      },
+      "hyprctl eval for _, b in ipairs(refraction_binds or {}) do b:set_enabled(false) end refraction_binds = {} if not refraction_map then refraction_map = true hl.define_submap('refraction', function() hl.bind('Escape', hl.dsp.submap('reset'), { non_consuming = true }) end) end pcall(hl.gesture, { fingers = 4, direction = 'up', action = 'unset' }) hl.gesture({ fingers = 4, direction = 'up', action = function() hl.exec_cmd('/home/brian/byard/target/release/refraction-shell --call launcher') end }) pcall(hl.gesture, { fingers = 4, direction = 'down', action = 'unset' }) hl.gesture({ fingers = 4, direction = 'down', action = function() hl.exec_cmd('/home/brian/byard/target/release/refraction-shell --call away') end })": {
+        "stdout": "ok\n"
+      },
+      "hyprctl eval hl.dispatch(hl.dsp.submap('refraction'))": {
+        "stdout": "ok\n"
+      },
+      "hyprctl eval hl.dispatch(hl.dsp.submap('reset'))": {
+        "stdout": "ok\n"
+      }
+    },
+    "lines": {
+      "sh -c ls\ncode=$?; printf '\\n%s%s %s\\n' '--refraction-shell-end--' \"$code\" \"$PWD\"": [
+        "Desktop",
+        "Documents",
+        "notes.md",
+        "",
+        "--refraction-shell-end--0 /home/brian"
+      ]
+    }
+  }
+}

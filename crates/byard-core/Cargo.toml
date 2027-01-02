@@ -10,6 +10,10 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# RFC-0037: filled paths are tessellated on the logic thread. `lyon` is the
+# Rust ecosystem's tessellator and runs happily off the paint path, which is
+# the whole reason the RFC chose CPU tessellation over a compute shader.
+lyon_tessellation = "1"
 byard-shared.workspace = true
 bumpalo = "3"
 # Flex and grid are all the layouts a byld element has.
@@ -80,6 +84,7 @@ naga = { version = "29.0", features = ["wgsl-in"] }
 toml.workspace = true
 
 [features]
+code-editor = []
 wayland = []
 default = ["telemetry", "runtime-io", "json", "net", "storage"]
 # Zero-allocation profiler (RFC-0013): `profile_scope!` compiles to nothing
@@ -113,6 +118,12 @@ dialogs = ["dep:rfd", "runtime-io"]
 # answers `err unsupported` unless a host hands the capability a bridge of its
 # own. Turned on by the `byard` facade's `system` feature and by `byard-cli`.
 notifications = ["runtime-io"]
+# RFC-0080 §14: controllers running in another process over stdin/stdout JSON lines.
+# Opt-in so an app with no `[controllers]` table pays nothing for it.
+process-controllers = ["runtime-io", "json"]
+# RFC-0097: a program drawn in a panel of another, which runs in a process of
+# its own. Both ends of it, in `scene`.
+scene = []
 # RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
 # DXGI shared handle). Opt-in; nothing of it is compiled when off.
 # External textures that participate in platform-view placement.

@@ -20,7 +20,8 @@ use std::sync::Arc;
 use crate::diagnostics::Span;
 use crate::infer::{Inference, Shown};
 use crate::parser::ast::{
-    Arm, BinOp, ConstDecl, EnumDecl, Expr, FnDecl, Member, Pattern, StrPart, ViewDecl,
+    Arm, Attr, AttrKind, BinOp, ConstDecl, EnumDecl, Expr, FnDecl, Member, Pattern, StrPart,
+    ViewDecl,
 };
 use crate::resolve::walk;
 use crate::symbol::Symbol;
@@ -30,6 +31,8 @@ use crate::symbol::Symbol;
 /// `match` expressions without copying the AST.
 #[derive(Debug, Default)]
 pub struct Desugared {
+    /// Cyclic let declarations that the interpreter never forces.
+    pub unused_cycles: HashSet<Span>,
     /// Span of a payload enum constructor rewritten to a record literal ->
     /// `(enum_name, case_name)`.
     pub enum_ctors: HashMap<(u32, u32), (Symbol, Symbol)>,
@@ -46,6 +49,7 @@ pub struct Desugared {
 /// found that running has to know.
 pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) -> Desugared {
     let mut enums = Enums::of(views.first().map(|v| &v.enums[..]).unwrap_or_default());
+    enums.info.unused_cycles = checked.unused_cycles.iter().copied().collect();
     enums.info.exhaustive_matches = checked
         .exhaustive_matches
         .iter()
@@ -89,6 +93,14 @@ pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) -> Desugared 
     let consts = Arc::new(consts);
     let records = Arc::new(records);
     for view in views {
+        enums.classes.clear();
+        for member in &view.body {
+            if let Member::Style { rules, .. } = member {
+                for rule in rules {
+                    enums.classes.insert(rule.class.clone(), rule.attrs.clone());
+                }
+            }
+        }
         in_members(&mut view.body, &mut enums);
         for p in &mut view.params {
             if let Some(d) = &mut p.default {
@@ -253,6 +265,28 @@ fn in_members(members: &mut Vec<Member>, enums: &mut Enums) {
                 *index = None;
             }
         }
+        // Class selectors use the same precedence as a style spread. Both
+        // backends then apply inline attributes after all referenced classes.
+        if let Member::Element(el) = member
+            && !enums.classes.is_empty()
+        {
+            for attr in &mut el.attrs {
+                if attr.name.as_str() == "style"
+                    && let AttrKind::Prop {
+                        value: Expr::ClassRef(class, span),
+                    } = &attr.kind
+                    && let Some(attrs) = enums.classes.get(class)
+                {
+                    attr.kind = AttrKind::Spread {
+                        value: Expr::StyleValue {
+                            attrs: attrs.clone(),
+                            states: Vec::new(),
+                            span: *span,
+                        },
+                    };
+                }
+            }
+        }
         // Only the member's own expressions: the members nested in it are
         // reached below, and those of a slot block by `rewrite`, so each is
         // rewritten once and not once more for every block around it.
@@ -317,6 +351,8 @@ fn in_members(members: &mut Vec<Member>, enums: &mut Enums) {
 
 /// What the program's enums say about the cases that carry values.
 pub(crate) struct Enums {
+    /// Static classes are local to the view declaring them.
+    classes: HashMap<Symbol, Vec<Attr>>,
     /// For each enum, each case with the names of its fields (empty for a
     /// case that is its name alone).
     by_enum: HashMap<Symbol, HashMap<Symbol, Vec<Symbol>>>,
@@ -355,6 +391,7 @@ impl Enums {
             })
             .collect();
         Self {
+            classes: HashMap::new(),
             by_enum,
             map_loops: std::collections::HashSet::new(),
             shown: HashMap::new(),

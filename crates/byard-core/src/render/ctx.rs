@@ -26,6 +26,7 @@ use std::marker::PhantomData;
 use super::batch::{ClipShape, NativeBatches, PipelineKey};
 use super::view::Layout;
 use crate::encoder::pipeline::RenderPipeline;
+use crate::encoder::texture_quad::TextureAlpha;
 
 /// A handle to a registered pipeline, obtained from
 /// [`RenderCtx::pipeline`].
@@ -266,6 +267,33 @@ impl TextureDesc {
     }
 }
 
+/// How [`RenderCtx::draw_texture_part`] draws a texture. The default is all of
+/// it, opaque where it is opaque, with square corners.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureDraw {
+    /// The part that is drawn, `[x, y, width, height]`, where the whole texture
+    /// is `[0, 0, 1, 1]`.
+    pub source: [f32; 4],
+    /// How the fourth byte of each pixel is read.
+    pub alpha: TextureAlpha,
+    /// How opaque it is drawn, from 0 to 1.
+    pub opacity: f32,
+    /// A box it is cut to, `[x, y, width, height]` in the space of the view's
+    /// layout, and the radii of its corners, `[tl, tr, br, bl]`.
+    pub cut: Option<([f32; 4], [f32; 4])>,
+}
+
+impl Default for TextureDraw {
+    fn default() -> Self {
+        Self {
+            source: [0.0, 0.0, 1.0, 1.0],
+            alpha: TextureAlpha::Straight,
+            opacity: 1.0,
+            cut: None,
+        }
+    }
+}
+
 /// The size a frame is drawn at into a texture ([`RenderCtx::draw_frame`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameSize {
@@ -438,8 +466,9 @@ pub enum OwnedTextureSource {
         key: TextureKey,
         /// `[x, y, width, height]` in physical pixels.
         rect: (u32, u32, u32, u32),
-        /// Tightly packed pixels for that rectangle, row-major.
-        pixels: Vec<u8>,
+        /// Tightly packed pixels for that rectangle, row-major. Shared with the
+        /// frames after it while none of them is drawn.
+        pixels: std::sync::Arc<Vec<u8>>,
     },
     /// Draw `frame` into the persistent texture `key` of `view`, made at
     /// `size` in the surface's own format (RFC-0077 §7): the encoder runs on
@@ -468,6 +497,8 @@ pub enum OwnedTextureSource {
         /// The view that unmounted.
         view: NativeViewId,
     },
+    /// Leave a copy of the window in memory once it is drawn.
+    Capture(super::capture::CaptureRequest),
     /// Import external shared GPU memory under `(view, key)` (RFC-0069 §10b).
     #[cfg(feature = "external-textures")]
     ImportExternal {
@@ -511,12 +542,56 @@ pub enum OwnedTextureSource {
 }
 
 impl OwnedTextureSource {
+    /// Whether nothing of this is left to see once `later` is done too: a write
+    /// that a later one covers, or that was to a texture let go of since.
+    pub(crate) fn is_undone_by(&self, later: &Self) -> bool {
+        let Self::Write {
+            view,
+            key,
+            rect: (x, y, w, h),
+            ..
+        } = self
+        else {
+            return false;
+        };
+        match later {
+            Self::Write {
+                view: in_view,
+                key: to,
+                rect: (left, top, width, height),
+                ..
+            } => {
+                (in_view, to) == (view, key)
+                    && left <= x
+                    && top <= y
+                    && u64::from(*x) + u64::from(*w) <= u64::from(*left) + u64::from(*width)
+                    && u64::from(*y) + u64::from(*h) <= u64::from(*top) + u64::from(*height)
+            }
+            Self::Release {
+                view: in_view,
+                key: gone,
+            } => (in_view, gone) == (view, key),
+            Self::ReleaseView { view: gone } => gone == view,
+            _ => false,
+        }
+    }
+
     /// A clone of what a later frame still owes when this frame is dropped:
     /// the relay is latest-wins, and a texture made once, a write and a
     /// release are not repeated by the next frame.
     ///
     /// One-frame uploads are not owed: they are asked again every frame by
     /// definition, which is what one frame means.
+    /// The same, asked by `view`: for a guest, which does not know which view it
+    /// is drawn in.
+    #[cfg(feature = "scene")]
+    pub(crate) fn of_view(mut self, view: NativeViewId) -> Self {
+        if let Self::Write { view: of, .. } | Self::Release { view: of, .. } = &mut self {
+            *of = view;
+        }
+        self
+    }
+
     pub(crate) fn carried_over(&self) -> Option<Self> {
         match self {
             Self::Layer {
@@ -546,7 +621,7 @@ impl OwnedTextureSource {
                 view: *view,
                 key: *key,
                 rect: *rect,
-                pixels: pixels.clone(),
+                pixels: std::sync::Arc::clone(pixels),
             }),
             Self::Frame {
                 view,
@@ -564,6 +639,9 @@ impl OwnedTextureSource {
                 key: *key,
             }),
             Self::ReleaseView { view } => Some(Self::ReleaseView { view: *view }),
+            Self::Capture(request) => Some(Self::Capture(super::capture::CaptureRequest::clone(
+                request,
+            ))),
             #[cfg(feature = "external-textures")]
             Self::ImportExternal {
                 view,
@@ -623,6 +701,75 @@ pub struct NativeCall {
     pub args: Vec<crate::bridge::HostValue>,
 }
 
+/// How a native view's text is set ([`RenderCtx::text`]).
+#[derive(Debug, Clone, Copy)]
+pub struct TextStyle<'a> {
+    /// The height of the letters, in logical pixels.
+    pub size: f32,
+    /// How heavy they are, from 100 to 900, with 400 the regular weight.
+    pub weight: u16,
+    /// The family they are of, by the name its files give it, or `None` for
+    /// the system's sans-serif. [`monospace_family`](crate::text::monospace_family)
+    /// names the one the system writes code in.
+    pub family: Option<&'a std::sync::Arc<str>>,
+    /// Their colour, as [`rgba`](super::rgba) gives it.
+    pub color: [f32; 4],
+}
+
+impl Default for TextStyle<'_> {
+    fn default() -> Self {
+        Self {
+            size: 14.0,
+            weight: 400,
+            family: None,
+            color: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+/// What shapes the text of the surface a view is drawn in, shared with the rest
+/// of its text, and made by the first that needs it.
+pub type SharedMeasurer = std::cell::RefCell<Option<crate::text::TextMeasurer>>;
+
+/// What the surface a view is drawn in has for it
+/// ([`RenderFrame::render_native_in`](crate::frame::RenderFrame::render_native_in)).
+#[derive(Clone, Copy)]
+pub struct NativeHost<'a> {
+    /// What measures its text, when the host has it.
+    pub measurer: Option<&'a SharedMeasurer>,
+    /// Whether the keyboard is the view's.
+    pub focused: bool,
+    /// How many pixels of the sharpest of the program's screens a logical one
+    /// takes.
+    pub scale: f32,
+    /// Whether the program is in its dark scheme.
+    pub dark: bool,
+    /// Whether the person asked for less motion.
+    pub reduced_motion: bool,
+}
+
+impl Default for NativeHost<'_> {
+    fn default() -> Self {
+        Self {
+            measurer: None,
+            focused: false,
+            scale: 1.0,
+            dark: false,
+            reduced_motion: false,
+        }
+    }
+}
+
+/// Where the lines a view writes wait until it is done, and what measures them.
+pub(crate) struct Writing<'frame> {
+    /// The lines, drawn over the view's batches.
+    pub lines: &'frame mut Vec<crate::frame::TextLine>,
+    /// Buffers of lines that are no longer drawn.
+    pub spare: &'frame mut Vec<String>,
+    /// What measures, when the host has it.
+    pub measurer: Option<&'frame SharedMeasurer>,
+}
+
 /// The per-frame handle a native view's `render` receives (RFC-0039).
 ///
 /// Not `Send`, by construction: it borrows the frame's pools, which the logic
@@ -661,6 +808,14 @@ pub struct RenderCtx<'frame> {
     /// Where the view asked the input method's candidate window to go, in its
     /// own logical pixels (RFC-0069 §10c).
     ime_area: Option<[f32; 4]>,
+    /// The text half, which a context made by hand does not have.
+    writing: Option<Writing<'frame>>,
+    /// The surface it is drawn in, without what measures.
+    host: NativeHost<'static>,
+    /// What the view told its element this frame.
+    raised: Vec<super::Raised>,
+    /// The cursor the view wants over it (RFC-0073 §4).
+    cursor: Option<crate::platform::CursorIcon>,
     #[cfg(feature = "external-textures")]
     external_support: Option<std::sync::Arc<super::external::ExternalSupport>>,
     /// A raw pointer field is the plain way to say "this type is not `Send`",
@@ -692,10 +847,56 @@ impl<'frame> RenderCtx<'frame> {
             depth,
             repaint: false,
             ime_area: None,
+            writing: None,
+            host: NativeHost::default(),
+            raised: Vec::new(),
+            cursor: None,
             #[cfg(feature = "external-textures")]
             external_support: None,
             _not_send: PhantomData,
         }
+    }
+
+    /// Lets the view write, into `writing`, in a surface that is `host` to it.
+    pub(crate) fn set_host(&mut self, writing: Writing<'frame>, host: NativeHost<'_>) {
+        self.writing = Some(writing);
+        self.host = NativeHost {
+            measurer: None,
+            ..host
+        };
+    }
+
+    /// Whether the program is in its dark scheme, for a view whose colours are
+    /// its own.
+    #[must_use]
+    pub const fn is_dark(&self) -> bool {
+        self.host.dark
+    }
+
+    /// Whether the person asked the system for less motion.
+    #[must_use]
+    pub const fn reduced_motion(&self) -> bool {
+        self.host.reduced_motion
+    }
+
+    /// How many pixels a logical one takes on the sharpest of the program's
+    /// screens, for a view that makes a picture as large as it is shown. `1`
+    /// where the host has not said.
+    #[must_use]
+    pub const fn scale(&self) -> f32 {
+        self.host.scale
+    }
+
+    /// Whether the keyboard is the view's, for one that shows it: a caret that
+    /// is filled, a ring (RFC-0069 §10c).
+    #[must_use]
+    pub const fn focused(&self) -> bool {
+        self.host.focused
+    }
+
+    /// Takes what the view raised, in order.
+    pub(crate) fn take_raised(&mut self) -> Vec<super::Raised> {
+        std::mem::take(&mut self.raised)
     }
 
     /// Overrides the external-texture backend support probed for this frame.
@@ -711,6 +912,16 @@ impl<'frame> RenderCtx<'frame> {
         support: Option<&std::sync::Arc<super::external::ExternalSupport>>,
     ) {
         self.external_support = support.map(std::sync::Arc::clone);
+    }
+
+    /// What this device can import, once it is known (RFC-0069 §10b).
+    ///
+    /// A view that takes buffers from other programs tells them which formats
+    /// to make from here. It is `None` in a frame that no device will draw.
+    #[cfg(feature = "external-textures")]
+    #[must_use]
+    pub fn external_support(&self) -> Option<&super::external::ExternalSupport> {
+        self.external_support.as_deref()
     }
 
     #[cfg(feature = "external-textures")]
@@ -1014,8 +1225,26 @@ impl<'frame> RenderCtx<'frame> {
                 view: self.view,
                 key,
                 rect,
-                pixels: pixels.into(),
+                pixels: std::sync::Arc::new(pixels.into()),
             },
+        });
+    }
+
+    /// Has `take` called with what the window shows, once the frame that `when` says is
+    /// drawn and the GPU has given a copy of it.
+    ///
+    /// The copy is of all of the window, with what is over the view too, and without
+    /// the views of the platform that are over it. It is called on a thread that waits
+    /// for the GPU, and is dropped without a call if the GPU is lost. A view that asks
+    /// between frames [wakes](super::Wake) itself first.
+    pub fn capture(
+        &mut self,
+        when: super::CaptureWhen,
+        take: impl FnOnce(super::Captured<'_>) + Send + 'static,
+    ) {
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::Capture(super::capture::CaptureRequest::new(when, take)),
         });
     }
 
@@ -1053,6 +1282,44 @@ impl<'frame> RenderCtx<'frame> {
                 dest.rect, uv,
             )],
         );
+        self.batches.set_last_texture(PersistentTextureId {
+            view: self.view,
+            key: texture.key(),
+        });
+    }
+
+    /// Draws a part of `texture` into `dest`, as `draw` says.
+    ///
+    /// What [`draw_texture`](Self::draw_texture) does for a picture, this does
+    /// for a surface that another program drew: which part of it is shown, how
+    /// its fourth byte is read, and the corners it is cut to.
+    pub fn draw_texture_part(
+        &mut self,
+        texture: PersistentTexture,
+        dest: Layout,
+        draw: &TextureDraw,
+    ) {
+        if draw.opacity <= 0.0 || dest.width() <= 0.0 || dest.height() <= 0.0 {
+            return;
+        }
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::Touch {
+                view: self.view,
+                key: texture.key(),
+            },
+        });
+        let [u, v, across, down] = draw.source;
+        let mut quad =
+            crate::encoder::texture_quad::TextureQuadInstance::new(dest.rect, [across, down, u, v])
+                .painted(draw.opacity.min(1.0), draw.alpha);
+        if let Some((rect, radii)) = draw.cut {
+            quad = quad.cut_to(rect, radii);
+        }
+        let handle = self.pipeline::<crate::encoder::texture_quad::TextureQuadPipeline>();
+        // Inside its own rectangle, which says where the batch is: what is beside
+        // it then needs no layer of its own.
+        self.clip(ClipShape::Rect(dest.rect), |cx| cx.emit(handle, &[quad]));
         self.batches.set_last_texture(PersistentTextureId {
             view: self.view,
             key: texture.key(),
@@ -1106,6 +1373,10 @@ impl<'frame> RenderCtx<'frame> {
                 dest.rect,
                 // The texture is the frame's own size, so it fills `dest`.
                 [1.0, 1.0, 0.0, 0.0],
+            )
+            .painted(
+                1.0,
+                crate::encoder::texture_quad::TextureAlpha::Premultiplied,
             )],
         );
         self.batches.set_last_texture(PersistentTextureId {
@@ -1169,6 +1440,69 @@ impl<'frame> RenderCtx<'frame> {
         self.repaint
     }
 
+    /// Writes `text` on one line, its top left corner at `at`, in the space
+    /// [`Layout`] is in.
+    ///
+    /// Shaped and drawn as a `Text` is, by the same pipeline, and kept between
+    /// frames by it: a line that says what it said costs no shaping. It is cut
+    /// at the view's box, and lies over everything the view emits, whatever the
+    /// order of the calls.
+    pub fn text(&mut self, at: [f32; 2], text: &str, style: TextStyle<'_>) {
+        let Some(writing) = &mut self.writing else {
+            return;
+        };
+        if text.is_empty() || style.color[3] <= 0.0 {
+            return;
+        }
+        let mut buffer = writing.spare.pop().unwrap_or_default();
+        buffer.push_str(text);
+        writing.lines.push(crate::frame::TextLine {
+            x: at[0],
+            y: at[1],
+            text: buffer,
+            font_size: style.size,
+            weight: style.weight,
+            family: style.family.map(std::sync::Arc::clone),
+            variations: None,
+            spacing: crate::text::TypeSpacing::default(),
+            color: style.color,
+            align: crate::frame::TextAlign::Start,
+            max_lines: 0,
+            ellipsis: false,
+            dirty: true,
+        });
+    }
+
+    /// How wide and how tall `text` is when [`text`](Self::text) writes it in
+    /// `style`, in logical pixels.
+    ///
+    /// Measured with the fonts the line is drawn in, and remembered. A host
+    /// with no fonts at hand, such as a test, is given a guess.
+    #[must_use]
+    pub fn measure_text(&self, text: &str, style: TextStyle<'_>) -> (f32, f32) {
+        let Some(measurer) = self.writing.as_ref().and_then(|w| w.measurer) else {
+            #[allow(clippy::cast_precision_loss)]
+            let letters = text.chars().count() as f32;
+            return (letters * style.size * 0.6, style.size * 1.2);
+        };
+        measurer
+            .borrow_mut()
+            .get_or_insert_with(crate::text::TextMeasurer::new)
+            .measure_wrapped(
+                text,
+                style.size,
+                None,
+                style.weight,
+                style.family.map(AsRef::as_ref),
+            )
+    }
+
+    /// Tells the element that `event`, one of its `#[event]`s, happened, with
+    /// `value`. Its handler runs once this frame is drawn.
+    pub fn raise(&mut self, event: &'static str, value: crate::bridge::HostValue) {
+        self.raised.push(super::Raised { event, value });
+    }
+
     /// Places the input method's candidate window at `rect` (RFC-0069 §10c).
     ///
     /// `rect` is in the view's own logical pixels, the space
@@ -1185,6 +1519,22 @@ impl<'frame> RenderCtx<'frame> {
     #[must_use]
     pub const fn ime_area(&self) -> Option<[f32; 4]> {
         self.ime_area
+    }
+
+    /// Sets the cursor shown while the pointer is over this view, from this frame on
+    /// (RFC-0073 §4).
+    ///
+    /// [`EventCtx::set_cursor`](super::EventCtx::set_cursor) answers what the pointer
+    /// does. This is for a cursor that changes under a pointer that is still, as when
+    /// what the view shows begins to work on something.
+    pub const fn set_cursor(&mut self, icon: crate::platform::CursorIcon) {
+        self.cursor = Some(icon);
+    }
+
+    /// The cursor this view set in this frame, if it did.
+    #[must_use]
+    pub const fn cursor(&self) -> Option<crate::platform::CursorIcon> {
+        self.cursor
     }
 
     /// The draw-order depth this view's emissions carry.
@@ -1403,7 +1753,7 @@ mod tests {
             view,
             key,
             rect: (1, 2, 3, 4),
-            pixels: vec![5; 3 * 4 * 4],
+            pixels: std::sync::Arc::new(vec![5; 3 * 4 * 4]),
         };
         match write.carried_over() {
             Some(OwnedTextureSource::Write {
@@ -1413,7 +1763,7 @@ mod tests {
                 pixels,
             }) => {
                 assert_eq!((v, k, rect), (view, key, (1, 2, 3, 4)));
-                assert_eq!(pixels, vec![5; 3 * 4 * 4], "the pixels moved, not aliased");
+                assert_eq!(*pixels, vec![5; 3 * 4 * 4]);
             }
             _ => panic!("a write the frame never rendered is owed to the next one"),
         }

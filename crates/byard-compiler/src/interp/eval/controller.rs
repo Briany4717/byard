@@ -770,7 +770,7 @@ impl Interpreter {
             dispatcher
                 .registry()
                 .get(controller)
-                .map(|c| c.stream_methods().contains(&method.as_str()))
+                .map(|c| c.is_stream_method(method.as_str()))
         } else {
             self.bridge
                 .declared_streams
@@ -975,10 +975,10 @@ impl Interpreter {
             let controller = dispatcher.registry().get(call.controller);
             let is_stream = controller
                 .as_ref()
-                .is_some_and(|c| c.stream_methods().contains(&call.method.as_str()));
+                .is_some_and(|c| c.is_stream_method(&call.method));
             let latest = controller
                 .as_ref()
-                .is_some_and(|c| c.latest_methods().contains(&call.method.as_str()));
+                .is_some_and(|c| c.is_latest_method(&call.method));
             // A stream has no end to run to: one that its scope could not cancel
             // would go on for as long as the app does.
             let complete = !is_stream

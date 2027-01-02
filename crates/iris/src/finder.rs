@@ -14,11 +14,13 @@ pub mod locations;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::plugins::Plugins;
 use crate::settings::Settings;
 use crate::source::{self, CodeLine};
+use crate::words::{self, Arg, Language};
 use fuzzy::Matcher;
 use index::{Entry, Index, Kind};
 use locations::Locations;
@@ -98,6 +100,8 @@ struct Inner {
     settings: OnceLock<Arc<Settings>>,
     /// What adds languages and actions, once it is told.
     plugins: OnceLock<Arc<Plugins>>,
+    /// Whether Iris speaks Spanish, once it is told.
+    is_spanish: OnceLock<Arc<AtomicBool>>,
 }
 
 impl Finder {
@@ -110,6 +114,7 @@ impl Finder {
                 locations,
                 settings: OnceLock::new(),
                 plugins: OnceLock::new(),
+                is_spanish: OnceLock::new(),
             }),
         }
     }
@@ -125,6 +130,24 @@ impl Finder {
         // Told once, when Iris is put together.
         let _ = self.inner.settings.set(settings);
         let _ = self.inner.plugins.set(plugins);
+    }
+
+    /// Follows the shared language flag from now on.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        let _ = self.inner.is_spanish.set(is_spanish);
+    }
+
+    fn language(&self) -> Language {
+        if self
+            .inner
+            .is_spanish
+            .get()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            Language::Es
+        } else {
+            Language::En
+        }
     }
 
     fn plugins(&self) -> Arc<Plugins> {
@@ -153,15 +176,16 @@ impl Finder {
         let settings = self.inner.settings.get();
         let prefs = settings.map_or_else(Arc::default, |s| s.prefs());
         let plugins = self.plugins();
+        let lang = self.language();
         // Looked at with the lock let go: the check reads the disk.
         let held = self.lock().as_ref().map(Arc::clone);
         if let Some(index) = held {
-            let follows = index.root() == root && index.follows(&prefs, &plugins);
+            let follows = index.root() == root && index.follows(&prefs, &plugins, lang);
             if follows && (!fresh || index.is_current(root)) {
                 return index;
             }
         }
-        let made = Arc::new(Index::read(root, prefs, &plugins));
+        let made = Arc::new(Index::read(root, prefs, &plugins, lang));
         *self.lock() = Some(Arc::clone(&made));
         made
     }
@@ -192,10 +216,11 @@ impl Finder {
     fn search(&self, root: String, query: String, tab: String) -> Vec<Found> {
         let index = self.index(Path::new(&root), false);
         let only = Kind::of_tab(&tab);
+        let lang = self.language();
         if query.trim().is_empty() {
-            return unsearched(&index, only, &self.inner.locations.files(&root));
+            return unsearched(&index, only, &self.inner.locations.files(&root), lang);
         }
-        ranked(index.entries(), &query, only)
+        ranked_in(index.entries(), &query, only, lang)
     }
 
     /// Notes that the caret is at `line` and `column` of `file` in the
@@ -224,6 +249,7 @@ impl Finder {
         let mut sources: HashMap<&str, Option<source::Source>> = HashMap::new();
         let mut out = Vec::with_capacity(places.len());
         let plugins = self.plugins();
+        let lang = self.language();
         for place in &places {
             let read = sources
                 .entry(place.file.as_str())
@@ -250,7 +276,7 @@ impl Finder {
                 column: i64::from(place.column),
                 edited: place.edited,
                 view: read.lines[at - 1].view.clone(),
-                ago: ago(now.saturating_sub(place.at)),
+                ago: ago(lang, now.saturating_sub(place.at)),
                 lines: read.lines[from..to].to_vec(),
             });
         }
@@ -263,6 +289,14 @@ impl Finder {
 /// best.
 #[must_use]
 pub fn ranked(entries: &[Entry], query: &str, only: Option<Kind>) -> Vec<Found> {
+    ranked_in(entries, query, only, Language::En)
+}
+
+/// `entries` ranked against `query` in `lang`, of the kind `only` or, for All,
+/// the best few of each kind under a heading, the kinds in the order of their
+/// best.
+#[must_use]
+pub fn ranked_in(entries: &[Entry], query: &str, only: Option<Kind>, lang: Language) -> Vec<Found> {
     let mut matcher = Matcher::new(query);
     let mut scored: Vec<(i32, usize)> = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
@@ -316,7 +350,7 @@ pub fn ranked(entries: &[Entry], query: &str, only: Option<Kind>) -> Vec<Found> 
                 None => parts(&entry.name, &[]),
             };
             let heading = if only.is_none() && previous != Some(entry.kind) {
-                entry.kind.heading().to_string()
+                String::from(entry.kind.heading_in(lang))
             } else {
                 String::new()
             };
@@ -328,7 +362,7 @@ pub fn ranked(entries: &[Entry], query: &str, only: Option<Kind>) -> Vec<Found> 
 
 /// What an empty query lists: in All and Files, the files the caret was in
 /// last; then the tab's things in the index's order.
-fn unsearched(index: &Index, only: Option<Kind>, recent: &[String]) -> Vec<Found> {
+fn unsearched(index: &Index, only: Option<Kind>, recent: &[String], lang: Language) -> Vec<Found> {
     let entries = index.entries();
     let mut out: Vec<Found> = Vec::new();
     if matches!(only, None | Some(Kind::File)) {
@@ -338,7 +372,7 @@ fn unsearched(index: &Index, only: Option<Kind>, recent: &[String]) -> Vec<Found
                 .find(|e| e.kind == Kind::File && &e.file == file)
             {
                 let heading = if out.is_empty() {
-                    "Recent files".to_string()
+                    String::from(words::tr(lang, "Recent files"))
                 } else {
                     String::new()
                 };
@@ -394,24 +428,35 @@ pub fn parts(name: &str, places: &[usize]) -> Vec<Part> {
 }
 
 /// `seconds` ago, as a person says it.
-fn ago(seconds: u64) -> String {
+fn ago(lang: Language, seconds: u64) -> String {
     match seconds {
-        0..60 => "just now".to_string(),
-        60..3600 => format!("{} min ago", seconds / 60),
+        0..60 => String::from(words::tr(lang, "just now")),
+        60..3600 => {
+            let minutes = seconds / 60;
+            if minutes == 1 {
+                String::from(words::tr(lang, "1 min ago"))
+            } else {
+                words::say(
+                    lang,
+                    "{minutes} min ago",
+                    &[("minutes", Arg::from(minutes))],
+                )
+            }
+        }
         3600..86_400 => {
             let hours = seconds / 3600;
             if hours == 1 {
-                "an hour ago".to_string()
+                String::from(words::tr(lang, "an hour ago"))
             } else {
-                format!("{hours} hours ago")
+                words::say(lang, "{hours} hours ago", &[("hours", Arg::from(hours))])
             }
         }
         _ => {
             let days = seconds / 86_400;
             if days == 1 {
-                "yesterday".to_string()
+                String::from(words::tr(lang, "yesterday"))
             } else {
-                format!("{days} days ago")
+                words::say(lang, "{days} days ago", &[("days", Arg::from(days))])
             }
         }
     }
@@ -482,10 +527,11 @@ mod tests {
 
     #[test]
     fn a_time_is_said_as_a_person_says_it() {
-        assert_eq!(ago(5), "just now");
-        assert_eq!(ago(300), "5 min ago");
-        assert_eq!(ago(3700), "an hour ago");
-        assert_eq!(ago(90_000), "yesterday");
-        assert_eq!(ago(3 * 86_400), "3 days ago");
+        assert_eq!(ago(Language::En, 5), "just now");
+        assert_eq!(ago(Language::En, 60), "1 min ago");
+        assert_eq!(ago(Language::En, 300), "5 min ago");
+        assert_eq!(ago(Language::En, 3700), "an hour ago");
+        assert_eq!(ago(Language::En, 90_000), "yesterday");
+        assert_eq!(ago(Language::En, 3 * 86_400), "3 days ago");
     }
 }

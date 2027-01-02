@@ -1,0 +1,90 @@
+// What an element draws besides its box, and where it is drawn: shadows, ramps,
+// an overlay, a ring, and a place, a size and a turn of its own. A press lands
+// where an element is moved to, and where it was laid out when it is only
+// larger or turned.
+//# tap: Moved
+//# tap: Grown
+//# window: width=420 height=900
+//# tap: Turned
+//# tap: On
+//# hover: 60 40
+//# tap: On
+View Main() {
+    var taps = 0
+    var on = false
+
+    let raised = style {
+        bg: 0xFFFFFF, radius: 12, p: 12
+        shadow: [(y: 2, blur: 6, color: 0x33000000), (0, 8, 24, -4, 0x22002244)]
+        on hover {
+            overlay: 0x14000000
+            outline: 0x3B82F6
+            outline_offset: 2
+        }
+    }
+
+    Column #[gap: 16, p: 16, align: start] {
+        Box #[..raised, tap => taps++] {
+            Text("{taps} taps")
+        }
+        Row #[gap: 12] {
+            Box #[width: 48, height: 48, radius: 8, bg: 0x3B82F6, shadow: "sm"] {}
+            Box #[width: 48, height: 48, radius: 8, bg: 0x3B82F6, shadow: on ? "lg" : "none"] {}
+            Box #[
+                width: 48,
+                height: 48,
+                shadow: (y: 4, blur: 8),
+                gradient: (angle: 90deg, from: 0xFF0000, mid: 0x00FF00, mid_pos: 0.3, to: 0x0000FF),
+            ] {}
+            Box #[
+                width: 48,
+                height: 48,
+                radius: 24,
+                border: 0x000000,
+                gradient: (
+                    kind: conic,
+                    start: -90deg,
+                    stops: [0xFF0000, 0x00FF00, 0x0000FF, 0xFF0000],
+                ),
+            ] {}
+            Box #[
+                width: 48,
+                height: 48,
+                bg: 0x101010,
+                gradient_offset: 0.25,
+                gradient: on
+                    ? (
+                        kind: radial,
+                        center: (0.2, 0.8),
+                        radius: 0.9,
+                        from: 0x80FFFFFF,
+                        to: 0x00FFFFFF,
+                    )
+                    : (stops: [0xFF0000, 0x00FF00, 0x0000FF], at: [0, 0.2, 1]),
+            ] {}
+            Box #[
+                width: 48,
+                height: 48,
+                bg: 0x101010,
+                overlay: (angle: 45deg, from: 0x80FFFFFF, to: 0x00FFFFFF),
+                outline: 0xFF0000,
+                outline_width: 3,
+                opacity: 0.5,
+            ] {}
+        }
+        Button("Moved") #[translate: (180, 0)] => taps++
+        Button("Grown") #[scale: 1.2, origin: left] => taps++
+        Row #[gap: 8, scale.x: 1.1, translate.y: 4, origin: (0, 1), p: 8, bg: 0xEEEEEE] {
+            Button("On") => on = !on
+            Toggle() #[bind: on]
+            Text("Tilted") #[rotate: 8deg, bg: 0xFFDD00]
+        }
+        Box #[rotate: on ? 20deg : -5deg, p: 12, bg: 0xDDEEFF, radius: 8, origin: top_left] {
+            Button("Turned") => taps += 10
+        }
+        Spacer()
+        Box #[width: 120, height: 40, translate: (x: 6), opacity: 0.6, shadow: "md", bg: 0xFFFFFF] {
+            Text("Seen through")
+        }
+    }
+}

@@ -1,0 +1,27 @@
+//# tap: More
+//# slide: 0 0.5
+//# tap: More
+//# slide: 0 1.0
+//# slide: 0 0.0
+let INK = 0x2E9BFF
+
+View Main() {
+    var steps = 0
+    var amount = 0.25
+    let base = steps % 2 == 0 ? INK : 0x80FF5500
+
+    Column #[bg: base.lighten(0.85)] {
+        Text("alpha") #[color: base.alpha(amount)]
+        Text("half") #[color: INK.alpha(0.5)]
+        Text("whole number") #[color: INK.alpha(1)]
+        Text("too much") #[color: INK.alpha(2.5)]
+        Text("mix") #[color: base.mix(0x00AA66, amount)]
+        Text("mix with glass") #[color: base.mix(0x20FFFFFF, 0.5)]
+        Text("lighten") #[color: base.lighten(amount)]
+        Text("darken") #[color: base.darken(amount)]
+        Text("both") #[color: base.darken(0.2).alpha(0.75)]
+        Box #[bg: INK.mix(INK, 0.4), width: 10, height: 10]
+        Slider #[bind: amount, min: 0.0, max: 1.0]
+        Button("More") => steps += 1
+    }
+}

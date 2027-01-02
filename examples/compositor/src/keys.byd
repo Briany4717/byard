@@ -1,0 +1,95 @@
+// What the keys do with the windows. They are a list, so what shows them to a person and
+// what runs them are the same.
+
+// The chord without the key that they all begin with, which is the session's.
+type KeyOf = { id: Str, keys: Str, says: Str }
+
+let windowKeys: List<KeyOf> = [
+    { id: "next", keys: "Tab", says: "Next window" },
+    { id: "before", keys: "shift+Tab", says: "Window before" },
+    { id: "close", keys: "q", says: "Close the window" },
+    { id: "hide", keys: "h", says: "Put the window away" },
+    { id: "act", keys: "Space", says: "Open what the window can do" },
+    { id: "screen", keys: "f", says: "Fill the screen" },
+    { id: "room", keys: "m", says: "Fill the room" },
+    { id: "tile", keys: "t", says: "Split the screen, or float" },
+    { id: "stage", keys: "g", says: "Keep the others at a side" },
+    { id: "all", keys: "o", says: "See all the windows" },
+    { id: "promote", keys: "Enter", says: "Give the window the largest part" },
+    { id: "loosen", keys: "v", says: "Float this window alone" },
+    { id: "raise", keys: "p", says: "Keep the window over the others" },
+    { id: "turn", keys: "r", says: "Turn the split" },
+    { id: "even", keys: "e", says: "Give all the same room" },
+    { id: "go left", keys: "Left", says: "Window at the left" },
+    { id: "go right", keys: "Right", says: "Window at the right" },
+    { id: "go up", keys: "Up", says: "Window over this one" },
+    { id: "go down", keys: "Down", says: "Window under this one" },
+    { id: "take left", keys: "shift+Left", says: "Take the window to the left" },
+    { id: "take right", keys: "shift+Right", says: "Take the window to the right" },
+    { id: "take up", keys: "shift+Up", says: "Take the window up" },
+    { id: "take down", keys: "shift+Down", says: "Take the window down" },
+    { id: "desk next", keys: "ctrl+Right", says: "Next desktop" },
+    { id: "desk before", keys: "ctrl+Left", says: "Desktop before" },
+    { id: "desk new", keys: "n", says: "New desktop" },
+]
+
+View WindowKeys() {
+    for k in windowKeys key k.id { OneKey(k: k) }
+    for n in [1, 2, 3, 4, 5, 6, 7, 8, 9] key n { DeskKeys(n: n) }
+}
+
+private View OneKey(k: KeyOf) {
+    inject Space as space
+    inject ClientWindows as windows
+
+    let id = space.panes.find(p => p.active)?.id ?? 0
+    let failed = (why: Str) => space.failed = why
+    let share = (how: Str) => windows.share(space.sharing == how ? "float" : how)
+        err e => failed(e.message)
+
+    shortcut "alt+q" #[keys: "{space.own}+{k.keys}"] => match k.id {
+        "next" => windows.next(false)
+        "before" => windows.next(true)
+        "close" => windows.close(id)
+        "hide" => windows.hide(id)
+        "act" => space.acting = space.acting == id ? 0 : id
+        "screen" => windows.fill(id, "screen") err e => failed(e.message)
+        "room" => windows.fill(id, "room") err e => failed(e.message)
+        "tile" => share("tile")
+        "stage" => share("stage")
+        "all" => windows.spread(!space.spread)
+        "promote" => windows.promote(id)
+        "loosen" => windows.loosen(id)
+        "raise" => windows.raise(id)
+        "turn" => windows.turn(id)
+        "even" => windows.even()
+        "go left" => windows.goTo("left") err e => failed(e.message)
+        "go right" => windows.goTo("right") err e => failed(e.message)
+        "go up" => windows.goTo("up") err e => failed(e.message)
+        "go down" => windows.goTo("down") err e => failed(e.message)
+        "take left" => windows.shift(id, "left") err e => failed(e.message)
+        "take right" => windows.shift(id, "right") err e => failed(e.message)
+        "take up" => windows.shift(id, "up") err e => failed(e.message)
+        "take down" => windows.shift(id, "down") err e => failed(e.message)
+        "desk next" => windows.step(false)
+        "desk before" => windows.step(true)
+        "desk new" => windows.addSpace("")
+        else => {}
+    }
+}
+
+// A desktop by its number: to go to it, and to send the window there.
+private View DeskKeys(n: Int) {
+    inject Space as space
+    inject ClientWindows as windows
+
+    let active = space.panes.find(p => p.active)
+    let front = active?.screen ?? space.desks.first()?.screen ?? ""
+    let to = space.desks.find(d => d.screen == front && d.place == n)?.id ?? 0
+    let id = active?.id ?? 0
+
+    shortcut "alt+1" #[keys: "{space.own}+{n}", enabled: to != 0] =>
+        windows.go(to) err e => space.failed = e.message
+    shortcut "alt+shift+1" #[keys: "{space.own}+shift+{n}", enabled: to != 0] =>
+        windows.send(id, to) err e => space.failed = e.message
+}

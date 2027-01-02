@@ -209,7 +209,7 @@ View LookRow(look: Look, tried: Bool, worn: Bool, on_tap: Fn() = {}) {
         bg: tried ? t.toneIn : t.over.alpha(0.0),
         cursor: pointer,
         a11y_role: radio,
-        a11y_label: "{look.name}, {look.dark ? "dark" : "light"}",
+        a11y_label: look.dark ? "{look.name}, dark" : "{look.name}, light",
         a11y_checked: worn,
         a11y_selected: tried,
         tap => on_tap(),

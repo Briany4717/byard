@@ -1,0 +1,39 @@
+// Text counted, cut and searched by what a reader sees as one character.
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+//# tap: Next
+let samples = [
+    "hello",
+    "éa",
+    "🇲🇽🇪🇸🇺x",
+    "👨‍👩‍👧‍👦!",
+    "각각",
+    "क्षि नमस्ते",
+    "กำแพง",
+    "a‍b",
+    "நி",
+    "👍🏽1️⃣z",
+    "؀1x",
+    "ᄀᄀ가",
+    "",
+]
+
+View Main() {
+    var at = 0
+    let s = samples[at] ?? ""
+    Column {
+        Text("{s.len} {s.slice(1)} {s.slice(0, 2)} {s.slice(-3, 1)} {s.slice(2, 1)}")
+        Text("{s.split("").join("|")} {s.split("").len}")
+        Text("{s.indexOf("x")} {s.indexOf("a")} {s.indexOf("1")} {s.indexOf("")}")
+        Button("Next") => at += 1
+    }
+}

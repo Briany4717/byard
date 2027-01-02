@@ -148,6 +148,117 @@ pub fn to_rgba(hex: i64, alpha_byte: bool) -> [f32; 4] {
     }
 }
 
+/// What marks a packed colour as one with an alpha byte, whatever that is: the
+/// bit above `0xAARRGGBB`, which tells `0x00FFFFFF` from `0xFFFFFF`.
+pub const ALPHA_TAG: i64 = 1 << 32;
+
+/// Whether a packed colour carries an alpha byte: it is tagged as one that does
+/// ([`ALPHA_TAG`]) or, when no literal wrote it, is above `0xFFFFFF`.
+#[must_use]
+pub fn has_alpha(hex: i64) -> bool {
+    #[allow(clippy::cast_sign_loss)]
+    let magnitude = (hex as u64) & 0xFFFF_FFFF;
+    hex & ALPHA_TAG != 0 || magnitude > 0x00FF_FFFF
+}
+
+/// Linear sRGB as `OKLab` `[L, a, b]`, where equal steps look equal.
+#[must_use]
+#[allow(clippy::many_single_char_names)] // standard colour-space notation
+pub fn oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
+    // Björn Ottosson's linear-sRGB → OKLab.
+    let l = 0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b;
+    let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
+    let s = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
+    let (l_, m_, s_) = (l.cbrt(), m.cbrt(), s.cbrt());
+    [
+        0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
+        1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
+        0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_,
+    ]
+}
+
+/// `OKLab` as linear sRGB, unclamped: a spring can overshoot a channel out of
+/// gamut, and what to do then is the caller's.
+#[must_use]
+#[allow(clippy::many_single_char_names)] // standard colour-space notation
+pub fn from_oklab([big_l, a, b]: [f32; 3]) -> [f32; 3] {
+    let l_ = big_l + 0.396_337_78 * a + 0.215_803_76 * b;
+    let m_ = big_l - 0.105_561_346 * a - 0.063_854_17 * b;
+    let s_ = big_l - 0.089_484_18 * a - 1.291_485_5 * b;
+    let (l, m, s) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    [
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
+        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+    ]
+}
+
+/// The four channels a packed colour moves by: `OKLab` **premultiplied by alpha**,
+/// then alpha as `0..=1` (RFC-0010 A3, RFC-0057 §2).
+///
+/// Premultiplied, so a fade from or to a translucent colour keeps the other
+/// end's hue the whole way: halfway from `0x00000000` to `0xFF5B8DEF` is half
+/// of the blue, not a darker colour that is turning blue.
+#[must_use]
+pub fn channels(hex: i64) -> [f32; 4] {
+    let [red, green, blue, alpha] = to_rgba(hex, has_alpha(hex));
+    let [l, a, b] = oklab([red, green, blue]);
+    [l * alpha, a * alpha, b * alpha, alpha]
+}
+
+/// The packed colour of four [`channels`], tagged as one with alpha so that one
+/// that has faded to nothing is not read as an opaque one.
+#[must_use]
+pub fn from_channels(channels: [f32; 4]) -> i64 {
+    let alpha = channels[3];
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    let alpha_byte = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    // Nothing is visible below half a step of alpha, and the colour of nothing
+    // is undefined: the division below would amplify noise.
+    let rgb = if alpha_byte == 0 {
+        0
+    } else {
+        #[allow(clippy::cast_possible_truncation)]
+        let byte = |c: f32| (linear_to_srgb(c).clamp(0.0, 1.0) * 255.0).round() as i64;
+        let lab = [channels[0], channels[1], channels[2]].map(|c| c / alpha);
+        let [r, g, b] = from_oklab(lab);
+        (byte(r) << 16) | (byte(g) << 8) | byte(b)
+    };
+    ALPHA_TAG | (i64::from(alpha_byte) << 24) | rgb
+}
+
+/// The packed colour `t` of the way from one to another, as a fade between
+/// them goes.
+#[must_use]
+pub fn mix(from: i64, to: i64, t: f32) -> i64 {
+    let (from, to) = (channels(from), channels(to));
+    from_channels(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t))
+}
+
+/// [`mix`] of two linear straight-alpha colours, without going through bytes.
+/// What an overshooting spring takes out of gamut is clamped.
+#[must_use]
+pub fn mix_linear(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
+    if t <= 0.0 {
+        return from;
+    }
+    if (t - 1.0).abs() < f32::EPSILON {
+        return to;
+    }
+    let premultiplied = |c: [f32; 4]| {
+        let [l, a, b] = oklab([c[0], c[1], c[2]]);
+        [l * c[3], a * c[3], b * c[3], c[3]]
+    };
+    let (from, to) = (premultiplied(from), premultiplied(to));
+    let mixed: [f32; 4] = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t);
+    if mixed[3] <= 1e-6 {
+        return [0.0; 4];
+    }
+    let lab = [mixed[0], mixed[1], mixed[2]].map(|c| c / mixed[3]);
+    let [r, g, b] = from_oklab(lab).map(|c| c.clamp(0.0, 1.0));
+    [r, g, b, mixed[3].clamp(0.0, 1.0)]
+}
+
 /// The colour a package widget writes: `0xRRGGBB` opaque, `0xAARRGGBB` with an
 /// alpha byte, decoded to the linear RGBA the engine paints in (RFC-0039).
 ///

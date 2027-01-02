@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde_json::{Value, json};
 
+use crate::words::{self, Language};
+
 /// How long the program may take to end by itself.
 const TO_END: Duration = Duration::from_millis(1500);
 /// How many of the last lines it writes as errors are kept.
@@ -35,6 +37,7 @@ pub(super) struct Wire {
     waiting: Mutex<HashMap<i64, Answer>>,
     child: Mutex<Option<Child>>,
     said: Mutex<VecDeque<String>>,
+    lang: Language,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -44,6 +47,7 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Wire {
     /// Starts `command`. `hears` is called on the thread that reads it.
     pub(super) fn start(
+        lang: Language,
         mut command: Command,
         mut hears: impl FnMut(Told) + Send + 'static,
     ) -> std::io::Result<Arc<Self>> {
@@ -61,9 +65,10 @@ impl Wire {
             waiting: Mutex::default(),
             child: Mutex::new(Some(child)),
             said: Mutex::default(),
+            lang,
         });
         let (Some(stdin), Some(stdout), Some(stderr)) = streams else {
-            return Err(std::io::Error::other("it has no streams"));
+            return Err(std::io::Error::other(words::tr(lang, "it has no streams")));
         };
         let thread = |of: &str| std::thread::Builder::new().name(format!("debugger {of}"));
         thread("writer").spawn(move || write(stdin, &to_write))?;
@@ -127,7 +132,7 @@ impl Wire {
                 answer(if message["success"] == true {
                     Ok(message["body"].take())
                 } else {
-                    Err(why_not(&message))
+                    Err(why_not(self.lang, &message))
                 });
                 None
             }
@@ -159,7 +164,7 @@ impl Wire {
         }
         let waiting = std::mem::take(&mut *lock(&self.waiting));
         for answer in waiting.into_values() {
-            answer(Err("the debugger ended".to_owned()));
+            answer(Err(words::tr(self.lang, "the debugger ended").to_owned()));
         }
         lock(&self.said).make_contiguous().join("\n")
     }
@@ -193,12 +198,12 @@ impl Drop for Wire {
 }
 
 /// What a request that failed says of it.
-fn why_not(message: &Value) -> String {
+fn why_not(lang: Language, message: &Value) -> String {
     let error = &message["body"]["error"];
     let format = error["format"].as_str().filter(|f| !f.is_empty());
     let mut said = format
         .or_else(|| message["message"].as_str())
-        .unwrap_or("it cannot be done")
+        .unwrap_or_else(|| words::tr(lang, "it cannot be done"))
         .to_owned();
     // Its text has places for what is beside it.
     for (name, value) in error["variables"].as_object().into_iter().flatten() {
@@ -290,7 +295,10 @@ mod tests {
     fn a_failure_says_why() {
         let error = json!({ "format": "no {what} here", "variables": { "what": "file" } });
         let message = json!({ "message": "short", "body": { "error": error } });
-        assert_eq!(why_not(&message), "no file here");
-        assert_eq!(why_not(&json!({ "message": "short" })), "short");
+        assert_eq!(why_not(Language::En, &message), "no file here");
+        assert_eq!(
+            why_not(Language::En, &json!({ "message": "short" })),
+            "short"
+        );
     }
 }

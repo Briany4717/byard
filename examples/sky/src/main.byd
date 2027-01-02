@@ -90,7 +90,7 @@ View Main() {
     // How far through the night it is, from 0 to 1.
     var at = 0.375
 
-    let minutes = (at / tick).round() * 10
+    let minutes = ((at / tick).round() ?? 0) * 10
     let up = stars.filter(s => s.alt > 0.0)
     let sel = stars.filter(s => s.name == picked).get(0)
     let lines = (guides[guide] ?? { name: "", lines: [] }).lines

@@ -1,0 +1,9 @@
+[project]
+name = "project_fonts"
+entry = "main.byd"
+
+[dependencies]
+kit = { path = "../../../examples/assets" }
+
+[theme]
+extends = "kit"

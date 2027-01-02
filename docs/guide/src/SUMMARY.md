@@ -7,6 +7,7 @@
 - [Install and first run](getting-started.md)
 - [The dev loop](dev-loop.md)
 - [Designing and inspecting with Iris](iris.md)
+- [Drawing with Estela](estela.md)
 
 # Learn
 
@@ -51,6 +52,7 @@
 
 - [Packages](packages.md)
 - [Shipping](shipping.md)
+- [Stability and operations](stability-and-operations.md)
 - [The web](web.md)
 
 # Reference

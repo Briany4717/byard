@@ -75,6 +75,36 @@ pub(super) fn collect_pools(nodes: &[RenderNode], out: &mut Vec<usize>) {
     }
 }
 
+/// A layout node in the order the walk that paints reads them, a parent before its
+/// children, and how many of these its subtree takes, itself included.
+///
+/// The build is what knows how many: a list that builds only the rows in view, a menu the
+/// system draws or a screen on its way out are not what their elements would add up to. A
+/// walk that leaves a subtree out goes on right after it by this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FlatNode {
+    pub(super) id: byard_core::atlas::layout::AtlasNodeId,
+    len: u32,
+}
+
+impl FlatNode {
+    fn leaf(id: byard_core::atlas::layout::AtlasNodeId) -> Self {
+        Self { id, len: 1 }
+    }
+
+    /// Puts `id` before its children, which are what was built `from` there on. The
+    /// atlas makes a parent last, and paint reads it first.
+    fn enclose(flat: &mut Vec<Self>, from: usize, id: byard_core::atlas::layout::AtlasNodeId) {
+        let len = u32::try_from(flat.len() - from + 1).unwrap_or(u32::MAX);
+        flat.insert(from, Self { id, len });
+    }
+
+    /// Where what comes after it is, when it is `at`.
+    pub(super) fn after(self, at: usize) -> usize {
+        at + self.len as usize
+    }
+}
+
 /// One concrete node produced by expanding `when`/`for`, and the animation slot
 /// it belongs to (RFC-0025).
 ///
@@ -284,10 +314,10 @@ pub(super) struct RetainedLayout {
     /// `render`) because the retained path **must reuse the stored ids**:
     /// `next_target_index()` is `nodes_by_index.len()`, so re-deriving them
     /// would silently reassign every id.
-    pub(super) flat_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
+    pub(super) flat_ids: Vec<FlatNode>,
     /// Empty storage for the next walk. The last successful sequence must
     /// remain available until the retained build has been checked.
-    pub(super) spare_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
+    pub(super) spare_ids: Vec<FlatNode>,
     /// One empty buffer for wide containers. Inline children never take it.
     pub(super) spare_children: Vec<byard_core::atlas::layout::AtlasNodeId>,
     /// Viewport of the last successful build, a resize forces a rebuild.
@@ -457,24 +487,31 @@ fn has_leave_block(nodes: &[RenderNode], pools: &Pools<'_>) -> bool {
 }
 
 /// Whether a view lowered in `nodes`, or in the branches and rows under them,
-/// has a `var` of its own, or a navigation its history.
-fn holds_state(nodes: &[RenderNode], pools: &Pools<'_>) -> bool {
+/// has local state, including a controlled slider’s pending value.
+fn holds_state(nodes: &[RenderNode], app: &Interpreter) -> bool {
     nodes.iter().any(|n| match n {
         RenderNode::Owned(owned) => owned.has_state(),
         RenderNode::Nav { .. } => true,
+        // A slider remembers the last value proposed until the source
+        // changes. A new mount starts from the source, even for the same key.
+        RenderNode::Box {
+            name,
+            bound_sig: Some(sig),
+            ..
+        } if name.as_str() == "Slider" && app.controlled.contains_key(sig) => true,
         RenderNode::Box { children, .. } | RenderNode::Overlay { children, .. } => {
-            holds_state(children, pools)
+            holds_state(children, app)
         }
-        RenderNode::When { pool, .. } => pools.whens.get(*pool).is_some_and(|p| {
+        RenderNode::When { pool, .. } => app.when_pools.get(*pool).is_some_and(|p| {
             [&p.then, &p.els]
                 .into_iter()
                 .flatten()
-                .any(|b| holds_state(b, pools))
+                .any(|b| holds_state(b, app))
         }),
-        RenderNode::For { pool, .. } => pools
-            .fors
+        RenderNode::For { pool, .. } => app
+            .for_pools
             .get(*pool)
-            .is_some_and(|p| p.bodies.iter().any(|b| holds_state(b, pools))),
+            .is_some_and(|p| p.bodies.iter().any(|b| holds_state(b, app))),
         _ => false,
     })
 }
@@ -510,7 +547,7 @@ impl Interpreter {
         tree: &'a [RenderNode],
         pools: Pools<'a>,
         viewport: (f32, f32),
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
         overlays: &[(&'a RenderNode, AnimSlot)],
         overlay_layouts: &mut Vec<OverlayLayout<'a>>,
     ) -> Option<(
@@ -539,7 +576,7 @@ impl Interpreter {
         pools: Pools<'a>,
         viewport: (f32, f32),
         root_size: (Option<f32>, Option<f32>),
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
         overlays: &[(&'a RenderNode, AnimSlot)],
         overlay_layouts: &mut Vec<OverlayLayout<'a>>,
     ) -> Option<(
@@ -614,9 +651,9 @@ impl Interpreter {
     /// (RFC-0018 structural reactivity): a `When` expands to its taken branch
     /// (condition re-read live), a `For` to its live pooled bodies, recursively.
     /// A concrete node (`Box`/`Text`/…) passes through unchanged, its *own*
-    /// children are expanded when it is built/walked, not here. Build, paint,
-    /// `flat_len`, and overlay collection all funnel through this one function, so
-    /// they agree on the exact node sequence and the flat-id cursor stays aligned.
+    /// children are expanded when it is built/walked, not here. Build, paint
+    /// and overlay collection all funnel through this one function, so they agree on
+    /// the exact node sequence and the flat-id cursor stays aligned.
     pub(super) fn expand_concrete<'a>(
         &self,
         nodes: &'a [RenderNode],
@@ -1121,7 +1158,11 @@ impl Interpreter {
                 RenderNode::For { pool, list } => {
                     self.ctx.compute_first(*list);
                     let mut items = self.changed_rows(*pool, *list);
-                    if self.for_pools[*pool].keyed.is_some() {
+                    let recycled_window = self.for_pools[*pool]
+                        .recycling
+                        .as_ref()
+                        .is_some_and(|r| r.window.is_some());
+                    if self.for_pools[*pool].keyed.is_some() && !recycled_window {
                         dirtied |= self.reconcile_keyed_for(*pool, items.as_deref_mut());
                         let live = self.for_pools[*pool].len;
                         let bodies = std::mem::take(&mut self.for_pools[*pool].bodies);
@@ -1228,7 +1269,8 @@ impl Interpreter {
                     ..
                 } => {
                     if name.as_str() == "ScrollView" {
-                        dirtied |= self.prepare_row_window(attrs, children, env_snapshot.as_ref());
+                        dirtied |=
+                            self.prepare_row_window(*uid, attrs, children, env_snapshot.as_ref());
                     }
                     let moved = self.reconcile_structure(children, depth + 1);
                     // RFC-0068 §5: a window whose own structure moved has to be
@@ -1264,7 +1306,34 @@ impl Interpreter {
         let mut start = 0;
         let rows: Cow<'_, [Value]> = match snapshot.map(Snapshot::value) {
             Some(Value::List(items)) => {
-                if let Some(w) = f.recycling.as_ref().and_then(|r| r.window) {
+                if let Some(r) = f.recycling.as_ref()
+                    && let Some(w) = r.window
+                {
+                    if let Some(unique) = r.unique_rows.as_deref() {
+                        let end = w.end.min(unique.len());
+                        let start_idx = w.start.min(end);
+                        let slice = &unique[start_idx..end];
+                        let same = f.len == slice.len()
+                            && f.item_slots.len() >= f.len
+                            && f.item_slots.iter().zip(slice.iter()).all(|(&slot, &idx)| {
+                                items
+                                    .get(idx)
+                                    .is_some_and(|item| self.ctx.row_is_current(slot, item))
+                            });
+                        if same {
+                            return None;
+                        }
+                        return Some(match snapshot {
+                            Some(Snapshot::List(list)) => slice
+                                .iter()
+                                .filter_map(|&idx| {
+                                    items.get(idx)?;
+                                    Some(Snapshot::Row(Rc::clone(list), idx))
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        });
+                    }
                     start = w.start;
                     Cow::Borrowed(&items[w.start..w.end])
                 } else {
@@ -1338,37 +1407,25 @@ impl Interpreter {
         use std::collections::{HashMap, HashSet};
         let mut dirtied = false;
         // 1. Each item's key, read in the loop's scope.
-        let (key_item, mut key_fn, key_span) = {
-            let k = self.for_pools[pool]
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state");
-            (
-                k.key_item,
-                k.key_fn.take().expect("the key is not already running"),
-                k.key_span,
-            )
+        let Some(mut keyed) = self.for_pools[pool].keyed.take() else {
+            return false;
         };
+        let Some(mut key_fn) = keyed.key_fn.take() else {
+            self.for_pools[pool].keyed = Some(keyed);
+            return false;
+        };
+        let key_item = keyed.key_item;
+        let key_span = keyed.key_span;
         let mut reprs: Vec<KeyRepr> = Vec::with_capacity(items.len());
         for it in items.iter_mut() {
             self.ctx.swap_row(key_item, it);
             reprs.push(KeyRepr::of(&key_fn(&mut self.ctx)));
             self.ctx.swap_row(key_item, it);
         }
-        self.for_pools[pool]
-            .keyed
-            .as_mut()
-            .expect("a keyed for has its key state")
-            .key_fn = Some(key_fn);
+        keyed.key_fn = Some(key_fn);
         // 2. Match them with the rows there are. A second item with a key an
         // earlier one has is not drawn.
-        let old_keys = std::mem::take(
-            &mut self.for_pools[pool]
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state")
-                .keys,
-        );
+        let mut old_keys = std::mem::take(&mut keyed.keys);
         let old_by_key: HashMap<&KeyRepr, usize> =
             old_keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
         let mut seen: HashSet<&KeyRepr> = HashSet::with_capacity(items.len());
@@ -1409,13 +1466,7 @@ impl Interpreter {
             .map(Some)
             .collect();
         let old_slots = std::mem::take(&mut f.item_slots);
-        let old_index_slots = std::mem::take(
-            &mut f
-                .keyed
-                .as_mut()
-                .expect("a keyed for has its key state")
-                .index_slots,
-        );
+        let old_index_slots = std::mem::take(&mut keyed.index_slots);
         let mut n_bodies = Vec::with_capacity(live.len());
         let mut n_scopes = Vec::with_capacity(live.len());
         let mut n_slots = Vec::with_capacity(live.len());
@@ -1424,23 +1475,22 @@ impl Interpreter {
         let mut moved = false;
         for (pos, &(old, j)) in live.iter().enumerate() {
             if let Some(o) = old {
+                let (Some(body), Some(scope)) = (bodies[o].take(), scopes[o].take()) else {
+                    continue;
+                };
                 moved |= o != pos;
-                n_bodies.push(bodies[o].take().expect("a row is kept once"));
-                n_scopes.push(scopes[o].take().expect("a row is kept once"));
+                n_bodies.push(body);
+                n_scopes.push(scope);
                 n_slots.push(old_slots[o]);
                 n_index.push(old_index_slots[o]);
             } else {
                 moved = true;
-                let (slot, index) = self.for_pools[pool]
-                    .keyed
-                    .as_mut()
-                    .and_then(|k| k.spare.pop())
-                    .unwrap_or_else(|| {
-                        (
-                            self.ctx.create_signal(Value::Unit),
-                            self.ctx.create_signal(Value::Int(0)),
-                        )
-                    });
+                let (slot, index) = keyed.spare.pop().unwrap_or_else(|| {
+                    (
+                        self.ctx.create_signal(Value::Unit),
+                        self.ctx.create_signal(Value::Int(0)),
+                    )
+                });
                 // Written before the body is lowered, so what a `var` starts
                 // from reads the item it is made for.
                 self.ctx.swap_row(slot, &mut items[j]);
@@ -1489,11 +1539,14 @@ impl Interpreter {
         }
         moved |= started_leaving || !dying.is_empty();
         for &o in leaving.iter().chain(dying.iter()) {
-            n_bodies.push(bodies[o].take().expect("a row is only in one place"));
-            n_scopes.push(scopes[o].take().expect("a row is only in one place"));
+            let (Some(body), Some(scope)) = (bodies[o].take(), scopes[o].take()) else {
+                continue;
+            };
+            n_bodies.push(body);
+            n_scopes.push(scope);
             n_slots.push(old_slots[o]);
             n_index.push(old_index_slots[o]);
-            n_keys.push(old_keys[o].clone());
+            n_keys.push(std::mem::replace(&mut old_keys[o], KeyRepr::Other));
         }
         let seq = self.frame_seq;
         let f = &mut self.for_pools[pool];
@@ -1505,11 +1558,9 @@ impl Interpreter {
         if started_leaving {
             f.leaving_since = seq;
         }
-        {
-            let k = f.keyed.as_mut().expect("a keyed for has its key state");
-            k.index_slots = n_index;
-            k.keys = n_keys;
-        }
+        keyed.index_slots = n_index;
+        keyed.keys = n_keys;
+        f.keyed = Some(keyed);
         // Each row is on screen by the place it has now.
         for (at, scopes) in f.slot_scopes.iter().enumerate() {
             self.ctx.shown_while(scopes, f.list, Shown::Row(at));
@@ -1527,10 +1578,10 @@ impl Interpreter {
             }
             let (slot, index) = {
                 let f = &self.for_pools[pool];
-                (
-                    f.item_slots[pos],
-                    f.keyed.as_ref().expect("keyed").index_slots[pos],
-                )
+                let Some(k) = f.keyed.as_ref() else {
+                    break;
+                };
+                (f.item_slots[pos], k.index_slots[pos])
             };
             let item = std::mem::replace(&mut items[j], Snapshot::Inline(Value::Unit));
             dirtied |= self.ctx.update_row(slot, item);
@@ -1547,14 +1598,16 @@ impl Interpreter {
     /// Retires the rows of a keyed `for` from `from` to the end of its arrays:
     /// their animations and element signals first (the signals go to the next
     /// rows), then their scopes and nodes.
-    fn retire_keyed_rows(&mut self, pool: usize, from: usize) {
+    pub(super) fn retire_keyed_rows(&mut self, pool: usize, from: usize) {
         let to = self.for_pools[pool].bodies.len();
         self.drop_slot_state(pool, from, to);
         let f = &mut self.for_pools[pool];
+        let Some(k) = f.keyed.as_mut() else {
+            return;
+        };
         let bodies = f.bodies.split_off(from);
         let scopes = f.slot_scopes.split_off(from);
         let slots = f.item_slots.split_off(from);
-        let k = f.keyed.as_mut().expect("a keyed for has its key state");
         let indices = k.index_slots.split_off(from);
         k.keys.truncate(from);
         k.spare.extend(slots.into_iter().zip(indices));
@@ -1571,17 +1624,12 @@ impl Interpreter {
     /// branch with none is kept as it was lowered, since the next time it shows
     /// it would only be lowered into the same.
     fn retire_branch_with_state(&mut self, pool: usize, then: bool) {
-        if !self.subtree_state {
+        if !self.subtree_state && self.controlled.is_empty() {
             return;
         }
         let p = &self.when_pools[pool];
         let branch = if then { &p.then } else { &p.els };
-        let pools = Pools {
-            fors: &self.for_pools,
-            whens: &self.when_pools,
-            navs: &self.nav_pools,
-        };
-        if !branch.as_ref().is_some_and(|b| holds_state(b, &pools)) {
+        if !branch.as_ref().is_some_and(|b| holds_state(b, self)) {
             return;
         }
         let p = &mut self.when_pools[pool];
@@ -1598,16 +1646,11 @@ impl Interpreter {
     /// [`retire_branch_with_state`](Self::retire_branch_with_state)). Their
     /// element signals stay, as when the pool is trimmed.
     fn retire_rows_with_state(&mut self, pool: usize, from: usize) {
-        if !self.subtree_state {
+        if !self.subtree_state && self.controlled.is_empty() {
             return;
         }
-        let pools = Pools {
-            fors: &self.for_pools,
-            whens: &self.when_pools,
-            navs: &self.nav_pools,
-        };
         let gone = self.for_pools[pool].bodies.iter().skip(from);
-        if !gone.into_iter().any(|b| holds_state(b, &pools)) {
+        if !gone.into_iter().any(|b| holds_state(b, self)) {
             return;
         }
         let f = &mut self.for_pools[pool];
@@ -1658,7 +1701,7 @@ impl Interpreter {
         &mut self,
         nodes: &[RenderNode],
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> ChildIds {
         // The expansion refs borrow `nodes`/`pools`, never `self`, so `&mut self`
         // stays free for `build_layout_tree` below.
@@ -1689,45 +1732,6 @@ impl Interpreter {
         ids
     }
 
-    /// The number of flattened layout nodes a concrete [`RenderNode`] subtree
-    /// contributes, mirroring [`build_children`](Self::build_children)/
-    /// [`build_layout_tree`](Self::build_layout_tree) exactly (one entry plus its
-    /// expanded children). Used to advance the flat-id cursor past a culled
-    /// `ScrollView` child without walking it (RFC-0005). `when`/`for` are
-    /// expanded, so their live subtree is counted (RFC-0018).
-    pub(super) fn flat_len(&self, node: &RenderNode, pools: Pools<'_>) -> usize {
-        match node {
-            // A menu the host draws is one 0x0 leaf, its subtree not built.
-            RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()) => 1,
-            RenderNode::Box { children, .. } => {
-                1 + self
-                    .expand_concrete(children, pools)
-                    .iter()
-                    .map(|c| self.flat_len(c.node, pools))
-                    .sum::<usize>()
-            }
-            // RFC-0026: the container itself, plus, per live screen, that
-            // screen's synthesized wrapper and its subtree.
-            RenderNode::Nav { pool, .. } => {
-                let Some(p) = pools.navs.get(*pool) else {
-                    return 1;
-                };
-                1 + p
-                    .live
-                    .iter()
-                    .map(|screen| {
-                        1 + self
-                            .expand_concrete(&p.entries[screen.entry].nodes, pools)
-                            .iter()
-                            .map(|c| self.flat_len(c.node, pools))
-                            .sum::<usize>()
-                    })
-                    .sum::<usize>()
-            }
-            _ => 1,
-        }
-    }
-
     /// The layout leaf of a `Text`, measured against the environment the caller
     /// has restored.
     fn build_text_leaf(
@@ -1735,7 +1739,7 @@ impl Interpreter {
         attrs: &[Attr],
         state_blocks: &[crate::parser::ast::StateBlock],
         content: ScopeId,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
         // RFC-0016: a responsive `size:` changes what is measured, so
@@ -1815,7 +1819,7 @@ impl Interpreter {
                 self.atlas.add_fixed_text_leaf(size, boxed)?
             };
             self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
-            flat_ids.push(id);
+            flat_ids.push(FlatNode::leaf(id));
             return Ok(id);
         }
         let id = self.atlas.add_text_leaf_cow(
@@ -1834,7 +1838,7 @@ impl Interpreter {
         )?;
         let whole = self.stacked == Stacked::Scrolled && writes_height(attrs);
         self.apply_flex_item(attrs, id, false, whole)?;
-        flat_ids.push(id);
+        flat_ids.push(FlatNode::leaf(id));
         Ok(id)
     }
 
@@ -1862,7 +1866,7 @@ impl Interpreter {
         &mut self,
         node: &RenderNode,
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
         match node {
@@ -1887,31 +1891,31 @@ impl Interpreter {
                 use byard_core::atlas::layout::{ContainerStyle, FlexDir};
                 let Some(p) = pools.navs.get(*pool) else {
                     let id = self.atlas.add_leaf(LeafSize::new(0.0, 0.0))?;
-                    flat_ids.push(id);
+                    flat_ids.push(FlatNode::leaf(id));
                     return Ok(id);
                 };
                 let opened = self.record_open();
                 let mut screen_ids = Vec::with_capacity(p.live.len());
-                let mut temp_flat = Vec::new();
+                let parent = flat_ids.len();
                 for screen in &p.live {
-                    let mut child_flat = Vec::new();
+                    let around = flat_ids.len();
+                    let inside = self.record_open();
                     let child_ids =
-                        self.build_children(&p.entries[screen.entry].nodes, pools, &mut child_flat);
+                        self.build_children(&p.entries[screen.entry].nodes, pools, flat_ids);
                     let style = ContainerStyle::default()
                         .with_direction(FlexDir::Column)
                         .with_grow(1.0)
                         .with_absolute(!screen.in_flow);
+                    self.record_close(inside, "Column", &[], &style, 0);
                     let screen_id = self.atlas.add_container(style, &child_ids)?;
                     self.retained.recycle_children(child_ids);
-                    temp_flat.push(screen_id);
-                    temp_flat.extend(child_flat);
+                    FlatNode::enclose(flat_ids, around, screen_id);
                     screen_ids.push(screen_id);
                 }
                 let style = self.eval_container_style("NavStack", &p.attrs);
                 self.record_close(opened, "Box", &p.attrs, &style, 0);
                 let id = self.atlas.add_container(style, &screen_ids)?;
-                flat_ids.push(id);
-                flat_ids.extend(temp_flat);
+                FlatNode::enclose(flat_ids, parent, id);
                 Ok(id)
             }
             RenderNode::Spacer { attrs, .. } => {
@@ -1923,7 +1927,7 @@ impl Interpreter {
                 let basis = self.eval_float_prop(attrs, "basis").unwrap_or(0.0) as f32;
                 self.record_spacer(grow, basis);
                 let id = self.atlas.add_flex_leaf(grow, basis)?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // RFC-0017: an `Overlay` occupies zero space in its parent's flow,
@@ -1933,7 +1937,7 @@ impl Interpreter {
             // still take a `gap`, a share of `justify: between` or a grid cell.
             RenderNode::Overlay { .. } => {
                 let id = self.atlas.add_aside()?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             RenderNode::Image {
@@ -1948,7 +1952,7 @@ impl Interpreter {
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // A `Canvas` is a fixed-size drawing surface (RFC-0020 §1): both
@@ -1966,10 +1970,11 @@ impl Interpreter {
                 self.env.restore(env_snapshot.as_ref());
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(0.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(0.0);
+                self.record_canvas(w, h);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // RFC-0039: a native view is laid out by asking it. The `width`
@@ -1985,6 +1990,7 @@ impl Interpreter {
                 attrs,
                 env_snapshot,
                 slot,
+                uid,
                 ..
             } => {
                 let env_base = self.env.len();
@@ -2000,7 +2006,10 @@ impl Interpreter {
                     .map_or(known, |e| e.view.measure(known));
                 let id = self.build_view_leaf(attrs, answer.width, answer.height)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
+                if let Some(idx) = self.atlas.node_index(id) {
+                    self.elem_uids.push((idx, *uid));
+                }
                 Ok(id)
             }
             // RFC-0069 §2: a platform view is laid out like a native one, from
@@ -2017,7 +2026,7 @@ impl Interpreter {
                 let h = self.eval_px_prop(attrs, "height");
                 let id = self.build_view_leaf(attrs, w, h)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             // A VectorIcon is a square leaf sized by its `size` prop (default 24),
@@ -2033,7 +2042,7 @@ impl Interpreter {
                 let id = self.atlas.add_leaf(LeafSize::new(s, s))?;
                 self.apply_flex_item(attrs, id, false, self.stacked == Stacked::Scrolled)?;
                 self.env.truncate(env_base);
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 Ok(id)
             }
             RenderNode::Text {
@@ -2074,7 +2083,7 @@ impl Interpreter {
                 // aligned while the paint walk skips the subtree.
                 if self.host_draws_menu(name.as_str()) {
                     let id = self.atlas.add_aside()?;
-                    flat_ids.push(id);
+                    flat_ids.push(FlatNode::leaf(id));
                     return Ok(id);
                 }
                 // RFC-0016 responsive variants reach layout here, one pass ahead
@@ -2105,6 +2114,9 @@ impl Interpreter {
                 // A `?:` between keywords is read now that the scope is back.
                 let attrs = self.pick_keywords(attrs);
                 let attrs: &[Attr] = &attrs;
+                if let Some(sig) = bound_sig.filter(|sig| self.controlled.contains_key(sig)) {
+                    self.follow_source(name.as_str(), attrs, sig, *uid);
+                }
                 // Taken before the children are built, so only the direct child
                 // of a `ZStack` sees that it is one.
                 let parent = std::mem::take(&mut self.stacked);
@@ -2116,6 +2128,7 @@ impl Interpreter {
                     .flatten();
                 let subtree_start = flat_ids.len();
                 let out = self.build_box_layout(
+                    *uid,
                     name,
                     attrs,
                     StateSource {
@@ -2282,14 +2295,16 @@ impl Interpreter {
 
     /// The `Box`-family layout body, split out so its one caller can bracket it
     /// with the box's restored instance environment across every early return.
+    #[allow(clippy::too_many_arguments)]
     fn build_box_layout(
         &mut self,
+        uid: u32,
         name: &Symbol,
         attrs: &[Attr],
         states: StateSource<'_>,
         children: &[RenderNode],
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
         self.record_control(name.as_str(), attrs, states.bound_sig);
@@ -2299,7 +2314,7 @@ impl Interpreter {
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(50.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(30.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             "Slider" => {
@@ -2312,7 +2327,7 @@ impl Interpreter {
                 } else {
                     self.atlas.add_growing_leaf(size, grow)?
                 };
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             // RFC-0018 Checkbox: an 18×18 square by default; `width`/
@@ -2322,7 +2337,7 @@ impl Interpreter {
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(18.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(18.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             // RFC-0018 RadioButton: a 20×20 circle by default.
@@ -2330,7 +2345,7 @@ impl Interpreter {
                 let w = self.eval_px_prop(attrs, "width").unwrap_or(20.0);
                 let h = self.eval_px_prop(attrs, "height").unwrap_or(20.0);
                 let id = self.atlas.add_leaf(LeafSize::new(w, h))?;
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             "TextField" => {
@@ -2386,7 +2401,7 @@ impl Interpreter {
                         },
                         boxed,
                     )?;
-                    flat_ids.push(id);
+                    flat_ids.push(FlatNode::leaf(id));
                     return Ok(id);
                 }
                 // A field that is told to grow and not how wide to start has no
@@ -2402,7 +2417,7 @@ impl Interpreter {
                         .atlas
                         .add_growing_leaf(LeafSize::new(width.unwrap_or(200.0), h), grow)?,
                 };
-                flat_ids.push(id);
+                flat_ids.push(FlatNode::leaf(id));
                 return Ok(id);
             }
             _ => {}
@@ -2425,13 +2440,16 @@ impl Interpreter {
                 // the concrete row nodes, then window over them, so
                 // virtualization still lays out only the visible slice.
                 let rows = self.expand_concrete(rows_raw, pools);
-                if let Some(win) = self.list_window(attrs, rows_raw, pools, rows.len()) {
+                if let Some(win) = self.list_window(uid, attrs, rows_raw, pools, rows.len()) {
                     let parent = flat_ids.len();
+                    let opened = self.record_open();
                     let list_id = self
                         .build_windowed_list(list_name, list_attrs, &rows, win, pools, flat_ids)?;
                     let style = self.eval_container_style(name.as_str(), attrs);
+                    let slot = self.atlas.next_build_slot();
+                    self.record_close(opened, name.as_str(), attrs, &style, slot);
                     let id = self.atlas.add_container(style, &[list_id])?;
-                    flat_ids.insert(parent, id);
+                    FlatNode::enclose(flat_ids, parent, id);
                     return Ok(id);
                 }
             }
@@ -2488,7 +2506,7 @@ impl Interpreter {
         self.retained.recycle_children(child_ids);
         // The atlas creates parents last, but paint reads them first.
         // Shift this subtree once within the preallocated frame buffer.
-        flat_ids.insert(parent, id);
+        FlatNode::enclose(flat_ids, parent, id);
         match around {
             Some(around) => self.atlas.add_container(around, &[id]),
             None => Ok(id),
@@ -2514,7 +2532,7 @@ impl Interpreter {
             !b.states.is_empty()
                 && b.attrs
                     .iter()
-                    .any(|a| crate::interp::intrinsics::layout_motion(a.name.as_str()))
+                    .any(|a| crate::interp::intrinsics::is_measured(a.name.as_str()))
         });
         if !moves_layout {
             return std::borrow::Cow::Borrowed(attrs);
@@ -2547,24 +2565,19 @@ impl Interpreter {
         states: StateSource<'_>,
         children: &[RenderNode],
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
+        let opened = self.record_open();
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
-        let mut placements: Vec<(
-            byard_core::atlas::layout::AtlasNodeId,
-            byard_core::atlas::GridItemPlacement,
-        )> = Vec::new();
-        let mut temp_flat = Vec::new();
+        let parent = flat_ids.len();
         let enclosing = self.anim_slot;
         for c in concrete.iter() {
             self.anim_slot = c.slot;
             self.stacked = Stacked::InGrid;
             self.grid_place = None;
-            if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {
-                if let Some(p) = self.grid_place.take() {
-                    placements.push((cid, p));
-                }
+            if let Ok(cid) = self.build_layout_tree(c.node, pools, flat_ids) {
+                self.atlas.place_grid_child(cid, self.grid_place.take())?;
                 child_ids.push(cid);
             }
         }
@@ -2575,16 +2588,11 @@ impl Interpreter {
         let base = self.eval_container_style("Grid", attrs);
         let (cols, rows) = self.eval_grid_templates(attrs);
         let (col_gap, row_gap) = self.eval_grid_gaps(attrs);
+        self.record_close(opened, "Grid", attrs, &base, 0);
         let id = self
             .atlas
             .add_grid_container(base, &cols, &rows, col_gap, row_gap, &child_ids)?;
-        for (cid, p) in placements {
-            // A rejected placement (e.g. a foreign node) is non-fatal, the child
-            // simply auto-places, so it never aborts the frame.
-            let _ = self.atlas.set_grid_item(cid, p);
-        }
-        flat_ids.push(id);
-        flat_ids.extend(temp_flat);
+        FlatNode::enclose(flat_ids, parent, id);
         Ok(id)
     }
 
@@ -2599,19 +2607,7 @@ impl Interpreter {
         let row = self.eval_int_prop(attrs, "row");
         let col_span = self.eval_int_prop(attrs, "col_span");
         let row_span = self.eval_int_prop(attrs, "row_span");
-        if col.is_none() && row.is_none() && col_span.is_none() && row_span.is_none() {
-            return None;
-        }
-        Some(byard_core::atlas::GridItemPlacement {
-            col_start: col.and_then(|n| i16::try_from(n).ok()),
-            col_span: col_span
-                .and_then(|n| u16::try_from(n.max(1)).ok())
-                .unwrap_or(1),
-            row_start: row.and_then(|n| i16::try_from(n).ok()),
-            row_span: row_span
-                .and_then(|n| u16::try_from(n.max(1)).ok())
-                .unwrap_or(1),
-        })
+        byard_core::atlas::GridItemPlacement::from_byld(col, row, col_span, row_span)
     }
 
     /// Parses a `Grid`'s `columns:`/`rows:` templates (RFC-0018). A missing or
@@ -2685,16 +2681,17 @@ impl Interpreter {
         states: StateSource<'_>,
         children: &[RenderNode],
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
+        let opened = self.record_open();
         let concrete = self.expand_concrete(children, pools);
         let mut child_ids = ChildIds::with_capacity(concrete.len());
-        let mut temp_flat = Vec::new();
+        let parent = flat_ids.len();
         let enclosing = self.anim_slot;
         for c in concrete.iter() {
             self.anim_slot = c.slot;
             self.stacked = Stacked::Yes;
-            if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {
+            if let Ok(cid) = self.build_layout_tree(c.node, pools, flat_ids) {
                 child_ids.push(cid);
             }
             self.stacked = Stacked::No;
@@ -2704,9 +2701,9 @@ impl Interpreter {
         let attrs: &[Attr] = &attrs;
         let base = self.eval_container_style("ZStack", attrs);
         let align = self.eval_stack_align(attrs);
+        self.record_close(opened, "ZStack", attrs, &base, 0);
         let id = self.atlas.add_stack_container(base, align, &child_ids)?;
-        flat_ids.push(id);
-        flat_ids.extend(temp_flat);
+        FlatNode::enclose(flat_ids, parent, id);
         Ok(id)
     }
 
@@ -2755,18 +2752,17 @@ impl Interpreter {
         rows: &ChildWalk<'_>,
         win: WindowSpec,
         pools: Pools<'_>,
-        flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
+        flat_ids: &mut Vec<FlatNode>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         use byard_core::atlas::layout::LeafSize;
-        #[allow(clippy::cast_precision_loss)]
-        let top_h = win.start as f32 * win.row_height;
-        #[allow(clippy::cast_precision_loss)]
-        let bottom_h = (win.n - win.end) as f32 * win.row_height;
+        let top_h = win.top_spacer;
+        let bottom_h = win.bottom_spacer;
 
         let mut child_ids = self.retained.take_children(win.end - win.start + 2);
         let parent = flat_ids.len();
+        let opened = self.record_open();
         let top = self.atlas.add_leaf(LeafSize::new(0.0, top_h))?;
-        flat_ids.push(top);
+        flat_ids.push(FlatNode::leaf(top));
         child_ids.push(top);
         let enclosing = self.anim_slot;
         for row in rows.visible(win) {
@@ -2777,16 +2773,18 @@ impl Interpreter {
             child_ids.push(id);
         }
         let bottom = self.atlas.add_leaf(LeafSize::new(0.0, bottom_h))?;
-        flat_ids.push(bottom);
+        flat_ids.push(FlatNode::leaf(bottom));
         child_ids.push(bottom);
 
         let mut style = self.eval_container_style(list_name.as_str(), list_attrs);
+        let slot = self.atlas.next_build_slot();
+        self.record_close(opened, list_name.as_str(), list_attrs, &style, slot);
         // Rows are positioned purely by `row_height` (spacing folded in); a flex
         // gap would add phantom space around the spacers and desync the window.
         style.gap = 0.0;
         let id = self.atlas.add_container(style, &child_ids)?;
         self.retained.recycle_children(child_ids);
-        flat_ids.insert(parent, id);
+        FlatNode::enclose(flat_ids, parent, id);
         Ok(id)
     }
 }
@@ -2826,7 +2824,7 @@ fn is_text_box_attr(name: &str) -> bool {
 }
 
 /// The text of a key for a diagnostic.
-fn key_text(repr: &KeyRepr) -> String {
+pub(super) fn key_text(repr: &KeyRepr) -> String {
     fn text(r: &KeyRepr) -> String {
         match r {
             KeyRepr::Int(n) => n.to_string(),

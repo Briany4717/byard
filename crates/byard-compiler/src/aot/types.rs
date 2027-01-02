@@ -119,13 +119,14 @@ pub(super) fn emit(x: &Expressions<'_>, out: &mut String) {
         let fields: Vec<(&str, Kind, bool)> = rec
             .fields
             .iter()
-            .map(|f| (f.name, f.kind, f.optional))
+            .map(|f| (&*f.name, f.kind, f.optional))
             .collect();
         record(x, id, &fields, out);
     }
     for (id, info) in x.enums().iter().enumerate() {
         enumeration(x, id, info, out);
     }
+    super::collections::emit(x, out);
 }
 
 fn record(x: &Expressions<'_>, id: usize, fields: &[(&str, Kind, bool)], out: &mut String) {

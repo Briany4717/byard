@@ -1,0 +1,8 @@
+// The view named Main is what the window shows.
+View Main() {
+    inject Theme as t
+
+    Column #[grow: 1, bg: t.surface, align: center, justify: center] {
+        Text("Hello") #[size: 32, color: t.onSurface]
+    }
+}

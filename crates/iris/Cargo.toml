@@ -12,8 +12,12 @@ rust-version.workspace = true
 [dependencies]
 # The themes' files.
 toml = { workspace = true }
+# The computer's locale for the default language.
+sys-locale = "0.3"
 # `system` for the folder picker; the `byard` command is not linked.
 byard          = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["system", "code-editor"] }
+# The mark, which is the loader too.
+byard-tools    = { path = "../byard-tools", version = "0.2.0-beta.1" }
 # The lexer, the parser and the highlighting the editor colours with, and
 # the code editor's documents (RFC-0079).
 byard-compiler = { workspace = true, features = ["code-editor"] }
@@ -60,6 +64,10 @@ smallvec = { workspace = true }
 # The system clipboard the canvas's Copy and Paste use (the one a text
 # field uses), already linked through `byard`.
 byard-platform = { workspace = true }
+
+# The trash a file of the project goes to.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 
 [target.'cfg(unix)'.dependencies]
 # The user id the discovery directory is checked against.

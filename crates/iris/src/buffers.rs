@@ -41,7 +41,8 @@ mod unsaved;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -150,9 +151,18 @@ struct Shared {
     plugins: Arc<Plugins>,
     /// Where a text that is not saved waits for the next run.
     unsaved: Option<Unsaved>,
+    /// Shared spoken-language flag for user-facing messages.
+    language: OnceLock<Arc<AtomicBool>>,
 }
 
 impl Shared {
+    fn lang(&self) -> crate::words::Language {
+        match self.language.get() {
+            Some(flag) if flag.load(Ordering::Relaxed) => crate::words::Language::Es,
+            _ => crate::words::Language::En,
+        }
+    }
+
     /// What the settings say for the language of document `key`.
     fn prefs_of(&self, key: &str) -> Arc<Prefs> {
         let language = self.plugins.languages().of(Path::new(key));
@@ -248,6 +258,7 @@ impl Buffers {
             stops: Arc::default(),
             plugins,
             unsaved: data.map(Unsaved::at),
+            language: OnceLock::new(),
         });
         speaks::hear(&shared);
         let following = shared.link.as_ref().map(|link| {
@@ -314,6 +325,12 @@ impl Buffers {
     #[must_use]
     pub fn servers(&self) -> &Servers {
         &self.shared.servers
+    }
+
+    /// Shares the spoken-language flag for user-facing messages.
+    pub fn follow_language(&self, is_spanish: Arc<AtomicBool>) {
+        self.shared.servers.follow_language(Arc::clone(&is_spanish));
+        let _ = self.shared.language.set(is_spanish);
     }
 
     /// The id of the file at `path` for the project in `root`. One of a library
@@ -714,13 +731,29 @@ impl Buffers {
     ///
     /// The first [`Failure`] met.
     pub fn close_all(&self, root: &str) -> Result<(), Failure> {
+        self.close_those(|_, file| file.root == Path::new(root))
+    }
+
+    /// Closes the document of the file at `path`, or those of the files in it
+    /// when it is a folder, saving the modified.
+    ///
+    /// # Errors
+    ///
+    /// The first [`Failure`] met.
+    pub fn close_under(&self, path: &Path) -> Result<(), Failure> {
+        let path = path.canonicalize();
+        let path = path.map_err(|e| Failure::not_found(format!("it is not there: {e}")))?;
+        self.close_those(|key, _| Path::new(key).starts_with(&path))
+    }
+
+    fn close_those(&self, wanted: impl Fn(&str, &File) -> bool) -> Result<(), Failure> {
         let keys: Vec<Arc<str>> = self
             .shared
             .lock()
             .files
             .iter()
-            .filter(|(_, f)| f.root == Path::new(root))
-            .map(|(k, _)| Arc::clone(k))
+            .filter(|(key, file)| wanted(key, file))
+            .map(|(key, _)| Arc::clone(key))
             .collect();
         let mut first = None;
         for key in keys {

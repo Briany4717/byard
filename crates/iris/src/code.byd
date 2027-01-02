@@ -21,6 +21,7 @@ View CodeView() {
     var height: Float = 0.0
     // The caret the editor last reported. A caret moved anywhere else (the
     // tree, Back, a problem, the user's editor) is shown in it.
+    var toldKey = ""
     var toldLine = 0
     var toldColumn = 0
     // Where the caret is drawn, and the word it ends, for the popups.
@@ -238,8 +239,11 @@ View CodeView() {
         if name != "" && name != nameWas {
             iris.changeName(desk.docKey, name)
                 ok n => {
+                    let count = n as Int
                     act.notify(
-                        "{nameWas} is {name} in {counted(n as Int, "file", "files")}.",
+                        count == 1
+                            ? "{nameWas} is {name} in 1 file."
+                            : "{nameWas} is {name} in {count} files.",
                         "info",
                     )
                 }
@@ -353,7 +357,14 @@ View CodeView() {
     }
 
     on change(desk.caretLine, desk.caretColumn, desk.docKey) => {
-        if desk.docKey != "" && (desk.caretLine != toldLine || desk.caretColumn != toldColumn) {
+        if desk.docKey == "" {
+            toldKey = ""
+        } else if desk.docKey != toldKey {
+            // `openDocument` already placed the initial caret for this file.
+            toldKey = desk.docKey
+            toldLine = desk.caretLine
+            toldColumn = desk.caretColumn
+        } else if desk.caretLine != toldLine || desk.caretColumn != toldColumn {
             toldLine = desk.caretLine
             toldColumn = desk.caretColumn
             iris.revealInDocument(desk.docKey, desk.caretLine, desk.caretColumn)
@@ -440,8 +451,9 @@ View CodeView() {
                         expression,
                     )
                         ok n => {
+                            let count = n as Int
                             act.notify(
-                                counted(n as Int, "match replaced", "matches replaced"),
+                                count == 1 ? "1 match replaced" : "{count} matches replaced",
                                 "info",
                             )
                             find()
@@ -1010,9 +1022,9 @@ View RunMarker(mark: RunMark, outcome: Str, on_tap: Fn() = {}, on_debug: Fn() = 
 
     Box #[
         a11y_role: button,
-        a11y_label: outcome == ""
-            ? what
-            : "{what}, which {outcome == "ok" ? "passed" : (outcome == "failed" ? "failed" : "was not run")}",
+        a11y_label: outcome == "" ? what : (outcome == "ok"
+                ? "{what}, which passed"
+                : (outcome == "failed" ? "{what}, which failed" : "{what}, which was not run")),
         width: 20,
         height: 20,
         radius: 7,

@@ -4,7 +4,9 @@
 // The UV is derived from the *framebuffer position* of each fragment mapped
 // into the copied region, "what is behind this pixel" is by definition the
 // same physical pixel of the colour target, so the sample stays perfectly
-// aligned regardless of the pane's transform. The fragment then boosts
+// aligned regardless of the pane's transform. Near the edge of a pane with
+// `refract` it is one from further in, as through the rounded rim of thick
+// glass. The fragment then boosts
 // saturation (the iOS vibrancy look), blends `backdrop_tint` on top, and
 // clips everything to the element's rounded rect with the same SDF as
 // `DecoratedBox`.
@@ -31,6 +33,8 @@ struct InstanceInput {
     @location(7) t_scale: vec2<f32>,
     @location(8) t_rotate: f32,
     @location(9) t_origin: vec2<f32>,
+    // How far the edge bends what is behind, in logical px.
+    @location(10) refract: f32,
 };
 
 struct VertexOutput {
@@ -41,6 +45,7 @@ struct VertexOutput {
     @location(3) tint: vec4<f32>,
     @location(4) params: vec4<f32>,
     @location(5) region: vec4<f32>,
+    @location(6) @interpolate(flat) refract: f32,
 };
 
 @group(0) @binding(0) var<uniform> viewport: vec4<f32>;
@@ -97,6 +102,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.tint = instance.tint;
     out.params = instance.params;
     out.region = instance.region;
+    out.refract = instance.refract;
     return out;
 }
 
@@ -145,6 +151,28 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>, n: f32) -> f32 {
     return (inner + lp.x - r_corner) / lp.y;
 }
 
+// How far from a fragment, in physical pixels of the target, is what it shows.
+//
+// The rim is twice as wide as what it bends. What shows at the distance `d` from
+// the edge is from `d + refract * (1 - d / rim)^2`, which goes ever inwards and
+// never back, so nothing behind is seen twice, and is stretched the most where
+// the glass is the steepest.
+//
+// `field` is the distance to the outline with its corners no sharper than the
+// rim, so its gradient has no crease where two sides meet, and in a small pane
+// the rims end at the middle. `slope` is the gradient in the target's pixels:
+// it points out of the pane however the pane is turned, and its length is how
+// many logical pixels one of them is.
+fn bent(field: f32, slope: vec2<f32>, half_size: vec2<f32>, refract: f32) -> vec2<f32> {
+    let rim = min(2.0 * refract, min(half_size.x, half_size.y));
+    let steep = dot(slope, slope);
+    if (rim <= 0.0 || steep <= 1e-8) {
+        return vec2<f32>(0.0);
+    }
+    let left = clamp(1.0 + field / rim, 0.0, 1.0);
+    return -slope / steep * (0.5 * rim * left * left);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Clip to the element's rounded rect. `smoothstep` edges are kept in
@@ -159,6 +187,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         2.0 + clamp(in.params.w, 0.0, 1.0) * 4.0,
     );
     let soft = max(length(vec2<f32>(dpdx(dist), dpdy(dist))), 1e-5);
+    // Derivatives are taken before anything is discarded.
+    let field = sd_rounded_box(
+        in.local_pos,
+        in.half_size,
+        max(in.radii, vec4<f32>(2.0 * in.refract)),
+        2.0,
+    );
+    let slope = vec2<f32>(dpdx(field), dpdy(field));
     let coverage = 1.0 - smoothstep(0.0, soft, dist);
     if (!(coverage > 0.001)) {
         discard;
@@ -167,7 +203,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // "What is behind this pixel": the fragment's own framebuffer position
     // mapped into the copied region (bilinear upscale from the downsampled
     // blur, the smoothing the RFC's resolution answer relies on).
-    let uv = (in.position.xy - in.region.xy) * in.region.zw;
+    let at = in.position.xy + bent(field, slope, in.half_size, in.refract);
+    let uv = (at - in.region.xy) * in.region.zw;
     var color = textureSampleLevel(blurred_tex, blurred_smp, uv, 0.0).rgb;
 
     // Saturation boost (RFC-0023 `blur_saturation`, the vibrancy cast).

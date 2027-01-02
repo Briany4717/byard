@@ -1242,7 +1242,7 @@ fn a_colour_in_a_called_view_is_its_own() {
 
 #[test]
 fn looping_calls_each_keep_their_own_clock() {
-    // Two spinners with different reach. They shared one `LoopClock`, so each
+    // Two spinners with different reach. They shared one `Timeline`, so each
     // frame the second found the first's endpoints, restarted the timeline,
     // and both sat at the start for good.
     let mut p = probe(
@@ -1308,6 +1308,32 @@ fn a_hovered_call_transitions_and_its_siblings_stay_put() {
     let mid = radii(&mut p, 520);
     near(&mid, &[12.0, 4.0], "only the hovered chip is moving");
     near(&radii(&mut p, 2_000), &[20.0, 4.0], "and arrives alone");
+}
+
+#[test]
+fn elements_that_share_a_style_do_not_share_its_motion() {
+    // One `with`, written once in the style, on two boxes of one view.
+    let mut p = probe(
+        "View Main() { \
+             let s = style { radius: 4 with anim.linear(1000) on hover { radius: 20 } } \
+             Column { \
+                 Box #[..s, bg: 0x808080, width: 40, height: 40] {} \
+                 Box #[..s, bg: 0x808080, width: 40, height: 40] {} \
+             } }",
+    );
+    let radii = |p: &mut Probe, ms| -> Vec<f32> {
+        p.frame(ms).instances().iter().map(|b| b.radii[0]).collect()
+    };
+    near(&radii(&mut p, 10), &[4.0, 4.0], "at rest");
+    p.interp
+        .dispatch_events(&[byard_core::platform::InputEvent {
+            kind: byard_core::platform::EventKind::PointerMove,
+            pos: (10.0, 10.0),
+            ..byard_core::InputEvent::default()
+        }]);
+    radii(&mut p, 20);
+    near(&radii(&mut p, 520), &[12.0, 4.0], "only the one pointed at");
+    near(&radii(&mut p, 2_000), &[20.0, 4.0], "and it arrives alone");
 }
 
 #[test]

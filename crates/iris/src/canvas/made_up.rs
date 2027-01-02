@@ -11,6 +11,8 @@
 
 use byard_compiler::parser::ast::{Type, ViewDecl};
 
+use crate::words::{self, Arg, Language};
+
 /// The name a made-up preview has.
 pub const NAME: &str = "made up";
 
@@ -33,17 +35,31 @@ pub enum CannotMake {
     },
 }
 
+impl CannotMake {
+    /// Explains why no values could be made, in `lang`.
+    #[must_use]
+    pub fn message(&self, lang: Language) -> String {
+        match self {
+            Self::Binding(param) => words::say(
+                lang,
+                "`{param}` is a `bind` parameter, which needs a `var` a preview does not have",
+                &[("param", Arg::from(param.as_str()))],
+            ),
+            Self::Type { param, ty } => words::say(
+                lang,
+                "no value can be made up for `{param}`, a `{ty}`",
+                &[
+                    ("param", Arg::from(param.as_str())),
+                    ("ty", Arg::from(ty.as_str())),
+                ],
+            ),
+        }
+    }
+}
+
 impl std::fmt::Display for CannotMake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Binding(param) => write!(
-                f,
-                "`{param}` is a `bind` parameter, which needs a `var` a preview does not have"
-            ),
-            Self::Type { param, ty } => {
-                write!(f, "no value can be made up for `{param}`, a `{ty}`")
-            }
-        }
+        f.write_str(&self.message(Language::En))
     }
 }
 

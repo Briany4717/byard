@@ -29,6 +29,23 @@ fn on_tab(tab: &str) -> (App, Server) {
 }
 
 #[test]
+fn missing_rain_does_not_turn_into_a_zero_percent_forecast() {
+    let server = Server::routes(vec![
+        (
+            "forecast_days=10",
+            "200 OK",
+            r#"{"daily":{"time":["2026-09-30"],"weather_code":[3],"temperature_2m_max":[8.0],"temperature_2m_min":[5.0],"precipitation_probability_max":[]}}"#,
+        ),
+        ("/v1/forecast", "200 OK", FORECAST),
+    ]);
+    let mut app = App::start(&server);
+    app.answer_all();
+    app.tap("10 days");
+    app.answer_all();
+    assert!(app.shows("The forecast is missing daily readings."));
+}
+
+#[test]
 fn the_outlook_lists_ten_days_each_with_its_own_readings() {
     let (app, server) = on_tab("10 days");
     assert!(

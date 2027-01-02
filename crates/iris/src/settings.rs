@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::themes::{Wardrobe, Worn};
+use crate::words::{self, Language};
 
 pub mod jsonc;
 
@@ -240,6 +241,11 @@ const SHOWN: Kind = Kind::Choice(&[
 const ON_OFF: Kind = Kind::Switch;
 
 settings! {
+    "Appearance" / "Language" {
+        language "language" "language": String = "system",
+            Kind::Choice(&[("system", "System"), ("en", "English"), ("es", "Español")]),
+            "Language", "The language Iris speaks. System follows this computer.";
+    }
     "Appearance" / "Theme" {
         theme_mode "themeMode" "theme.mode": String = "system", SCHEMES,
             "Scheme", "Which of your two themes is shown. The system's changes when the system does.";
@@ -473,6 +479,10 @@ settings! {
             Kind::Text("code --goto {file}:{line}:{column}"),
             "Your other editor",
             "What Open in editor runs, with {file}, {line} and {column} filled in. With nothing here, the system opens the file.";
+    }
+    "Privacy" / "Numbers" {
+        metrics "metrics" "telemetry.metrics": bool = false, ON_OFF, "Count how I use Iris",
+            "How many times you run, save or search, kept on this computer and sent nowhere. Off takes away what was counted.";
     }
     "Files" / "What is listed" {
         scan_exclusions "scanExclusions" "file_scan_exclusions": Vec<String>
@@ -758,6 +768,9 @@ pub struct SettingRow {
     pub key: String,
     /// `switch`, `choice`, `number`, `text`, `list`, `theme`, `font` or `keys`.
     pub kind: String,
+    /// The canonical English id of the section, never translated.
+    #[host(rename = "sectionId")]
+    pub section_id: &'static str,
     /// The part of the settings it is in.
     pub section: String,
     /// The group of that part.
@@ -786,6 +799,9 @@ pub struct SettingRow {
     pub from: String,
     /// For keys, the other action that has them, or the empty text.
     pub clash: String,
+    /// Accent-folded searchable text in the active language, English, and the key.
+    #[host(rename = "search")]
+    pub search: String,
 }
 
 /// The settings kept in a file of the user's, with those of the open project
@@ -1078,9 +1094,15 @@ impl Settings {
         Ok(())
     }
 
-    /// Every setting as the panel shows it.
+    /// Every setting as the panel shows it in English.
     #[must_use]
     pub fn rows(&self) -> Vec<SettingRow> {
+        self.rows_in(Language::En)
+    }
+
+    /// Every setting as the panel shows it in `lang`.
+    #[must_use]
+    pub fn rows_in(&self, lang: Language) -> Vec<SettingRow> {
         let project = self.state().project.as_ref().map(PathBuf::from);
         let nothing = &mut Vec::new();
         let user = read(&self.file, nothing);
@@ -1096,12 +1118,14 @@ impl Settings {
         }
         let row = |setting: &Setting| {
             let (value, from) = values.0.get(setting.key)?;
-            let mut row = row(setting, value, usual.get(setting.key)?, *from);
+            let mut row = row(setting, value, usual.get(setting.key)?, *from, lang);
             if setting.kind == Kind::Keys {
                 let others = values.chord(setting).and_then(|chord| taken.get(&chord));
                 let mut others = others.into_iter().flatten();
                 let other = others.find(|other| other.key != setting.key);
-                row.clash = other.map_or(String::new(), |other| other.title.to_string());
+                row.clash = other.map_or(String::new(), |other| {
+                    String::from(words::tr(lang, other.title))
+                });
             }
             Some(row)
         };
@@ -1173,7 +1197,77 @@ fn told(value: &Value) -> String {
     }
 }
 
-fn row(setting: &Setting, value: &Value, usual: &Value, from: From) -> SettingRow {
+fn choice_name(lang: Language, name: &'static str) -> &'static str {
+    // Keep endonyms untranslated so users can always find their language.
+    match name {
+        "English" | "Español" => name,
+        _ => words::tr(lang, name),
+    }
+}
+
+fn search_text(
+    setting: &Setting,
+    lang: Language,
+    section: &str,
+    group: &str,
+    title: &str,
+    says: &str,
+    names: &[String],
+) -> String {
+    let mut raw = String::new();
+    let mut push = |part: &str| {
+        if !part.is_empty() {
+            if !raw.is_empty() {
+                raw.push(' ');
+            }
+            raw.push_str(part);
+        }
+    };
+    push(section);
+    push(group);
+    push(title);
+    push(says);
+    for name in names {
+        push(name);
+    }
+    if lang.is_spanish() {
+        push(setting.section);
+        push(setting.group);
+        push(setting.title);
+        push(setting.says);
+        if let Kind::Choice(words) = setting.kind {
+            for (_, name) in words {
+                push(name);
+            }
+        }
+    }
+    push(setting.key);
+    raw.push(' ');
+    for ch in setting.key.chars() {
+        raw.push(if ch == '_' || ch == '.' { ' ' } else { ch });
+    }
+    words::fold_str(&raw)
+}
+
+/// Stable identifier for a settings section, kept out of translation catalogs.
+#[must_use]
+pub fn section_id(section: &str) -> &'static str {
+    match section {
+        "Appearance" => "sec:appearance",
+        "Editor" => "sec:editor",
+        "Typing" => "sec:typing",
+        "Code" => "sec:code",
+        "Search" => "sec:search",
+        "Files" => "sec:files",
+        "Privacy" => "sec:privacy",
+        "Tabs" => "sec:tabs",
+        "Panels" => "sec:panels",
+        "Keys" => "sec:keys",
+        _ => "sec:other",
+    }
+}
+
+fn row(setting: &Setting, value: &Value, usual: &Value, from: From, lang: Language) -> SettingRow {
     let (kind, example) = match setting.kind {
         Kind::Switch => ("switch", ""),
         Kind::Choice(_) => ("choice", ""),
@@ -1181,13 +1275,13 @@ fn row(setting: &Setting, value: &Value, usual: &Value, from: From) -> SettingRo
         Kind::Text(example) => ("text", example),
         Kind::List(example) => ("list", example),
         Kind::Theme => ("theme", ""),
-        Kind::Font => ("font", "Iris's own"),
-        Kind::Keys => ("keys", "None"),
+        Kind::Font => ("font", words::tr(lang, "Iris's own")),
+        Kind::Keys => ("keys", words::tr(lang, "None")),
     };
     let (words, names) = match setting.kind {
         Kind::Choice(words) => words
             .iter()
-            .map(|(w, n)| ((*w).to_string(), (*n).to_string()))
+            .map(|(w, n)| (String::from(*w), String::from(choice_name(lang, n))))
             .unzip(),
         Kind::Font => (byard_core::text::installed_families(true), Vec::new()),
         _ => (Vec::new(), Vec::new()),
@@ -1196,13 +1290,19 @@ fn row(setting: &Setting, value: &Value, usual: &Value, from: From) -> SettingRo
         Kind::Number(least, most, step) => (least, most, step),
         _ => (0.0, 0.0, 0.0),
     };
+    let section = words::tr(lang, setting.section);
+    let group = words::tr(lang, setting.group);
+    let title = words::tr(lang, setting.title);
+    let says = words::tr(lang, setting.says);
+    let search = search_text(setting, lang, section, group, title, says, &names);
     SettingRow {
-        key: setting.key.to_string(),
-        kind: kind.to_string(),
-        section: setting.section.to_string(),
-        group: setting.group.to_string(),
-        title: setting.title.to_string(),
-        says: setting.says.to_string(),
+        key: String::from(setting.key),
+        kind: String::from(kind),
+        section_id: section_id(setting.section),
+        section: String::from(section),
+        group: String::from(group),
+        title: String::from(title),
+        says: String::from(says),
         value: told(value),
         usual: told(usual),
         words,
@@ -1210,14 +1310,14 @@ fn row(setting: &Setting, value: &Value, usual: &Value, from: From) -> SettingRo
         least,
         most,
         step,
-        example: example.to_string(),
-        from: match from {
+        example: String::from(example),
+        from: String::from(match from {
             From::Default => "default",
             From::User => "user",
             From::Project => "project",
-        }
-        .to_string(),
+        }),
         clash: String::new(),
+        search,
     }
 }
 

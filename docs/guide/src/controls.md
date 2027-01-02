@@ -1,5 +1,7 @@
 # Controls
 
+From a Byard checkout, run `cargo run -p byard-compiler --example element_reference` to print the built-in elements, their attributes and their events as Markdown.
+
 ```byld
 View Main() {
     var name = ""
@@ -210,6 +212,7 @@ default. Whatever else a focused field should look like is the field's own `bord
 `on focused`, as for any element:
 
 ```byld,fragment
+var query = ""
 TextField #[bind: query, grow: 1, height: 24, p: (horizontal: 0), indicator: none,
             color: 0xFFFFFF]
 ```
@@ -228,6 +231,7 @@ such as Backspace at the start, runs nothing.
 what it holds:
 
 ```byld,fragment
+var notes = ""
 TextField #[bind: notes, lines: 3, width: 320]                      // always 3 lines
 TextField #[bind: notes, min_lines: 2, max_lines: 6, width: 320]    // 2 to 6, then it scrolls
 ```
@@ -298,6 +302,57 @@ View Main() {
 }
 ```
 
+### A caret your program moves
+
+`caret` is where the caret is, in the characters that `len` counts and `slice` takes. Write a
+`var` and it goes both ways: the caret goes where you put it, and the `var` follows it as the
+person types and moves. A pair is where the selection begins and where the caret is, at its
+other end:
+
+```byld
+View Main() {
+    var text = "make this part stand out"
+    var from = 5
+    var to = 9
+    var typing = false
+
+    Column #[p: 20, gap: 10, width: 360] {
+        TextField #[bind: text, caret: (from, to), focused: typing, lines: 4]
+        Button("Bold") #[tap => {
+            text = "{text.slice(0, from)}**{text.slice(from, to)}**{text.slice(to, text.len)}"
+            from = from + 2
+            to = to + 2
+            typing = true
+        }]
+    }
+}
+```
+
+A field with a `caret` keeps it where the `var` says when an action writes the text, instead of
+going to the end. It also shows its selection, and scrolls to it, without having focus, so the
+result of a search can be marked while you still type in the search. A number past the end is the
+end.
+
+### A password
+
+`secret: true` draws a dot for each character:
+
+```byld
+View Main() {
+    var password = ""
+    var show = false
+
+    Row #[p: 20, gap: 8, align: center] {
+        TextField #[bind: password, secret: !show, placeholder: "Password", width: 220]
+        Button(show ? "Hide" : "Show") #[tap => show = !show]
+    }
+}
+```
+
+What is in it cannot be copied or cut, a double press and the keys that move by word take it
+whole, a screen reader says that it is a password and how long it is, and the input method is
+told not to learn it. The `var` holds the text as it was typed. A `secret` is one line.
+
 To see a caret and a selection without a window, give `byard shot` the keys to press and
 the text to type. See [the dev loop](dev-loop.md#taps-keys-and-typing).
 
@@ -354,7 +409,9 @@ arrow keys move it by `step`, or by a tenth of the range when there is none.
 A group of radio buttons is one `var`. Each button names its own `value`, and all of
 them `bind` the same `var`. A button is selected when the `var` equals its `value`,
 and pressing it writes its `value`, which deselects the others by itself. The arrow
-keys move the selection through a group.
+keys move the selection through a group, past the ones that are `disabled`, and Space
+picks the one that has focus. `change(v) => …` on a button runs when it becomes the one
+picked, however that happens.
 
 ```byld
 View Main() {
@@ -388,6 +445,7 @@ What a focused control does with a key:
 | `Toggle`, `Checkbox` | Space (and Enter for a `Toggle`) | Flips it |
 | `Slider` | Arrow keys | Steps the value, up to its `min` and `max` |
 | `RadioButton` | Arrow keys | Selects the neighbour in its group |
+| `RadioButton` | Space | Selects it |
 | `TextField` | Space types a space; Enter submits | Nothing else is pressed |
 
 Focus draws nothing by itself. Style it with `on focus_visible`, as in

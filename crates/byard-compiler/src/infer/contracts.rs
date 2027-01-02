@@ -187,13 +187,7 @@ impl<'a> Checker<'a> {
         if self.type_names.contains(name) {
             return None;
         }
-        table
-            .and_then(|table| table.get(name.as_str()))
-            .or_else(|| {
-                byard_core::cap::interfaces()
-                    .iter()
-                    .find(|api| api.name == name.as_str())
-            })
+        crate::resolve::controller_interface(table, name.as_str())
     }
 
     pub(super) fn armed_method(&self, call: &Expr) -> Option<(&'a Interface, &'a Method)> {

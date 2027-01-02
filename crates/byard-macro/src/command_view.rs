@@ -125,6 +125,9 @@ fn build_catalog(commands: &[Command]) -> syn::ImplItemFn {
         .collect();
 
     syn::parse_quote! {
+        // Compiled into who asks, so that a program that only checks elements
+        // of this view does not link the rest of it.
+        #[inline]
         fn commands() -> &'static [::byard::render::NativeCommand]
         where
             Self: ::core::marker::Sized,

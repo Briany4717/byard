@@ -4,6 +4,7 @@
 //# toggle: 1
 //# toggle: 2
 //# toggle: 3
+//# toggle: 4
 //# toggle: 0
 //# toggle: 0
 type Prefs = { sound: Bool }
@@ -17,6 +18,7 @@ View Main() {
         Checkbox #[bind: part, indeterminate: on, bg: 0x112233, color: 0xFFFFFF]
         Toggle #[bind: prefs.sound, disabled: on]
         when on {
+            Checkbox #[indeterminate: on]
             Checkbox #[bind: prefs.sound]
             Extra(bind on: on)
         }

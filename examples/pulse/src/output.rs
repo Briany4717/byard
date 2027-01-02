@@ -41,12 +41,8 @@ impl Meter {
 /// Starts the output on a thread of its own, which keeps it for as long as
 /// the app runs. The song is read once a buffer, never waited for: a buffer
 /// that finds it locked plays the copy it had.
-///
-/// # Panics
-///
-/// When the system won't start one more thread.
 pub fn start(song: Arc<Mutex<Song>>, meter: Arc<Meter>) {
-    std::thread::Builder::new()
+    if let Err(why) = std::thread::Builder::new()
         .name("pulse-audio".into())
         .spawn(move || {
             // The stream stops when it is dropped, so this thread holds it.
@@ -60,7 +56,9 @@ pub fn start(song: Arc<Mutex<Song>>, meter: Arc<Meter>) {
                 }
             }
         })
-        .expect("the audio thread starts");
+    {
+        eprintln!("pulse: no audio thread ({why}), the steps still run");
+    }
 }
 
 fn open(song: Arc<Mutex<Song>>, meter: Arc<Meter>) -> Result<cpal::Stream, String> {

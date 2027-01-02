@@ -1,0 +1,11 @@
+//# tap: Change
+//# tap: Change
+View Main() {
+    inject Theme as t
+    var wide = false
+    Column {
+        Text("Stockroom") #[typo: t.headlineSm, variations: (wdth: wide ? 112 : 93), wrap: false]
+        Text("Stockroom") #[typo: t.bodyMd, width: 85]
+        Button("Change") => wide = !wide
+    }
+}

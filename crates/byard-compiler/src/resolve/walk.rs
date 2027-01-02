@@ -328,6 +328,18 @@ pub(crate) fn param_types(p: &mut Param, f: &mut dyn FnMut(&mut Type)) {
 /// Calls `f` on the types written inside one expression node (not its
 /// children, which a walk of the expression reaches itself).
 pub(crate) fn expr_types(e: &mut Expr, f: &mut dyn FnMut(&mut Type)) {
+    // The expression walker visits the expressions inside a slot, but its
+    // member declarations are outside the enclosing view's member tree.
+    if let Expr::SlotBlock { members, .. }
+    | Expr::Lambda {
+        slot: Some(members),
+        ..
+    } = e
+    {
+        for member in members {
+            declared_types(member, f);
+        }
+    }
     match e {
         Expr::Lambda { types, .. } => {
             for t in types.iter_mut().flatten() {

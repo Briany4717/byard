@@ -1,0 +1,180 @@
+/// A snapshot of all declared colours. Recolouring happens once per write,
+/// leaving just one indexed lookup per token during painting.
+struct ByldPalette {
+    from: Vec<i64>,
+    to: Vec<i64>,
+    at: u64,
+    mix: f32,
+    from_picture: bool,
+    dark: bool,
+    revision: u64,
+}
+
+#[allow(dead_code)]
+impl ByldPalette {
+    fn color(&self, index: usize) -> i64 {
+        let t = self.mix;
+        let value = self.to[index];
+        if t >= 1.0 {
+            return value;
+        }
+        byld_mix(self.from[index], value, t * t * (3.0 - 2.0 * t))
+    }
+}
+
+trait ByldSwatch {
+    fn rgb(&self) -> Option<i64>;
+}
+impl ByldSwatch for i64 {
+    fn rgb(&self) -> Option<i64> {
+        (0..=0x00ff_ffff).contains(self).then_some(*self)
+    }
+}
+impl ByldSwatch for Str {
+    fn rgb(&self) -> Option<i64> {
+        let text: &str = self;
+        let digits = text.strip_prefix('#').unwrap_or(text);
+        if !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let n = i64::from_str_radix(digits, 16).ok()?;
+        match digits.len() {
+            6 => Some(n),
+            3 => Some(
+                [8, 4, 0]
+                    .into_iter()
+                    .fold(0, |rgb, shift| (rgb << 8) | (((n >> shift) & 15) * 17)),
+            ),
+            _ => None,
+        }
+    }
+}
+
+struct ByldTheme {
+    dark: bool,
+    light_colors: ByldMap<Str, BYLD_LIGHT_TYPE>,
+    dark_colors: ByldMap<Str, BYLD_DARK_TYPE>,
+    revision: u64,
+    drawn: std::cell::RefCell<Option<ByldPalette>>,
+}
+
+#[allow(dead_code)]
+impl ByldTheme {
+    fn new(dark: bool) -> Self {
+        Self {
+            dark,
+            light_colors: Default::default(),
+            dark_colors: Default::default(),
+            revision: 0,
+            drawn: Default::default(),
+        }
+    }
+
+    fn palette<V: ByldSwatch>(&self, written: &ByldMap<Str, V>) -> Vec<i64> {
+        let mut colors: Vec<_> = BYLD_TOKENS
+            .iter()
+            .map(|(_, pair)| pair[usize::from(self.dark)])
+            .collect();
+        let mut name = String::new();
+        for (key, value) in written.pairs() {
+            let Some(rgb) = value.rgb() else { continue };
+            name.clear();
+            let mut upper = false;
+            for c in key.chars() {
+                if c == '_' {
+                    upper = true;
+                } else if upper {
+                    name.extend(c.to_uppercase());
+                    upper = false;
+                } else {
+                    name.push(c);
+                }
+            }
+            if let Ok(i) = BYLD_TOKENS.binary_search_by_key(&name.as_str(), |(token, _)| *token) {
+                colors[i] = rgb;
+            }
+        }
+        colors
+    }
+
+    fn mix(&self) -> f32 {
+        self.drawn.borrow().as_ref().map_or(1.0, |p| p.mix)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn draw(&self, now: u64) {
+        let mut drawn = self.drawn.borrow_mut();
+        if let Some(prev) = drawn.as_mut()
+            && prev.revision == self.revision
+            && (prev.dark == self.dark || (prev.mix < 1.0 && !prev.from_picture))
+        {
+            if prev.dark != self.dark {
+                // A plain scheme fade is symmetric. Reversing it needs only
+                // the elapsed portion of the transition, and no allocation.
+                std::mem::swap(&mut prev.from, &mut prev.to);
+                prev.dark = self.dark;
+                prev.at = now;
+                prev.mix = 1.0 - prev.mix;
+            } else if prev.mix < 1.0 {
+                prev.mix = (prev.mix + now.saturating_sub(prev.at) as f32 / BYLD_FADE_MS.max(1.0))
+                    .min(1.0);
+                prev.at = now;
+            }
+            if prev.mix >= 1.0 && (!prev.from.is_empty() || prev.from_picture) {
+                prev.from = Vec::new();
+                prev.from_picture = false;
+            }
+            return;
+        }
+        let to = if self.dark {
+            self.palette(&self.dark_colors)
+        } else {
+            self.palette(&self.light_colors)
+        };
+        let mut from = Vec::new();
+        let mut mix = 1.0;
+        let mut from_picture = false;
+        if BYLD_FADE_MS > 0.0
+            && let Some(prev) = drawn.as_mut()
+        {
+            from_picture = prev.revision != self.revision || prev.from_picture;
+            from = if prev.mix >= 1.0 {
+                std::mem::take(&mut prev.to)
+            } else {
+                // Each sample only depends on the matching source and target.
+                // Reuse the source table when interrupted during a repaint.
+                for i in 0..prev.from.len() {
+                    prev.from[i] = prev.color(i);
+                }
+                std::mem::take(&mut prev.from)
+            };
+            mix = 0.0;
+        }
+        *drawn = Some(ByldPalette {
+            from,
+            to,
+            at: now,
+            mix,
+            from_picture,
+            dark: self.dark,
+            revision: self.revision,
+        });
+    }
+
+    fn color(&self, index: usize, light: i64, dark: i64) -> i64 {
+        if index < BYLD_TOKENS.len()
+            && let Some(p) = self.drawn.borrow().as_ref()
+        {
+            return p.color(index);
+        }
+        if self.dark { dark } else { light }
+    }
+    fn pick(&self, index: usize, light: i64, dark: i64) -> i64 {
+        if index < BYLD_TOKENS.len()
+            && let Some(p) = self.drawn.borrow().as_ref()
+        {
+            return p.to[index];
+        }
+        if self.dark { dark } else { light }
+    }
+}

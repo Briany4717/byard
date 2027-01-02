@@ -18,6 +18,7 @@
 use super::scroll::ScrollDrag;
 use super::{Interpreter, NativeEntry, PerfWarning};
 use crate::diagnostics::CompileError;
+use crate::interp::bridge::host_to_value;
 use crate::interp::env::Value;
 use crate::parser::ast::{Attr, AttrKind, Expr, StrPart};
 use byard_core::access::AccessRole;
@@ -84,8 +85,16 @@ pub(super) struct NativeTarget {
     /// The element index the view was lowered as, when it has one, so a
     /// keyboard event addressed to focus can find it (RFC-0069 §10c).
     pub(super) elem: Option<u32>,
-    /// Its on-screen rect in logical pixels.
+    /// Where a pointer is on it, in logical pixels: grown when it is small
+    /// (RFC-0003 E8) and cut where it is scrolled out of sight.
     pub(super) rect: crate::interp::intrinsics::Rect,
+    /// Where it is itself, which is what it is told places from.
+    pub(super) own: crate::interp::intrinsics::Rect,
+    /// What moved both of them on the way to the window, but for scrolling
+    /// (RFC-0011).
+    pub(super) frame: Option<byard_core::frame::Transform>,
+    /// The enclosing viewport clip chain handle on the router.
+    pub(super) clip: Option<u32>,
     /// How many event handlers had been registered when the view was drawn.
     /// Handlers are registered in paint order, so any registered after this
     /// point belong to elements drawn over the view.
@@ -142,6 +151,34 @@ impl Interpreter {
         self.drain_calls();
     }
 
+    /// Queues the handlers of `attrs` for what the element's view raised, with
+    /// the scope the element was written in back in place.
+    #[inline(never)]
+    pub(super) fn queue_raised(&mut self, attrs: &[Attr], raised: Vec<byard_core::render::Raised>) {
+        for byard_core::render::Raised { event, value } in raised {
+            let handler = attrs.iter().find_map(|attr| match &attr.kind {
+                AttrKind::Event { payload, action } if attr.name.as_str() == event => {
+                    Some((action, payload.clone()))
+                }
+                _ => None,
+            });
+            if let Some((action, payload)) = handler
+                && let Ok(action) = self.lower_action(action, payload)
+            {
+                self.native_raised.push((action, host_to_value(&value)));
+            }
+        }
+    }
+
+    /// Runs the handlers of what this frame's native views raised: after the
+    /// walk, which reads the state they write, so the next frame shows it.
+    pub(super) fn run_raised(&mut self) {
+        self.measure_fired |= !self.native_raised.is_empty();
+        for (mut action, value) in std::mem::take(&mut self.native_raised) {
+            action(&mut self.ctx, Some(&value));
+        }
+    }
+
     /// Offers each event to the native views under the pointer, innermost
     /// first, and reports which events a view took (RFC-0039 × RFC-0003).
     ///
@@ -191,7 +228,10 @@ impl Interpreter {
             if !ev.kind.is_positional() {
                 // Keys, text and composition have no position: they go to the
                 // focused element, and to a native view only when that element
-                // is the view (RFC-0069 §10c).
+                // is the view (RFC-0069 §10c). With nothing focused they go to
+                // the view that asked for what nobody has.
+                // The window losing the keyboard goes the same way, so a view
+                // can let go of the keys it was told are down.
                 if !matches!(
                     ev.kind,
                     byard_core::EventKind::KeyDown
@@ -200,16 +240,23 @@ impl Interpreter {
                         | byard_core::EventKind::Composition
                         | byard_core::EventKind::CompositionCommit
                         | byard_core::EventKind::CompositionEnd
+                        | byard_core::EventKind::WindowFocus
                 ) {
                     continue;
                 }
-                let Some(focused) = self.router.focused() else {
+                let target = match self.router.focused() {
+                    Some(focused) => targets.iter().find(|t| t.elem == Some(focused)),
+                    None => targets.iter().rev().find(|t| {
+                        self.native_views
+                            .get(t.slot)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|entry| entry.view.takes_loose_keys())
+                    }),
+                };
+                let Some(target) = target else {
                     continue;
                 };
-                let Some(target) = targets.iter().find(|t| t.elem == Some(focused)) else {
-                    continue;
-                };
-                let r = target.rect;
+                let r = target.own;
                 let Some(entry) = self
                     .native_views
                     .get_mut(target.slot)
@@ -218,25 +265,46 @@ impl Interpreter {
                     continue;
                 };
                 let mut cx = byard_core::render::EventCtx::new();
-                if entry.view.on_event(
+                let handled = entry.view.on_event(
                     &view_event(ev, (0.0, 0.0)),
                     Layout::new([r.x, r.y, r.w, r.h]),
                     &mut cx,
-                ) == Handled::Yes
-                {
+                );
+                entry.raised.extend(cx.take_raised());
+                if handled == Handled::Yes && ev.kind != byard_core::EventKind::WindowFocus {
                     consumed[i] = true;
                 }
                 continue;
             }
-            let (px, py) = ev.pos;
+            let moves = matches!(
+                ev.kind,
+                byard_core::EventKind::PointerMove | byard_core::EventKind::Hover
+            );
+            // A press no view took is of what is there until it ends: a window that
+            // is dragged by its bar, with the pointer ahead of it.
+            if self.held_elsewhere(ev) {
+                continue;
+            }
+            let mut offered = Vec::new();
+            let held = self.capturing_view(ev);
             for target in targets.iter().rev() {
                 let r = target.rect;
-                if px < r.x || px >= r.x + r.w || py < r.y || py >= r.y + r.h {
+                let (px, py) = crate::interp::events::local_point(target.frame, ev.pos);
+                let captured = held == Some(target.slot);
+                if held.is_some() && !captured {
+                    continue;
+                }
+                let outside = px < r.x
+                    || px >= r.x + r.w
+                    || py < r.y
+                    || py >= r.y + r.h
+                    || !self.router.clip_allows(target.clip, ev.pos);
+                if outside && !captured {
                     continue;
                 }
                 // Something drawn over the view that takes presses here gets
                 // this one: what is on top is what the pointer is on.
-                if self.router.claims_pointer_from((px, py), target.drawn_at) {
+                if !captured && self.router.claims_pointer_from(ev.pos, target.drawn_at) {
                     break;
                 }
                 let Some(entry) = self
@@ -246,24 +314,116 @@ impl Interpreter {
                 else {
                     continue;
                 };
-                let layout = Layout::new([r.x, r.y, r.w, r.h]);
+                if moves {
+                    offered.push(target.slot);
+                }
+                let own = target.own;
+                let layout = Layout::new([own.x, own.y, own.w, own.h]);
                 let mut cx = byard_core::render::EventCtx::new();
                 let handled =
                     entry
                         .view
                         .on_event(&view_event(ev, layout.local((px, py))), layout, &mut cx);
+                entry.raised.extend(cx.take_raised());
                 if let Some(icon) = cx.cursor()
                     && let Some(slot_cursor) = self.native_cursors.get_mut(target.slot)
                 {
                     *slot_cursor = Some(icon);
                 }
-                if handled == Handled::Yes {
+                if cx.is_pointer_captured() && ev.kind == byard_core::EventKind::PointerDown {
+                    self.native_captures.push((ev.pointer, target.slot));
+                }
+                // A pointer that is held is nobody else's, taken or not.
+                if handled == Handled::Yes || captured {
                     consumed[i] = true;
                     break;
                 }
             }
+            if moves {
+                self.leave_native_views(&targets, ev, offered, &view_event);
+            }
+            if !consumed[i] && ev.kind == byard_core::EventKind::PointerDown {
+                self.native_strangers.push(ev.pointer);
+            }
         }
         consumed
+    }
+
+    /// Tells the views that had the pointer of `ev` and were not `offered` it
+    /// that it left them, and remembers who has it now.
+    fn leave_native_views(
+        &mut self,
+        targets: &[NativeTarget],
+        ev: &byard_core::InputEvent,
+        offered: Vec<usize>,
+        view_event: &impl Fn(&byard_core::InputEvent, (f32, f32)) -> byard_core::render::Event,
+    ) {
+        use byard_core::render::{EventCtx, Layout};
+
+        let had = self
+            .native_hovers
+            .iter()
+            .position(|(pointer, _)| *pointer == ev.pointer)
+            .map(|at| self.native_hovers.swap_remove(at).1)
+            .unwrap_or_default();
+        for slot in had.iter().filter(|slot| !offered.contains(slot)) {
+            // One that is no longer drawn has nowhere to be left from.
+            let Some(target) = targets.iter().find(|t| t.slot == *slot) else {
+                continue;
+            };
+            let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) else {
+                continue;
+            };
+            let own = target.own;
+            let layout = Layout::new([own.x, own.y, own.w, own.h]);
+            let local = layout.local(crate::interp::events::local_point(target.frame, ev.pos));
+            let mut event = view_event(ev, local);
+            event.kind = byard_core::EventKind::PointerExit;
+            entry.view.on_event(&event, layout, &mut EventCtx::new());
+        }
+        if !offered.is_empty() {
+            self.native_hovers.push((ev.pointer, offered));
+        }
+    }
+
+    /// Whether the pointer of `ev` was pressed where no view took it, and `ev` is a
+    /// move or the release that ends it. A press ends whatever a release that
+    /// never came left behind.
+    fn held_elsewhere(&mut self, ev: &byard_core::InputEvent) -> bool {
+        use byard_core::EventKind::{Hover, PointerDown, PointerMove, PointerUp};
+
+        let Some(at) = self
+            .native_strangers
+            .iter()
+            .position(|pointer| *pointer == ev.pointer)
+        else {
+            return false;
+        };
+        if matches!(ev.kind, PointerDown | PointerUp) {
+            self.native_strangers.swap_remove(at);
+        }
+        matches!(ev.kind, PointerMove | Hover | PointerUp)
+    }
+
+    /// The slot of the view that keeps the pointer of `ev`, when one does and
+    /// `ev` is a move or the release that ends it. A press ends whatever a
+    /// release that never came left behind, and so does the view's end.
+    fn capturing_view(&mut self, ev: &byard_core::InputEvent) -> Option<usize> {
+        use byard_core::EventKind::{Hover, PointerDown, PointerMove, PointerUp};
+
+        if !matches!(ev.kind, PointerDown | PointerUp | PointerMove | Hover) {
+            return None;
+        }
+        let at = self
+            .native_captures
+            .iter()
+            .position(|(pointer, _)| *pointer == ev.pointer)?;
+        let (_, slot) = self.native_captures[at];
+        let shown = self.native_targets.iter().any(|t| t.slot == slot);
+        if !shown || matches!(ev.kind, PointerDown | PointerUp) {
+            self.native_captures.swap_remove(at);
+        }
+        (shown && ev.kind != PointerDown).then_some(slot)
     }
 
     /// Makes this element's native-view instance and returns its slot
@@ -295,13 +455,20 @@ impl Interpreter {
         if let Some(mut view) = instance {
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             let wake = self.wake_hub.wake_for(&wake_slot);
-            let cx = byard_core::render::AttachCtx::with_shared(&wake, &self.native_shared);
+            let pool = self
+                .bridge
+                .dispatcher
+                .as_ref()
+                .map(byard_core::bridge::Dispatcher::pool);
+            let cx = byard_core::render::AttachCtx::with_shared(&wake, &self.native_shared)
+                .on(&self.clipboard, pool);
             view.attach(&cx);
             self.native_views.push(Some(NativeEntry {
                 contract,
                 view,
                 id,
                 wake_slot,
+                raised: Vec::new(),
             }));
         } else {
             // The catalog answered for this name a moment ago, so failing here
@@ -319,6 +486,7 @@ impl Interpreter {
                 view: Box::new(MissingNativeView),
                 id,
                 wake_slot,
+                raised: Vec::new(),
             }));
         }
         self.native_cursors.push(None);
@@ -861,7 +1029,9 @@ impl Interpreter {
             && self.eval_bool_prop(attrs, "disabled") == Some(true)
         {
             Some(byard_core::CursorIcon::Default)
-        } else if element_name == "TextField" || element_name == "CodeEditor" {
+        } else if matches!(element_name, "TextField" | "CodeEditor")
+            || (element_name == "Text" && self.is_selectable(attrs))
+        {
             Some(byard_core::CursorIcon::Text)
         } else {
             None
@@ -869,7 +1039,8 @@ impl Interpreter {
         let Some(icon) = icon else {
             return;
         };
-        let clipped = super::scroll::scrolled_hit_rect(rect, scroll_shift, cull_clip);
+        let clip = self.hit_clip_rect(cull_clip);
+        let clipped = super::scroll::scrolled_hit_rect(rect, scroll_shift, clip);
         self.router.register_cursor(elem_idx, clipped, icon);
     }
 
@@ -959,7 +1130,7 @@ impl Interpreter {
         let asked = has_focus_sugar || self.resolve_focused_sig(attrs).is_some();
         // A role that implies focus is a stop only when there is something to
         // press, as for a `Button`.
-        let pressable = role.is_some_and(Self::role_takes_focus)
+        let pressable = role.is_some_and(AccessRole::takes_focus)
             && self
                 .router
                 .has_handler(idx, crate::interp::events::EventKind::Tap);
@@ -990,23 +1161,8 @@ impl Interpreter {
                 .router
                 .has_handler(idx, crate::interp::events::EventKind::Tap)
         {
-            self.router.activate_on_key(idx, Self::keys_of(role));
-        }
-    }
-
-    /// Whether a role puts an element with a `tap` into the Tab order
-    /// (RFC-0052 §2).
-    fn role_takes_focus(role: AccessRole) -> bool {
-        crate::interp::intrinsics::role_implies_focus(role)
-    }
-
-    /// Which of Space and Enter press an element with this role (RFC-0052 §3).
-    fn keys_of(role: Option<AccessRole>) -> crate::interp::events::ActivationKeys {
-        use crate::interp::events::ActivationKeys;
-        match role {
-            Some(AccessRole::Link) => ActivationKeys::Enter,
-            Some(AccessRole::CheckBox | AccessRole::RadioButton) => ActivationKeys::Space,
-            _ => ActivationKeys::Both,
+            self.router
+                .activate_on_key(idx, crate::interp::events::ActivationKeys::of(role));
         }
     }
 
@@ -1072,6 +1228,12 @@ impl Interpreter {
             }
         }
         let mut consumed = self.dispatch_to_native_views(events);
+        // A key with no name is a view's that shows another program. Nothing
+        // written in byld has a word for it.
+        for (i, ev) in events.iter().enumerate() {
+            consumed[i] |=
+                matches!(ev.kind, CoreKind::KeyDown | CoreKind::KeyUp) && ev.payload.is_none();
+        }
         // RFC-0075 §4: what lands on a platform view whose pixels are on
         // Byard's surfaces, and the keys it has while focused, are its own.
         self.dispatch_to_platform_views(events, &mut consumed);
@@ -1109,6 +1271,13 @@ impl Interpreter {
                     consumed[i] = true;
                     if let Some(InputPayload::Bool(dark)) = ev.payload {
                         self.set_system_dark(dark);
+                    }
+                }
+                // The same list a program of panels is told, for one window.
+                CoreKind::Screens => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Screens(list)) = &ev.payload {
+                        self.set_screens(list.clone());
                     }
                 }
                 CoreKind::ReducedMotion => {
@@ -1210,10 +1379,7 @@ impl Interpreter {
                 }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
-                CoreKind::CloseRequest
-                | CoreKind::SurfaceResized
-                | CoreKind::Screens
-                | CoreKind::PopupDone => {
+                CoreKind::CloseRequest | CoreKind::SurfaceResized | CoreKind::PopupDone => {
                     consumed[i] = true;
                 }
                 // A platform view's event belongs to the element that owns
@@ -1410,62 +1576,15 @@ impl Interpreter {
             };
             let step = match ev.kind {
                 CoreKind::Wheel if precise => 1.0,
-                CoreKind::Wheel => super::claims::WHEEL_LINE_PX,
+                CoreKind::Wheel => byard_core::controls::scroll::WHEEL_LINE_PX,
                 CoreKind::Scroll => 1.0,
                 _ => continue,
             };
-            let (px, py) = ev.pos;
-            // RFC-0079: a code editor under the pointer scrolls its text,
-            // sideways with Shift held, while it can still move that way.
-            let code = self
-                .wheel_code
-                .iter()
-                .rev()
-                .find(|(r, _)| px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h)
-                .map(|(_, h)| std::rc::Rc::clone(h));
-            if let Some(code) = code {
-                let (mut dx, mut dy) = (ev.delta.0 * step, ev.delta.1 * step);
-                if ev.mods.shift && dx == 0.0 {
-                    (dx, dy) = (dy, 0.0);
-                }
-                if code(&mut self.ctx, (dx, dy), ev.mods) {
-                    continue;
-                }
-            }
-            // RFC-0064: a multiline field under the pointer is the innermost
-            // thing there is, and takes the wheel while its text can still
-            // move that way. At either end it does not, and the event goes on
-            // to the scroll view around it.
-            let field = self
-                .wheel_fields
-                .iter()
-                .rev()
-                .find(|(r, _)| px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h)
-                .map(|(_, h)| h.clone());
-            if let Some(field) = field {
-                if field.scroll_text(&mut self.ctx, ev.delta.1 * step) {
-                    continue;
-                }
-            }
-            // The innermost scroll view under the pointer that can still move
-            // the way the wheel asks; when none can, the innermost, which has
-            // nothing to do but is the one the event is for.
-            let inside = |t: &&super::scroll::ScrollTarget| {
-                px >= t.rect.x
-                    && px < t.rect.x + t.rect.w
-                    && py >= t.rect.y
-                    && py < t.rect.y + t.rect.h
-            };
+            // What is on top under the pointer has it, and then the scroll
+            // views around that, never something it covers: a list in a panel
+            // and not the code behind the panel.
             let (dx, dy) = (ev.delta.0 * step, ev.delta.1 * step);
-            let Some(t) = self
-                .scroll_targets
-                .iter()
-                .rev()
-                .filter(inside)
-                .find(|t| self.can_nudge(t, dx, dy))
-                .or_else(|| self.scroll_targets.iter().rev().find(inside))
-                .copied()
-            else {
+            let Some(t) = self.turn_wheel(ev.pos, (dx, dy), ev.mods) else {
                 continue;
             };
             // Wheel forward (delta > 0) reveals earlier content → offset shrinks.
@@ -1549,8 +1668,10 @@ impl Interpreter {
         // axis) so the content tracks the pointer, a pure function of the
         // press-relative travel, no accumulated drift; release ends it.
         // The press defers to interactive children via `claims_pointer`, so a
-        // button or slider inside the list still wins its own gesture.
-        for ev in events {
+        // button or slider inside the list still wins its own gesture, and to
+        // a native view that took it. Only the press: a drag that began beside
+        // the view goes on over it.
+        for (i, ev) in events.iter().enumerate() {
             match ev.kind {
                 CoreKind::PointerDown => {
                     let (px, py) = ev.pos;
@@ -1560,6 +1681,11 @@ impl Interpreter {
                     if self.begin_nav_swipe(ev.pos) {
                         continue;
                     }
+                    if consumed[i] {
+                        self.scroll_drag = None;
+                        self.pending_scroll = None;
+                        continue;
+                    }
                     let claimed = self.router.claims_pointer(ev.pos);
                     // A press on something that only taps still scrolls the
                     // view around it, once the pointer has travelled.
@@ -1567,16 +1693,7 @@ impl Interpreter {
                     let target = if claimed && !pending {
                         None
                     } else {
-                        self.scroll_targets
-                            .iter()
-                            .rev()
-                            .find(|t| {
-                                px >= t.rect.x
-                                    && px < t.rect.x + t.rect.w
-                                    && py >= t.rect.y
-                                    && py < t.rect.y + t.rect.h
-                            })
-                            .copied()
+                        self.scroll_view_at(ev.pos)
                     };
                     // A press reclaims the view, cancel any in-flight snap glide
                     // so the finger, not the spring, owns the offset (RFC-0021).
@@ -1585,6 +1702,7 @@ impl Interpreter {
                     }
                     let drag = target.map(|t| ScrollDrag {
                         start_pos: (px, py),
+                        frame: t.frame,
                         x: t.x.map(|a| self.capture_drag_axis(a)),
                         y: t.y.map(|a| self.capture_drag_axis(a)),
                         elem: t.elem,
@@ -1620,16 +1738,18 @@ impl Interpreter {
                         }
                     }
                     if let Some(d) = self.scroll_drag {
+                        let (sx, sy) = crate::interp::events::local_point(d.frame, d.start_pos);
+                        let (ex, ey) = crate::interp::events::local_point(d.frame, ev.pos);
                         if let Some(a) = d.x {
-                            let travel = ev.pos.0 - d.start_pos.0;
+                            let travel = ex - sx;
                             self.write_drag_axis(a, travel);
                         }
                         if let Some(a) = d.y {
-                            let travel = ev.pos.1 - d.start_pos.1;
+                            let travel = ey - sy;
                             self.write_drag_axis(a, travel);
                         }
                         if d.pull_refresh {
-                            self.drive_pull_drag(d, ev.pos.1);
+                            self.drive_pull_drag(d, ey);
                         }
                         // RFC-0021 fling projection: track the drag's velocity on
                         // its scrollable axis (vertical preferred) for the release.

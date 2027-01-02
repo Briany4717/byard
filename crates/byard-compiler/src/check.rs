@@ -61,9 +61,8 @@ fn check_views(
     // not known, and lowering it would pile follow-on errors onto the real
     // one. What an element's own text settles, an attribute it does not have
     // or two that do not go together, is told there too, so that one run says
-    // it. A view that could not be read is left alone, and an error that
-    // leaves the whole program in doubt holds back all of it. A warning is
-    // only advice, and holds back nothing.
+    // it. An error that leaves the whole program in doubt holds back all of
+    // it. A warning is only advice, and holds back nothing.
     let blocking: Vec<&CompileError> = program.errors.iter().filter(|e| !e.is_warning()).collect();
     let inside = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
     // What is checked one at a time: each view, and each preview (RFC-0077
@@ -83,11 +82,6 @@ fn check_views(
     // An error outside every view (a type, a function, a constant) can change
     // what any view means.
     let all_in_doubt = blocking.iter().any(|e| !in_a_view(e.span()));
-    let unread = |v: &ViewDecl| {
-        blocking
-            .iter()
-            .any(|e| is_unread(e) && inside(e.span(), v.span))
-    };
     let clean: Vec<Span> = units
         .iter()
         .filter(|v| !all_in_doubt && !blocking.iter().any(|e| inside(e.span(), v.span)))
@@ -95,11 +89,10 @@ fn check_views(
         .collect();
     let doubted: Vec<Span> = units
         .iter()
-        .filter(|v| !unread(v) && !clean.contains(&v.span))
+        .filter(|v| !clean.contains(&v.span))
         .map(|v| v.span)
         .collect();
     let has_errors = !blocking.is_empty();
-    let wanted = |v: &ViewDecl| wanted(v) && !unread(v);
     // Told beside the errors there are already: anything in a view that has
     // none, and in one that has some only what its own text settles, away
     // from what is already told.

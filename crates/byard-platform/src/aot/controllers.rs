@@ -1,5 +1,4 @@
 //! Adapter between a compiled view and the engine's controller dispatcher.
-use super::View;
 use byard_core::bridge::{
     CallHandle, ControllerRegistry, ControllerReply, Dispatcher, HostValue, Message, StreamEnd,
     StreamError, StreamItem,
@@ -43,9 +42,16 @@ pub enum Reply {
 /// A call id, generated method index and delivery.
 pub type Delivery = (u64, usize, Reply);
 
-pub(super) fn check(view: &impl View, registry: &ControllerRegistry) -> Result<(), ByardError> {
+/// Checks every contract declared by a compiled view against `registry`
+/// before any surface is created.
+///
+/// # Errors
+///
+/// Returns an error if a required controller or descriptor is missing, or if
+/// its contract does not match the registered controller.
+pub fn check(contracts: Vec<Interface>, registry: &ControllerRegistry) -> Result<(), ByardError> {
     let mut mismatches = Vec::new();
-    for need in view.contracts() {
+    for need in contracts {
         let controller = registry.id_of(&need.name).and_then(|id| registry.get(id));
         let descriptor = controller.and_then(|c| c.descriptor()).ok_or_else(|| {
             ByardError::Platform(format!(
@@ -79,22 +85,42 @@ pub(super) fn check(view: &impl View, registry: &ControllerRegistry) -> Result<(
 
 pub(super) struct Controllers {
     dispatcher: Dispatcher,
-    active: HashMap<u64, (usize, CallHandle)>,
+    // The dispatcher shares a wire sequence across Byld continuations and widgets.
+    next: u64,
+    active: HashMap<u64, (u64, usize, CallHandle)>,
+    wire: HashMap<u64, u64>,
 }
 
 impl Controllers {
     pub fn new(dispatcher: Dispatcher) -> Self {
         Self {
             dispatcher,
+            next: 0,
+            wire: HashMap::new(),
             active: HashMap::new(),
         }
     }
 
+    fn sequence(&mut self) -> u64 {
+        self.next = self.next.wrapping_add(1);
+        self.next
+    }
+    pub fn widget(&mut self, call: byard_core::render::NativeCall) -> Option<(u64, CallHandle)> {
+        let target = self.dispatcher.registry().id_of(&call.controller)?;
+        let wire = self.sequence();
+        Some((
+            wire,
+            self.dispatcher
+                .spawn_view(target, call.method, call.args, wire, false, Ok(None)),
+        ))
+    }
     pub fn dispatch(&mut self, orders: Vec<Order>) {
         for order in orders {
             match order {
                 Order::Cancel(id) => {
-                    self.active.remove(&id);
+                    if let Some(wire) = self.wire.remove(&id) {
+                        self.active.remove(&wire);
+                    }
                 }
                 Order::Start {
                     id,
@@ -129,15 +155,19 @@ impl Controllers {
                         }
                         None => (args, Ok(None)),
                     };
+                    let wire = self.sequence();
                     let handle = self.dispatcher.spawn_view(
                         target,
                         method.into(),
                         args,
-                        id,
+                        wire,
                         stream,
                         checked,
                     );
-                    self.active.insert(id, (slot, handle));
+                    if let Some(old) = self.wire.insert(id, wire) {
+                        self.active.remove(&old);
+                    }
+                    self.active.insert(wire, (id, slot, handle));
                 }
             }
         }
@@ -158,8 +188,8 @@ impl Controllers {
                 let Ok(item) = result.downcast::<StreamItem>() else {
                     continue;
                 };
-                if let Some((slot, _)) = self.active.get(&item.continuation_id) {
-                    batch.push((item.continuation_id, *slot, Reply::Value(item.item)));
+                if let Some((id, slot, _)) = self.active.get(&item.continuation_id) {
+                    batch.push((*id, *slot, Reply::Value(item.item)));
                 }
                 continue;
             } else if let Some(end) = result.downcast_ref::<StreamEnd>() {
@@ -169,7 +199,8 @@ impl Controllers {
             } else {
                 continue;
             };
-            if let Some((slot, _)) = self.active.remove(&id) {
+            if let Some((id, slot, _)) = self.active.remove(&id) {
+                self.wire.remove(&id);
                 batch.push((id, slot, reply));
             }
         }

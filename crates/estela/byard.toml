@@ -1,0 +1,359 @@
+[project]
+name = "estela"
+entry = "src/main.byd"
+edition = "2027"
+# assets/brand/estela-icon.svg at 1024 px.
+icon = "assets/icon.png"
+
+[bundle]
+name = "Estela"
+id = "dev.byard.estela"
+version = "0.2.0"
+categories = ["Graphics"]
+summary = "Byard's studio for icons and drawings"
+license = "MIT OR Apache-2.0"
+
+# A key of the sheet and the same one in a field are both wanted: a field that is
+# typed in keeps it.
+[lints]
+shadowed-shortcut = "allow"
+
+# The identity's two faces (docs/design/identity.md).
+[assets.fonts]
+sans = "assets/fonts/MonaSans-Variable.ttf"
+mono = "assets/fonts/GeistMono-Variable.ttf"
+
+# Icon and drop handles are selected by name at runtime. Native builds bake them here.
+[assets.vectors]
+include = [
+    "assets/icons/align-bottom.svg",
+    "assets/icons/align-center.svg",
+    "assets/icons/align-left.svg",
+    "assets/icons/align-middle.svg",
+    "assets/icons/align-right.svg",
+    "assets/icons/align-top.svg",
+    "assets/icons/around.svg",
+    "assets/icons/arrow-down.svg",
+    "assets/icons/arrow-up.svg",
+    "assets/icons/aurora.svg",
+    "assets/icons/bend.svg",
+    "assets/icons/byld.svg",
+    "assets/icons/check.svg",
+    "assets/icons/chevron-down.svg",
+    "assets/icons/chevron-right.svg",
+    "assets/icons/chevron-up.svg",
+    "assets/icons/close.svg",
+    "assets/icons/code.svg",
+    "assets/icons/contrast.svg",
+    "assets/icons/copy.svg",
+    "assets/icons/cursor.svg",
+    "assets/icons/delete.svg",
+    "assets/icons/design.svg",
+    "assets/icons/download.svg",
+    "assets/icons/droplet.svg",
+    "assets/icons/drops.svg",
+    "assets/icons/drops/align-bottom.svg",
+    "assets/icons/drops/align-center.svg",
+    "assets/icons/drops/align-left.svg",
+    "assets/icons/drops/align-middle.svg",
+    "assets/icons/drops/align-right.svg",
+    "assets/icons/drops/align-top.svg",
+    "assets/icons/drops/around.svg",
+    "assets/icons/drops/bend.svg",
+    "assets/icons/drops/byld.svg",
+    "assets/icons/drops/code.svg",
+    "assets/icons/drops/contrast.svg",
+    "assets/icons/drops/delete.svg",
+    "assets/icons/drops/design.svg",
+    "assets/icons/drops/droplet.svg",
+    "assets/icons/drops/drops.svg",
+    "assets/icons/drops/duplicate.svg",
+    "assets/icons/drops/edit.svg",
+    "assets/icons/drops/effects.svg",
+    "assets/icons/drops/eye.svg",
+    "assets/icons/drops/file.svg",
+    "assets/icons/drops/fit.svg",
+    "assets/icons/drops/flip-across.svg",
+    "assets/icons/drops/flip-down.svg",
+    "assets/icons/drops/folder.svg",
+    "assets/icons/drops/gear.svg",
+    "assets/icons/drops/grid.svg",
+    "assets/icons/drops/image.svg",
+    "assets/icons/drops/info.svg",
+    "assets/icons/drops/intersect.svg",
+    "assets/icons/drops/lock.svg",
+    "assets/icons/drops/magnet.svg",
+    "assets/icons/drops/mask.svg",
+    "assets/icons/drops/mirror.svg",
+    "assets/icons/drops/moon.svg",
+    "assets/icons/drops/more.svg",
+    "assets/icons/drops/next.svg",
+    "assets/icons/drops/palette.svg",
+    "assets/icons/drops/panel-bottom.svg",
+    "assets/icons/drops/panel-left.svg",
+    "assets/icons/drops/panel-right.svg",
+    "assets/icons/drops/paste.svg",
+    "assets/icons/drops/pause.svg",
+    "assets/icons/drops/pick.svg",
+    "assets/icons/drops/previous.svg",
+    "assets/icons/drops/save.svg",
+    "assets/icons/drops/search.svg",
+    "assets/icons/drops/share.svg",
+    "assets/icons/drops/sliders.svg",
+    "assets/icons/drops/space-across.svg",
+    "assets/icons/drops/space-down.svg",
+    "assets/icons/drops/steps.svg",
+    "assets/icons/drops/stop.svg",
+    "assets/icons/drops/subtract.svg",
+    "assets/icons/drops/sun.svg",
+    "assets/icons/drops/tag.svg",
+    "assets/icons/drops/timer.svg",
+    "assets/icons/drops/to-back.svg",
+    "assets/icons/drops/to-front.svg",
+    "assets/icons/drops/unlock.svg",
+    "assets/icons/drops/warning.svg",
+    "assets/icons/drops/zoom-in.svg",
+    "assets/icons/drops/zoom-out.svg",
+    "assets/icons/duplicate.svg",
+    "assets/icons/edit.svg",
+    "assets/icons/effects.svg",
+    "assets/icons/ellipse.svg",
+    "assets/icons/exclude.svg",
+    "assets/icons/eye-off.svg",
+    "assets/icons/eye.svg",
+    "assets/icons/file.svg",
+    "assets/icons/fit.svg",
+    "assets/icons/flip-across.svg",
+    "assets/icons/flip-down.svg",
+    "assets/icons/folder.svg",
+    "assets/icons/for.svg",
+    "assets/icons/gear.svg",
+    "assets/icons/grid.svg",
+    "assets/icons/image.svg",
+    "assets/icons/info.svg",
+    "assets/icons/intersect.svg",
+    "assets/icons/layers.svg",
+    "assets/icons/line.svg",
+    "assets/icons/link.svg",
+    "assets/icons/lobes.svg",
+    "assets/icons/lock.svg",
+    "assets/icons/magnet.svg",
+    "assets/icons/mask.svg",
+    "assets/icons/minus.svg",
+    "assets/icons/mirror.svg",
+    "assets/icons/monitor.svg",
+    "assets/icons/moon.svg",
+    "assets/icons/more.svg",
+    "assets/icons/move.svg",
+    "assets/icons/next.svg",
+    "assets/icons/ngon.svg",
+    "assets/icons/nib.svg",
+    "assets/icons/palette.svg",
+    "assets/icons/panel-bottom.svg",
+    "assets/icons/panel-left.svg",
+    "assets/icons/panel-right.svg",
+    "assets/icons/paste.svg",
+    "assets/icons/path.svg",
+    "assets/icons/pause.svg",
+    "assets/icons/pick.svg",
+    "assets/icons/play.svg",
+    "assets/icons/plus.svg",
+    "assets/icons/previous.svg",
+    "assets/icons/rect.svg",
+    "assets/icons/redo.svg",
+    "assets/icons/repeat.svg",
+    "assets/icons/save.svg",
+    "assets/icons/search.svg",
+    "assets/icons/share.svg",
+    "assets/icons/sliders.svg",
+    "assets/icons/space-across.svg",
+    "assets/icons/space-down.svg",
+    "assets/icons/star.svg",
+    "assets/icons/steps.svg",
+    "assets/icons/stop.svg",
+    "assets/icons/subtract.svg",
+    "assets/icons/sun.svg",
+    "assets/icons/tag.svg",
+    "assets/icons/text.svg",
+    "assets/icons/timer.svg",
+    "assets/icons/to-back.svg",
+    "assets/icons/to-front.svg",
+    "assets/icons/undo.svg",
+    "assets/icons/union.svg",
+    "assets/icons/unlock.svg",
+    "assets/icons/warning.svg",
+    "assets/icons/zoom-in.svg",
+    "assets/icons/zoom-out.svg",
+]
+
+# Iris's own theme, so that Byard's tools are one place: a flat sheet that is
+# neither black nor white, and nothing lit but what is chosen and what works.
+[theme]
+name = "estela"
+scheme = "dark"
+transition = 200
+
+[theme.color.dark]
+# The window, the sheet the work is on, and what stands on each.
+ground = "#11151B"
+sheet = "#191E26"
+surface_2 = "#222933"
+surface_3 = "#2E3642"
+line = "#272E38"
+line_strong = "#707C8C"
+# What a hand is over, drawn with an alpha so it works on either.
+over = "#9FB4D0"
+ink = "#E3E8EF"
+read = "#C6CEDA"
+ink_2 = "#A3ADBB"
+ink_3 = "#8590A0"
+# Azure is for what is chosen, what has the focus, links and Run. `link` is
+# the one that is read, `tone` a row chosen on the ground and `tone_in` one on
+# the sheet.
+azure = "#2E9BFF"
+link = "#6CB8FF"
+on_azure = "#FFFFFF"
+tone = "#162C42"
+tone_in = "#1D334B"
+lit = "#1F4061"
+lit_over = "#204870"
+good = "#58CF8C"
+care = "#EAB968"
+bad = "#F08D82"
+shade = "#000000"
+# Code: five colours of one lightness and little of each, so no word shouts.
+syn_key = "#B8A6E6"
+syn_name = "#92BFE8"
+syn_string = "#93C7A3"
+syn_number = "#D6B684"
+syn_prop = "#A7B4C6"
+syn_dim = "#7D8898"
+# What the five lights are when a hand is near.
+light_1 = "#2E9BFF"
+light_2 = "#1BE67E"
+light_3 = "#FFC02E"
+light_4 = "#FF5169"
+light_5 = "#A45CFF"
+# What things settle on as they are dragged.
+guide = "#FF5169"
+# The names Byard's own controls read.
+primary = "#2E9BFF"
+on_primary = "#FFFFFF"
+background = "#11151B"
+on_background = "#E3E8EF"
+surface = "#191E26"
+on_surface = "#E3E8EF"
+on_surface_variant = "#A3ADBB"
+surface_container = "#222933"
+surface_container_high = "#2E3642"
+surface_container_highest = "#2E3642"
+outline = "#707C8C"
+outline_variant = "#272E38"
+error = "#F08D82"
+on_error = "#191E26"
+
+[theme.color.light]
+ground = "#E6E9EE"
+sheet = "#F6F7F8"
+surface_2 = "#ECEEF1"
+surface_3 = "#DDE1E7"
+line = "#DDE1E6"
+line_strong = "#7B8592"
+over = "#5F6E7F"
+ink = "#0E1217"
+read = "#2A323D"
+ink_2 = "#454E5A"
+ink_3 = "#5A636F"
+azure = "#0A7BF0"
+link = "#0B5CC4"
+on_azure = "#FFFFFF"
+tone = "#CCDCEE"
+tone_in = "#D7E7F7"
+lit = "#BDD9F6"
+lit_over = "#AFD2F6"
+good = "#0B6E42"
+care = "#855000"
+bad = "#B32A1B"
+shade = "#0E1217"
+syn_key = "#6A4BB8"
+syn_name = "#1F5FA8"
+syn_string = "#2F6B45"
+syn_number = "#85591A"
+syn_prop = "#4C5A6B"
+syn_dim = "#67707C"
+light_1 = "#0A84FF"
+light_2 = "#00C868"
+light_3 = "#FFB020"
+light_4 = "#FF3B58"
+light_5 = "#8B45FF"
+guide = "#E5284A"
+primary = "#0A7BF0"
+on_primary = "#FFFFFF"
+background = "#E6E9EE"
+on_background = "#0E1217"
+surface = "#F6F7F8"
+on_surface = "#0E1217"
+on_surface_variant = "#454E5A"
+surface_container = "#ECEEF1"
+surface_container_high = "#DDE1E7"
+surface_container_highest = "#DDE1E7"
+outline = "#7B8592"
+outline_variant = "#DDE1E6"
+error = "#B32A1B"
+on_error = "#FFFFFF"
+
+# Tracking is in pixels: only the large sizes close up. `code` is the only
+# style of the mono face.
+[theme.typography]
+ui = { size = 14, line_height = 20, family = "sans" }
+ui_strong = { size = 14, line_height = 20, family = "sans", weight = "medium" }
+heading = { size = 14, line_height = 20, family = "sans", weight = "semibold" }
+note = { size = 13, line_height = 18, family = "sans" }
+note_strong = { size = 13, line_height = 18, family = "sans", weight = "medium" }
+label = { size = 11, line_height = 14, family = "sans", weight = "medium" }
+lead = { size = 15, line_height = 22, family = "sans" }
+lead_strong = { size = 15, line_height = 20, family = "sans", weight = "semibold" }
+name = { size = 16, line_height = 22, family = "sans", weight = "semibold" }
+ask = { size = 16, line_height = 22, family = "sans" }
+title = { size = 20, line_height = 28, family = "sans", weight = "semibold" }
+figure = { size = 24, line_height = 30, family = "sans", weight = "semibold", tracking = -0.36 }
+display = { size = 34, line_height = 40, family = "sans", weight = "semibold", tracking = -0.85 }
+code = { size = 14, family = "mono" }
+code_small = { size = 13, line_height = 20, family = "mono" }
+
+# Springs for what moves, a duration for what only fades: `press` is colour and
+# light, which never overshoot, `settle` a body that travels and `form` one
+# that changes shape.
+[theme.motion]
+press = { stiffness = 1600, damping_ratio = 1.0 }
+settle = { stiffness = 260, damping_ratio = 0.78 }
+form = { stiffness = 453, damping_ratio = 0.63 }
+quick = 160
+
+# Where one draws (crates/estela/src/sheet/mod.rs).
+[native_views.Easel]
+accent = "color"
+guide = "color"
+ink = "color"
+focusable = "bool"
+
+# A small picture of a board, a layer, a pose or an icon at a weight.
+[native_views.Thumb]
+what = "str"
+board = "float"
+part = "float"
+lit = "bool"
+dark = "bool"
+
+# The ground of a row of the layers (crates/estela/src/layers.rs).
+[native_views.LayerPress]
+node = "float"
+
+# Estela's mark, which is also what says that something works
+# (crates/byard-tools/src/aurora.rs).
+[native_views.Aurora]
+working = "bool"
+rest = "float"
+dark = "bool"
+calm = "bool"
+home = "str"

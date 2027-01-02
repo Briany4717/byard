@@ -2,9 +2,10 @@
 //! plain-data nodes and typed `View::input` arms matching the interpreter.
 
 use super::action::{Place, write_target};
+use super::area::Held;
 use super::expr::{Kind, ValType};
 use super::flow::Flow;
-use super::layout::{prop, put};
+use super::layout::{Drawn, Role, prop};
 use super::{Bindings, Failure, Lower, ScopeKind};
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, StrPart};
 use crate::symbol::Symbol;
@@ -12,6 +13,8 @@ use std::fmt::Write as _;
 
 #[derive(Clone, Copy)]
 pub(super) enum ControlKind {
+    // Reserve a unique accessibility id without generating an input arm.
+    Display,
     TextField,
     Toggle,
     Slider,
@@ -24,7 +27,7 @@ pub(super) struct ControlCode {
     pub(super) submit: String,
 }
 
-fn place_code<'a>(place: &'a Place, x: &'a super::expr::Expressions<'_>) -> &'a str {
+pub(super) fn place_code<'a>(place: &'a Place, x: &'a super::expr::Expressions<'_>) -> &'a str {
     match place {
         Place::Slot(val) => x.code(*val),
         Place::Field(text) => text.as_str(),
@@ -37,9 +40,10 @@ impl<'a> Lower<'a> {
         el: &'a ElementNode,
         env: &Bindings<'a>,
     ) -> Result<(), Failure> {
+        let allow_anchor = el.name.as_str() == "TextField";
         if !el.content.is_empty()
             || el.action.is_some()
-            || el.anchor_name.is_some()
+            || (el.anchor_name.is_some() && !allow_anchor)
             || !el.children.is_empty()
         {
             return Err((
@@ -51,12 +55,31 @@ impl<'a> Lower<'a> {
             "TextField" => self.lower_text_field(el, env),
             "Toggle" => self.lower_toggle(el, env, false),
             "Checkbox" => self.lower_toggle(el, env, true),
+            "RadioButton" => self.lower_radio(el, env),
             "Slider" => self.lower_slider(el, env),
             _ => Err((el.span, "unsupported native control")),
         }
     }
 
-    fn resolve_bind(
+    /// How a control is drawn by `attrs`, after what comes before it is sent,
+    /// and whether it takes input.
+    fn held_props(
+        &mut self,
+        el: &'a ElementNode,
+        attrs: &[&'a Attr],
+        held: Held<'_>,
+        role: Role,
+        env: &Bindings<'a>,
+    ) -> Result<(Drawn, String), Failure> {
+        let parts = self.parts_of(el, attrs, Some(held), env)?;
+        let props = self.props_in(&parts.rest, &parts.states, role, el, env)?;
+        self.scopes[self.cur_scope]
+            .visit_body
+            .push_str(&parts.before);
+        Ok((props, parts.enabled))
+    }
+
+    pub(super) fn resolve_bind(
         &self,
         attr: &'a Attr,
         env: &Bindings<'a>,
@@ -75,7 +98,11 @@ impl<'a> Lower<'a> {
         Ok((place, ty))
     }
 
-    fn compile_bool_prop(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn compile_bool_prop(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
         let expr = prop(attr)?;
         let val = self.expressions.compile_in(expr, &env.values, None)?;
         if val.optional || val.kind != Kind::Bool {
@@ -84,7 +111,11 @@ impl<'a> Lower<'a> {
         Ok(format!("({})", self.expressions.code(val)))
     }
 
-    fn compile_f64_prop(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+    pub(super) fn compile_f64_prop(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
         let expr = prop(attr)?;
         let val =
             self.expressions
@@ -98,7 +129,22 @@ impl<'a> Lower<'a> {
         Ok(format!("({})", self.expressions.code(val)))
     }
 
-    fn compile_placeholder(
+    pub(super) fn compile_int_prop(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let expr = prop(attr)?;
+        let val =
+            self.expressions
+                .compile_in(expr, &env.values, Some(ValType::plain(Kind::Int)))?;
+        if val.optional || val.kind != Kind::Int {
+            return Err((attr.span, "expected an integer property"));
+        }
+        Ok(format!("({})", self.expressions.code(val)))
+    }
+
+    pub(super) fn compile_placeholder(
         &mut self,
         attr: &'a Attr,
         env: &Bindings<'a>,
@@ -106,7 +152,14 @@ impl<'a> Lower<'a> {
         let expr = prop(attr)?;
         let mut args = String::new();
         let mut count = 0usize;
-        if let Expr::StrLit(items, _) = expr {
+        if let Expr::StrLit(items, span) = expr {
+            if self.expressions.source_text_literal(*span).is_some() {
+                let value = self.expressions.text(items, *span, &env.values)?;
+                return Ok(format!(
+                    "format_args!(\"{{}}\", {})",
+                    self.expressions.code(value)
+                ));
+            }
             for item in items {
                 if count > 0 {
                     args.push_str(", ");
@@ -133,7 +186,7 @@ impl<'a> Lower<'a> {
         Ok(format!("format_args!({:?}, {args})", "{}".repeat(count)))
     }
 
-    fn control_id_expr(&self, id: usize) -> String {
+    pub(super) fn control_id_expr(&self, id: usize) -> String {
         let cur = self.cur_scope;
         if cur == 0 {
             format!("{id}")
@@ -146,15 +199,6 @@ impl<'a> Lower<'a> {
                 ScopeKind::Root => unreachable!(),
             }
         }
-    }
-
-    fn finish_props(&self, fields: &[(&'static str, String)]) -> String {
-        let mut literal = String::from("Props { ");
-        for (name, body) in fields {
-            let _ = write!(literal, "{name}: {body}, ");
-        }
-        literal.push_str("..Props::DEFAULT }");
-        literal
     }
 
     fn compile_text_handler(
@@ -178,9 +222,12 @@ impl<'a> Lower<'a> {
         let mut bind_attr: Option<&'a Attr> = None;
         let mut placeholder: Option<String> = None;
         let mut disabled: Option<String> = None;
-        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+        let mut rest: Vec<&'a Attr> = Vec::new();
         let mut edited_handlers: Vec<(Option<&'a Symbol>, &'a Expr)> = Vec::new();
         let mut submit_handlers: Vec<(Option<&'a Symbol>, &'a Expr)> = Vec::new();
+        let mut lines_expr: Option<String> = None;
+        let mut min_lines_expr: Option<String> = None;
+        let mut max_lines_expr: Option<String> = None;
 
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -197,59 +244,80 @@ impl<'a> Lower<'a> {
                 (AttrKind::Prop { .. }, "disabled") => {
                     disabled = Some(self.compile_bool_prop(attr, env)?);
                 }
-                (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "width", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "height", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "size") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "size", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "color") => {
-                    let value = self.color(attr, env)?;
-                    put(&mut style_fields, "color", format!("Some({value})"));
-                }
                 (AttrKind::Event { payload, action }, "input" | "change") => {
                     edited_handlers.push((payload.as_ref(), action));
                 }
                 (AttrKind::Event { payload, action }, "submit") => {
                     submit_handlers.push((payload.as_ref(), action));
                 }
-                (AttrKind::Prop { .. }, "lines" | "min_lines" | "max_lines") => {
-                    return Err((
-                        attr.span,
-                        "multiline TextField is not supported in native views",
-                    ));
+                (AttrKind::Prop { .. }, name @ ("lines" | "min_lines" | "max_lines")) => {
+                    let expr = prop(attr)?;
+                    let val = self.expressions.compile_in(expr, &env.values, None)?;
+                    if val.optional || val.kind != Kind::Int {
+                        return Err((attr.span, "expected an integer line count"));
+                    }
+                    let code =
+                        format!("(({}).clamp(1, 65_535) as u16)", self.expressions.code(val));
+                    match name {
+                        "lines" => lines_expr = Some(code),
+                        "min_lines" => min_lines_expr = Some(code),
+                        _ => max_lines_expr = Some(code),
+                    }
                 }
-                _ => return Err((attr.span, "unsupported native TextField attribute")),
+                _ => rest.push(attr),
             }
         }
 
+        let lines_code = if let Some(n) = lines_expr {
+            format!("[{n}, {n}]")
+        } else if min_lines_expr.is_some() || max_lines_expr.is_some() {
+            let min = min_lines_expr.unwrap_or_else(|| "1u16".to_owned());
+            let max = max_lines_expr.unwrap_or_else(|| "0u16".to_owned());
+            format!("[{min}, {max}]")
+        } else {
+            "[1u16, 1u16]".to_owned()
+        };
+        let placeholder_code = placeholder.unwrap_or_else(|| "format_args!(\"\")".to_owned());
+        let id = self.model.controls.len();
+        let control_expr = self.control_id_expr(id);
+        let held = Held {
+            number: &control_expr,
+            disabled: disabled.as_deref(),
+            checked: None,
+            mixed: None,
+            picked: None,
+        };
         let Some(bind_attr) = bind_attr else {
-            return Err((el.span, "TextField requires a bind or value attribute"));
+            let (props, enabled_expr) = self.held_props(el, &rest, held, Role::TextField, env)?;
+            if el.anchor_name.is_some() || !self.anchor_aliases(el).is_empty() {
+                let target = format!("Target::Control({control_expr})");
+                self.register_anchor(el, Some(&target), &enabled_expr);
+            }
+            let node = props.sent(|props| format!("send(Node::TextField {{ value: \"\", placeholder: {placeholder_code}, lines: {lines_code}, interactive: false, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
+            self.model.controls.push(ControlCode {
+                kind: ControlKind::Display,
+                dynamic: self.cur_scope != 0,
+                code: String::new(),
+                submit: String::new(),
+            });
+            self.site += 1;
+            return Ok(());
         };
         let (place, ty) = self.resolve_bind(bind_attr, env)?;
         if ty.kind != Kind::Str {
             return Err((bind_attr.span, "TextField bind must have type Str"));
         }
 
-        let placeholder_code = placeholder.unwrap_or_else(|| "format_args!(\"\")".to_owned());
-        let enabled_expr = disabled
-            .as_deref()
-            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.finish_props(&style_fields);
-        let id = self.model.controls.len();
-        let control_expr = self.control_id_expr(id);
+        let (props, enabled_expr) = self.held_props(el, &rest, held, Role::TextField, env)?;
+        if el.anchor_name.is_some() || !self.anchor_aliases(el).is_empty() {
+            let target = format!("Target::Control({control_expr})");
+            self.register_anchor(el, Some(&target), &enabled_expr);
+        }
 
         let target = place_code(&place, &self.expressions);
-        let _ = writeln!(
-            self.scopes[self.cur_scope].visit_body,
-            "send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-        );
+        let node = props.sent(|props| format!("send(Node::TextField {{ value: (&({target})).as_ref(), placeholder: {placeholder_code}, lines: {lines_code}, interactive: true, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+        self.scopes[self.cur_scope].visit_body.push_str(&node);
 
         let mut text_body = String::new();
         if let Some(d) = &disabled {
@@ -360,7 +428,7 @@ impl<'a> Lower<'a> {
         let mut bind_attr: Option<&'a Attr> = None;
         let mut disabled: Option<String> = None;
         let mut indeterminate: Option<String> = None;
-        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+        let mut rest: Vec<&'a Attr> = Vec::new();
 
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -378,44 +446,41 @@ impl<'a> Lower<'a> {
                 (AttrKind::Prop { .. }, "indeterminate") if checkbox => {
                     indeterminate = Some(self.compile_bool_prop(attr, env)?);
                 }
-                (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "width", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "height", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "bg") => {
-                    let value = self.color(attr, env)?;
-                    put(&mut style_fields, "bg", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "color") if checkbox => {
-                    let value = self.color(attr, env)?;
-                    put(&mut style_fields, "color", format!("Some({value})"));
-                }
-                _ => {
-                    return Err((
-                        attr.span,
-                        if checkbox {
-                            "unsupported native Checkbox attribute"
-                        } else {
-                            "unsupported native Toggle attribute"
-                        },
-                    ));
-                }
+                _ => rest.push(attr),
             }
         }
 
+        let id = self.model.controls.len();
+        let control_expr = self.control_id_expr(id);
+        let mut held = Held {
+            number: &control_expr,
+            disabled: disabled.as_deref(),
+            checked: None,
+            mixed: indeterminate.as_deref(),
+            picked: None,
+        };
         let Some(bind_attr) = bind_attr else {
-            return Err((
-                el.span,
-                if checkbox {
-                    "Checkbox requires a bind or value attribute"
-                } else {
-                    "Toggle requires a bind or value attribute"
-                },
-            ));
+            if !checkbox {
+                return Err((el.span, "Toggle requires a bind or value attribute"));
+            }
+            if let Some(attr) = el.attrs.iter().find(|a| a.name.as_str() == "change") {
+                return Err((
+                    attr.span,
+                    "Checkbox change requires a bind or value attribute",
+                ));
+            }
+            let ind = indeterminate.as_deref().unwrap_or("false");
+            let (props, enabled_expr) = self.held_props(el, &rest, held, Role::Drawn, env)?;
+            let node = props.sent(|props| format!("send(Node::Checkbox {{ checked: false, interactive: false, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
+            self.model.controls.push(ControlCode {
+                kind: ControlKind::Display,
+                dynamic: self.cur_scope != 0,
+                code: String::new(),
+                submit: String::new(),
+            });
+            self.site += 1;
+            return Ok(());
         };
         let (place, kind, controlled) = self.control_value(el, bind_attr, env)?;
         let handlers = self.change_handlers(el, env, kind)?;
@@ -430,25 +495,18 @@ impl<'a> Lower<'a> {
             ));
         }
 
-        let enabled_expr = disabled
-            .as_deref()
-            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.finish_props(&style_fields);
-        let id = self.model.controls.len();
-        let control_expr = self.control_id_expr(id);
+        let checked = format!("({})", place_code(&place, &self.expressions));
+        held.checked = Some(&checked);
+        let (props, enabled_expr) = self.held_props(el, &rest, held, Role::Drawn, env)?;
         let target = place_code(&place, &self.expressions);
 
         if checkbox {
             let ind = indeterminate.as_deref().unwrap_or("false");
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Checkbox {{ checked: {target}, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Checkbox {{ checked: {target}, interactive: true, indeterminate: {ind}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
         } else {
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Toggle {{ checked: {target}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Toggle {{ checked: {target}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
         }
 
         let mut body = String::new();
@@ -471,13 +529,77 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// One of a group of radio buttons, which are the ones that bind one `var`.
+    fn lower_radio(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
+        let (mut bind, mut mine, mut disabled) = (None, None, None);
+        let mut rest: Vec<&'a Attr> = Vec::new();
+        for attr in &el.attrs {
+            match (&attr.kind, attr.name.as_str()) {
+                (AttrKind::Event { .. }, "change") => {}
+                (AttrKind::Prop { .. }, "bind") => bind = Some(attr),
+                (AttrKind::Prop { value }, "value") => mine = Some(value),
+                (AttrKind::Prop { .. }, "disabled") => {
+                    disabled = Some(self.compile_bool_prop(attr, env)?);
+                }
+                _ => rest.push(attr),
+            }
+        }
+        let (Some(bind), Some(mine)) = (bind, mine) else {
+            return Err((el.span, "RadioButton requires a bind and a value attribute"));
+        };
+        let (place, ty) = self.resolve_bind(bind, env)?;
+        let value = self.expressions.compile_in(mine, &env.values, None)?;
+        if ty.kind != Kind::Str || value.optional || value.kind != Kind::Str {
+            return Err((
+                bind.span,
+                "a RadioButton binds a Str and has one for its value",
+            ));
+        }
+        let handlers = self.change_handlers(el, env, Kind::Str)?;
+        let target = place_code(&place, &self.expressions).to_owned();
+        let mine = self.expressions.code(value).to_owned();
+        let taken = self.expressions.owned(value).into_owned();
+        let picked = format!("(AsRef::<str>::as_ref(&{target}) == AsRef::<str>::as_ref(&{mine}))");
+
+        let control = self.control_id_expr(self.model.controls.len());
+        let held = Held {
+            number: &control,
+            disabled: disabled.as_deref(),
+            checked: None,
+            mixed: None,
+            picked: Some(&picked),
+        };
+        let (props, enabled) = self.held_props(el, &rest, held, Role::Drawn, env)?;
+        // The ones of a group are the ones that bind the same place.
+        let node = props.sent(|props| format!("send(Node::Radio {{ picked: {picked}, group: std::ptr::from_ref(&{target}).addr(), enabled: {enabled}, control: {control}, props: {props} }});"));
+        self.scopes[self.cur_scope].visit_body.push_str(&node);
+
+        let mut body = String::new();
+        if let Some(disabled) = &disabled {
+            let _ = writeln!(body, "if {disabled} {{ return None; }}");
+        }
+        let _ = writeln!(
+            body,
+            "if {picked} {{ return None; }}\nlet _payload = {taken};\n{handlers}{target} = _payload;\nupdate.changed = true;"
+        );
+        let (dynamic, code) = self.build_action_code(&body, env);
+        self.model.controls.push(ControlCode {
+            kind: ControlKind::Toggle,
+            dynamic,
+            code,
+            submit: String::new(),
+        });
+        self.site += 1;
+        Ok(())
+    }
+
     fn lower_slider(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
         let mut bind_attr: Option<&'a Attr> = None;
         let mut disabled: Option<String> = None;
         let mut min_expr: Option<String> = None;
         let mut max_expr: Option<String> = None;
         let mut step_expr: Option<String> = None;
-        let mut style_fields: Vec<(&'static str, String)> = Vec::new();
+        let mut rest: Vec<&'a Attr> = Vec::new();
 
         for attr in &el.attrs {
             let name = attr.name.as_str();
@@ -501,19 +623,7 @@ impl<'a> Lower<'a> {
                 (AttrKind::Prop { .. }, "step") => {
                     step_expr = Some(self.compile_f64_prop(attr, env)?);
                 }
-                (AttrKind::Prop { .. }, "width") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "width", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "height") => {
-                    let value = self.length(attr, env)?;
-                    put(&mut style_fields, "height", format!("Some({value})"));
-                }
-                (AttrKind::Prop { .. }, "bg") => {
-                    let value = self.color(attr, env)?;
-                    put(&mut style_fields, "bg", format!("Some({value})"));
-                }
-                _ => return Err((attr.span, "unsupported native Slider attribute")),
+                _ => rest.push(attr),
             }
         }
 
@@ -537,39 +647,36 @@ impl<'a> Lower<'a> {
             None if is_int => "Some(1.0f64)".to_owned(),
             None => "None".to_owned(),
         };
-        let enabled_expr = disabled
-            .as_deref()
-            .map_or_else(|| "true".to_owned(), |d| format!("!{d}"));
-        let props = self.finish_props(&style_fields);
         let id = self.model.controls.len();
         let control_expr = self.control_id_expr(id);
+        let held = Held {
+            number: &control_expr,
+            disabled: disabled.as_deref(),
+            checked: None,
+            mixed: None,
+            picked: None,
+        };
+        let (props, enabled_expr) = self.held_props(el, &rest, held, Role::Drawn, env)?;
         let target = place_code(&place, &self.expressions);
+        let owner = self.scope_child_prefix(self.cur_scope);
         if controlled {
-            if self.cur_scope != 0 {
-                return Err((
-                    el.span,
-                    "controlled sliders in dynamic scopes are not supported",
-                ));
-            }
-            self.model.controlled_sliders.push(id);
-            let _ = writeln!(self.scopes[0].visit_body,
+            self.model.has_controlled_sliders = true;
+            self.scopes[self.cur_scope].controlled_sliders.push(id);
+            let node = props.sent(|props| format!("send(Node::Slider {{ value: _shown, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            let _ = writeln!(self.scopes[self.cur_scope].visit_body,
                 "let _source = ({target}) as f64;
-                 let _shown = match self.slider_{id}.get() {{
-                    Some((old, shown)) if self.pressed_slider == Some({id}) || old == _source => shown,
+                 let _shown = match {owner}slider_{id}.get() {{
+                    Some((old, shown)) if self.pressed_slider == Some({control_expr}) || old == _source => shown,
                     _ => _source,
                  }};
-                 self.slider_{id}.set(Some((_source, _shown)));
-                 send(Node::Slider {{ value: _shown, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});");
+                 {owner}slider_{id}.set(Some((_source, _shown)));
+                 {node}");
         } else if is_int {
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Slider {{ value: ({target}) as f64, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Slider {{ value: ({target}) as f64, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
         } else {
-            let _ = writeln!(
-                self.scopes[self.cur_scope].visit_body,
-                "send(Node::Slider {{ value: {target}, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: &{props} }});"
-            );
+            let node = props.sent(|props| format!("send(Node::Slider {{ value: {target}, min: {min_code}, max: {max_code}, step: {step_code}, enabled: {enabled_expr}, control: {control_expr}, props: {props} }});"));
+            self.scopes[self.cur_scope].visit_body.push_str(&node);
         }
 
         let mut body = String::new();
@@ -589,7 +696,7 @@ impl<'a> Lower<'a> {
         if controlled {
             let _ = writeln!(
                 body,
-                "self.slider_{id}.set(Some((({target}) as f64, _payload as f64))); update.changed = true;"
+                "{owner}slider_{id}.set(Some((({target}) as f64, _payload as f64))); update.changed = true;"
             );
         }
         body.push_str(&handlers);
@@ -621,6 +728,7 @@ impl<'a> Lower<'a> {
 mod tests {
     use crate::aot::compile;
     use crate::edition::Edition;
+    use crate::interp::theme::Theme;
     use crate::resolve::{PackageProvider, SourceFile, resolve_program_in};
 
     fn compile_module(source: &str) -> String {
@@ -642,7 +750,7 @@ mod tests {
             &mut NoPackages,
             Edition::BASELINE,
         );
-        match compile(&program) {
+        match compile(&program, &Theme::byard_base()) {
             Ok(view) => view.module(),
             Err(err) => panic!("aot::compile failed: {err}"),
         }

@@ -1,0 +1,21 @@
+View Main() {
+    inject Clock as clock
+    var now = ""
+    var turn = false
+    on mount => clock.second() each t => { now = t turn = !turn }
+    Window #[title: "Reloj", width: 500, height: 600] {
+        Column #[grow: 1, align: center, justify: center, gap: 18, bg: 0xFF1B2029] {
+            Text(now == "" ? "" : now.formatDate("HH:mm:ss")) #[
+                size: 40,
+                weight: bold,
+                color: 0xFFFFFFFF,
+            ]
+            Box #[
+                height: 14,
+                radius: 7,
+                bg: 0xFFFFC857,
+                width: if turn { 260 } else { 60 } with anim.spring(stiffness: 120, damping: 12),
+            ]
+        }
+    }
+}

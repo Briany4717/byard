@@ -1,0 +1,232 @@
+// The bar over the window, which is its title bar: the drawing and its menu, Undo
+// and Redo, the field that finds anything one can do, and how it goes out.
+
+View Bar() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    let now = desk.now
+    let narrow = window.width < 900
+    let find = command(desk.commands, "window.actions")
+
+    Row #[drag_region: true, height: 48, p: (horizontal: 10), gap: 16, align: center, shrink: 0] {
+        Row #[grow: 1, basis: 0, gap: 2, align: center] {
+            Box #[width: window.safe_insets.left, shrink: 0] {}
+            Row #[
+                a11y_role: button,
+                a11y_label: "{now.title}, main menu",
+                a11y_expanded: desk.open == "menu",
+                height: 36,
+                p: (horizontal: 8),
+                gap: 10,
+                mr: 6,
+                radius: 12,
+                align: center,
+                shrink: 1,
+                bg: t.over.alpha(desk.open == "menu" ? 0.16 : 0.0),
+                cursor: pointer,
+                tap => desk.open = desk.open == "menu" ? "" : "menu",
+            ] as mainMenu {
+                on hover { bg: t.over.alpha(0.12) }
+                Mark(working: desk.working || desk.moves.playing, rest: 0.3)
+                Text(now.title) #[
+                    typo: t.heading,
+                    color: t.ink,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                // A dot for what no file has yet.
+                when now.changed {
+                    Box #[width: 6, height: 6, radius: 3, shrink: 0, bg: t.ink3] {}
+                }
+                VectorIcon(icon("chevron-down")) #[size: 16, color: t.ink3, a11y_hidden: true]
+            }
+            CommandButton(id: "window.layers", on: desk.left)
+            when !narrow {
+                CommandButton(id: "undo", says: now.undo == "" ? "" : "Undo: {now.undo}")
+                CommandButton(id: "redo")
+            }
+        }
+        when narrow {
+            CommandButton(id: "window.actions")
+        } else {
+            Row #[
+                a11y_role: button,
+                a11y_label: "Quick actions",
+                width: 360,
+                shrink: 1,
+                height: 32,
+                p: (horizontal: 12),
+                gap: 10,
+                radius: 16,
+                align: center,
+                bg: t.dark ? t.surface2 : t.sheet,
+                cursor: pointer,
+                tap => act.run("window.actions"),
+            ] as field {
+                VectorIcon(icon("search")) #[size: 18, color: t.ink2, a11y_hidden: true]
+                Text("Find anything you can do") #[
+                    typo: t.ui,
+                    color: t.ink2,
+                    grow: 1,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ] {
+                    on field.hover { color: t.ink }
+                }
+                Text(find.shown) #[typo: t.noteStrong, color: t.ink3, wrap: false]
+            }
+        }
+        Row #[grow: 1, basis: 0, gap: 2, align: center, justify: end] {
+            Action(
+                label: narrow ? "" : "Export",
+                name: "share",
+                look: "lit",
+                says: "Export",
+                on_tap: { act.run("window.export") },
+            ) #[mr: 6]
+            CommandButton(id: "window.code", on: desk.strip == "code")
+            CommandButton(id: "window.motion", on: desk.strip == "motion")
+            CommandButton(
+                id: "window.attributes",
+                on: desk.right && (window.width >= 940 || !desk.left),
+            )
+            Box #[width: window.safe_insets.right, shrink: 0] {}
+        }
+    }
+
+    when desk.open == "menu" {
+        Overlay #[modal: false] {
+            Column #[
+                anchor_to: mainMenu,
+                anchor_edge: below,
+                anchor_align: start,
+                anchor_gap: 6,
+                dismiss => { if desk.open == "menu" { desk.open = "" } },
+            ] {
+                MainMenu()
+            }
+        }
+    }
+}
+
+// A command as a square button.
+View CommandButton(
+    id: Str,
+    on: Bool = false,
+    says: Str = "",
+    size: Float = 32,
+    glyph: Float = 18,
+) {
+    inject Desk as desk
+    inject Do as act
+
+    let c = command(desk.commands, id)
+    let name = says == "" ? c.name : says
+    Tip(label: name, keys: c.shown) {
+        IconButton(
+            name: c.icon == "" ? "more" : c.icon,
+            label: name,
+            on: on,
+            enabled: c.can,
+            size: size,
+            glyph: glyph,
+            on_tap: { act.run(id) },
+        )
+    }
+}
+
+// Says what is under the hand, with its keys, once it has rested there.
+View Tip(label: Str, keys: Str = "", above: Bool = false, content) {
+    inject Theme as t
+
+    var over = false
+    var shown = false
+
+    Box #[
+        shrink: 0,
+        pointer_enter => over = true,
+        pointer_exit => { over = false shown = false },
+        pointer_down => shown = false,
+    ] as place {
+        content
+        when over && !shown {
+            TipClock(on_time: { shown = true })
+        }
+        when shown && label != "" {
+            Overlay #[modal: false] {
+                Row #[
+                    anchor_to: place,
+                    anchor_edge: above ? above : below,
+                    anchor_align: center,
+                    anchor_gap: 8,
+                    interactive: false,
+                    height: 28,
+                    p: (horizontal: 10),
+                    gap: 8,
+                    radius: 9,
+                    align: center,
+                    bg: t.surface3,
+                    shadow: (y: 8, blur: 20, spread: -8, color: t.shade.alpha(0.5)),
+                    opacity: 1.0 with anim.ease(120ms),
+                ] {
+                    on enter { opacity: 0.0 }
+                    Text(label) #[typo: t.note, color: t.ink, wrap: false]
+                    when keys != "" {
+                        Text(keys) #[typo: t.noteStrong, color: t.ink3, wrap: false]
+                    }
+                }
+            }
+        }
+    }
+}
+
+View TipClock(on_time: Fn() = {}) {
+    after 550ms => on_time()
+    Box #[width: 0, height: 0, a11y_hidden: true] {}
+}
+
+// The menu of the drawing.
+View MainMenu() {
+    inject Desk as desk
+    inject Do as act
+
+    let others = desk.launch.recent.slice(0, 4)
+    Sheet(width: 288, label: "Main menu") {
+        for id in ["window.new", "window.open"] key id { CommandRow(id: id) }
+        for r in others key r.path {
+            MenuRow(
+                label: r.name,
+                name: "file",
+                on_tap: { desk.open = "" act.openPath(r.path) },
+            )
+        }
+        MenuLine()
+        for id in ["window.save", "window.save.as", "window.import", "window.export"] key id {
+            CommandRow(id: id)
+        }
+        MenuLine()
+        for id in ["board.new", "icon.new", "window.calm"] key id { CommandRow(id: id) }
+        MenuLine()
+        CommandRow(id: "window.close")
+    }
+}
+
+// A command as a line of a menu.
+View CommandRow(id: Str, on: Bool = false) {
+    inject Desk as desk
+    inject Do as act
+
+    let c = command(desk.commands, id)
+    MenuRow(
+        label: c.name,
+        name: c.icon,
+        hint: c.shown,
+        on: on,
+        enabled: c.can,
+        on_tap: { act.run(id) },
+    )
+}

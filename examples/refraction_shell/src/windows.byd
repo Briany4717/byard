@@ -1,0 +1,163 @@
+// What Hyprland does with the windows, the keyboard and the mouse, asked of it while it runs.
+// Nothing is written to its configuration: what is changed here is kept by the shell and asked
+// for again when it starts, and "As your file has it" forgets it all.
+
+store Windows persist "windows" {
+    // By the name Hyprland has for it, as "general:gaps_in".
+    asked: Map<Str, Str> = [:],
+}
+
+store WindowLine {
+    // Whether there is a Hyprland that answers.
+    here: Bool = false,
+    version: Str = "",
+    // What it said it has.
+    has: Map<Str, Str> = [:],
+    // Turns when it has to be asked again what it has.
+    turn: Int = 0,
+}
+
+// The first value in the answer of `getoption`, which names its kind before it.
+fn valueIn(text: Str) -> Str => {
+    let line = text.split("\n").map(l => l.trim()).find(
+        l => ["int:", "float:", "bool:", "str:", "custom type:", "css gap data:"].any(
+            k => l.startsWith(k)
+        ),
+    ) ?? ""
+    line.slice(line.indexOf(":") + 1).trim().replace("\"", "")
+}
+
+// Its option as a piece of its configuration: "decoration:blur:enabled" is three tables deep.
+fn luaOf(name: Str, value: Str) -> Str => {
+    let parts = name.split(":")
+    let word = ["true", "false"].contains(value) || "-.0123456789".contains(value.slice(0, 1))
+    let said = word ? value : "\"{value}\""
+    let inner = "{parts.last() ?? ""} = {said}"
+    parts.slice(0, parts.len - 1).reverse().reduce(
+        "\{ {inner} \}",
+        (all, part) => "\{ {part} = {all} \}",
+    )
+}
+
+// Hyprland took Lua as its configuration, and the word for the one before is still tried.
+fn askOf(name: Str, value: Str) -> List<Str> => [
+    "hyprctl", "eval", "hl.config({luaOf(name, value)})",
+]
+
+fn askBefore(name: Str, value: Str) -> List<Str> => ["hyprctl", "keyword", name, value]
+
+let watchedOnes = [
+    "general:gaps_in", "general:gaps_out", "general:border_size", "decoration:rounding",
+    "decoration:blur:enabled", "decoration:shadow:enabled", "decoration:inactive_opacity",
+    "animations:enabled", "input:kb_layout", "input:repeat_rate", "input:repeat_delay",
+    "input:sensitivity", "input:natural_scroll", "input:left_handed", "input:follow_mouse",
+    "input:numlock_by_default",
+]
+
+// Looks for Hyprland when the shell starts, and asks it again for what was chosen.
+View WindowsKeeper() {
+    inject Windows as windows
+    inject WindowLine as line
+    inject Processes as processes
+
+    on mount => processes.run(["hyprctl", "version"])
+        ok r => {
+            line.here = r.code == 0 && r.stdout.trim() != ""
+            line.version = r.stdout.split("\n").first() ?? ""
+        }
+        err said => line.here = false
+    when line.here {
+        for name in watchedOnes key name { Watched(name: name) }
+    }
+}
+
+// One option of it: what it has, and what one wants it to have.
+private View Watched(name: Str) {
+    inject Windows as windows
+    inject WindowLine as line
+    inject Processes as processes
+    inject Desk as desk
+
+    let want = windows.asked[name] ?? ""
+    let ask = () => {
+        if want != "" {
+            latest processes.run(askOf(name, want))
+                ok r => {
+                    if r.code != 0 || !r.stdout.contains("ok") {
+                        processes.run(askBefore(name, want)) ok again => {
+                            if again.code != 0 { desk.said = "Hyprland did not take it" }
+                        }
+                    }
+                }
+                err said => desk.said = said.message
+        }
+    }
+
+    let read = () => {
+        processes.run(["hyprctl", "getoption", name]) ok r => {
+            let value = valueIn(r.stdout)
+            if value != "" { line.has = line.has.set(name, value) }
+        }
+    }
+
+    on mount => {
+        read()
+        ask()
+    }
+    on change(line.turn) => read()
+    on change(want) => ask()
+}
+
+// What Hyprland runs for Super and for four fingers. It is asked while it runs, as the rest: a
+// reload of its configuration forgets it, and the shell asks again when it starts. Held, Super
+// shows the letters until it is let go, and pressed once it leaves them there. While they show,
+// its own keys with Super wait in a submap, which Escape leaves even if the shell is gone.
+fn superOf(call: Str, letters: Bool, fingers: Bool) -> Str => {
+    let drop = "for _, b in ipairs(refraction_binds or \{\}) do b:set_enabled(false) end"
+    let keys = letters
+        ? "refraction_binds = \{ hl.bind('Super_L', hl.dsp.exec_cmd('{call} keys hold'), \{ long_press = true, submap_universal = true \}), hl.bind('Super_L', hl.dsp.exec_cmd('{call} keys tap'), \{ release = true, submap_universal = true \}) \}"
+        : "refraction_binds = \{\}"
+    let map = "if not refraction_map then refraction_map = true hl.define_submap('refraction', function() hl.bind('Escape', hl.dsp.submap('reset'), \{ non_consuming = true \}) end) end"
+    let four = [["up", "launcher"], ["down", "away"]].map(
+        g => "pcall(hl.gesture, \{ fingers = 4, direction = '{g[0]}', action = 'unset' \}) "
+            + (fingers
+                    ? "hl.gesture(\{ fingers = 4, direction = '{g[0]}', action = function() hl.exec_cmd('{call} {g[1]}') end \})"
+                    : ""),
+    ).join(" ")
+    "{drop} {keys} {map} {four}"
+}
+
+View SuperKeeper() {
+    inject WindowLine as line
+    inject Habit as habit
+    inject Keys as keys
+    inject Processes as processes
+    inject Desk as desk
+    // The program that is running, which Hyprland has to call.
+    var me = ""
+
+    let ask = () => {
+        if line.here && me.endsWith("refraction-shell") {
+            latest processes.run(
+                ["hyprctl", "eval", superOf("{me} --call", habit.letters, habit.fingers)],
+            )
+                ok r => {
+                    if r.code != 0 || !r.stdout.contains("ok") {
+                        desk.said = "Hyprland did not take the keys: F1 shows the letters"
+                    }
+                }
+                err said => desk.said = said.message
+        }
+    }
+    let map = (name: Str) => processes.run(
+        ["hyprctl", "eval", "hl.dispatch(hl.dsp.submap('{name}'))"],
+    )
+
+    on mount => processes.run(["sh", "-c", "readlink -f /proc/$PPID/exe"])
+        ok r => me = r.stdout.trim()
+    on change(me, line.here, habit.letters, habit.fingers) => ask()
+    on change(keys.on) => {
+        if line.here && habit.letters { map(keys.on ? "refraction" : "reset") }
+    }
+    when keys.spent { Ending(ms: 700, on_end: { keys.spent = false }) }
+}

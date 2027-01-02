@@ -1,0 +1,170 @@
+// What a person thinks of Iris, made into a page of their own: their words,
+// their pictures and the numbers they let in, each shown before it is written.
+// It is sent nowhere: whoever wrote it gives it to whom they want.
+
+let abouts = ["Something is wrong", "I miss something", "I like this"]
+
+View Feedback(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Iris as iris
+    inject Do as act
+    inject System as system
+
+    var about = 0
+    var words = ""
+    var pictures: List<Str> = []
+    var numbers = ""
+    var withNumbers = true
+
+    let look = () => {
+        iris.numbers() ok said => { numbers = said }
+    }
+    on mount => look()
+    on change(desk.settled) => look()
+
+    let add = () => {
+        system.openFile({
+            title: "Pictures of what you saw",
+            types: ["png", "jpg", "jpeg"],
+            multiple: true,
+        })
+            ok paths => { pictures = (pictures + paths).unique() }
+            err e => { act.notify(e.message, "error") }
+    }
+    let save = () => {
+        system.saveFile(
+            { title: "Where the page goes", name: "iris-feedback.html", types: ["html"] }
+        )
+            ok path => {
+                if path != none {
+                    iris.writeFeedback(
+                        path ?? "",
+                        abouts[about] ?? "",
+                        words,
+                        withNumbers ? numbers : "",
+                        pictures,
+                    )
+                        ok shown => {
+                            on_close()
+                            act.notify("Your page is {shown}. Thank you.", "info")
+                        }
+                        err e => { act.notify(e.message, "error") }
+                }
+            }
+            err e => { act.notify(e.message, "error") }
+    }
+
+    Overlay #[scrim: t.shade.alpha(t.dark ? 0.45 : 0.18), dismiss => on_close()] {
+        Column #[
+            anchor: center,
+            width: (window.width - 40).min(560),
+            max_height: window.height - 40,
+            p: 24,
+            gap: 14,
+            radius: 22,
+            bg: t.sheet,
+            border: t.over.alpha(0.14),
+            border_width: 1,
+            shadow: (y: 30, blur: 70, spread: -20, color: t.shade.alpha(0.6)),
+            a11y_role: dialog,
+            a11y_label: "Say what you think",
+        ] {
+            Text("Say what you think") #[typo: t.title, color: t.ink]
+            Segment(
+                names: abouts,
+                picked: about,
+                label: "What it is about",
+                height: 34,
+                on_pick: {|i| about = i },
+            )
+            Box #[radius: 14, bg: t.surface2, p: (horizontal: 14, vertical: 6)] {
+                TextField #[
+                    bind: words,
+                    placeholder: "What you did, what you expected and what you saw",
+                    placeholder_color: t.ink3,
+                    indicator: none,
+                    autofocus: true,
+                    min_lines: 5,
+                    max_lines: 9,
+                    align_self: stretch,
+                    p: (horizontal: 0, vertical: 6),
+                    typo: t.lead,
+                    color: t.ink,
+                    a11y_label: "Your words",
+                ]
+            }
+            Row #[gap: 6, row_gap: 6, align: center, wrap: true] {
+                for picture in pictures key picture {
+                    Row #[
+                        height: 30,
+                        p: (left: 12, right: 2),
+                        gap: 4,
+                        radius: 15,
+                        align: center,
+                        bg: t.over.alpha(0.1),
+                    ] {
+                        Text(baseName(picture)) #[
+                            typo: t.note,
+                            color: t.ink2,
+                            max_width: 180,
+                            max_lines: 1,
+                            overflow: ellipsis,
+                        ]
+                        IconButton(
+                            name: "close",
+                            label: "Take {baseName(picture)} out",
+                            size: 26,
+                            glyph: 13,
+                            on_tap: { pictures = pictures.filter(p => p != picture) },
+                        )
+                    }
+                }
+                Action(label: "Add a picture", name: "file-image", height: 30, on_tap: { add() })
+            }
+            Box #[height: 1, bg: t.line] {}
+            SaysSwitch(
+                title: "With the numbers",
+                says: numbers,
+                on: withNumbers,
+                on_flip: {|on| withNumbers = on },
+            )
+            SaysSwitch(
+                title: "Count how I use Iris",
+                says: "How many times you run, save or search, kept on this computer.",
+                on: desk.prefs.metrics,
+                on_flip: {|on| act.choose("telemetry.metrics", "{on}") },
+            )
+            Row #[gap: 8, align: center, mt: 2] {
+                Text("Nothing is sent: you get a page to give to whom you want.") #[
+                    typo: t.note,
+                    color: t.ink3,
+                    grow: 1,
+                    basis: 0,
+                ]
+                Action(label: "Cancel", look: "bare", on_tap: { on_close() })
+                Action(
+                    label: "Save the page",
+                    look: "lit",
+                    enabled: words.trim() != "" || pictures.len > 0,
+                    on_tap: { save() },
+                )
+            }
+        }
+    }
+}
+
+// Something to say yes or no to, with what it is under it.
+View SaysSwitch(title: Str, says: Str, on: Bool, on_flip: Fn(Bool) = {|_| }) {
+    inject Theme as t
+
+    Row #[gap: 14, align: start] {
+        Column #[grow: 1, basis: 0, min_width: 0, gap: 2] {
+            Text(title) #[typo: t.uiStrong, color: t.ink]
+            when says != "" {
+                Text(says) #[typo: t.note, color: t.ink3]
+            }
+        }
+        Switch(on: on, label: title, on_flip: {|now| on_flip(now) })
+    }
+}

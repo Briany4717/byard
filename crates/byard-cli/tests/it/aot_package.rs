@@ -70,6 +70,90 @@ fn native_modes_write_a_separate_source_map() {
 }
 
 #[test]
+fn a_native_window_has_what_the_manifest_says_and_the_services_it_asks_for() {
+    let project = Project::new();
+    fs::write(
+        project.0.join("byard.toml"),
+        r#"
+[project]
+name = "counter"
+entry = "main.byd"
+edition = "2027"
+
+[bundle]
+name = "Counter of things"
+id = "org.example.counter"
+
+[http]
+base_url = "https://example.org"
+
+[http.hosts]
+air = "https://air.example.org"
+"#,
+    )
+    .unwrap();
+    let window = |view: &str| {
+        fs::write(project.0.join("main.byd"), view).unwrap();
+        let output = project.build().arg("--emit-window").output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{error}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let bare = window("View Main() { Column { Text(\"Hello\") } }");
+    assert!(
+        bare.contains(
+            r#"title: "Counter of things", id: "org.example.counter", size: (1280, 720)"#
+        )
+    );
+    assert!(!bare.contains("registry.insert"));
+    let asks = window(
+        r#"
+View Main() {
+    inject Http as http
+    inject Store as store
+    var said = ""
+    Column {
+        Text(said)
+        on mount => store.get("said", "") ok v => { said = v as Str }
+        Button("Go") => http.get("air:/") ok r => { said = r.body }
+    }
+}
+"#,
+    );
+    assert!(asks.contains("services::Store::for_app(&APP.data_name())"));
+    assert!(asks.contains(
+        r#"services::Http::with_base_url("https://example.org").with_host("air", "https://air.example.org")"#
+    ));
+    assert!(!asks.contains("services::Json"));
+    assert!(asks.contains("fn main()"));
+}
+
+#[test]
+fn an_app_with_a_controller_of_its_own_is_told_to_compile_its_view_itself() {
+    let project = Project::new();
+    let manifest = "[project]\nname = \"counter\"\nentry = \"main.byd\"\nedition = \"2027\"\n";
+    fs::write(project.0.join("byard.toml"), manifest).unwrap();
+    fs::write(
+        project.0.join("main.byd"),
+        "View Main() {\n    inject Till as till\n    var n = 0\n    Button(\"{n}\") => till.count() ok v => { n = v }\n}\n",
+    )
+    .unwrap();
+    fs::create_dir(project.0.join("controllers")).unwrap();
+    fs::write(
+        project.0.join("controllers/Till.json"),
+        r#"{ "format": [1, 0], "name": "Till", "methods": { "count": { "params": [], "ok": "Int" } } }"#,
+    )
+    .unwrap();
+    let output = project.build().arg("--aot").output().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("native::build_script"), "{error}");
+    let output = project.build().arg("--emit-window").output().unwrap();
+    let source = String::from_utf8(output.stdout).unwrap();
+    assert!(source.contains("pub fn services()") && !source.contains("fn main()"));
+}
+
+#[test]
 fn conflicting_native_modes_and_invalid_output_flags_fail() {
     let project = Project::new();
     for flags in [
@@ -89,7 +173,7 @@ fn unsupported_aot_fails_before_starting_cargo() {
     let project = Project::new();
     fs::write(
         project.0.join("main.byd"),
-        "View Main() { Grid { Text(\"Hello\") } }",
+        "View Main() { var t = \"\" on mount => t = nowUtc() Column { Text(\"{t}\") } }",
     )
     .unwrap();
     let exe = project.0.join("counter");

@@ -556,3 +556,36 @@ fn a_zstack_state_width_moves_its_box() {
     app.wait(1100);
     assert!(near(app.by_colour(0x22).rect[0], 120.0));
 }
+
+// ── What a state changes is what layout measures ─────────────────────────
+
+#[test]
+fn a_state_text_size_takes_the_room_it_is_drawn_in() {
+    let mut app = App::new(
+        "View Main() { var on = false \
+         Row #[width: 400, align: start] { \
+           Text(\"hello\") #[size: 10, selected: on] { on selected { size: 40 } } \
+           Box #[bg: 0x220000, width: 30, height: 30] {} } }",
+    );
+    let small = app.by_colour(0x22).rect[0];
+    app.set_bool("on", true);
+    app.wait(0);
+    let large = app.by_colour(0x22).rect[0];
+    // Each width is a whole number of pixels, rounded up, in any typeface.
+    let four = (small - 1.0) * 4.0..=small * 4.0 + 0.6;
+    assert!(four.contains(&large), "{small} {large}");
+}
+
+#[test]
+fn a_state_places_what_is_in_the_box() {
+    let mut app = App::new(
+        "View Main() { var on = false \
+         Row #[width: 400, height: 40, justify: start, selected: on] { \
+           on selected { justify: end } \
+           Box #[bg: 0x220000, width: 30, height: 30] {} } }",
+    );
+    assert!(near(app.by_colour(0x22).rect[0], 0.0));
+    app.set_bool("on", true);
+    app.wait(0);
+    assert!(near(app.by_colour(0x22).rect[0], 370.0));
+}

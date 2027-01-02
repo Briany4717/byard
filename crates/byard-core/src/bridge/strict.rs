@@ -4,7 +4,16 @@
 use super::contract::{AnswerRef, FieldRef, MethodRef, ShapeRef, TypeRef as T};
 use super::{HostValue as V, HostValueError as Error};
 
-const LIMIT: usize = 16 * 1024 * 1024;
+/// Maximum nesting depth of a value crossing the controller boundary (RFC-0080 §6).
+pub const MAX_DEPTH: usize = 32;
+
+/// Maximum measured size of a single controller message in bytes (RFC-0080 §6).
+pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum number of calls and streams in flight for one process controller.
+#[cfg(feature = "process-controllers")]
+pub const MAX_IN_FLIGHT: usize = 1024;
+
 const LARGE: &str = "controller message exceeds 32 levels or 16 MiB";
 
 /// The budget shared by the values in one controller message.
@@ -15,7 +24,7 @@ pub struct Message {
 
 impl Message {
     fn charge(&mut self, depth: usize, bytes: usize) -> Result<(), Error> {
-        if depth > 32 || bytes > LIMIT - self.used {
+        if depth > MAX_DEPTH || bytes > MAX_MESSAGE_BYTES - self.used {
             return Err(Error::new(LARGE));
         }
         self.used += bytes;
@@ -309,6 +318,117 @@ pub(super) fn answer(method: Option<&MethodRef>, result: Result<V, V>) -> Result
     }
 }
 
+#[cfg(feature = "process-controllers")]
+fn too_large(message: &str) -> V {
+    crate::cap::error("too_large", message)
+}
+
+/// Checks that the combined depth and byte size of `args` stay within RFC-0080 §6 limits.
+#[cfg(feature = "process-controllers")]
+pub fn check_host_args(args: &[V]) -> Result<(), V> {
+    let mut total: usize = 8;
+    for arg in args {
+        total = add_host_size(arg, 1, total)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "process-controllers")]
+fn add_host_size(value: &V, depth: usize, total: usize) -> Result<usize, V> {
+    if depth > MAX_DEPTH {
+        return Err(too_large(&format!(
+            "value nesting exceeds limit of {MAX_DEPTH} levels"
+        )));
+    }
+    let next = match value {
+        V::Unit | V::Bool(_) | V::Int(_) | V::Float(_) => total.saturating_add(8),
+        V::Str(s) => total.saturating_add(s.len()).saturating_add(8),
+        V::Bytes(b) => total.saturating_add(b.len()).saturating_add(8),
+        V::List(items) => {
+            let mut acc = total.saturating_add(8);
+            if acc > MAX_MESSAGE_BYTES {
+                return Err(too_large(&format!(
+                    "message exceeds limit of {MAX_MESSAGE_BYTES} bytes"
+                )));
+            }
+            for item in items {
+                acc = add_host_size(item, depth + 1, acc)?;
+            }
+            acc
+        }
+        V::Record(fields) => {
+            let mut acc = total.saturating_add(8);
+            if acc > MAX_MESSAGE_BYTES {
+                return Err(too_large(&format!(
+                    "message exceeds limit of {MAX_MESSAGE_BYTES} bytes"
+                )));
+            }
+            for (_, v) in fields {
+                acc = add_host_size(v, depth + 1, acc)?;
+            }
+            acc
+        }
+    };
+    if next > MAX_MESSAGE_BYTES {
+        return Err(too_large(&format!(
+            "message exceeds limit of {MAX_MESSAGE_BYTES} bytes"
+        )));
+    }
+    Ok(next)
+}
+
+/// Checks that a JSON value stays within RFC-0080 §6 depth and byte size limits.
+#[cfg(feature = "process-controllers")]
+pub fn check_json_value(value: &serde_json::Value) -> Result<(), V> {
+    let _ = add_json_size(value, 1, 0)?;
+    Ok(())
+}
+
+#[cfg(feature = "process-controllers")]
+fn add_json_size(value: &serde_json::Value, depth: usize, total: usize) -> Result<usize, V> {
+    if depth > MAX_DEPTH {
+        return Err(too_large(&format!(
+            "value nesting exceeds limit of {MAX_DEPTH} levels"
+        )));
+    }
+    let next = match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            total.saturating_add(8)
+        }
+        serde_json::Value::String(s) => total.saturating_add(s.len()).saturating_add(8),
+        serde_json::Value::Array(items) => {
+            let mut acc = total.saturating_add(8);
+            if acc > MAX_MESSAGE_BYTES {
+                return Err(too_large(&format!(
+                    "message exceeds limit of {MAX_MESSAGE_BYTES} bytes"
+                )));
+            }
+            for item in items {
+                acc = add_json_size(item, depth + 1, acc)?;
+            }
+            acc
+        }
+        serde_json::Value::Object(map) => {
+            let mut acc = total.saturating_add(8);
+            if acc > MAX_MESSAGE_BYTES {
+                return Err(too_large(&format!(
+                    "message exceeds limit of {MAX_MESSAGE_BYTES} bytes"
+                )));
+            }
+            for v in map.values() {
+                acc = add_json_size(v, depth + 1, acc)?;
+            }
+            acc
+        }
+    };
+    if next > MAX_MESSAGE_BYTES {
+        return Err(too_large(&format!(
+            "message exceeds limit of {MAX_MESSAGE_BYTES} bytes"
+        )));
+    }
+    Ok(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,9 +443,9 @@ mod tests {
         let deep = |levels| (0..levels).fold(V::Unit, |v, _| V::List(vec![v]));
         assert!(fits(&mut deep(31)).is_ok());
         assert!(fits(&mut deep(32)).is_err());
-        assert!(fits(&mut V::Str("a".repeat(LIMIT - 2048))).is_ok());
-        assert!(fits(&mut V::Str("a".repeat(LIMIT))).is_err());
-        assert!(fits(&mut V::List(vec![V::Unit; LIMIT / 8])).is_err());
+        assert!(fits(&mut V::Str("a".repeat(MAX_MESSAGE_BYTES - 2048))).is_ok());
+        assert!(fits(&mut V::Str("a".repeat(MAX_MESSAGE_BYTES))).is_err());
+        assert!(fits(&mut V::List(vec![V::Unit; MAX_MESSAGE_BYTES / 8])).is_err());
     }
 
     #[test]
@@ -454,11 +574,11 @@ mod tests {
         assert_eq!(check(nested(33), T::Any).unwrap_err().message(), LARGE);
         let mut budget = Message::default();
         V::Bool(true).cross(&mut budget, T::Bool, 0).unwrap();
-        V::Str("x".repeat(LIMIT - 16))
+        V::Str("x".repeat(MAX_MESSAGE_BYTES - 16))
             .cross(&mut budget, T::Str, 0)
             .unwrap();
-        assert_eq!(budget.used, LIMIT);
-        assert!(check(V::Str("x".repeat(LIMIT - 7)), T::Any).is_err());
+        assert_eq!(budget.used, MAX_MESSAGE_BYTES);
+        assert!(check(V::Str("x".repeat(MAX_MESSAGE_BYTES - 7)), T::Any).is_err());
     }
 
     #[test]
@@ -480,7 +600,7 @@ mod tests {
         let mut message = Message::default();
         message.argument(&ANY, 0, V::Int(1)).unwrap();
         let error = message
-            .argument(&ANY, 1, V::Str("x".repeat(LIMIT - 15)))
+            .argument(&ANY, 1, V::Str("x".repeat(MAX_MESSAGE_BYTES - 15)))
             .unwrap_err();
         assert_eq!(error.field("kind"), Some(&V::Str("too_large".into())));
         for (contract, extra, fits) in [
@@ -488,7 +608,10 @@ mod tests {
             (Some(&ANY), 0, true),
             (Some(&ANY), 1, false),
         ] {
-            let result = answer(contract, Ok(V::Str("x".repeat(LIMIT - 8 + extra))));
+            let result = answer(
+                contract,
+                Ok(V::Str("x".repeat(MAX_MESSAGE_BYTES - 8 + extra))),
+            );
             assert_eq!(result.is_ok(), fits);
             if let Err(error) = result {
                 assert_eq!(error.field("kind"), Some(&V::Str("too_large".into())));

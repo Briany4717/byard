@@ -16,6 +16,7 @@ rust-version.workspace = true
 doctest = false
 
 [dependencies]
+crossbeam-channel.workspace = true
 # RFC-0041 §3: the system clipboard behind a text field's copy, cut and paste.
 # `wayland-data-control` is what makes it work under Hyprland, GNOME and KDE on
 # Wayland as well as X11; without it a Wayland session reads as empty. Default
@@ -31,6 +32,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # through the engine.
 image = { workspace = true, features = ["png", "jpeg"] }
 pollster.workspace = true
+rustc-hash.workspace = true
 wgpu.workspace = true
 # winit is a regular (non-dev) dependency of this crate by design: it is the
 # X11 (Linux), macOS and Windows window host (RFC-0001 §6). Default features
@@ -188,6 +190,7 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # the tree through wgpu, so this names features rather than a new crate. Opt-in
 # with the rest of the notification backend (`system`).
 [features]
+code-editor = ["byard-core/code-editor"]
 wayland = ["byard-core/wayland", "tokio/rt", "tokio/sync"]
 external-textures = ["byard-core/external-textures", "dep:libc"]
 platform-textures = ["external-textures", "byard-core/platform-textures"]
@@ -237,8 +240,6 @@ byard-dbus = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["rt", "test-util"] }
 
 [dev-dependencies]
-# The input queue a platform view raises its events with, in the host test.
-crossbeam-channel.workspace = true
 # The reading side of AccessKit, to check the tree as an adapter sees it.
 accesskit_consumer = "0.39"
 # The one device every GPU test in a process shares, one test at a time.

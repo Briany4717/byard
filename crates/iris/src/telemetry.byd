@@ -106,12 +106,11 @@ View FramesPane(project: Str) {
                     Column #[p: (horizontal: 16, top: 8, bottom: 8), gap: 8] {
                         Row #[gap: 8, align: center] {
                             Text("{tel.frame} ms") #[typo: t.figure, color: t.ink, wrap: false]
-                            Text("{over ? "over the" : "of the"} {tel.budget} a frame has") #[
-                                typo: t.note,
-                                color: over ? t.care : t.ink3,
-                                grow: 1,
-                                basis: 0,
-                            ]
+                            Text(
+                                over
+                                    ? "over the {tel.budget} a frame has"
+                                    : "of the {tel.budget} a frame has"
+                            ) #[typo: t.note, color: over ? t.care : t.ink3, grow: 1, basis: 0]
                             TraceButtons()
                         }
                         when ins.telemetry.refusal != "" {
@@ -226,7 +225,7 @@ View FrameChart(tel: LiveTelemetry) {
                 wrap: false,
                 a11y_label: tel.over == 0
                     ? "No frame over budget"
-                    : counted(tel.over, "frame over budget", "frames over budget"),
+                    : (tel.over == 1 ? "1 frame over budget" : "{tel.over} frames over budget"),
             ]
         }
     }

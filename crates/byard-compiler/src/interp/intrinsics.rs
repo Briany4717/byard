@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::diagnostics::CompileError;
-use crate::interp::theme::Theme;
+use crate::interp::anim::Known;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StrPart};
 use crate::util::closest_match;
 use byard_core::access::AccessRole;
@@ -176,6 +176,7 @@ const JUSTIFY: &[&str] = &["start", "center", "end", "between", "around", "evenl
 const WEIGHT: &[&str] = &["thin", "regular", "medium", "bold"];
 const FIT: &[&str] = &["fill", "contain", "cover", "none"];
 const DIRECTION: &[&str] = &["row", "column"];
+const LAYOUT_DIR: &[&str] = &["ltr", "rtl"];
 const AXIS: &[&str] = &["vertical", "horizontal", "both"];
 /// RFC-0021 `ScrollView` `snap`: content snaps to discrete positions after a
 /// scroll gesture, `item` to each direct child's boundary, `page` to
@@ -191,7 +192,25 @@ const SNAP_ALIGN: &[&str] = &["start", "center", "end"];
 const ANCHOR: &[&str] = &["center", "top", "bottom", "start", "end"];
 /// RFC-0036 `anchor_edge`: which side of the anchor the overlay sits on.
 const PANEL_EDGES: &[&str] = &["top", "bottom", "left", "right"];
-const PANEL_LAYERS: &[&str] = &["background", "bottom", "top", "overlay"];
+const PANEL_LAYERS: &[&str] = &["background", "bottom", "top", "overlay", "lock"];
+/// What a panel that locks the session has to itself: it covers its screen and
+/// takes every key and press.
+const LOCK_DECIDES: &[&str] = &[
+    "edge",
+    "anchor",
+    "exclusive",
+    "keyboard",
+    "input",
+    "width",
+    "height",
+    "m",
+    "mt",
+    "mr",
+    "mb",
+    "ml",
+    "mx",
+    "my",
+];
 const PANEL_KEYBOARD: &[&str] = &["none", "on_demand", "exclusive"];
 const PANEL_INPUT: &[&str] = &["auto", "all", "none"];
 const ANCHOR_EDGE: &[&str] = &["above", "below", "before", "after"];
@@ -245,6 +264,27 @@ pub(crate) fn is_layout_attribute(name: &str) -> bool {
     name == "basis" || LAYOUT.iter().any(|(n, _)| *n == name)
 }
 
+/// Whether layout is another with another value of `name`: where an element and
+/// what is in it go, or how much room its text takes.
+pub(crate) fn is_measured(name: &str) -> bool {
+    is_layout_attribute(name)
+        || matches!(
+            name,
+            "align"
+                | "justify"
+                | "direction"
+                | "size"
+                | "typo"
+                | "weight"
+                | "font"
+                | "variations"
+                | "tracking"
+                | "line_height"
+                | "wrap"
+                | "max_lines"
+        )
+}
+
 const LAYOUT: &[(&str, PropDef)] = &[
     ("width", lay(PropType::Int)),
     ("height", lay(PropType::Int)),
@@ -275,6 +315,7 @@ const LAYOUT: &[(&str, PropDef)] = &[
     // cross axis. Costs nothing on an element that writes neither.
     ("shrink", lay(PropType::Float)),
     ("align_self", lay(PropType::Enum(ALIGN))),
+    ("layout_dir", lay(PropType::Enum(LAYOUT_DIR))),
 ];
 /// `basis`, the main-axis size an element has before it grows. Only the
 /// elements laid out as containers honour it (taffy's `flex_basis`); a leaf
@@ -338,7 +379,8 @@ const TRANSFORM: &[(&str, PropDef)] = &[
 /// fade-out. `blur` is the iOS frosted-glass backdrop blur (logical px,
 /// clamped to 40, `0` disables); `backdrop_tint` blends a colour over the
 /// blurred sample (with `blur`, the vibrancy pair; alone, a plain translucent
-/// wash); `blur_saturation` is the vibrancy saturation boost (default 1.8)
+/// wash); `refract` bends what is behind at the edge, as thick glass does (px,
+/// with or without `blur`); `blur_saturation` is the vibrancy saturation boost (default 1.8)
 /// and `blur_quality` the tier override (`auto`/`high`/`low`). Attached
 /// everywhere [`DECORATION`] is on the box render path, effects composite
 /// against an element's background, so they follow the same prop surface.
@@ -357,6 +399,7 @@ const EFFECTS: &[(&str, PropDef)] = &[
     ("ripple_radius", pnt(PropType::Float)),
     ("ripple_duration", pnt(PropType::Int)),
     ("blur", pnt(PropType::Float)),
+    ("refract", pnt(PropType::Float)),
     ("backdrop_tint", pnt(PropType::Color)),
     ("blur_saturation", pnt(PropType::Float)),
     ("blur_quality", pnt(PropType::Enum(BLUR_QUALITY))),
@@ -454,20 +497,10 @@ const POINTER_EVENTS: &[&str] = &[
 ];
 const KEY_EVENTS: &[&str] = &["key_down", "key_up", "chord"];
 
-/// The words of a `CodeEditor`'s `caret_shape`.
-pub(crate) const CARET_SHAPES: &[&str] = &["bar", "block", "underline", "hollow"];
-/// The words of its `whitespace`.
-pub(crate) const WHITESPACE: &[&str] = &["none", "selection", "trailing", "boundary", "all"];
-/// The words of its `scroll_past`.
-pub(crate) const SCROLL_PAST: &[&str] = &["none", "margin", "page"];
-/// The words of its `scrollbar_shown`.
-pub(crate) const SCROLLBAR_SHOWN: &[&str] = &["always", "auto", "never"];
-/// The words of its `wrap_lines`.
-pub(crate) const WRAP_LINES: &[&str] = &["none", "edge", "column", "bounded"];
-/// The words of its `wrap_indent`.
-pub(crate) const WRAP_INDENT: &[&str] = &["none", "same", "more"];
-/// The words of its `marks`.
-pub(crate) const MARKS: &[&str] = &["none", "error", "warning", "info"];
+pub use byard_core::syntax::SYNTAX_KINDS;
+use byard_core::syntax::{
+    CARET_SHAPES, MARKS, SCROLL_PAST, SCROLLBAR_SHOWN, WHITESPACE, WRAP_INDENT, WRAP_LINES,
+};
 
 /// What a person chooses of a `CodeEditor` (RFC-0087): how it looks and how it
 /// scrolls, none of which changes the document.
@@ -507,13 +540,6 @@ const CODE_CHOICES: &[(&str, PropType)] = &[
     ("mark_text", PropType::Bool),
     ("drag_text", PropType::Bool),
     ("place_lines", PropType::List),
-];
-
-/// The names a `CodeEditor`'s `syntax:` gives colours to: the kinds of
-/// [`crate::highlight::Kind`], in its order (RFC-0079).
-pub const SYNTAX_KINDS: &[&str] = &[
-    "keyword", "type", "function", "variable", "property", "string", "number", "operator",
-    "comment", "class", "event",
 ];
 
 /// The accepted vocabulary of one intrinsic.
@@ -611,6 +637,17 @@ fn add_universal(m: &mut HashMap<&'static str, PropDef>) {
     for range in ["a11y_value_min", "a11y_value_max", "a11y_value_step"] {
         m.insert(range, pnt(PropType::Float));
     }
+    for pos in [
+        "a11y_set_size",
+        "a11y_pos_in_set",
+        "a11y_level",
+        "a11y_row_count",
+        "a11y_col_count",
+        "a11y_row_index",
+        "a11y_col_index",
+    ] {
+        m.insert(pos, pnt(PropType::Int));
+    }
     // RFC-0066 §1 and §5: the element focus goes to when its overlay opens, and
     // an element the pointer passes through.
     m.insert("autofocus", pnt(PropType::Bool));
@@ -647,28 +684,6 @@ fn events_from(focusable: bool, extra: &[&'static str]) -> HashSet<&'static str>
     s
 }
 
-/// Whether a role puts an element with a `tap` into the Tab order (RFC-0052
-/// §2): the roles marked "focus implied".
-#[must_use]
-pub fn role_implies_focus(role: AccessRole) -> bool {
-    matches!(
-        role,
-        AccessRole::Button
-            | AccessRole::ToggleButton
-            | AccessRole::Switch
-            | AccessRole::CheckBox
-            | AccessRole::RadioButton
-            | AccessRole::Tab
-            | AccessRole::MenuItem
-            | AccessRole::Link
-            // RFC-0067: a cell of a grid is pressed and reached as a tab is.
-            | AccessRole::GridCell
-            // A list item you can tap opens something, as a row in a settings
-            // list does; one without a `tap` stays out, like the others.
-            | AccessRole::ListItem
-    )
-}
-
 /// The words `a11y_live:` takes (RFC-0066 §4).
 const A11Y_LIVE: &[&str] = &["polite", "assertive", "off"];
 
@@ -691,7 +706,7 @@ fn role_value_may_take_focus(value: &Expr) -> bool {
     // A bare word that is no role is reported on its own; here it is just not
     // one that takes focus. A name the program binds is a value.
     word.and_then(AccessRole::from_keyword)
-        .is_some_and(role_implies_focus)
+        .is_some_and(AccessRole::takes_focus)
 }
 
 /// Whether an `a11y_role:` value can be a role with a value that has a range:
@@ -744,58 +759,7 @@ fn focus_reachable(attrs: &[Attr]) -> bool {
     tap && role_focus
 }
 
-/// Parses a `Grid` `columns:`/`rows:` template string (RFC-0018) into engine
-/// grid tracks. Accepted, whitespace-separated: `Nfr` (flexible fraction), a
-/// bare number (fixed logical px), `auto`, and `repeat(N, <track>)` (expanded to
-/// `N` copies of a single inner track). Returns `None` on any malformed token or
-/// an empty template, the caller turns that into a
-/// [`CompileError::InvalidGridTemplate`].
-///
-/// [`CompileError::InvalidGridTemplate`]: crate::diagnostics::CompileError::InvalidGridTemplate
-#[must_use]
-pub fn parse_grid_template(s: &str) -> Option<Vec<byard_core::atlas::GridTrack>> {
-    let mut out = Vec::new();
-    let mut rest = s.trim();
-    while !rest.is_empty() {
-        rest = rest.trim_start();
-        if rest.is_empty() {
-            break;
-        }
-        if let Some(after) = rest.strip_prefix("repeat(") {
-            let close = after.find(')')?;
-            let inner = &after[..close];
-            rest = &after[close + 1..];
-            let (count_s, track_s) = inner.split_once(',')?;
-            let count: usize = count_s.trim().parse().ok()?;
-            if count == 0 {
-                return None;
-            }
-            let track = parse_grid_track(track_s.trim())?;
-            for _ in 0..count {
-                out.push(track);
-            }
-        } else {
-            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            let (tok, tail) = rest.split_at(end);
-            rest = tail;
-            out.push(parse_grid_track(tok)?);
-        }
-    }
-    if out.is_empty() { None } else { Some(out) }
-}
-
-/// Parses one grid track token (`1fr`, `100`, `auto`), the leaf of
-/// [`parse_grid_template`].
-fn parse_grid_track(t: &str) -> Option<byard_core::atlas::GridTrack> {
-    use byard_core::atlas::GridTrack;
-    if t == "auto" {
-        return Some(GridTrack::Auto);
-    }
-    if let Some(fr) = t.strip_suffix("fr") {
-        return fr.trim().parse::<f32>().ok().map(GridTrack::Fr);
-    }
-    t.parse::<f32>().ok().map(GridTrack::Px)
-}
+pub use byard_core::atlas::layout::parse_grid_template;
 
 /// The type a native or platform property has in Byld.
 pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropType {
@@ -807,7 +771,7 @@ pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropT
         N::Str => PropType::Str,
         N::Color => PropType::Color,
         N::Vec2 => PropType::Vec2,
-        N::Floats => PropType::List,
+        N::Floats | N::Strs => PropType::List,
     }
 }
 
@@ -931,6 +895,9 @@ fn declared_view<'a>(
                 },
             },
         );
+    }
+    if props.contains_key("focusable") {
+        props.insert("focused", pnt(PropType::Bool));
     }
     Intrinsic {
         arity: 0,
@@ -1134,6 +1101,10 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
                     // over a border needs one.
                     ("bg", pnt(PropType::Color)),
                     ("radius", pnt(PropType::Len)),
+                    // Whether it can be selected and copied, and the colour
+                    // behind what is.
+                    ("selectable", pnt(PropType::Bool)),
+                    ("selection", pnt(PropType::Color)),
                 ],
             ]),
             events: events_from(false, &[]),
@@ -1176,6 +1147,12 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             // `line` (the default) or `none`, for a field whose design draws
             // its own indicator.
             props.insert("indicator", pnt(PropType::Enum(&["line", "none"])));
+            // Draws the value as dots and keeps it from the clipboard, screen
+            // readers and the input method.
+            props.insert("secret", lay(PropType::Bool));
+            // Where the caret is, or where what is selected begins and where
+            // the caret is at its end: read from a `var`, and written to it.
+            props.insert("caret", pnt(PropType::Vec2));
             // RFC-0067: where the text sits in the content box.
             props.insert(
                 "text_align",
@@ -1345,14 +1322,11 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             props.insert("axis", lay(PropType::Enum(AXIS)));
             props.insert("offset", lay(PropType::Vec2));
             // RFC-0005 windowed layout: opt-in list virtualization. `windowed`
-            // materialises only the visible slice of a uniform-height vertical
-            // list; `row_height` is that fixed per-row **stride** the window math
-            // indexes by. It MUST equal each row's laid-out outer height, because
-            // windowing lays the list out gap-free (a flex `gap` can't survive
-            // virtualization), so fold any inter-row spacing into the row itself
-            // (its `height` or a `mb` margin), not the container's `gap`. A
-            // `row_height` that disagrees with the real stride makes the content
-            // jump as rows scroll past the edge.
+            // materialises only the visible slice of a vertical list; optional
+            // `row_height` (default 44 px) sets the initial height estimate and
+            // is refined from laid-out row heights for variable-height rows.
+            // Windowing lays the list out gap-free (a flex `gap` can't survive
+            // virtualization), so fold inter-row spacing into the row itself.
             props.insert("windowed", lay(PropType::Bool));
             props.insert("row_height", lay(PropType::Int));
             // RFC-0021 advanced scroll behaviours (all default to off, a plain
@@ -1368,6 +1342,9 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             props.insert("page", lay(PropType::Int));
             props.insert("page_count", lay(PropType::Int));
             props.insert("end_threshold", lay(PropType::Float));
+            // Where it takes the pointer: in all of its rectangle, or only
+            // where something it holds is.
+            props.insert("input", pnt(PropType::Enum(&["all", "content"])));
             Intrinsic {
                 arity: 0,
                 content: None,
@@ -1514,7 +1491,8 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
                 focusable: false,
                 interactive: false,
                 props,
-                events: HashSet::new(),
+                // When the compositor refuses to lock the session, or ends it.
+                events: HashSet::from(["close"]),
             }
         }
         // RFC-0017: the overlay escape-hatch. Content: none. Children: the
@@ -1688,6 +1666,9 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             let mut props = props_from(&[LAYOUT, BASIS, DECORATION, EFFECTS, TRANSFORM]);
             props.insert("focused", pnt(PropType::Bool));
             props.insert("disabled", pnt(PropType::Bool));
+            // RFC-0084: children that share a place are the ones most likely to
+            // be one surface, a drawer over the bar it comes out of.
+            props.insert("fuse", pnt(PropType::Float));
             props.insert("anchor", lay(PropType::Enum(ANCHOR)));
             // A ZStack can itself be a grid child.
             props.insert("col", lay(PropType::Int));
@@ -1909,7 +1890,7 @@ pub fn validate_element(
     attrs: &[Attr],
     known_views: &[&str],
 ) -> Vec<CompileError> {
-    validate_element_in(el, attrs, known_views, None)
+    validate_element_in(el, attrs, known_views, Known::default())
 }
 
 /// [`validate_element`] against a theme, so a motion token in a `with`
@@ -1919,7 +1900,7 @@ pub fn validate_element_in(
     el: &ElementNode,
     attrs: &[Attr],
     known_views: &[&str],
-    theme: Option<&Theme>,
+    known: Known<'_>,
 ) -> Vec<CompileError> {
     let mut errs = Vec::new();
     let name = el.name.as_str();
@@ -2046,7 +2027,9 @@ pub fn validate_element_in(
         .iter()
         .find(|a| a.name.as_str() == "autofocus" && matches!(a.kind, AttrKind::Prop { .. }))
     {
-        if !info.focusable && !focus_reachable(attrs) {
+        // A native view that takes the keyboard has a `focusable` of its own.
+        let takes_it = info.focusable || info.props.contains_key("focusable");
+        if !takes_it && !focus_reachable(attrs) {
             errs.push(CompileError::AutofocusNeedsFocus {
                 span: at.span,
                 element: name.to_string(),
@@ -2208,7 +2191,7 @@ pub fn validate_element_in(
                         // the curve, a misspelt `revrse:` or an out-of-range
                         // `repeat:` is a diagnostic, never a silently ignored
                         // modifier.
-                        if let Err(err) = crate::interp::anim::resolve_motion_in(anim, theme) {
+                        if let Err(err) = crate::interp::anim::resolve_motion_in(anim, known) {
                             errs.push(err);
                         }
                         target = inner;
@@ -2217,7 +2200,7 @@ pub fn validate_element_in(
                         errs.push(err);
                     }
                 }
-            } else if let Some(track) = crate::interp::anim::resolve_keyframes_in(value, theme) {
+            } else if let Some(track) = crate::interp::anim::resolve_keyframes_in(value, known) {
                 // Same rule for the keyframe form (RFC-0025 §3).
                 // RFC-0025 §3: `anim.keyframes(…)` stands in value position. It
                 // is rejected on a layout property for the same reason `with`
@@ -2297,6 +2280,19 @@ fn check_combinations(name: &str, attrs: &[Attr], errs: &mut Vec<CompileError>) 
                     .to_string(),
             );
         }
+        let locks = prop("layer")
+            .is_some_and(|(_, v)| matches!(v, Expr::Ident(layer, _) if layer.as_str() == "lock"));
+        for &name in LOCK_DECIDES {
+            if let (true, Some((at, _))) = (locks, prop(name)) {
+                bad(
+                    at,
+                    format!(
+                        "a panel in the `lock` layer covers its whole screen and has every key \
+                         and press: remove `{name}`"
+                    ),
+                );
+            }
+        }
     }
     let counts: &[&str] = match name {
         "Text" => &["max_lines"],
@@ -2354,6 +2350,20 @@ fn check_combinations(name: &str, attrs: &[Attr], errs: &mut Vec<CompileError>) 
                         );
                         break;
                     }
+                }
+            }
+            if let Some((at, value)) = prop("secret") {
+                let lines = ["lines", "min_lines", "max_lines"];
+                if !is_false(value)
+                    && lines
+                        .iter()
+                        .any(|n| prop(n).is_some_and(|(_, v)| int_literal(v) != Some(1)))
+                {
+                    bad(
+                        at,
+                        "a `secret` is one line: drop `lines`, `min_lines` and `max_lines`"
+                            .to_string(),
+                    );
                 }
             }
             // RFC-0067: the lines of a multiline field are laid out by their
@@ -2443,7 +2453,7 @@ pub fn layout_motion(name: &str) -> bool {
 /// layout property it is prohibited outright, and a prohibition that only
 /// inspects the outermost node is one that anyone can step around by accident,
 /// `(x with anim.linear(200ms)) * 2` is as animated as `x with …`.
-fn animated_anywhere(value: &Expr) -> bool {
+pub(crate) fn animated_anywhere(value: &Expr) -> bool {
     fn args(args: &[crate::parser::ast::Arg]) -> bool {
         args.iter().any(|a| animated_anywhere(&a.value))
     }
@@ -3109,16 +3119,12 @@ fn validate_path_members(members: &[Member], errs: &mut Vec<CompileError>) {
 /// canvas's own attrs/events through the ordinary intrinsic contract).
 #[must_use]
 pub fn validate_canvas(el: &ElementNode, attrs: &[Attr]) -> Vec<CompileError> {
-    validate_canvas_in(el, attrs, None)
+    validate_canvas_in(el, attrs, Known::default())
 }
 
 /// [`validate_canvas`] against a theme (motion tokens in a shape's `with`).
 #[must_use]
-pub fn validate_canvas_in(
-    el: &ElementNode,
-    attrs: &[Attr],
-    theme: Option<&Theme>,
-) -> Vec<CompileError> {
+pub fn validate_canvas_in(el: &ElementNode, attrs: &[Attr], known: Known<'_>) -> Vec<CompileError> {
     let mut errs = Vec::new();
 
     // A canvas is a fixed-size surface: it never sizes to content, so both
@@ -3132,7 +3138,7 @@ pub fn validate_canvas_in(
         errs.push(CompileError::CanvasMissingSize { span: el.span });
     }
 
-    validate_canvas_body(&el.children, &mut errs, theme);
+    validate_canvas_body(&el.children, &mut errs, known);
     validate_group_cap(el, attrs, &mut errs);
     validate_group_mode(el, attrs, &mut errs);
     errs
@@ -3441,11 +3447,11 @@ fn collect_group_members(members: &[Member], out: &mut Vec<crate::diagnostics::S
 /// surface is for. Everything else stays rejected: a `var` or a `style` block
 /// inside a canvas has no meaning to give it, and silently ignoring one is how
 /// a developer spends an afternoon on a shape that was never going to appear.
-fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, theme: Option<&Theme>) {
+fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, known: Known<'_>) {
     for member in members {
         match member {
             Member::Element(child) if is_shape_command(child.name.as_str()) => {
-                errs.extend(validate_shape(child, theme));
+                errs.extend(validate_shape(child, known));
             }
             Member::Element(child) => {
                 let name = child.name.as_str();
@@ -3458,17 +3464,17 @@ fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, theme:
             }
             Member::For { key, body, .. } => {
                 push_key_in_canvas(key.as_ref(), errs);
-                validate_canvas_body(body, errs, theme);
+                validate_canvas_body(body, errs, known);
             }
             Member::Match { arms, .. } => {
                 for arm in arms {
-                    validate_canvas_body(&arm.body, errs, theme);
+                    validate_canvas_body(&arm.body, errs, known);
                 }
             }
             Member::When { then, els, .. } => {
-                validate_canvas_body(then, errs, theme);
+                validate_canvas_body(then, errs, known);
                 if let Some(els) = els {
-                    validate_canvas_body(els, errs, theme);
+                    validate_canvas_body(els, errs, known);
                 }
             }
             // Declarations and style blocks are not shape commands. Reported
@@ -3509,7 +3515,7 @@ fn push_non_shape(errs: &mut Vec<CompileError>, span: crate::diagnostics::Span, 
 /// scalar-literal type mismatches, no attribute block, no children, and the
 /// `path`-is-fill-only rule ([`CompileError::PathStrokeUnsupported`]).
 #[must_use]
-pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileError> {
+pub fn validate_shape(el: &ElementNode, known: Known<'_>) -> Vec<CompileError> {
     let mut errs = Vec::new();
     let shape = el.name.as_str();
     let (required, optional) = shape_geometry(shape);
@@ -3573,12 +3579,12 @@ pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileErr
             continue;
         };
         let pname = name.as_str();
-        let known = param_type(pname)
+        let takes = param_type(pname)
             .is_some_and(|_| paint_allowed || !SHAPE_PAINT_PARAMS.iter().any(|(k, _)| *k == pname))
             // A mesh and an MSDF have no distance for a halo to follow, and a
             // curve is many short lines whose halos would add up.
             && !(pname == "halo" && matches!(shape, "path" | "bezier"));
-        if !known {
+        if !takes {
             let candidates = required
                 .iter()
                 .chain(optional)
@@ -3624,7 +3630,7 @@ pub fn validate_shape(el: &ElementNode, theme: Option<&Theme>) -> Vec<CompileErr
             // RFC-0010 `with` animation chain walk.
             let mut target = &arg.value;
             while let Expr::Animated { value, anim, .. } = target {
-                if let Err(err) = crate::interp::anim::resolve_curve_in(anim, theme) {
+                if let Err(err) = crate::interp::anim::resolve_curve_in(anim, known) {
                     errs.push(err);
                 }
                 target = value;
@@ -3728,8 +3734,7 @@ impl Rect {
     }
 }
 
-/// Minimum hit-target size in logical pixels (RFC-0003 E8).
-pub const HIT_MIN: f32 = 44.0;
+pub use byard_core::controls::HIT_MIN;
 
 /// Default MSDF distance range in atlas texels for a `VectorIcon` (RFC-0009
 /// §2-E), used by the placeholder lowering until the generator bakes a
@@ -3741,12 +3746,10 @@ pub const VECTOR_DEFAULT_PX_RANGE: f32 = 4.0;
 /// on the original rect and clamped to `parent` (RFC-0003 E8).
 #[must_use]
 pub fn inflate_hit_rect(rect: Rect, parent: Rect) -> Rect {
-    let w = rect.w.max(HIT_MIN);
-    let h = rect.h.max(HIT_MIN);
-    let cx = rect.x + rect.w / 2.0;
-    let cy = rect.y + rect.h / 2.0;
-    let x = (cx - w / 2.0).clamp(parent.x, (parent.x + parent.w - w).max(parent.x));
-    let y = (cy - h / 2.0).clamp(parent.y, (parent.y + parent.h - h).max(parent.y));
+    let [x, y, w, h] = byard_core::controls::hit_area(
+        [rect.x, rect.y, rect.w, rect.h],
+        [parent.x, parent.y, parent.w, parent.h],
+    );
     Rect { x, y, w, h }
 }
 
@@ -3757,9 +3760,7 @@ pub fn inflate_hit_rect(rect: Rect, parent: Rect) -> Rect {
 /// `0xFFFFFF` is alpha-first `0xAARRGGBB`).
 #[must_use]
 pub fn color_has_alpha(hex: i64) -> bool {
-    #[allow(clippy::cast_sign_loss)]
-    let magnitude = (hex as u64) & 0xFFFF_FFFF;
-    hex & crate::lexer::COLOR_HAS_ALPHA_TAG != 0 || magnitude > 0x00FF_FFFF
+    byard_core::color::has_alpha(hex)
 }
 
 /// [`color_to_rgba`] with the alpha byte auto-detected via

@@ -11,7 +11,6 @@
 //! between Iris and the inspect protocol: it lists the apps, and connects
 //! to one. [`live`] keeps an attached app's element tree from what it sends.
 
-pub mod aurora;
 pub mod buffers;
 pub mod canvas;
 pub mod cargo;
@@ -20,6 +19,8 @@ pub mod debug;
 pub mod designer;
 pub mod editor;
 pub mod editor_link;
+pub mod feedback;
+pub mod files;
 pub mod finder;
 pub mod globs;
 pub mod languages;
@@ -29,6 +30,7 @@ pub mod lsp;
 pub mod plugins;
 pub mod problems;
 pub mod programs;
+pub mod projects;
 pub mod running;
 pub mod runs;
 pub mod rust;
@@ -38,11 +40,25 @@ pub mod sticky;
 pub mod stops;
 pub mod themes;
 pub mod tree;
+pub mod usage;
 pub mod watch;
+pub mod words;
 
+pub use byard_tools::aurora;
 pub use controller::{Iris, Start};
 pub use designer::Designer;
 pub use finder::Finder;
+
+/// Generated window module when built with `IRIS_AOT_CLI`.
+#[cfg(iris_aot)]
+#[allow(
+    dead_code,
+    missing_docs,
+    reason = "Generated window module exposes items for both binary and headless tests"
+)]
+pub mod compiled {
+    include!(concat!(env!("OUT_DIR"), "/iris_window.rs"));
+}
 
 /// Iris's application id: its window class, and the name of its data
 /// directory.
@@ -60,20 +76,22 @@ pub fn app(start: Start) -> byard::App {
         data.join("locations.json"),
     )));
     let Ok(link) = editor_link::EditorLink::start().map(std::sync::Arc::new) else {
-        return with_parts(Iris::new(data, start), Designer::new(), finder);
+        return with_parts(Iris::new(data, start).guiding(), Designer::new(), finder);
     };
     // The language features of the code come from `byld-lsp`: Iris
     // starts one for its project when no editor runs one (RFC-0079 §6).
     if let Some(program) = programs::find("byld-lsp") {
         link.serve_language_with(program);
     }
+    let source = std::sync::Arc::new(running::DiscoverySource::for_user());
     let iris = Iris::with_source_and_link(
         data,
-        std::sync::Arc::new(running::DiscoverySource::for_user()),
+        std::sync::Arc::clone(&source) as std::sync::Arc<dyn running::AppSource>,
         start,
         Some(std::sync::Arc::clone(&link)),
     );
-    with_parts(iris, Designer::linked(link), finder)
+    source.follow_language(iris.language_flag());
+    with_parts(iris.guiding(), Designer::linked(link), finder)
 }
 
 /// Iris with the controller `iris`, for a test that gives it a data
@@ -95,15 +113,20 @@ pub fn with_designer(iris: Iris, designer: Designer) -> byard::App {
 /// canvas's edits are noted in.
 #[must_use]
 pub fn with_parts(iris: Iris, designer: Designer, finder: Finder) -> byard::App {
+    let words = iris.words();
+    let is_spanish = iris.language_flag();
     designer.note_edits_in(finder.locations());
     designer.edit_buffers_of(iris.buffers());
+    designer.follow_language(std::sync::Arc::clone(&is_spanish));
     finder.go_by(iris.settings_held(), iris.plugins_held());
+    finder.follow_language(is_spanish);
     let documents = iris.buffers().documents();
     let panels = iris.panels_held();
     let app = byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Iris")
         .size(1440, 810)
         .app_id(APP_ID)
+        .words(&words)
         .shader::<aurora::AuroraShader>()
         .native_view::<aurora::Aurora>()
         .native_view::<canvas::view::PreviewCanvas>()

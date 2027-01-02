@@ -29,6 +29,15 @@ fn searchTabLabel(tab: Str) -> Str => match tab {
     else => "All",
 }
 
+fn searchPlaceholder(tab: Str, name: Str) -> Str => match tab {
+    "files" => "Find in the files of {name}",
+    "views" => "Find in the views of {name}",
+    "previews" => "Find in the previews of {name}",
+    "tokens" => "Find in the tokens of {name}",
+    "actions" => "Find in the actions of {name}",
+    else => "Find a view, a file or an action",
+}
+
 // The icon a result is drawn with.
 fn foundIcon(f: Found) -> Str => match f.kind {
     "view" => "view",
@@ -171,9 +180,7 @@ View SearchEverywhere(
                     bind: query,
                     autofocus: true,
                     focused: typing,
-                    placeholder: tab == "all"
-                        ? "Find a view, a file or an action"
-                        : "Find in the {searchTabLabel(tab).toLower()} of {desk.name}",
+                    placeholder: searchPlaceholder(tab, desk.name),
                     placeholder_color: t.ink3,
                     indicator: none,
                     grow: 1,

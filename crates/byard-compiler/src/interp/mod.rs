@@ -14,6 +14,7 @@ pub(crate) mod edit;
 pub mod env;
 pub mod eval;
 pub mod events;
+pub mod graphemes;
 pub mod intrinsics;
 pub mod nav;
 pub mod reactive;
@@ -23,3 +24,6 @@ pub mod shape;
 pub mod style;
 pub mod theme;
 pub mod views;
+
+/// The most whole numbers `a..b` holds. A longer one is an empty list.
+pub(crate) const MAX_RANGE: i128 = 1_000_000;

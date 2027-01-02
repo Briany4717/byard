@@ -695,7 +695,10 @@ impl Interpreter {
         {
             caret.x += drawn.x;
             caret.y += drawn.y;
-            frame.set_text_input(byard_core::frame::TextInputState { caret });
+            frame.set_text_input(byard_core::frame::TextInputState {
+                caret,
+                secret: false,
+            });
             frame.set_surrounding(context);
         }
     }
@@ -966,37 +969,14 @@ impl Interpreter {
         }
         // Both in the theme's ink, so they show on a light window and a dark one.
         let ink = super::intrinsics::color_rgba_auto(self.theme.on_surface());
-        let panel = [ink[0], ink[1], ink[2], ink[3] * 0.06 * opacity];
-        frame.push_instance(byard_core::frame::BoxInstance {
-            rect: [rect.x, rect.y, rect.w, rect.h],
-            color: panel,
-            radii: [8.0; 4],
-            transform: byard_core::frame::Transform::IDENTITY,
-            smooth: 0.0,
-        });
-        let color = [ink[0], ink[1], ink[2], ink[3] * 0.6 * opacity];
-        let family = self.resolve_family(&[]);
-        frame.begin_clip(byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h));
-        let mut y = rect.y + 6.0;
-        for line in lines {
-            frame.push_text(byard_core::TextLine {
-                align: byard_core::frame::TextAlign::Start,
-                max_lines: 1,
-                ellipsis: true,
-                weight: 400,
-                family: family.clone(),
-                variations: None,
-                spacing: byard_core::text::TypeSpacing::default(),
-                x: rect.x + 8.0,
-                y,
-                text: line,
-                font_size: 12.0,
-                color,
-                dirty: true,
-            });
-            y += 16.0;
-        }
-        frame.end_clip();
+        byard_core::render::platform::paint_placeholder(
+            frame,
+            byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h),
+            lines,
+            ink,
+            opacity,
+            self.resolve_family(&[]),
+        );
     }
 
     /// The snapshots the headless draw collected, keyed by the texture source
@@ -1564,11 +1544,5 @@ fn routed(entry: &PlatformEntry) -> bool {
 }
 
 fn default_placeholder_lines(name: &str, anchor: Option<&Symbol>) -> Vec<String> {
-    let mut title = name.to_string();
-    if let Some(anchor) = anchor {
-        title.push_str(" \"");
-        title.push_str(anchor.as_str());
-        title.push('"');
-    }
-    vec![title]
+    byard_core::render::platform::placeholder_lines(name, anchor.map(Symbol::as_str))
 }

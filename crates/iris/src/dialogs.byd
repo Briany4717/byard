@@ -97,7 +97,11 @@ View QuitDialog(on_stay: Fn() = {}, on_quit: Fn() = {}) {
         ] {
             Text("Quit Iris?") #[typo: t.name, color: t.ink]
             when lost > 0 {
-                Text("{counted(lost, "file has", "files have")} changes that are not saved: {desk.modified.map(id => baseName(id)).join(", ")}.")
+                Text(
+                    lost == 1
+                        ? "1 file has changes that are not saved: {desk.modified.map(id => baseName(id)).join(", ")}."
+                        : "{lost} files have changes that are not saved: {desk.modified.map(id => baseName(id)).join(", ")}.",
+                )
                     #[typo: t.ui, color: t.ink2]
             }
             Row #[gap: 6, justify: end, mt: 4] {

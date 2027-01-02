@@ -1,0 +1,26 @@
+// A colour whose strength is on its way, and a basis that is not always one.
+
+//# tap: Change
+//# wait: 120
+//# tap: Change
+//# wait: 60
+//# wait: 500
+
+View Main() {
+    var on = false
+
+    Column #[p: 20, gap: 10, align: stretch] {
+        Box #[
+            width: 120,
+            height: 40,
+            bg: 0x6750A4.alpha((on ? 1.0 : 0.2) with anim.easeInOut(240ms)),
+        ]
+        Row #[gap: 8] {
+            Box #[grow: 1, basis: on ? 0 : none, bg: 0x20242C] {
+                Text("A long label to begin with")
+            }
+            Box #[grow: 1, basis: on ? 0 : none, bg: 0x20242C] { Text("Short") }
+        }
+        Button("Change") => on = !on
+    }
+}

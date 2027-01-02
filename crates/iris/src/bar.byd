@@ -7,6 +7,7 @@ View Bar() {
     inject Desk as desk
     inject Metrics as m
     inject Do as act
+    inject Iris as iris
 
     let prefs = desk.prefs
 
@@ -37,6 +38,7 @@ View Bar() {
     let narrow = window.width < leftFrom
 
     let search = (tab: Str) => {
+        if desk.step == 4 { act.stepTo(5) }
         searchTab = tab
         open = "search"
     }
@@ -44,6 +46,13 @@ View Bar() {
     // An action the search found, by its id (`finder/actions.rs`).
     let runAction = (id: Str) => {
         if id == "recent" { open = "recent" }
+        if id == "steps" { act.stepTo(0) }
+        if id == "feedback" { open = "feedback" }
+        if id == "new" { act.newProject() }
+        if id == "file" || id == "folder" {
+            act.askName(id, folderAt(desk.rows, desk.selected))
+        }
+        if id == "rename" && desk.active != "" { act.askName("rename", desk.active) }
         if id == "open" { act.openFolder() }
         if id == "close" { act.closeProject() }
         if id == "check" {
@@ -156,6 +165,9 @@ View Bar() {
     }
     shortcut "escape" #[enabled: open == "search" || open == "recent"] => open = ""
     shortcut "mod+," #[keys: prefs.keySettings] => open = "settings"
+    on change(open) => {
+        if open != "" { iris.did(open) }
+    }
     on change(desk.asked) => {
         if desk.asked == "notifications" { open = "notifications" }
         desk.asked = ""
@@ -259,6 +271,18 @@ View Bar() {
                     wrap: false,
                 ]
             }
+            when desk.step == 4 {
+                Overlay #[modal: false] {
+                    Column #[
+                        anchor_to: find,
+                        anchor_edge: below,
+                        anchor_align: center,
+                        anchor_gap: 14,
+                    ] {
+                        FirstStep(at: 4)
+                    }
+                }
+            }
         }
         Row #[grow: 1, basis: 0, gap: 2, align: center, justify: end] {
             when starting {
@@ -282,7 +306,19 @@ View Bar() {
                     look: "lit",
                     says: "Run {desk.name}",
                     on_tap: { act.run(false) },
-                ) #[mr: desk.cargo ? 0 : 6]
+                ) #[mr: desk.cargo ? 0 : 6] as runButton
+                when desk.step == 3 {
+                    Overlay #[modal: false] {
+                        Column #[
+                            anchor_to: runButton,
+                            anchor_edge: below,
+                            anchor_align: end,
+                            anchor_gap: 14,
+                        ] {
+                            FirstStep(at: 3)
+                        }
+                    }
+                }
             }
             when desk.cargo {
                 IconButton(
@@ -305,6 +341,18 @@ View Bar() {
                 on: open == "settings" || open == "themes",
                 on_tap: { open = "settings" },
             ) as gear
+            when desk.step == 5 {
+                Overlay #[modal: false] {
+                    Column #[
+                        anchor_to: gear,
+                        anchor_edge: below,
+                        anchor_align: end,
+                        anchor_gap: 14,
+                    ] {
+                        FirstStep(at: 5)
+                    }
+                }
+            }
             Box #[width: window.safe_insets.right, shrink: 0] {}
         }
     }
@@ -363,6 +411,8 @@ View Bar() {
         )
     } else when open == "plugins" {
         PluginsPanel(on_close: { open = "" })
+    } else when open == "feedback" {
+        Feedback(on_close: { open = "" })
     } else when open == "themes" {
         Overlay #[modal: false] {
             Column #[
@@ -401,6 +451,11 @@ View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
             }
             MenuLine()
         }
+        MenuRow(
+            label: "Create a project",
+            name: "plus",
+            on_tap: { on_close() act.newProject() },
+        )
         MenuRow(
             label: "Open a folder",
             name: "folder",
@@ -457,6 +512,8 @@ View ProjectMenu(on_close: Fn() = {}, on_open: Fn(Str)) {
             )
         }
         MenuLine()
+        MenuRow(label: "First steps", name: "info", on_tap: { on_close() act.stepTo(0) })
+        MenuRow(label: "Say what you think", name: "edit", on_tap: { on_open("feedback") })
         MenuRow(
             label: "Notifications",
             name: "bell",

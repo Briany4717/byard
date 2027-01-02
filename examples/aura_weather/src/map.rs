@@ -469,17 +469,12 @@ impl NativeView for Map {
 pub struct Tiles {
     /// Where tiles come from: `{base}/{z}/{x}/{y}.png`.
     base: String,
-    client: reqwest::Client,
+    client: Result<reqwest::Client, String>,
 }
 
 impl Tiles {
     /// A tile source at `base`. The app's is OpenStreetMap; the tests' is a
     /// server on this machine.
-    ///
-    /// # Panics
-    ///
-    /// If the HTTP client cannot be built, which is a broken TLS setup and
-    /// not something the app can run without.
     #[must_use]
     pub fn at(base: &str) -> Self {
         let client = reqwest::Client::builder()
@@ -491,7 +486,7 @@ impl Tiles {
             ))
             .timeout(std::time::Duration::from_secs(20))
             .build()
-            .expect("an HTTP client");
+            .map_err(|e| format!("failed to build HTTP client: {e}"));
         Self {
             base: base.trim_end_matches('/').to_string(),
             client,
@@ -507,9 +502,9 @@ fn failed(message: String) -> HostValue {
 impl Tiles {
     /// One tile, as `256 * 256 * 4` bytes of RGBA.
     async fn tile(&self, z: i64, x: i64, y: i64) -> Result<HostValue, HostValue> {
+        let client = self.client.as_ref().map_err(|e| failed(e.to_owned()))?;
         let url = format!("{}/{z}/{x}/{y}.png", self.base);
-        let response = self
-            .client
+        let response = client
             .get(&url)
             .send()
             .await

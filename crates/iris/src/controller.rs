@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::buffers::{Buffers, DocInfo};
 use crate::cargo::{Cargo, CargoAsk};
@@ -11,6 +12,8 @@ use crate::debug::{DebugNow, Debugger};
 use crate::editor::{CommandEditor, Editor};
 use crate::editor_link::view::LinkView;
 use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
+use crate::feedback::{self, Told};
+use crate::files;
 use crate::layout::{Layout, Recent, Shelf};
 use crate::live::{Live, Sessions};
 use crate::plugins::editor::PanelAsk;
@@ -18,6 +21,7 @@ use crate::plugins::panel::PanelHost;
 use crate::plugins::{Plugins, PluginsNow};
 use crate::problems::{self, Problem};
 use crate::programs;
+use crate::projects::{self, Place};
 use crate::running::{AppSource, DiscoverySource, Listing};
 use crate::runs::{Ended, Runs};
 use crate::rust::RustNow;
@@ -25,7 +29,9 @@ use crate::settings::{self, Choice, SettingRow, Settings, SettingsNow};
 use crate::source::{self, Source};
 use crate::themes::{Themes, Wardrobe, Worn};
 use crate::tree::{self, Listed, TreeRow};
+use crate::usage::Usage;
 use crate::watch::Changed;
+use crate::words::{self, Arg, Language};
 
 /// Declares [`Failure`]: each case with the function that makes it, all of them
 /// said to a view as their kind and a sentence a person can read.
@@ -118,6 +124,8 @@ pub struct Launch {
     pub now: SettingsNow,
     /// The projects opened before, newest first.
     pub recent: Vec<Recent>,
+    /// Which of the first steps to show, or their count for none.
+    pub steps: i64,
     /// Whether shortcuts are written as on a Mac.
     pub apple: bool,
     /// Whether the window keeps the platform's title bar. On Linux its buttons
@@ -176,10 +184,63 @@ pub struct Start {
     pub attach: Option<u32>,
 }
 
+/// Spoken language state shared between `Iris`, `watch`, `Finder`, and `Designer`.
+pub(crate) struct Spoken {
+    words: Arc<byard::Words>,
+    is_spanish: Arc<AtomicBool>,
+    /// 0 = follow OS locale, 1 = English, 2 = Spanish.
+    system_language: AtomicU8,
+}
+
+impl Spoken {
+    fn new(lang: Language) -> Self {
+        Self {
+            words: Arc::new(byard::Words::new(words::catalog(lang))),
+            is_spanish: Arc::new(AtomicBool::new(lang.is_spanish())),
+            system_language: AtomicU8::new(0),
+        }
+    }
+
+    fn language(&self) -> Language {
+        if self.is_spanish.load(Ordering::Relaxed) {
+            Language::Es
+        } else {
+            Language::En
+        }
+    }
+
+    fn resolve(&self, setting: &str) -> Language {
+        match self.system_language.load(Ordering::Relaxed) {
+            1 => words::resolve(setting, Some("en")),
+            2 => words::resolve(setting, Some("es")),
+            _ => {
+                if setting.eq_ignore_ascii_case("es") {
+                    Language::Es
+                } else if setting.eq_ignore_ascii_case("en") {
+                    Language::En
+                } else {
+                    words::system()
+                }
+            }
+        }
+    }
+
+    /// Synchronizes `is_spanish` and `byard::Words` with `settings`.
+    /// Returns `(lang, changed)` so callers can notify language-dependent streams.
+    pub(crate) fn sync(&self, settings: &Settings) -> (Language, bool) {
+        let lang = self.resolve(&settings.prefs().language);
+        let was = self.is_spanish.swap(lang.is_spanish(), Ordering::Relaxed);
+        self.words.speak(words::catalog(lang));
+        (lang, was != lang.is_spanish())
+    }
+}
+
 /// What the controller was made with.
 struct Parts {
     shelf: Shelf,
+    usage: Usage,
     settings: Arc<Settings>,
+    spoken: Arc<Spoken>,
     wardrobe: Arc<Wardrobe>,
     plugins: Arc<Plugins>,
     apps: Arc<dyn AppSource>,
@@ -210,14 +271,28 @@ struct Parts {
 #[derive(Clone)]
 pub struct Iris {
     parts: Arc<Parts>,
+    guides: bool,
 }
+
+/// How many first steps there are: past the last, none is shown.
+const STEPS: i64 = 6;
 
 impl Iris {
     /// The controller for this user: its data in `data_dir`, the running
     /// apps from the discovery directory, starting as `start` says.
     #[must_use]
     pub fn new(data_dir: impl Into<PathBuf>, start: Start) -> Self {
-        Self::with_source(data_dir, Arc::new(DiscoverySource::for_user()), start)
+        let apps = Arc::new(DiscoverySource::for_user());
+        let iris = Self::with_source(data_dir, Arc::clone(&apps) as Arc<dyn AppSource>, start);
+        apps.follow_language(iris.language_flag());
+        iris
+    }
+
+    /// This one, showing the first steps to who has not seen them.
+    #[must_use]
+    pub fn guiding(mut self) -> Self {
+        self.guides = true;
+        self
     }
 
     /// The controller with its data in `data_dir` and the running apps from
@@ -244,26 +319,41 @@ impl Iris {
     ) -> Self {
         let data_dir: PathBuf = data_dir.into();
         let settings = Arc::new(Settings::at(&data_dir));
+        let initial_lang = {
+            let prefs = settings.prefs();
+            if prefs.language.eq_ignore_ascii_case("es") {
+                Language::Es
+            } else if prefs.language.eq_ignore_ascii_case("en") {
+                Language::En
+            } else {
+                words::system()
+            }
+        };
+        let spoken = Arc::new(Spoken::new(initial_lang));
         let command = CommandEditor::new(Arc::clone(&settings));
+        command.follow_language(Arc::clone(&spoken.is_spanish));
         let sessions = Arc::new(Sessions::new());
+        sessions.follow_language(Arc::clone(&spoken.is_spanish));
         let (editor, following): (Arc<dyn Editor>, _) = match &link {
             Some(link) => {
+                link.follow_language(Arc::clone(&spoken.is_spanish));
                 sessions.keep_written();
                 let following = follow_cursor(link, &sessions);
-                (
-                    Arc::new(LinkedEditor::new(Arc::clone(link), command)),
-                    Some(following),
-                )
+                let linked = LinkedEditor::new(Arc::clone(link), command);
+                linked.follow_language(Arc::clone(&spoken.is_spanish));
+                (Arc::new(linked), Some(following))
             }
             None => (Arc::new(command), None),
         };
-        let plugins = Arc::new(Plugins::at(&data_dir));
+        let plugins =
+            Arc::new(Plugins::at(&data_dir).with_language(Arc::clone(&spoken.is_spanish)));
         let buffers = Arc::new(Buffers::keeping(
             link.as_ref().map(Arc::clone),
             Arc::clone(&settings),
             Arc::clone(&plugins),
             Some(&data_dir),
         ));
+        buffers.follow_language(Arc::clone(&spoken.is_spanish));
         let wardrobe = Arc::new(Wardrobe::at(&data_dir).with(Arc::clone(&plugins)));
         let panels = PanelHost::new(
             Arc::clone(&plugins),
@@ -272,12 +362,15 @@ impl Iris {
             data_dir.join("panels"),
         );
         let cargo = Arc::new(Cargo::new(buffers.documents()));
+        cargo.follow_language(Arc::clone(&spoken.is_spanish));
         let debugger = Debugger::new(
             Arc::clone(&cargo),
             Arc::clone(buffers.stops()),
             Arc::clone(&settings),
         );
+        debugger.follow_language(Arc::clone(&spoken.is_spanish));
         Self {
+            guides: false,
             parts: Arc::new(Parts {
                 cargo,
                 debugger,
@@ -285,6 +378,7 @@ impl Iris {
                 wardrobe,
                 plugins,
                 panels: Arc::new(panels),
+                usage: Usage::at(&data_dir),
                 shelf: Shelf::at(data_dir),
                 apps,
                 sessions,
@@ -293,6 +387,7 @@ impl Iris {
                 _following: following,
                 buffers,
                 settings,
+                spoken,
                 runs: Arc::new(Runs::default()),
             }),
         }
@@ -310,11 +405,28 @@ impl Iris {
         }
     }
 
+    /// Counts that `what` was done, when the person said it may be.
+    fn count(&self, what: &str) {
+        if self.parts.settings.prefs().metrics {
+            self.parts.usage.did(what);
+        }
+    }
+
     fn trusted(&self) -> Result<(), Failure> {
         if self.parts.buffers.servers().is_trusted() {
             return Ok(());
         }
-        Err(Failure::untrusted("the project is not trusted yet"))
+        Err(Failure::untrusted(words::tr(
+            self.language(),
+            "the project is not trusted yet",
+        )))
+    }
+
+    fn sync_language(&self) {
+        let (_, changed) = self.parts.spoken.sync(&self.parts.settings);
+        if changed {
+            self.parts.plugins.note_language_change();
+        }
     }
 
     fn set<'a>(
@@ -323,7 +435,41 @@ impl Iris {
     ) -> Result<SettingsNow, Failure> {
         let settings = &self.parts.settings;
         settings.set(chosen).map_err(Failure::io)?;
+        self.sync_language();
+        if !settings.prefs().metrics {
+            self.parts.usage.forget();
+        }
         Ok(SettingsNow::of(settings, &self.parts.wardrobe))
+    }
+
+    /// The live word catalog shared with `byard::App` and `Glow`.
+    #[must_use]
+    pub fn words(&self) -> Arc<byard::Words> {
+        Arc::clone(&self.parts.spoken.words)
+    }
+
+    /// The lock-free Spanish flag shared with `Finder`, `Designer`, and `Plugins`.
+    #[must_use]
+    pub fn language_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.parts.spoken.is_spanish)
+    }
+
+    /// The language Iris is speaking now.
+    #[must_use]
+    pub fn language(&self) -> Language {
+        self.parts.spoken.language()
+    }
+
+    /// Overrides the system locale fallback so tests do not depend on host `LANG`.
+    #[must_use]
+    pub fn with_system_language(self, lang: Language) -> Self {
+        let code = if lang.is_spanish() { 2 } else { 1 };
+        self.parts
+            .spoken
+            .system_language
+            .store(code, Ordering::Relaxed);
+        self.sync_language();
+        self
     }
 
     /// The plugins, whose actions the finder finds too.
@@ -373,6 +519,7 @@ impl Iris {
             protocol: byard_inspect_protocol::PROTOCOL.to_string(),
             now,
             recent,
+            steps: if self.guides { p.shelf.steps() } else { STEPS },
             apple: cfg!(target_os = "macos"),
             framed: cfg!(target_os = "linux"),
         }
@@ -383,10 +530,20 @@ impl Iris {
     // The controller macro converts only owned arguments.
     #[allow(clippy::needless_pass_by_value)]
     fn open_project(&self, path: String) -> Result<Project, Failure> {
+        let began = std::time::Instant::now();
         let given = PathBuf::from(&path);
-        let path = given
-            .canonicalize()
-            .map_err(|e| Failure::not_found(format!("cannot open {}: {e}", given.display())))?;
+        let path = given.canonicalize().map_err(|e| {
+            let path = given.display().to_string();
+            let err = e.to_string();
+            Failure::not_found(words::say(
+                self.language(),
+                "cannot open {path}: {error}",
+                &[
+                    ("path", Arg::from(path.as_str())),
+                    ("error", Arg::from(err.as_str())),
+                ],
+            ))
+        })?;
         let (root, name, entry, problem) = describe(&path);
         let entry_rel = entry
             .as_deref()
@@ -405,8 +562,14 @@ impl Iris {
             self.parts.cargo.look();
         }
         let prefs = self.parts.settings.prefs();
-        let (rows, truncated) = tree::walk(&root, &name, entry_rel.as_deref(), &Listed::of(&prefs))
-            .map_err(|e| Failure::not_found(e.to_string()))?;
+        let (rows, truncated) = tree::walk_in(
+            self.language(),
+            &root,
+            &name,
+            entry_rel.as_deref(),
+            &Listed::of(&prefs),
+        )
+        .map_err(|e| Failure::not_found(e.format_in(self.language())))?;
         // A project that cannot be added to the recent list still opens.
         let _ = self.parts.shelf.remember(&name, &root);
         if let Some(link) = &self.parts.link {
@@ -421,6 +584,9 @@ impl Iris {
             })
             .unwrap_or_default();
         let layout = self.parts.shelf.layout(&root);
+        if prefs.metrics {
+            self.parts.usage.opened(began.elapsed());
+        }
         Ok(Project {
             layout: layout.unwrap_or_else(|| Layout::first(&prefs)),
             unsaved: self.parts.buffers.restore(&root.to_string_lossy()),
@@ -437,17 +603,128 @@ impl Iris {
         })
     }
 
+    /// Keeps that `seen` of the first steps were.
+    fn keep_steps(&self, seen: i64) {
+        // They are shown again, which harms nobody.
+        let _ = self.parts.shelf.keep_steps(seen);
+    }
+
+    /// Counts that `what` was done, when the person said it may be.
+    #[allow(clippy::needless_pass_by_value)]
+    fn did(&self, what: String) {
+        self.count(&what);
+    }
+
+    /// The numbers that may go with what a person thinks: this Iris, and what
+    /// was counted.
+    fn numbers(&self) -> String {
+        self.parts.usage.said(self.parts.settings.prefs().metrics)
+    }
+
+    /// Writes a page at `path` with what a person thinks: what it is `about`,
+    /// their `words`, the `numbers` they let in and their `pictures`. Gives where
+    /// it is.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn write_feedback(
+        &self,
+        path: String,
+        about: String,
+        words: String,
+        numbers: String,
+        pictures: Vec<String>,
+    ) -> Result<String, Failure> {
+        let told = Told {
+            about: &about,
+            words: &words,
+            numbers: &numbers,
+            pictures: &pictures,
+        };
+        let path = Path::new(&path);
+        feedback::write_in(self.language(), path, told).map_err(|e| {
+            let err = e.to_string();
+            Failure::io(words::say(
+                self.language(),
+                "the page was not written: {error}",
+                &[("error", Arg::from(err.as_str()))],
+            ))
+        })?;
+        Ok(tree::home_relative(path))
+    }
+
+    /// Where a project called `title` would go in the folder `within`, and why it
+    /// cannot. An empty `within` is where the last one is.
+    #[allow(clippy::needless_pass_by_value)]
+    fn place_project(&self, title: String, within: String) -> Place {
+        projects::place_in(self.language(), &title, &within, &self.parts.shelf.recent())
+    }
+
+    /// Makes the project called `title` in the folder `within`, beginning as
+    /// `starter`, and gives its folder.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn create_project(
+        &self,
+        title: String,
+        within: String,
+        starter: String,
+    ) -> Result<String, Failure> {
+        let folder =
+            projects::create_in(self.language(), &title, &within, &starter).map_err(Failure::io)?;
+        self.count("create");
+        Ok(folder.to_string_lossy().into_owned())
+    }
+
+    /// Makes the file `name` in the folder `within` of the project at `root`, and
+    /// gives its id. A `.byd` file, which one with no ending is, begins with a
+    /// view.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn make_file(&self, root: String, within: String, name: String) -> Result<String, Failure> {
+        self.count("new file");
+        files::make_in(self.language(), Path::new(&root), &within, &name)
+    }
+
+    /// Makes the folder `name` in the folder `within` of the project at `root`,
+    /// and gives its id.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn make_folder(&self, root: String, within: String, name: String) -> Result<String, Failure> {
+        files::make_folder_in(self.language(), Path::new(&root), &within, &name)
+    }
+
+    /// Calls the file or folder `id` of the project at `root` `name`, what is open
+    /// of it saved, and gives its new id.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn rename_file(&self, root: String, id: String, name: String) -> Result<String, Failure> {
+        let root = Path::new(&root);
+        self.parts.buffers.close_under(&inside(root, &id)?)?;
+        files::rename_in(self.language(), root, &id, &name)
+    }
+
+    /// Puts the file or folder `id` of the project at `root` in the system's
+    /// trash, with what is open of it saved.
+    #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
+    fn discard_file(&self, root: String, id: String) -> Result<(), Failure> {
+        let root = Path::new(&root);
+        self.parts.buffers.close_under(&inside(root, &id)?)?;
+        files::discard_in(self.language(), root, &id)
+    }
+
     /// The file `id` of the project at `root`, read for the editor.
     // A controller method takes `&self` whether it needs it or not: it is how
     // byld calls it.
-    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    #[allow(clippy::needless_pass_by_value)]
     fn source(&self, root: String, id: String) -> Result<Source, Failure> {
         let path = inside(Path::new(&root), &id)?;
-        source::read(&path, self.parts.plugins.languages()).map_err(|e| match e {
+        let lang = self.language();
+        source::read_in(lang, &path, self.parts.plugins.languages()).map_err(|e| match e {
             source::SourceError::NotText | source::SourceError::TooLarge(_) => {
-                Failure::not_text(e.to_string())
+                Failure::not_text(e.format_in(lang))
             }
-            source::SourceError::Unreadable(_) => Failure::io(e.to_string()),
+            source::SourceError::Unreadable(_) => Failure::io(e.format_in(lang)),
         })
     }
 
@@ -458,7 +735,14 @@ impl Iris {
         self.parts
             .shelf
             .save_layout(Path::new(&root), &layout)
-            .map_err(|e| Failure::io(format!("cannot keep the layout: {e}")))
+            .map_err(|e| {
+                let err = e.to_string();
+                Failure::io(words::say(
+                    self.language(),
+                    "cannot keep the layout: {error}",
+                    &[("error", Arg::from(err.as_str()))],
+                ))
+            })
     }
 
     /// The settings in effect, now and each time they are others: chosen in
@@ -467,6 +751,8 @@ impl Iris {
         let p = &self.parts;
         crate::watch::settings(
             Arc::clone(&p.settings),
+            Arc::clone(&p.spoken),
+            Arc::clone(&p.plugins),
             Arc::clone(&p.wardrobe),
             Arc::downgrade(&p.buffers),
         )
@@ -475,7 +761,7 @@ impl Iris {
     /// Every setting there is, with what it is now.
     #[byard(read)]
     fn setting_rows(&self) -> Vec<SettingRow> {
-        self.parts.settings.rows()
+        self.parts.settings.rows_in(self.language())
     }
 
     /// Writes each of `chosen` in the user's file, and gives the settings that
@@ -507,8 +793,18 @@ impl Iris {
         } else {
             settings::of_project(project)
         };
-        settings::write_first(&file)
-            .map_err(|e| Failure::io(format!("cannot write {}: {e}", file.display())))?;
+        settings::write_first(&file).map_err(|e| {
+            let path = file.display().to_string();
+            let err = e.to_string();
+            Failure::io(words::say(
+                self.language(),
+                "cannot write {path}: {error}",
+                &[
+                    ("path", Arg::from(path.as_str())),
+                    ("error", Arg::from(err.as_str())),
+                ],
+            ))
+        })?;
         if !root.is_empty() {
             let id = file.strip_prefix(project).unwrap_or(&file);
             return Ok(tree::slashed(id));
@@ -539,8 +835,15 @@ impl Iris {
     #[byard(complete)]
     fn copy_theme(&self, name: String, dark: bool) -> Result<Copied, Failure> {
         let (path, name) = (self.parts.wardrobe)
-            .copy(&name, dark)
-            .map_err(|e| Failure::io(format!("cannot write the theme: {e}")))?;
+            .copy_in(self.language(), &name, dark)
+            .map_err(|e| {
+                let err = e.to_string();
+                Failure::io(words::say(
+                    self.language(),
+                    "cannot write the theme: {error}",
+                    &[("error", Arg::from(err.as_str()))],
+                ))
+            })?;
         // The file is there to open by hand.
         let _ = self.parts.editor.reveal(&path, 1, 1);
         Ok(Copied {
@@ -637,10 +940,14 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn forget_recent(&self, path: String) -> Result<Vec<Recent>, Failure> {
-        self.parts
-            .shelf
-            .forget(&path)
-            .map_err(|e| Failure::io(format!("cannot change the recent projects: {e}")))?;
+        self.parts.shelf.forget(&path).map_err(|e| {
+            let err = e.to_string();
+            Failure::io(words::say(
+                self.language(),
+                "cannot change the recent projects: {error}",
+                &[("error", Arg::from(err.as_str()))],
+            ))
+        })?;
         Ok(self.parts.shelf.recent())
     }
 
@@ -873,6 +1180,7 @@ impl Iris {
     #[byard(complete)]
     fn save_document(&self, key: String) -> Result<bool, Failure> {
         let written = self.parts.buffers.save(&key)?;
+        self.count("save");
         self.saved(Path::new(&key));
         Ok(written)
     }
@@ -963,8 +1271,11 @@ impl Iris {
         self.parts.buffers.begin_servers();
         self.parts.cargo.look();
         kept.map_err(|e| {
-            Failure::io(format!(
-                "the project is trusted until Iris closes, as that cannot be kept: {e}"
+            let err = e.to_string();
+            Failure::io(words::say(
+                self.language(),
+                "the project is trusted until Iris closes, as that cannot be kept: {error}",
+                &[("error", Arg::from(err.as_str()))],
             ))
         })
     }
@@ -1173,8 +1484,13 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn inspect_element(&self, key: String, handle: i64, layout: bool) -> Result<(), Failure> {
-        let handle = u32::try_from(handle)
-            .map_err(|_| Failure::inspect(format!("{handle} is not an element")))?;
+        let handle = u32::try_from(handle).map_err(|_| {
+            Failure::inspect(words::say(
+                self.language(),
+                "{handle} is not an element",
+                &[("handle", Arg::from(handle))],
+            ))
+        })?;
         self.parts
             .sessions
             .inspect(&key, handle, layout)
@@ -1216,8 +1532,13 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn watch_state(&self, key: String, inst: i64) -> Result<(), Failure> {
-        let inst = u32::try_from(inst)
-            .map_err(|_| Failure::inspect(format!("{inst} is not a view instance")))?;
+        let inst = u32::try_from(inst).map_err(|_| {
+            Failure::inspect(words::say(
+                self.language(),
+                "{inst} is not a view instance",
+                &[("inst", Arg::from(inst))],
+            ))
+        })?;
         self.parts
             .sessions
             .watch_state(&key, inst)
@@ -1231,8 +1552,13 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn write_var(&self, key: String, inst: i64, name: String, text: String) -> Result<(), Failure> {
-        let instance = u32::try_from(inst)
-            .map_err(|_| Failure::inspect(format!("{inst} is not a view instance")))?;
+        let instance = u32::try_from(inst).map_err(|_| {
+            Failure::inspect(words::say(
+                self.language(),
+                "{inst} is not a view instance",
+                &[("inst", Arg::from(inst))],
+            ))
+        })?;
         let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
         self.parts
             .sessions
@@ -1318,9 +1644,13 @@ impl Iris {
         start: i64,
     ) -> Result<String, Failure> {
         let mut sources = crate::live::sources::Sources::new(Path::new(&root));
-        let file = sources
-            .locate(&path, editable)
-            .ok_or_else(|| Failure::not_found(format!("cannot find {path}")))?;
+        let file = sources.locate(&path, editable).ok_or_else(|| {
+            Failure::not_found(words::say(
+                self.language(),
+                "cannot find {path}",
+                &[("path", Arg::from(path.as_str()))],
+            ))
+        })?;
         let at = u32::try_from(start).unwrap_or(0);
         let (line, column) = sources.position(&path, editable, at).unwrap_or((1, 1));
         self.parts
@@ -1341,21 +1671,35 @@ impl Iris {
     #[allow(clippy::needless_pass_by_value)]
     #[byard(complete)]
     fn run_app(&self, root: String, trace: bool) -> Result<Started, Failure> {
+        self.count("run");
         let root = PathBuf::from(&root);
         let trace_file = trace.then(|| self.parts.shelf.trace_file(&root));
         if let Some(parent) = trace_file.as_deref().and_then(Path::parent) {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| Failure::run(format!("cannot make {}: {e}", parent.display())))?;
+            std::fs::create_dir_all(parent).map_err(|e| {
+                let path = parent.display().to_string();
+                let err = e.to_string();
+                Failure::run(words::say(
+                    self.language(),
+                    "cannot make {path}: {error}",
+                    &[
+                        ("path", Arg::from(path.as_str())),
+                        ("error", Arg::from(err.as_str())),
+                    ],
+                ))
+            })?;
         }
         let argv = dev_argv(&root, trace_file.as_deref());
         // What is shown is the command as a person would write it.
         let program = programs::find("byard").ok_or_else(|| {
-            Failure::run("`byard` is not installed: `cargo install byard` gets it")
+            Failure::run(words::tr(
+                self.language(),
+                "`byard` is not installed: `cargo install byard` gets it",
+            ))
         })?;
         let child = self
             .parts
             .runs
-            .start(&program, &argv[1..], &root)
+            .start_in(self.language(), &program, &argv[1..], &root)
             .map_err(Failure::run)?;
         Ok(Started {
             pid: i64::from(child),
@@ -1388,7 +1732,13 @@ impl Iris {
                 self.parts.runs.is_going(*pid)
                     || listed.apps.iter().any(|a| a.pid == i64::from(*pid))
             })
-            .ok_or_else(|| Failure::stop(format!("no running app has process {pid}")))?;
+            .ok_or_else(|| {
+                Failure::stop(words::say(
+                    self.language(),
+                    "no running app has process {pid}",
+                    &[("pid", Arg::from(pid))],
+                ))
+            })?;
         terminate(pid).map_err(Failure::stop)
     }
 
@@ -1452,7 +1802,7 @@ pub(crate) fn spawn(argv: &[String]) -> Result<u32, String> {
     let Some((program, rest)) = argv.split_first() else {
         return Err("there is no command to run".to_string());
     };
-    let mut child = std::process::Command::new(program)
+    let mut child = programs::with_no_console(&mut std::process::Command::new(program))
         .args(rest)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

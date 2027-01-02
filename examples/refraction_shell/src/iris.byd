@@ -1,0 +1,361 @@
+// Little Iris: Iris without the project. One sheet for any text, with as many open as one
+// wants, and what was being written is still there the next time.
+
+type Sheet = { id: Int, name: Str, path: Str, text: Str, kept: Str }
+
+store IrisDesk persist "little-iris" {
+    sheets: List<Sheet> = [],
+    on: Int = 0,
+    next: Int = 1,
+    size: Int = 18,
+    // Only the text.
+    calm: Bool = false,
+    // A file that was asked for, until it is read.
+    wanted: Str = "",
+}
+
+store IrisLine {
+    finding: Bool = false,
+    query: Str = "",
+    other: Str = "",
+    naming: Bool = false,
+}
+
+fn wordCount(text: Str) -> Int => text.replace("\n", " ").split(" ").filter(w => w != "").len
+
+fn timesIn(text: Str, what: Str) -> Int =>
+    what == "" ? 0 : text.toLower().split(what.toLower()).len - 1
+
+fn stem(name: Str) -> Str =>
+    name.contains(".") ? name.split(".").take(name.split(".").len - 1).join(".") : name
+
+View Iris() {
+    inject Theme as t
+    inject Here as here
+    inject Look as look
+    inject IrisDesk as iris
+    inject Files as files
+    inject Desk as desk
+
+    let sheet = iris.sheets.find(f => f.id == iris.on)
+    let code = isCode(sheet?.name ?? "")
+    let open = (path: Str, text: Str) => {
+        let was: Sheet? = iris.sheets.find(f => f.path == path)
+        if was == none {
+            iris.sheets = iris.sheets.push(
+                {
+                    id: iris.next,
+                    name: path.split("/").last() ?? path,
+                    path: path,
+                    text: text,
+                    kept: text,
+                },
+            )
+            iris.on = iris.next
+            iris.next = iris.next + 1
+        } else {
+            iris.on = was?.id ?? 0
+        }
+        iris.wanted = ""
+    }
+
+    on mount => {
+        if iris.sheets.len == 0 && iris.wanted == "" {
+            iris.sheets = [{ id: iris.next, name: "Untitled.md", path: "", text: "", kept: "" }]
+            iris.on = iris.next
+            iris.next = iris.next + 1
+        }
+    }
+    for path in iris.wanted == "" ? [] : [iris.wanted] key path {
+        Reading(
+            path: path,
+            on_text: {|now| open(path, now) },
+            on_problem: {|said|
+                desk.said = said
+                iris.wanted = ""
+            },
+        )
+    }
+
+    when !iris.calm {
+        Title(
+            name: stem(sheet?.name ?? "Little Iris"),
+            sub: code
+                ? "{(sheet?.text ?? "").split("\n").len} lines"
+                : "{wordCount(sheet?.text ?? "")} {wordCount(sheet?.text ?? "") == 1 ? "word" : "words"}",
+        )
+    }
+    when let f = sheet {
+        Still {
+            for id in [f.id] key id {
+                Paper(
+                    text: f.text,
+                    mono: code,
+                    size: iris.size,
+                    tall: here.tall + (iris.calm ? under : 0.0),
+                    on_text: {|now|
+                        iris.sheets = iris.sheets.map(x => x.id == id ? { ..x, text: now } : x)
+                    },
+                )
+            }
+        }
+    }
+}
+
+// The text of a file, once.
+private View Reading(path: Str, on_text: Fn(Str), on_problem: Fn(Str)) {
+    inject Files as files
+    var done = false
+
+    on mount => files.text(path)
+    each now => {
+        if !done {
+            done = true
+            if let text = now { on_text(text) } else { on_problem("That is not a text") }
+        }
+    }
+        err said => on_problem(said.message)
+    Box #[width: 0, height: 0]
+}
+
+// A sheet that is written on.
+View Paper(
+    text: Str,
+    mono: Bool = false,
+    size: Int = 18,
+    tall: Float,
+    w: Float? = none,
+    hint: Str = "Write anything",
+    // On the paper of the light it is in.
+    toned: Bool = false,
+    // It goes on from what is over it.
+    joined: Bool = false,
+    // It takes the keys when it comes.
+    grab: Bool = true,
+    on_text: Fn(Str),
+) {
+    inject Theme as t
+    inject Here as here
+    inject Ground as g
+    inject Tint as tint
+    inject Look as look
+    var now = text
+    var me: Spot = nowhere
+    var held = false
+
+    let wide = w ?? here.wide
+    let at: Spot = { x: g.x + me.x, y: g.y + me.y, w: me.w, h: me.h }
+    let gone = g.over.any(s => meets(at, s, 3.0))
+
+    on mount => held = grab
+    // It changes from outside too, when words in it are replaced.
+    on change(text) => { if text != now { now = text } }
+    Box #[
+        width: wide,
+        height: tall,
+        radius: joined
+            ? (9.0 * look.round, 9.0 * look.round, 34.0 * look.round, 34.0 * look.round)
+            : (34.0 * look.round, 34.0 * look.round, 34.0 * look.round, 34.0 * look.round),
+        origin: center,
+        scale: gone ? 0.1 : 1.0 with t.springBecome,
+        opacity: gone ? 0.0 : 1.0 with t.springPress,
+        interactive: !gone,
+        a11y_hidden: gone,
+        bg: toned ? (tint.tone ?? t.tone1) : t.paper000,
+        outline: t.line100,
+        outline_width: 1,
+        shadow: (y: 12, blur: 34, color: 0x38000000),
+        hand_light: true,
+    ] {
+        on enter { scale: 0.3, opacity: 0.0 }
+        on leave { scale: 0.3 with anim.easeIn(160ms), opacity: 0.0 with anim.easeIn(140ms) }
+        on measure => me = { x: it.x, y: it.y, w: it.w, h: it.h }
+        TextField #[
+            bind: now,
+            placeholder: hint,
+            placeholder_color: t.ink300,
+            a11y_label: "The text",
+            focused: held,
+            min_lines: 2,
+            width: wide,
+            height: tall,
+            p: (28, 32),
+            indicator: none,
+            typo: mono ? t.mono : t.bodyLg,
+            size: mono ? (size * 0.83).round() : size,
+            color: t.ink100,
+            input(typed) => on_text(typed),
+        ]
+    }
+}
+
+// The texts that are open.
+View IrisTop() {
+    inject Theme as t
+    inject IrisDesk as iris
+    inject IrisLine as line
+
+    for f in iris.sheets.slice((iris.sheets.len - 4).max(0), iris.sheets.len) key f.id {
+        Word(
+            name: "{f.text == f.kept ? "" : "* "}{f.name}",
+            on: f.id == iris.on,
+            on_tap: {
+                iris.on = f.id
+                line.naming = false
+            },
+        )
+    }
+    Tool(
+        icon: "plus",
+        label: "New text", key: "n",
+        on_tap: {
+            iris.sheets = iris.sheets.push(
+                { id: iris.next, name: "Untitled {iris.next}.md", path: "", text: "", kept: "" },
+            )
+            iris.on = iris.next
+            iris.next = iris.next + 1
+        },
+    )
+    Tool(
+        icon: "search",
+        label: "Find in the text", key: "f",
+        on: line.finding,
+        on_tap: {
+            line.finding = !line.finding
+            line.query = ""
+        },
+    )
+}
+
+// What is done to the one in front.
+View IrisFoot() {
+    inject Theme as t
+    inject Desk as desk
+    inject Place as place
+    inject IrisDesk as iris
+    inject IrisLine as line
+    inject Files as files
+    inject Processes as processes
+    var name = ""
+
+    let f: Sheet? = iris.sheets.find(f => f.id == iris.on)
+    let changed = (f?.text ?? "") != (f?.kept ?? "")
+    let text = f?.text ?? ""
+    let n = timesIn(text, line.query)
+    let put = (path: Str) => {
+        let now = text
+        let id = iris.on
+        files.write(path, now)
+            ok done => {
+                iris.sheets = iris.sheets.map(
+                    x => x.id == id
+                        ? { ..x, path: path, name: path.split("/").last() ?? path, kept: now }
+                        : x,
+                )
+                line.naming = false
+                desk.said = "Saved in {called(path.split("/").take(path.split("/").len - 1).join("/"))}"
+            }
+            err said => desk.said = said.message
+    }
+    let save = () => {
+        if f == none { return }
+        if (f?.path ?? "") == "" {
+            name = f?.name ?? ""
+            line.naming = true
+        } else {
+            put(f?.path ?? "")
+        }
+    }
+    let shut = () => {
+        iris.sheets = iris.sheets.filter(x => x.id != iris.on)
+        iris.on = iris.sheets.last()?.id ?? 0
+        if iris.sheets.len == 0 {
+            iris.sheets = [{ id: iris.next, name: "Untitled.md", path: "", text: "", kept: "" }]
+            iris.on = iris.next
+            iris.next = iris.next + 1
+        }
+    }
+
+    when line.naming {
+        Ask(
+            text: name,
+            hint: "Its name",
+            w: 240.0,
+            focus: true,
+            on_type: {|now| name = now },
+            on_enter: {
+                put("{place.path}/{name.trim().replace("/", "-")}")
+            },
+        )
+        Say(said: "in {called(place.path)}")
+        Do(name: "Save", on_tap: { put("{place.path}/{name.trim().replace("/", "-")}") })
+        Tool(icon: "close", label: "Not now", on_tap: { line.naming = false })
+    } else when line.finding {
+        Ask(
+            text: line.query,
+            hint: "Find",
+            w: 180.0,
+            focus: true,
+            on_type: {|now| line.query = now },
+        )
+        Say(said: line.query == "" ? "Nothing yet" : "{n} {n == 1 ? "time" : "times"}")
+        Ask(
+            text: line.other,
+            hint: "Change it for",
+            w: 180.0,
+            on_type: {|now| line.other = now },
+        )
+        Do(name: "Change all", on_tap: {
+            if line.query != "" {
+                iris.sheets = iris.sheets.map(
+                    x => x.id == iris.on
+                        ? { ..x, text: x.text.replace(line.query, line.other) }
+                        : x,
+                )
+            }
+        })
+        Tool(icon: "close", label: "Stop finding", on_tap: { line.finding = false })
+    } else {
+        Tool(
+            icon: "minus",
+            label: "Smaller letters", key: "-",
+            on_tap: { iris.size = (iris.size - 1).max(13) },
+        )
+        Say(said: "{iris.size}")
+        Tool(
+            icon: "plus",
+            label: "Larger letters",
+            key: "=",
+            on_tap: { iris.size = (iris.size + 1).min(30) },
+        )
+        Tool(
+            icon: "text",
+            label: "Only the text", key: "t",
+            on: iris.calm,
+            on_tap: { iris.calm = !iris.calm },
+        )
+        when isCode(f?.name ?? "") && (f?.path ?? "") != "" {
+            Tool(
+                icon: "iris",
+                label: "Open its folder in Iris",
+                on_tap: {
+                    let parts = (f?.path ?? "").split("/")
+                    processes.launch(["iris", "."], { cwd: parts.take(parts.len - 1).join("/") })
+                        err said => desk.said = said.message
+                },
+            )
+        }
+        Tool(
+            icon: "close",
+            label: changed ? "Leave it without saving" : "Close this text", key: "k",
+            on_tap: { shut() },
+        )
+        when changed { Do(name: "Save", key: "s", on_tap: { save() }) }
+    }
+    shortcut "mod+s" => save()
+    shortcut "mod+f" => line.finding = true
+    shortcut "Escape" => {
+        line.finding = false
+        line.naming = false
+    }
+}

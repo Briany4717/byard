@@ -13,7 +13,8 @@
 )]
 
 use byard_core::encoder::EncoderSubsystem;
-use byard_core::frame::{RenderFrame, ShapeRecord, Viewport};
+use byard_core::frame::{BoxInstance, RenderFrame, ShapeRecord, TextAlign, TextLine, Viewport};
+use byard_core::text::TypeSpacing;
 use std::sync::Arc;
 
 fn try_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>, byard_test_gpu::Turn)> {
@@ -149,6 +150,89 @@ fn draw(
     let slot = frame.reserve_fusion();
     frame.fill_fusion(slot, k, members);
     render(device, queue, &frame, 200.0, 120.0)
+}
+
+/// What a fused child draws is over the group down to its last pixel: where a round
+/// corner covers part of one, the rest is the group and not what is behind it all.
+#[test]
+fn the_edges_of_a_box_over_a_group_let_nothing_through() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping fused-elements readback");
+        return;
+    };
+    let mut frame = RenderFrame::new();
+    let slot = frame.reserve_fusion();
+    frame.push_instance(BoxInstance {
+        rect: [60.3, 40.3, 60.0, 30.0],
+        color: RED,
+        radii: [12.0; 4],
+        ..BoxInstance::default()
+    });
+    let body = ShapeRecord::fused_box(
+        [20.0, 10.0, 160.0, 100.0],
+        [0.0; 4],
+        0.0,
+        RED,
+        [0.0; 4],
+        0.0,
+    );
+    frame.fill_fusion(slot, 10.0, &[body]);
+    let drawn = render(&device, &queue, &frame, 200.0, 120.0);
+    for y in 36..76 {
+        for x in 56..126 {
+            let (x, y) = (x as f32, y as f32);
+            let alpha = drawn.at(x, y).3;
+            assert!(alpha >= 254, "{alpha} at {x}, {y}");
+        }
+    }
+}
+
+/// What was drawn before a group is under it, its text as much as its boxes.
+#[test]
+fn a_group_covers_the_text_drawn_before_it() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping fused-elements readback");
+        return;
+    };
+    let words = || TextLine {
+        align: TextAlign::Start,
+        max_lines: 0,
+        ellipsis: false,
+        x: 40.0,
+        y: 40.0,
+        text: "Byard".to_string(),
+        font_size: 32.0,
+        weight: 400,
+        family: None,
+        variations: None,
+        spacing: TypeSpacing::default(),
+        color: [1.0; 4],
+        dirty: true,
+    };
+    let green = |frame: &RenderFrame| {
+        let drawn = render(&device, &queue, frame, 200.0, 120.0);
+        (30..90)
+            .flat_map(|y| (30..170).map(move |x| (x as f32, y as f32)))
+            .map(|(x, y)| drawn.at(x, y).1)
+            .max()
+    };
+    let mut frame = RenderFrame::new();
+    frame.push_text(words());
+    assert!(green(&frame) > Some(200), "the text alone is there");
+
+    let body = ShapeRecord::fused_box(
+        [20.0, 10.0, 160.0, 100.0],
+        [0.0; 4],
+        0.0,
+        RED,
+        [0.0; 4],
+        0.0,
+    );
+    let mut frame = RenderFrame::new();
+    frame.push_text(words());
+    let slot = frame.reserve_fusion();
+    frame.fill_fusion(slot, 10.0, &[body]);
+    assert!(green(&frame) < Some(8), "nothing of it over the group");
 }
 
 /// RFC-0084 §3: boxes of one colour whose gap the fillet spans are one body,

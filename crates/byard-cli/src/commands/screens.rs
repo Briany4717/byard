@@ -316,16 +316,17 @@ impl Compositor {
     }
 
     /// The surfaces from the back to the front: `background`, `bottom`, windows,
-    /// `top`, `overlay`, and popups over all of them, each group in the order it
+    /// `top`, `overlay`, `lock`, and popups over all of them, each group in the order it
     /// was made.
     pub fn back_to_front(&self) -> Vec<SurfaceId> {
         let rank = |spec: &SurfaceSpec| match (spec.kind, spec.layer.as_ref()) {
-            (SurfaceKind::Popup, _) => 5,
+            (SurfaceKind::Popup, _) => 6,
             (SurfaceKind::Panel, Some(l)) => match l.layer {
                 Layer::Background => 0,
                 Layer::Bottom => 1,
                 Layer::Top => 3,
                 Layer::Overlay => 4,
+                Layer::Lock => 5,
             },
             _ => 2,
         };
@@ -406,7 +407,9 @@ impl Compositor {
             .enumerate()
             .filter(|(i, _)| only.is_none_or(|o| o == *i))
             .map(|(_, s)| s);
-        let first = it.next().expect("a screen");
+        let Some(first) = it.next() else {
+            return (0.0, 0.0, 0.0, 0.0);
+        };
         let (mut x0, mut y0, mut x1, mut y1) = (
             first.x,
             first.y,

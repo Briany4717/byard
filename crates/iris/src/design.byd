@@ -71,6 +71,7 @@ View DesignCanvas() {
                 }
             }
             board.inspected = s
+            if s.selected && !s.byEditor && desk.step == 0 { act.stepTo(1) }
         }
     }
     on change(desk.active, board.sizes, board.schemes, board.matrix, board.pinned) => ask()
@@ -295,6 +296,7 @@ View CellFaults(cell: PreviewCell) {
 // for the hand that is over it, what can be done with it.
 View PreviewCellView(cell: PreviewCell, fit: Float) {
     inject Theme as t
+    inject Desk as desk
     inject Board as board
     inject Designer as designer
     inject Do as act
@@ -384,13 +386,25 @@ View PreviewCellView(cell: PreviewCell, fit: Float) {
         when !roomy && faults {
             Row #[gap: 8] { CellFaults(cell: cell) }
         }
+        when desk.step == 0 && cell.id == (board.cells[0]?.id ?? "") {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: picture,
+                    anchor_edge: below,
+                    anchor_align: start,
+                    anchor_gap: 10,
+                ] {
+                    FirstStep(at: 0)
+                }
+            }
+        }
         ZStack #[
             width: w,
             height: h,
             radius: 8,
             bg: cell.dark ? 0x1C1B1F : 0xFFFFFF,
             alignment: top_start,
-        ] {
+        ] as picture {
             PreviewCanvas #[
                 cell: cell.id,
                 zoom: zoom,

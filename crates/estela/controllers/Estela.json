@@ -1,0 +1,450 @@
+{
+  "format": [1, 0],
+  "name": "Estela",
+  "version": 1,
+  "digest": "c568b3763cddfb53c694423113109823",
+  "needs": [],
+  "types": {
+    "Launch": {
+      "record": {
+        "version": "Str",
+        "recent": "List<Recent>",
+        "starts": "List<Start>",
+        "left": "Str",
+        "apple": "Bool",
+        "framed": "Bool"
+      }
+    },
+    "Recent": { "record": { "name": "Str", "path": "Str", "shown": "Str" } },
+    "Start": { "record": { "key": "Str", "name": "Str", "says": "Str", "icon": "Str" } },
+    "Desk": {
+      "record": {
+        "open": "Bool",
+        "title": "Str",
+        "filed": "Bool",
+        "changed": "Bool",
+        "diskConflict": "Bool",
+        "tool": "Str",
+        "zoom": "Str",
+        "dark": "Bool",
+        "grid": "Bool",
+        "snap": "Bool",
+        "wires": "Bool",
+        "weight": "Float",
+        "lit": "Bool",
+        "board": "Int",
+        "boardName": "Str",
+        "icon": "Bool",
+        "around": "Int",
+        "mirror": "Bool",
+        "chosen": "Int",
+        "joins": "Bool",
+        "knots": "Int",
+        "menu": "Bool",
+        "menuX": "Float",
+        "menuY": "Float",
+        "writing": "Int",
+        "written": "Str",
+        "writeX": "Float",
+        "writeY": "Float",
+        "inside": "List<Str>",
+        "undo": "Str",
+        "said": "Said"
+      }
+    },
+    "Said": { "record": { "id": "Int", "text": "Str", "wrong": "Bool" } },
+    "CommandRow": {
+      "record": {
+        "id": "Str",
+        "name": "Str",
+        "icon": "Str",
+        "keys": "Str",
+        "shown": "Str",
+        "group": "Str",
+        "can": "Bool"
+      }
+    },
+    "Layers": { "record": { "board": "Int", "rows": "List<LayerRow>" } },
+    "LayerRow": {
+      "record": {
+        "id": "Int",
+        "name": "Str",
+        "icon": "Str",
+        "depth": "Int",
+        "group": "Bool",
+        "open": "Bool",
+        "chosen": "Bool",
+        "near": "Bool",
+        "hidden": "Bool",
+        "locked": "Bool",
+        "quiet": "Bool",
+        "role": "Str",
+        "effects": "Int",
+        "drop": "Str"
+      }
+    },
+    "Boards": {
+      "record": { "rows": "List<BoardRow>", "sections": "List<Str>", "at": "Float" }
+    },
+    "BoardRow": {
+      "record": {
+        "id": "Int",
+        "name": "Str",
+        "section": "Str",
+        "icon": "Bool",
+        "width": "Float",
+        "height": "Float",
+        "front": "Bool"
+      }
+    },
+    "Panel": {
+      "record": {
+        "title": "Str",
+        "note": "Str",
+        "icon": "Str",
+        "board": "Bool",
+        "named": "Bool",
+        "groups": "List<Group>"
+      }
+    },
+    "Group": { "record": { "id": "Str", "title": "Str", "rows": "List<Row>" } },
+    "Row": {
+      "record": {
+        "key": "Str",
+        "label": "Str",
+        "kind": "Str",
+        "value": "Str",
+        "on": "Bool",
+        "cells": "List<Cell>",
+        "options": "List<Choice>",
+        "stops": "List<StopRow>"
+      }
+    },
+    "Cell": { "record": { "key": "Str", "label": "Str", "shown": "Str", "step": "Float" } },
+    "Choice": { "record": { "key": "Str", "name": "Str", "icon": "Str", "says": "Str" } },
+    "StopRow": {
+      "record": {
+        "at": "Float",
+        "color": "Int",
+        "alpha": "Float",
+        "name": "Str",
+        "named": "Bool",
+        "hue": "Float",
+        "full": "Float",
+        "light": "Float"
+      }
+    },
+    "SwatchRow": { "record": { "name": "Str", "light": "Int", "dark": "Int" } },
+    "Moves": {
+      "record": {
+        "poses": "List<PoseRow>",
+        "steps": "List<StepRow>",
+        "loops": "Bool",
+        "playing": "Bool",
+        "length": "Float",
+        "at": "Float"
+      }
+    },
+    "PoseRow": { "record": { "id": "Int", "name": "Str", "front": "Bool" } },
+    "StepRow": {
+      "record": {
+        "at": "Int",
+        "pose": "Int",
+        "name": "Str",
+        "time": "Float",
+        "ease": "Str",
+        "hold": "Float",
+        "stiffness": "Float",
+        "damping": "Float"
+      }
+    },
+    "Checks": { "record": { "warnings": "List<Str>" } },
+    "Code": {
+      "record": { "kind": "Str", "lines": "List<Line>", "count": "Int", "size": "Int" }
+    },
+    "Line": { "record": { "number": "Int", "runs": "List<Run>" } },
+    "Run": { "record": { "text": "Str", "kind": "Int" } },
+    "Failure": { "error": { "file": { "says": "Str" } } },
+    "Export": {
+      "record": {
+        "kind": "Str",
+        "scale": "Float",
+        "every": "Bool",
+        "ground": "Bool",
+        "names": "Bool",
+        "keep": "Bool"
+      }
+    }
+  },
+  "methods": {
+    "launch": {
+      "doc": "What Estela starts with.",
+      "params": [],
+      "ok": "Launch",
+      "mode": "read"
+    },
+    "desk": {
+      "doc": "What is open and how it is seen, now and each time that changes.",
+      "params": [],
+      "each": "Desk"
+    },
+    "watch": {
+      "doc": "Watches the open file for changes made outside Estela.",
+      "params": [],
+      "each": "Bool"
+    },
+    "commands": {
+      "doc": "Everything that can be done, and what of it can be done now.",
+      "params": [],
+      "each": "List<CommandRow>"
+    },
+    "layers": {
+      "doc": "The layers of the board in front.",
+      "params": [],
+      "each": "Layers"
+    },
+    "boards": {
+      "doc": "The boards of the document.",
+      "params": [],
+      "each": "Boards"
+    },
+    "panel": {
+      "doc": "The attributes of what is chosen.",
+      "params": [],
+      "each": "Panel"
+    },
+    "palette": {
+      "doc": "The colours of the document.",
+      "params": [],
+      "each": "List<SwatchRow>"
+    },
+    "moves": {
+      "doc": "The poses of the board in front and the way through them.",
+      "params": [],
+      "each": "Moves"
+    },
+    "clock": {
+      "doc": "Where the motion is, in milliseconds, as it is played.",
+      "params": [],
+      "each": "Float"
+    },
+    "checks": {
+      "doc": "What to look at in the icon in front.",
+      "params": [],
+      "each": "Checks"
+    },
+    "code": {
+      "doc": "The board in front as code: `byld`, `svg` or `theme`, now and each time it is another.",
+      "params": [{ "name": "kind", "type": "Str" }, { "name": "names", "type": "Bool" }],
+      "each": "Code"
+    },
+    "run": {
+      "doc": "Does the command called `id`. Says whether it could be done.",
+      "params": [{ "name": "id", "type": "Str" }],
+      "ok": "Bool",
+      "mode": "complete"
+    },
+    "set": {
+      "doc": "Changes `key` of what is chosen to `value`, as it was typed. Those with one `gesture` that is not 0 are one step.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "value", "type": "Str" },
+        { "name": "gesture", "type": "Int" }
+      ],
+      "ok": "Bool",
+      "mode": "complete"
+    },
+    "scrub": {
+      "doc": "Changes the number `key` by what a hand dragged it, `by` pixels since it started.",
+      "params": [
+        { "name": "key", "type": "Str" },
+        { "name": "by", "type": "Float" },
+        { "name": "step", "type": "Float" },
+        { "name": "gesture", "type": "Int" }
+      ],
+      "ok": "Bool",
+      "mode": "complete"
+    },
+    "fold": {
+      "doc": "Opens or closes a group in the list.",
+      "params": [{ "name": "node", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "setLayer": {
+      "doc": "Changes one thing of layer `node`: `name`, `hidden` or `locked`.",
+      "params": [
+        { "name": "node", "type": "Int" },
+        { "name": "what", "type": "Str" },
+        { "name": "value", "type": "Str" }
+      ],
+      "ok": null,
+      "mode": "complete"
+    },
+    "bring": {
+      "doc": "Puts board `board` in front.",
+      "params": [{ "name": "board", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "nameBoard": {
+      "doc": "Changes the name of board `board`.",
+      "params": [{ "name": "board", "type": "Int" }, { "name": "name", "type": "Str" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "weigh": {
+      "doc": "Shows an icon at `weight`.",
+      "params": [{ "name": "weight", "type": "Float" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "setSwatch": {
+      "doc": "Changes the colour `name` of the document to `value` on the ground that is shown. A new name makes a new one.",
+      "params": [
+        { "name": "name", "type": "Str" },
+        { "name": "value", "type": "Str" },
+        { "name": "gesture", "type": "Int" }
+      ],
+      "ok": "Bool",
+      "mode": "complete"
+    },
+    "swatch": {
+      "doc": "The colour `name` of the document on the ground that is shown, for the field of colours.",
+      "params": [{ "name": "name", "type": "Str" }],
+      "ok": "StopRow",
+      "mode": "read"
+    },
+    "nameSwatch": {
+      "doc": "Changes the name of a colour of the document, everywhere it is used, or with no new name takes it away.",
+      "params": [{ "name": "was", "type": "Str" }, { "name": "now", "type": "Str" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "showPose": {
+      "doc": "Puts pose `pose` in front, 0 for the drawing.",
+      "params": [{ "name": "pose", "type": "Int" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "namePose": {
+      "doc": "Changes the name of pose `pose`.",
+      "params": [{ "name": "pose", "type": "Int" }, { "name": "name", "type": "Str" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "setStep": {
+      "doc": "Changes step `at` of the motion: `pose`, `time`, `ease`, `hold`, `stiffness`, `damping`, `remove`, or `add` for one after it. At -1 it is of all: `loops`.",
+      "params": [
+        { "name": "at", "type": "Int" },
+        { "name": "what", "type": "Str" },
+        { "name": "value", "type": "Str" },
+        { "name": "gesture", "type": "Int" }
+      ],
+      "ok": null,
+      "mode": "complete"
+    },
+    "seek": {
+      "doc": "Shows the motion at `ms`, or below 0 the board as it is drawn.",
+      "params": [{ "name": "ms", "type": "Float" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "write": {
+      "doc": "Says what the text that is written on the sheet says now.",
+      "params": [{ "name": "says", "type": "Str" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "endWriting": {
+      "doc": "Ends the text that is being written on the sheet.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "closeMenu": {
+      "doc": "Closes the menu of the sheet.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "start": {
+      "doc": "Starts from `key`: one of what [`Launch`] lists, or `left` for what was not saved.",
+      "params": [{ "name": "key", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "open": {
+      "doc": "Opens the file at `path`.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": null,
+      "err": "Failure"
+    },
+    "save": {
+      "doc": "Saves what is open: to `path`, or with none to its own file. Gives its name, or nothing when it has no file yet.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "close": {
+      "doc": "Goes back to the start screen. What was not saved is not kept.",
+      "params": [],
+      "ok": null,
+      "mode": "complete"
+    },
+    "resolveDisk": {
+      "doc": "Resolves an external change to the open file: with `use_file`, replaces the unsaved document as an undoable step; otherwise keeps it and ignores that version of the file.",
+      "params": [{ "name": "use_file", "type": "Bool" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "forgetRecent": {
+      "doc": "Takes `path` off the files that were opened before, and gives the rest.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": "List<Recent>",
+      "mode": "complete"
+    },
+    "place": {
+      "doc": "Places the drawings at `paths` on the board in front. In a family each is an icon of its own. A photograph goes under the board, to trace.",
+      "params": [{ "name": "paths", "type": "List<Str>" }],
+      "ok": "Int",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "setTrace": {
+      "doc": "Puts the picture at `path` under the board in front, to trace.",
+      "params": [{ "name": "path", "type": "Str" }],
+      "ok": null,
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "export": {
+      "doc": "Writes the board in front to the file `to`, or with `every` all of them into the folder `to`, and with `keep` again each time it is saved.",
+      "params": [{ "name": "ask", "type": "Export" }, { "name": "to", "type": "Str" }],
+      "ok": "Str",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "copyChosen": {
+      "doc": "Copies what is chosen, or with `cut` takes it.",
+      "params": [{ "name": "cut", "type": "Bool" }],
+      "ok": null,
+      "mode": "complete"
+    },
+    "paste": {
+      "doc": "Pastes what was copied here, or an SVG that was copied anywhere else.",
+      "params": [],
+      "ok": "Bool",
+      "err": "Failure",
+      "mode": "complete"
+    },
+    "copyCode": {
+      "doc": "Copies the board in front as `byld`, `svg` or `theme`.",
+      "params": [{ "name": "kind", "type": "Str" }, { "name": "names", "type": "Bool" }],
+      "ok": null,
+      "mode": "complete"
+    }
+  }
+}

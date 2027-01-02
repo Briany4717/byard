@@ -2,7 +2,7 @@
   "format": [1, 0],
   "name": "Designer",
   "version": 1,
-  "digest": "2f3941723d7c8ef6b223a23f673438a6",
+  "digest": "98197bab9575a8bf40a7799ce757c4c9",
   "needs": [],
   "types": {
     "Failure": {
@@ -151,7 +151,13 @@
       }
     },
     "PaletteItem": {
-      "record": { "name": "Str", "group": "Str", "source": "Str", "needs": "Str" }
+      "record": {
+        "name": "Str",
+        "groupId": "Str",
+        "group": "Str",
+        "source": "Str",
+        "needs": "Str"
+      }
     },
     "Place": { "record": { "file": "Str", "line": "Int", "column": "Int" } },
     "CodeLine": {

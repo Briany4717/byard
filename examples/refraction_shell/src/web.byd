@@ -1,0 +1,512 @@
+// The pages. One is drawn by WPE WebKit as a piece of the shell, and its tabs and its
+// address are the frame. The tabs go on the side one wants.
+
+type Tab = { id: Int, url: Str, title: Str, session: Str, space: Int }
+type Fave = { name: Str, url: Str }
+
+store Page persist "web" {
+    tabs: List<Tab> = [],
+    // The tab in front of each workspace.
+    on: List<Int> = [0, 0, 0],
+    space: Int = 0,
+    next: Int = 1,
+    // Where the tabs are: "top", "left", "right" or "bottom".
+    place: Str = "top",
+    // Only the page: the frame keeps its line for when the mouse goes to it.
+    calm: Bool = false,
+    faves: List<Fave> = [
+        { name: "Byard", url: "https://byard.dev/" },
+        { name: "GitHub", url: "https://github.com/" },
+        { name: "Hyprland", url: "https://wiki.hypr.land/" },
+        { name: "Wikipedia", url: "https://en.wikipedia.org/" },
+        { name: "YouTube", url: "https://www.youtube.com/" },
+    ],
+    // A page that another part of the shell asked for.
+    asked: Str = "",
+}
+
+// What the line of the frame asks of the page that is drawn.
+store Hand {
+    todo: Str = "",
+    turn: Int = 0,
+    done: Float = 0.0,
+    options: Bool = false,
+}
+
+let spaces = ["Home", "Work", "Study"]
+
+fn placed(list: List<Int>, at: Int, to: Int) -> List<Int> =>
+    list.take(at).push(to) + list.slice(at + 1, list.len)
+
+fn hostOf(url: Str) -> Str =>
+    (url.replace("https://", "").replace("http://", "").split("/").first() ?? "").replace(
+        "www.",
+        "",
+    )
+
+fn address(said: Str, engine: Str) -> Str => {
+    let asked = said.trim()
+    asked.contains("://") ? asked : pageOf(asked, engine).id
+}
+
+fn nameOf(tab: Tab) -> Str => tab.url == ""
+    ? "New tab"
+    : tab.title == ""
+    ? hostOf(tab.url)
+    : tab.title
+
+View Web() {
+    inject Habit as habit
+    inject Theme as t
+    inject Here as here
+    inject Page as page
+    inject Hand as hand
+    inject Look as look
+    var asked = ""
+
+    let now: Tab? = page.tabs.find(x => x.id == page.on[page.space])
+    let open = (url: Str) => {
+        page.tabs = page.tabs.push(
+            { id: page.next, url: url, title: "", session: "", space: page.space },
+        )
+        page.on = placed(page.on, page.space, page.next)
+        page.next = page.next + 1
+    }
+    let begin = () => {
+        if page.asked != "" {
+            open(page.asked)
+            page.asked = ""
+        } else if now == none {
+            open("")
+        }
+    }
+
+    on mount => begin()
+    on change(page.asked, page.space) => begin()
+    // With all the screen its tab in the frame says the name, and the page has the room.
+    when here.full {
+        Box #[height: under, width: 1, interactive: false]
+    } else {
+        Title(
+            name: now == none ? "Web" : nameOf(now ?? page.tabs[0]),
+            sub: now == none ? "" : hostOf(now?.url ?? ""),
+        )
+    }
+    when let tab = now {
+        when tab.url == "" {
+            Rolling(gap: 12.0) {
+                Amid(most: 760.0) {
+                    when here.full {
+                        Row #[
+                            width: 760.0.min(here.wide),
+                            justify: center,
+                            pt: here.tall * 0.1,
+                            pb: 20,
+                        ] {
+                            Art(name: "web", size: 132.0)
+                        }
+                    }
+                    Piece(
+                        h: 74.0,
+                        r: 37.0,
+                        w: here.full ? 760.0.min(here.wide) : here.wide.min(680.0),
+                        pad: 24.0,
+                        still: true,
+                        label: "Search the web",
+                    ) {
+                        Glyph(name: "search", size: 26.0, color: t.glowText1)
+                        TextField #[
+                            bind: asked,
+                            placeholder: "Search, or write an address",
+                            placeholder_color: t.ink300,
+                            a11y_label: "Search the web",
+                            grow: 1,
+                            height: 54,
+                            indicator: none,
+                            typo: t.lead,
+                            color: t.ink100,
+                            submit => {
+                                if asked.trim() != "" {
+                                    let to = address(asked, habit.engine)
+                                    asked = ""
+                                    page.tabs = page.tabs.map(
+                                        x => x.id == tab.id ? { ..x, url: to } : x,
+                                    )
+                                }
+                            },
+                        ]
+                    }
+                    Group(flow: true, gap: 12.0) {
+                        for i, f in page.faves key f.url {
+                            Piece(
+                                h: 126.0,
+                                r: 34.0,
+                                w: 126.0,
+                                stack: true,
+                                turn: i,
+                                label: f.name,
+                                on_tap: {
+                                    page.tabs = page.tabs.map(
+                                        x => x.id == tab.id ? { ..x, url: f.url } : x,
+                                    )
+                                },
+                                on_menu: {|x, y|
+                                    page.faves = page.faves.filter(o => o.url != f.url)
+                                },
+                            ) {
+                                Column #[grow: 1, align: center, justify: center, gap: 10] {
+                                    Initial(name: f.name, size: 58.0)
+                                    Text(f.name) #[
+                                        typo: t.labelMd,
+                                        color: t.ink100,
+                                        max_lines: 1,
+                                        max_width: 104,
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                    Hint(
+                        icon: "star",
+                        said: "The star keeps a page here. Press one with the other button to take it out",
+                    )
+                }
+            }
+        } else {
+            Still {
+                for id in [tab.id] key id { Leaf(tab: tab) }
+            }
+        }
+    }
+}
+
+// A page that is open.
+private View Leaf(tab: Tab) {
+    inject Theme as t
+    inject Here as here
+    inject Ground as g
+    inject Page as page
+    inject Hand as hand
+    inject Look as look
+    var me: Spot = nowhere
+
+    let at: Spot = { x: g.x + me.x, y: g.y + me.y, w: me.w, h: me.h }
+    let gone = g.over.any(s => meets(at, s, 3.0))
+    let round = 26.0 * look.round
+
+    on change(hand.turn) => {
+        match hand.todo {
+            "back" => sheet.back()
+            "forward" => sheet.forward()
+            else => sheet.reload()
+        }
+    }
+    Clip #[rrect: round, width: here.wide, height: here.tall] {
+        on measure => me = { x: it.x, y: it.y, w: it.w, h: it.h }
+        ZStack #[
+            width: here.wide,
+            height: here.tall,
+            bg: t.paper000,
+            alignment: top_start,
+            opacity: gone ? 0.0 : 1.0 with t.springPress,
+            interactive: !gone,
+        ] {
+            on enter { opacity: 0.0 }
+            on leave { opacity: 0.0 }
+            WebView #[
+                url: tab.url,
+                session: tab.session,
+                width: here.wide,
+                height: here.tall,
+                title(said) => page.tabs = page.tabs.map(
+                    x => x.id == tab.id ? { ..x, title: said } : x,
+                ),
+                progress(now) => hand.done = now,
+                navigated(to) => page.tabs = page.tabs.map(
+                    x => x.id == tab.id ? { ..x, url: to } : x,
+                ),
+                session(kept) => page.tabs = page.tabs.map(
+                    x => x.id == tab.id ? { ..x, session: kept } : x,
+                ),
+                open_tab(to) => page.asked = to,
+            ] as sheet
+            Box #[
+                height: 3,
+                width: here.wide * hand.done,
+                bg: t.glowText1,
+                interactive: false,
+                opacity: hand.done > 0.0 && hand.done < 1.0 ? 1.0 : 0.0 with t.springPress,
+            ]
+        }
+    }
+}
+
+// The address, and the tabs when they are at the top.
+View WebTop() {
+    inject Habit as habit
+    inject Theme as t
+    inject Page as page
+    inject Hand as hand
+    inject Keys as keys
+    inject Layer as layer
+    var written = ""
+    var typing = false
+    var held = false
+
+    let now: Tab? = page.tabs.find(x => x.id == page.on[page.space])
+    let url = now?.url ?? ""
+    let kept = page.faves.any(f => f.url == url)
+    let ask = (what: Str) => {
+        hand.todo = what
+        hand.turn = hand.turn + 1
+    }
+
+    on mount => written = url
+    on change(url) => { if !typing { written = url } }
+    Tool(icon: "back", label: "Back", key: "[", off: url == "", on_tap: { ask("back") })
+    Tool(icon: "forward", label: "Forward", key: "]", off: url == "", on_tap: { ask("forward") })
+    Tool(icon: "refresh", label: "Reload", key: "r", off: url == "", on_tap: { ask("reload") })
+    when page.place == "top" && !page.calm { Tabs(w: 128.0) }
+    TextField #[
+        bind: written,
+        placeholder: "Search or write an address",
+        placeholder_color: t.ink300,
+        a11y_label: "Address",
+        focused: held,
+        width: 230,
+        height: 38,
+        mx: 6,
+        radius: 19,
+        p: (0, 16),
+        bg: t.paper200,
+        indicator: none,
+        typo: t.chip,
+        color: t.ink100,
+        focus_in => typing = true,
+        focus_out => typing = false,
+        submit => {
+            if written.trim() != "" {
+                page.tabs = page.tabs.map(
+                    x => x.id == (now?.id ?? 0)
+                        ? { ..x, url: address(written, habit.engine), session: "", title: "" }
+                        : x,
+                )
+            }
+        },
+    ] as me
+    when keys.on && keys.shown.contains(layer.name) {
+        Overlay #[modal: false] {
+            Box #[
+                anchor_to: me,
+                anchor_edge: below,
+                anchor_align: center,
+                anchor_gap: -13,
+                interactive: false,
+            ] { Mark(word: "Address", key: "l", quick: true, on_press: { held = true }) }
+        }
+    }
+    Quick(key: "l", on_press: { held = true })
+    shortcut "ctrl+Tab" => {
+        let mine = page.tabs.filter(x => x.space == page.space)
+        let at = mine.map(x => x.id).indexOf(page.on[page.space])
+        if mine.len > 1 {
+            page.on = placed(page.on, page.space, mine[(at + 1) % mine.len].id)
+        }
+    }
+    Tool(
+        icon: "star",
+        label: kept ? "Take it out of the favourites" : "Keep it in the favourites", key: "s",
+        on: kept,
+        off: url == "",
+        on_tap: {
+            page.faves = kept
+                ? page.faves.filter(f => f.url != url)
+                : page.faves.push({ name: hostOf(url), url: url })
+        },
+    )
+    Tool(
+        icon: "sliders",
+        label: "Where the tabs go", key: "o",
+        on: hand.options,
+        on_tap: { hand.options = !hand.options },
+    )
+    when hand.options {
+        for side in ["top", "left", "right", "bottom"] {
+            Word(name: side, on: page.place == side, on_tap: { page.place = side })
+        }
+        Word(name: "hide", on: page.calm, on_tap: { page.calm = !page.calm })
+    }
+}
+
+// The tabs of the workspace, in a line or in a list.
+private View Tabs(w: Float) {
+    inject Theme as t
+    inject Page as page
+
+    let mine = page.tabs.filter(x => x.space == page.space)
+    for tab in mine.slice((mine.len - 6).max(0), mine.len) key tab.id { Ear(tab: tab, w: w) }
+    Tool(
+        icon: "plus",
+        label: "New tab", key: "t",
+        on_tap: {
+            page.tabs = page.tabs.push(
+                { id: page.next, url: "", title: "", session: "", space: page.space },
+            )
+            page.on = placed(page.on, page.space, page.next)
+            page.next = page.next + 1
+        },
+    )
+}
+
+private View Ear(tab: Tab, w: Float) {
+    inject Theme as t
+    inject Page as page
+    inject Keys as keys
+    inject Layer as layer
+
+    let on = page.on[page.space] == tab.id
+    let close = () => {
+        let left = page.tabs.filter(x => x.id != tab.id)
+        page.tabs = left
+        if on {
+            let to = left.filter(x => x.space == page.space).last()?.id ?? 0
+            page.on = placed(page.on, page.space, to)
+        }
+        if !left.any(x => x.space == page.space) { page.asked = "" }
+    }
+
+    Row #[
+        width: w,
+        height: 38,
+        radius: 19,
+        p: (0, 4, 0, 14),
+        gap: 4,
+        align: center,
+        shrink: 0,
+        bg: on ? t.lit1 : t.paper000.alpha(0.0) with t.springPress,
+        a11y_role: tab,
+        a11y_label: nameOf(tab),
+        a11y_selected: on,
+        tap => page.on = placed(page.on, page.space, tab.id),
+    ] as me {
+        on hover { bg: on ? t.lit1 : t.paper200 }
+        on focus_visible { outline: t.glowText1, outline_width: 2 }
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -15,
+                    interactive: false,
+                ] {
+                    Mark(
+                        word: nameOf(tab),
+                        key: "",
+                        quick: false,
+                        on_press: { page.on = placed(page.on, page.space, tab.id) },
+                    )
+                }
+            }
+        }
+        Text(nameOf(tab)) #[
+            typo: t.labelLg,
+            color: on ? t.ink100 : t.ink200,
+            max_lines: 1,
+            grow: 1,
+            basis: 0,
+            min_width: 0,
+        ]
+        when on {
+            Box #[
+                width: 30,
+                height: 30,
+                radius: 15,
+                align: center,
+                justify: center,
+                a11y_role: button,
+                a11y_label: "Close {nameOf(tab)}",
+                tap => close(),
+            ] as me {
+                on hover { bg: t.paper000.alpha(0.4) }
+                when keys.on && keys.shown.contains(layer.name) {
+                    Overlay #[modal: false] {
+                        Box #[
+                            anchor_to: me,
+                            anchor_edge: below,
+                            anchor_align: center,
+                            anchor_gap: -15,
+                            interactive: false,
+                        ] { Mark(word: "Close", key: "", quick: false, on_press: { close() }) }
+                    }
+                }
+                Glyph(name: "close", size: 15.0, color: t.ink100)
+            }
+        }
+    }
+}
+
+// The list at a side: the workspaces, the favourites and the tabs under each other.
+View WebSide() {
+    inject Theme as t
+    inject Page as page
+    inject Keys as keys
+    inject Layer as layer
+
+    Spaces()
+    Row #[wrap: true, gap: 6, p: (6, 4)] {
+        for f in page.faves.take(8) key f.url {
+            Box #[
+                width: 38,
+                height: 38,
+                radius: 13,
+                bg: t.paper200,
+                align: center,
+                justify: center,
+                a11y_role: button,
+                a11y_label: f.name,
+                tap => page.asked = f.url,
+            ] as me {
+                on hover { bg: t.lit1 }
+                on pressed { scale: 0.94 with t.springForm }
+                on focus_visible { outline: t.glowText1, outline_width: 2 }
+                when keys.on && keys.shown.contains(layer.name) {
+                    Overlay #[modal: false] {
+                        Box #[
+                            anchor_to: me,
+                            anchor_edge: below,
+                            anchor_align: center,
+                            anchor_gap: -15,
+                            interactive: false,
+                        ] {
+                            Mark(
+                                word: f.name,
+                                key: "",
+                                quick: false,
+                                on_press: { page.asked = f.url },
+                            )
+                        }
+                    }
+                }
+                Text(f.name.slice(0, 1)) #[typo: t.action, color: t.ink100]
+            }
+        }
+    }
+    Tabs(w: 158.0)
+}
+
+private View Spaces() {
+    inject Page as page
+
+    Row #[gap: 2] {
+        for i, name in spaces {
+            Word(name: name, on: page.space == i, on_tap: { page.space = i })
+        }
+    }
+}
+
+// The line at the bottom: the workspaces, and the tabs when they are there.
+View WebFoot() {
+    Spaces()
+    Tabs(w: 140.0)
+}

@@ -46,6 +46,10 @@ enum Command {
     New {
         /// Name of the project (used as the directory name).
         name: String,
+        /// What it begins as: `screen`, a view with previews, `list`, a list that is
+        /// kept between runs, or `blank`.
+        #[arg(long, value_name = "STARTER")]
+        starter: Option<String>,
     },
     /// Start the dev window with live hot-reload.
     Dev {
@@ -165,14 +169,10 @@ enum Command {
         /// project.
         path: Option<PathBuf>,
         /// The app's executable, built (`cargo build --release`).
-        #[arg(
-            long,
-            value_name = "EXE",
-            required_unless_present = "aot",
-            conflicts_with = "aot"
-        )]
+        #[arg(long, value_name = "EXE", required_unless_present = "aot")]
         bin: Option<PathBuf>,
-        /// Compile the app natively and omit the Byld project from the bundle.
+        /// Leave the project out of the bundle: its view is native. Without `--bin`
+        /// it is compiled here; with it, the executable has it already.
         #[arg(long)]
         aot: bool,
         /// Where to write the bundle. Defaults to the project's
@@ -224,6 +224,12 @@ enum Command {
         /// Attach to the running app with this process id.
         #[arg(long, value_name = "PID")]
         attach: Option<u32>,
+    },
+    /// Start Estela, the studio for icons and drawings, on a file or on the
+    /// start screen. Says the command that installs it when it is missing.
+    Estela {
+        /// The drawing file to open. Defaults to the start screen.
+        file: Option<PathBuf>,
     },
     /// Render the project to a PNG, headlessly (no window).
     Shot {
@@ -665,11 +671,24 @@ pub type Runner = fn(Run) -> Result<(), String>;
 /// does.
 #[allow(clippy::too_many_lines)]
 pub fn main(runner: Runner) {
+    // What an `AppView` starts is no command of a person's (RFC-0097).
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|arg| arg == byard_project::extension::INSIDE)
+    {
+        let project = args.next().map(std::path::PathBuf::from);
+        if let Err(message) = commands::run::run(project.as_deref(), false, None, runner) {
+            eprintln!("byard: {message}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let result = match cli.command {
-        Command::New { name } => commands::new::run(&name),
+        Command::New { name, starter } => commands::new::run(&name, starter.as_deref()),
         Command::Dev {
             file,
             deep_link,
@@ -756,13 +775,14 @@ pub fn main(runner: Runner) {
         Command::Bundle {
             path,
             bin,
-            aot: _,
+            aot,
             out,
             layout,
             archive,
         } => commands::bundle::run(
             path.as_deref(),
             bin.as_deref(),
+            aot,
             out.as_deref(),
             layout.unwrap_or_else(commands::bundle::Layout::host),
             archive,
@@ -774,6 +794,9 @@ pub fn main(runner: Runner) {
         Command::Iris { path, attach } => commands::iris::run(&commands::iris::IrisArgs {
             path: path.as_deref(),
             attach,
+        }),
+        Command::Estela { file } => commands::estela::run(&commands::estela::EstelaArgs {
+            file: file.as_deref(),
         }),
         Command::Doc { path, out } => commands::doc::run(path.as_deref(), out.as_deref()),
         Command::Explain { name } => commands::explain::run(&name),

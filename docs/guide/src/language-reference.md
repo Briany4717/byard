@@ -336,6 +336,7 @@ it meant.
   is `-3`.
 - **`%` is the remainder**, with the sign of the left side: `7 % 3` is `1`, `-7 % 3` is
   `-1`, `7 % -3` is `1`. On `Float`s too: `7.5 % 2` is `1.5`.
+- **No arithmetic gives a negative zero**: `-x` of a `0.0`, or `0.0 * -3`, is `0`.
 - **Division and remainder by zero are `0`**, of an `Int` and of a `Float`, and the program
   goes on. A zero written as the divisor, `n / 0`, is the warning `DivisionByZero`.
 - **An `Int` that overflows wraps around** in edition 2026: one more than the largest `Int`
@@ -1731,14 +1732,12 @@ What the parser does after a mistake is chosen so that nothing it reads next is 
   not also unknown.
 
 Attribute errors are found by lowering a view to its elements, and are told in the same run
-as the other errors. In a view that has an error of its own, or in any view while there is one
-outside them all (in a `type`, a function or a constant), what is told is what the element's
-own text settles: an attribute it does not have, two that do not go together, one that needs
-focus or a role it lacks. What depends on a value there, an attribute given the wrong kind of
-one, waits until the view is clean, so that one mistake is not told twice.
-
-> **Not yet.** A view that could not be read, one with a syntax error in it, has nothing else
-> about its attributes told until it can be. (`13_elements_styles.byd`)
+as the other errors. In a view that has an error of its own (including a syntax error inside the
+view), or in any view while there is one outside them all (in a `type`, a function or a
+constant), what is told is what the element's own text settles: an attribute it does not have,
+two that do not go together, one that needs focus or a role it lacks. What depends on a value
+there, an attribute given the wrong kind of one, waits until the view is clean, so that one
+mistake is not told twice.
 
 No text, however malformed, makes the checker or a running program stop with a panic. The
 suite's last file is made of such texts.

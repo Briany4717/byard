@@ -1,0 +1,33 @@
+// The view named Main is what the window shows. Save, and it follows.
+View Main() {
+    inject Theme as t
+
+    var taps = 0
+
+    Column #[grow: 1, bg: t.surface, gap: 24, p: 32, align: center, justify: center] {
+        Text("Hello") #[size: 32, weight: bold, color: t.onSurface]
+        Counter(count: taps, on_tap: { taps++ })
+    }
+}
+
+// A view of yours is used like any element. What it is given goes between the
+// parentheses, and it calls `on_tap` when it is pressed.
+View Counter(count: Int, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[gap: 16, align: center] {
+        Text(count == 1 ? "1 tap" : "{count} taps") #[size: 18, color: t.onSurface]
+        Button("Tap me") #[
+            p: (horizontal: 20, vertical: 10),
+            radius: 12,
+            bg: t.primary,
+            color: t.onPrimary,
+        ] => on_tap()
+    }
+}
+
+// Each preview is a picture of a view with values you choose. Iris draws them
+// side by side, with no need to run the app.
+preview "none yet" #[size: (260, 72)] { Counter(count: 0) }
+
+preview "many" #[size: (260, 72)] { Counter(count: 1280) }

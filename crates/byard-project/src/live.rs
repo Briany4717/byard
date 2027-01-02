@@ -18,6 +18,7 @@ use crate::desktop::DesktopConfig;
 use crate::error::ProjectError;
 use crate::extension::ReadAgain;
 use crate::manifest::Manifest;
+use crate::words::Words;
 
 /// The directories to watch for a project: the project itself (its
 /// sources, its manifest, the images beside them) and every `path`
@@ -58,6 +59,8 @@ pub struct Reader {
     check: Option<Check>,
     /// A file read beside the project, and what reads it.
     beside: Option<(PathBuf, ReadAgain)>,
+    /// The language it is read in.
+    words: Option<Arc<Words>>,
 }
 
 impl Reader {
@@ -85,6 +88,13 @@ impl Reader {
     #[must_use]
     pub const fn checked(mut self, check: Option<Check>) -> Self {
         self.check = check;
+        self
+    }
+
+    /// In the language `words` says when it is read.
+    #[must_use]
+    pub fn in_words(mut self, words: Option<&Arc<Words>>) -> Self {
+        self.words = words.map(Arc::clone);
         self
     }
 
@@ -118,7 +128,8 @@ impl Reader {
     }
 
     fn program(&mut self) -> Result<ParsedFile, ProjectError> {
-        let manifest = Manifest::discover(self.entry.as_deref())?;
+        let mut manifest = Manifest::discover(self.entry.as_deref())?;
+        manifest.words = self.words.as_ref().and_then(|words| words.catalog());
         if manifest.desktop != self.desktop {
             eprintln!(
                 "byard: `[desktop]` changed in byard.toml: start the program again for its \

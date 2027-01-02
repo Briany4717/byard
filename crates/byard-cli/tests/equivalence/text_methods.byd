@@ -1,0 +1,21 @@
+//# append: 0 x
+//# clear: 0
+//# append: 0 a-b--c
+//# append: 0 ñandú & co/2
+View Main() {
+    var text = "one, two,, three"
+    let parts = text.split(",")
+    let trimmed = text.replace(" ", "")
+
+    Column {
+        TextField #[bind: text, placeholder: "Text"]
+        Text("starts {text.startsWith("one")} {text.startsWith("")} ends {text.endsWith("three")} {text.endsWith("x")}")
+        Text("replaced {trimmed} {text.replace("", "?")} {text.replace("-", "+")}")
+        Text("{parts.len} parts, first {parts.first() ?? "none"}, last {parts.last() ?? "none"}")
+        Text("encoded {text.urlEncoded()}")
+        Text("dashes {text.split("-").len}")
+        for part in parts key part {
+            Text("[{part}]")
+        }
+    }
+}

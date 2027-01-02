@@ -1,0 +1,46 @@
+// What a reader is told of the parts of a page, by every name a role has.
+//# key: Tab
+//# key: Enter
+//# key: ArrowUp
+//# key: ArrowDown
+//# tap: Go
+View Main() {
+    var n = 2
+    var open = false
+    Column {
+        for role in [1, 2] key role { Text("{role}") }
+        Row #[a11y_role: menu, a11y_label: "Bar"] {
+            Box #[
+                a11y_role: menu_item,
+                a11y_label: "File",
+                a11y_expanded: open,
+                width: 32,
+                height: 20,
+                tap => open = !open,
+            ]
+            Box #[
+                a11y_role: menu_item,
+                a11y_label: "Edit",
+                disabled: true,
+                width: 32,
+                height: 20,
+                tap => n = 0,
+            ]
+            Box #[a11y_role: menu_item, a11y_label: "View", width: 32, height: 20, tap => n += 1]
+        }
+        Grid #[columns: "1fr 1fr 1fr", a11y_role: grid, a11y_label: "Dots", width: 120] {
+            for c in [0, 1, 2, 3, 4, 5, 6] key c {
+                Box #[
+                    a11y_role: grid_cell,
+                    a11y_label: "{c}",
+                    disabled: c == 4,
+                    width: 20,
+                    height: 20,
+                    tap => n = c,
+                ]
+            }
+        }
+        Text("{n} {open}")
+        Button("Go") => n = 9
+    }
+}

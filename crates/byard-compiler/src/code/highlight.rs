@@ -1,78 +1,7 @@
-//! Colours of a document, a line at a time.
-//!
-//! Two layers, as [`crate::highlight`] has them for a whole file:
-//!
-//! - the **lexical** layer is worked out by the document itself, through a
-//!   [`Highlighter`], for the lines that are drawn and the lines above them.
-//!   A highlighter reads one line given the state the line before left
-//!   (inside a block comment, inside a string written over lines), so a
-//!   change re-reads the lines it touched, and the lines after only while
-//!   the state they start in differs from before;
-//! - the **semantic** layer is what a full parse knows (a view's name, an
-//!   attribute, an event). It is too slow to redo on every key, so whoever
-//!   owns the document works it out on another thread and hands it in with
-//!   the version it read ([`crate::code::Buffer::set_semantic`]); lines
-//!   changed since keep their lexical colours until the next one arrives.
-//!
-//! A colour is a [`Style`]: 0 for plain text, and one more than a
-//! [`Kind`]'s index for the rest, so a language other than byld colours its
-//! code with the same eleven kinds and an editor's palette serves both.
-
+//! Byld lexer for the shared editor's incremental highlighter.
 use crate::highlight::Kind;
 use crate::lexer::{Piece, Trivia, lex_with_trivia};
-
-/// A colour of code: 0 is plain, `k.index() + 1` is the [`Kind`] `k`.
-pub type Style = u8;
-
-/// Plain text.
-pub const PLAIN: Style = 0;
-
-/// The style of a highlight kind.
-#[must_use]
-pub const fn style_of(kind: Kind) -> Style {
-    kind.index() as Style + 1
-}
-
-/// The kind of a style, `None` for plain.
-#[must_use]
-pub fn kind_of(style: Style) -> Option<Kind> {
-    Kind::ALL.get(usize::from(style).checked_sub(1)?).copied()
-}
-
-/// A piece of one line in one style: bytes `start..end` of the line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Span {
-    /// The first byte.
-    pub start: u32,
-    /// The byte after the last.
-    pub end: u32,
-    /// Its colour.
-    pub style: Style,
-}
-
-impl Span {
-    /// Bytes `start..end` in `style`.
-    #[must_use]
-    pub fn new(start: usize, end: usize, style: Style) -> Self {
-        Self {
-            start: u32::try_from(start).unwrap_or(u32::MAX),
-            end: u32::try_from(end).unwrap_or(u32::MAX),
-            style,
-        }
-    }
-}
-
-/// Reads the colours of a language one line at a time.
-///
-/// `state` is what the line before left: 0 at the top of a file, and
-/// whatever a highlighter returns for constructs that run over lines. A
-/// highlighter whose state never leaves 0 colours any line on its own, which
-/// is what lets a document colour only the lines in view.
-pub trait Highlighter: Send + Sync {
-    /// Pushes the spans of `line`, in order and not overlapping, onto `out`,
-    /// and returns the state the next line starts in.
-    fn line(&self, state: u32, line: &str, out: &mut Vec<Span>) -> u32;
-}
+pub use byard_core::code::highlight::*;
 
 /// byld's lexical colours, from the compiler's own lexer: the same kinds
 /// [`crate::highlight::lexical`] gives for the whole file, worked out a line
@@ -248,83 +177,11 @@ fn normal(line: &str, from: usize, out: &mut Vec<Span>) -> u32 {
     state
 }
 
-/// The runs of one line to draw: the lexical spans with the semantic ones
-/// over them, where a semantic span wins inside a lexical one (a name in a
-/// string's interpolation is a name), as `(start, end, style)` covering the
-/// whole line, plain between.
-pub fn runs(len: usize, lexical: &[Span], semantic: &[Span], out: &mut Vec<(usize, usize, Style)>) {
-    out.clear();
-    if len == 0 {
-        return;
-    }
-    // Runs go after `floor`, a run of the same style joining the one before
-    // it. Everything is written in `out`, which a caller keeps between
-    // lines: a line drawn allocates nothing once it is large enough.
-    let push =
-        |s: usize, e: usize, style: Style, floor: usize, out: &mut Vec<(usize, usize, Style)>| {
-            if e <= s {
-                return;
-            }
-            if out.len() > floor {
-                if let Some(last) = out.last_mut() {
-                    if last.2 == style && last.1 == s {
-                        last.1 = e;
-                        return;
-                    }
-                }
-            }
-            out.push((s, e, style));
-        };
-    // The lexical layer as runs covering the line.
-    let mut at = 0;
-    for span in lexical {
-        let (s, e) = (
-            (span.start as usize).clamp(at, len),
-            (span.end as usize).min(len),
-        );
-        push(at, s, PLAIN, 0, out);
-        push(s, e, span.style, 0, out);
-        at = at.max(e);
-    }
-    push(at, len, PLAIN, 0, out);
-    if semantic.is_empty() {
-        return;
-    }
-    // The semantic spans cut into those runs, written after them; the
-    // lexical runs are then taken off the front.
-    let base = out.len();
-    let mut sem = semantic.iter().peekable();
-    for i in 0..base {
-        let (s, e, style) = out[i];
-        let mut at = s;
-        while let Some(span) = sem.peek() {
-            let (ss, se) = (span.start as usize, (span.end as usize).min(len));
-            if ss >= e {
-                break;
-            }
-            if se <= at {
-                sem.next();
-                continue;
-            }
-            let ss = ss.max(at);
-            push(at, ss, style, base, out);
-            let end = se.min(e);
-            push(ss, end, span.style, base, out);
-            at = end;
-            if se <= e {
-                sem.next();
-            } else {
-                break;
-            }
-        }
-        push(at, e, style, base, out);
-    }
-    out.drain(..base);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::code::{Buffer, Pos, Selection};
+    use std::sync::Arc;
 
     fn colour(lines: &[&str]) -> Vec<Vec<Span>> {
         let mut state = 0;
@@ -435,5 +292,43 @@ mod tests {
         );
         runs(3, &[], &[], &mut out);
         assert_eq!(out, vec![(0, 3, 0)]);
+    }
+    #[test]
+    fn colours_follow_their_lines_and_late_semantic_colours_are_carried_over() {
+        let mut b = Buffer::new("let a = 1\nlet b = 2", Some(Arc::new(Byld)));
+        let mut out = Vec::new();
+        b.line_runs(1, &mut out);
+        assert_eq!(out[0], (0, 3, 1));
+        let v = b.version();
+        // A line is inserted above, after the semantic pass read the text.
+        b.set_selection(Selection::caret(Pos::new(0, 0)));
+        b.type_text("x", 0);
+        b.newline(0);
+        let taken = b.set_semantic(v, vec![vec![Span::new(4, 5, 4)], vec![Span::new(4, 5, 4)]]);
+        assert!(taken);
+        // The line typed into lost its semantic colours; the other kept them,
+        // one line further down.
+        b.line_runs(2, &mut out);
+        assert!(out.contains(&(4, 5, 4)), "{out:?}");
+        b.line_runs(1, &mut out);
+        assert!(!out.contains(&(4, 5, 4)), "{out:?}");
+        // A layer for a text the log no longer reaches is refused.
+        assert!(!b.set_semantic(v + 100, Vec::new()));
+    }
+    #[test]
+    fn brackets_are_counted_from_the_top_and_not_in_a_text() {
+        let mut b = Buffer::new(
+            "a {\n b(\"(\", [1]) // {\n}\n",
+            Some(std::sync::Arc::new(crate::code::Byld)),
+        );
+        let on = |b: &mut Buffer, i: usize| {
+            let mut out = Vec::new();
+            b.brackets_on(i, &mut out);
+            out
+        };
+        assert_eq!(on(&mut b, 2), [(0, 0)]);
+        assert_eq!(on(&mut b, 1), [(2, 1), (8, 2), (10, 2), (11, 1)]);
+        b.edit(&[(Pos::new(0, 2), Pos::new(0, 3), "")], None);
+        assert_eq!(on(&mut b, 1), [(2, 0), (8, 1), (10, 1), (11, 0)]);
     }
 }

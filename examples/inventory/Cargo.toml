@@ -9,8 +9,24 @@ authors.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# `stockroom-native`, the app with its views compiled to Rust.
+native = ["dep:byard-platform", "dep:byard-project"]
+
+[[bin]]
+name = "stockroom-native"
+required-features = ["native"]
+
+[[test]]
+name = "native_budgets"
+required-features = ["native"]
+
 [dependencies]
 byard = { path = "../../crates/byard" }
+byard-platform = { path = "../../crates/byard-platform", features = ["a11y"], optional = true }
+
+[build-dependencies]
+byard-project = { path = "../../crates/byard-project", optional = true }
 
 [lints]
 workspace = true
@@ -18,9 +34,9 @@ workspace = true
 # The tests read the app as its runtime does (the project, then the program)
 # and drive it through the interpreter, with no window.
 [dev-dependencies]
-byard-project  = { path = "../../crates/byard-project" }
+byard-project  = { path = "../../crates/byard-project", features = ["process-controllers"] }
 byard-compiler = { path = "../../crates/byard-compiler" }
-byard-core     = { path = "../../crates/byard-core" }
+byard-core     = { path = "../../crates/byard-core", features = ["process-controllers"] }
 # The budget test reads its ceilings from ci/budgets.toml.
 toml           = { workspace = true }
 # The preview test reads back the pictures it draws.

@@ -72,8 +72,8 @@ mod platform_views;
 mod popups;
 mod preview;
 mod props;
-mod radio_tree;
 mod reach;
+mod reading;
 mod record;
 mod retire;
 mod scroll;
@@ -98,7 +98,7 @@ pub use inspect_events::AppliedReload;
 pub use record::{Recorded, RecordedControl};
 pub use stand_in::{Reader, Said, StandIn};
 
-use animation::{AnimKey, AnimSlot, Instances, LoopClock};
+use animation::{AnimKey, AnimSlot, Instances};
 use canvas::{CachedMesh, MESH_CACHE_FRAMES};
 use controller::UNBOUND_CONTROLLER;
 use instance::MAX_INSTANCE_DEPTH;
@@ -953,7 +953,7 @@ pub struct Interpreter {
     /// perceptually-uniform space, no muddy mid-points, with translucency
     /// animating alongside (RFC-0023: a tint fading in is an alpha ramp), and
     /// is interruptible like the scalar props. Keyed by the `with` node's span.
-    color_animations: rustc_hash::FxHashMap<AnimKey, [byard_core::frame::Motion; 4]>,
+    color_animations: rustc_hash::FxHashMap<AnimKey, byard_core::motion::ColorMotion>,
     /// Persisted animated-gradient state (RFC-0057): one fixed record per
     /// `with` after a whole gradient, keyed like the maps above. Empty, and so
     /// unallocated, until a program animates a gradient.
@@ -965,9 +965,9 @@ pub struct Interpreter {
     /// Loop clocks for repeating, delayed and keyframed animations (RFC-0025),
     /// keyed by the animation node's span like the two maps above. A repeating
     /// animation cannot sample against `now − start_ms` the way a one-shot does:
-    /// it needs its own timeline, which is what a [`LoopClock`] carries, plus
+    /// it needs its own timeline, which is what a [`Timeline`](byard_core::motion::Timeline) carries, plus
     /// the last-sampled stamp that implements §2's offscreen pause.
-    anim_clocks: rustc_hash::FxHashMap<AnimKey, LoopClock>,
+    anim_clocks: rustc_hash::FxHashMap<AnimKey, byard_core::motion::Timeline>,
     /// Live ripple ink reveals (RFC-0023), spawned by a press gesture over an
     /// element whose resolved `ripple_active` is true. Gesture-like state: it
     /// persists across renders (a ripple keeps fading after release) and is
@@ -976,10 +976,9 @@ pub struct Interpreter {
     /// out the same way, hot-reload safe with no extra bookkeeping.
     ripples: Vec<ActiveRipple>,
     /// The elements whose edge answers the pointer or a press right now
-    /// (`hand_light`), by element identity, which is the same in every surface.
-    hand_lights: std::collections::HashMap<u32, light::HandLight>,
-    /// The elements whose `aurora` is up or going out, by the same identity.
-    auroras: std::collections::HashMap<u32, light::Aurora>,
+    /// (`hand_light`), and those whose `aurora` is up or going out, by element
+    /// identity, which is the same in every surface.
+    glows: byard_core::light::Glows,
     /// The last press gesture `(elem, press time)` that already spawned its
     /// ripple, the rising-edge latch. A single global slot suffices because
     /// there is one pointer, hence at most one in-flight press (E4): a hold
@@ -1054,8 +1053,9 @@ pub struct Interpreter {
     /// a second walk would have to re-derive that pairing and could disagree
     /// with it.
     measure_targets: Vec<(byard_core::atlas::layout::AtlasNodeId, u32)>,
-    /// Whether an `on measure` ran during the last [`render`](Self::render).
-    /// Its writes land after layout, so only the next frame shows them.
+    /// Whether an `on measure`, or the handler of an event a view raised as it
+    /// was drawn, ran during the last [`render`](Self::render). What it writes
+    /// lands after layout, so only the next frame shows it.
     measure_fired: bool,
     /// The [`frame_seq`](Self::frame_seq) on which an `on measure` fired for
     /// the first time for its element, `0` before any. What it wrote is drawn
@@ -1152,8 +1152,9 @@ pub struct Interpreter {
     /// same through a hot reload.
     instances: Instances,
     /// Set true during a render whenever an animation sampled this frame has not
-    /// yet settled, the runner reads it (via [`has_active_animations`]) to keep
-    /// requesting frames until motion stops (idle → 0 frames).
+    /// yet settled, or a native view asked for another frame, the runner reads it
+    /// (via [`has_active_animations`]) to keep requesting frames until motion
+    /// stops (idle → 0 frames).
     ///
     /// [`has_active_animations`]: Self::has_active_animations
     any_active: bool,
@@ -1188,17 +1189,29 @@ pub struct Interpreter {
     /// reads this to convert a wheel into a clamped scroll, the same
     /// render-then-dispatch handshake the router's hit rects use.
     scroll_targets: Vec<ScrollTarget>,
+    /// What the views with `input: content` hold, where they were drawn: the
+    /// only places such a view takes the pointer. Each with its target.
+    scroll_pieces: Vec<(usize, super::intrinsics::Rect)>,
+    /// The target of the `input: content` view whose pieces the walk is among,
+    /// until it is inside one.
+    piece_of: Option<usize>,
     /// Where the elements inside those views were drawn, for focus and an
     /// assistive technology to bring one into view.
     placed: Vec<reach::Placed>,
     /// The target of the innermost scroll view around the walk.
     scroll_parent: Option<usize>,
-    /// The multiline fields drawn last render and where the pointer reaches
-    /// them (RFC-0064): a wheel over one scrolls its text first.
-    wheel_fields: Vec<(crate::interp::intrinsics::Rect, editing::FieldHandle)>,
-    /// The code editors drawn last render (RFC-0079): a wheel over one
-    /// scrolls its text, ahead of anything around it.
-    wheel_code: Vec<(crate::interp::intrinsics::Rect, WheelHandler)>,
+    /// Everything drawn last render that a wheel may turn, in drawing order:
+    /// the scroll views, the multiline fields (RFC-0064) and the code editors
+    /// (RFC-0079), and the modal overlays that keep it from what is under them.
+    wheel_stops: Vec<scroll::WheelStop>,
+    /// How far each scroll view drawn in this frame can go, by the `var` its
+    /// offset is: past counting while it holds nothing.
+    scroll_ends: Vec<(SignalId, f32)>,
+    /// Per-`ScrollView` measured row height metrics for windowed lists, keyed
+    /// by element uid with the last `frame_seq` that visited it.
+    row_metrics: std::collections::HashMap<u32, (byard_core::controls::scroll::RowMetrics, u64)>,
+    /// Inherited container layout direction from the active translation catalog.
+    default_layout_dir: byard_core::i18n::LayoutDirection,
     /// The code editors' views, measured widths and events to fire
     /// (RFC-0079).
     #[cfg(feature = "code-editor")]
@@ -1282,7 +1295,7 @@ pub struct Interpreter {
     edit: std::rc::Rc<std::cell::RefCell<super::edit::EditStore>>,
     /// The clipboard copy, cut and paste use (RFC-0041 §3); in memory unless
     /// the host supplies the system's through [`set_clipboard`](Self::set_clipboard).
-    clipboard: editing::SharedClipboard,
+    clipboard: byard_core::SharedClipboard,
     /// Whether the last key pressed ran a `shortcut` or a menu's command.
     shortcut_ran: bool,
     /// Whether the caret is in the off half of its blink (RFC-0041 §6).
@@ -1303,6 +1316,9 @@ pub struct Interpreter {
     /// answer has to come back to the view that asked and a `RenderCtx` is
     /// deliberately not told which view it belongs to.
     native_call_owners: Vec<(usize, std::ops::Range<usize>)>,
+    /// The handlers of what native views raised this frame, each with what it
+    /// is given, until the walk is over.
+    native_raised: Vec<(events::Action, Value)>,
     /// A native view's outstanding requests, by continuation id: which view
     /// asked, under which key, and which generation of the view table it
     /// belonged to (RFC-0039).
@@ -1321,6 +1337,14 @@ pub struct Interpreter {
     /// records where each view ended up, and `dispatch_events` routes the
     /// tick's input against it.
     native_targets: Vec<NativeTarget>,
+    /// The view that keeps each pressed pointer until it is let go, by slot
+    /// (`EventCtx::capture_pointer`). A finger or a mouse, so a few at most.
+    native_captures: Vec<(byard_core::PointerId, usize)>,
+    /// The views each pointer was last offered to, by slot, so that they are
+    /// told when it leaves them.
+    native_hovers: Vec<(byard_core::PointerId, Vec<usize>)>,
+    /// The pointers whose press no view took, until they are let go.
+    native_strangers: Vec<byard_core::PointerId>,
     /// What each `as` name's element is, by element identity, so a command
     /// call (`page.goBack()`) resolves the name to the view it means
     /// (RFC-0070 §4). Cleared with the tree it describes.
@@ -1414,7 +1438,7 @@ pub struct Interpreter {
     /// selection to the next/previous value with wrap-around (WAI-ARIA radio
     /// group pattern). `Rc`/`RefCell` are sound here: the interpreter and its
     /// event closures are single-threaded logic-thread state (`!Send`).
-    radio_groups: std::collections::HashMap<SignalId, std::rc::Rc<std::cell::RefCell<Vec<String>>>>,
+    radio_groups: std::collections::HashMap<SignalId, controls::RadioGroup>,
     /// RFC-0032 §R4 retained-path state.
     retained: RetainedLayout,
     /// RFC-0032 §R3 step 6: the hash of every primitive this frame emitted, in
@@ -1450,6 +1474,8 @@ pub struct Interpreter {
     /// nothing else of this feature built, for every program that has one
     /// window.
     surfaces: Option<Box<surfaces::Surfaces>>,
+    /// The entry can create panels even when all screens are disconnected.
+    shell_entry: bool,
     /// The signals behind the `window` of each `Window` lowered, by the
     /// element's uid. Empty for a program with none.
     window_pairs: Vec<(u32, (SignalId, SignalId))>,
@@ -1518,6 +1544,8 @@ pub(super) struct NativeEntry {
     /// that took an old slot.
     pub(super) id: byard_core::render::NativeViewId,
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+    /// What it raised while it took events, for the next walk to queue.
+    pub(super) raised: Vec<byard_core::render::Raised>,
 }
 
 /// Platform-view runtime state on [`Interpreter`], boxed so programs without
@@ -1797,6 +1825,21 @@ impl Interpreter {
         enums.insert(mp.name.clone(), mp);
         interp.enums = std::rc::Rc::new(enums);
         interp
+    }
+
+    /// Sets the default container layout direction inherited by containers that
+    /// omit an explicit `layout_dir` attribute.
+    pub fn set_layout_direction(&mut self, dir: byard_core::i18n::LayoutDirection) {
+        if self.default_layout_dir != dir {
+            self.default_layout_dir = dir;
+            self.retained.invalidated = true;
+        }
+    }
+
+    /// Returns the default container layout direction.
+    #[must_use]
+    pub const fn layout_direction(&self) -> byard_core::i18n::LayoutDirection {
+        self.default_layout_dir
     }
 
     /// Installs the `App::on_memory_pressure` hook called after mounted
@@ -2164,8 +2207,9 @@ impl Interpreter {
     }
 
     /// Whether any `with` animation was still in flight as of the last
-    /// [`render`](Self::render). The runner keeps requesting frames while this
-    /// is true and lets the app idle (0 frames) once every animation settles.
+    /// [`render`](Self::render), or a native view that moves by itself asked for
+    /// another frame in it. The runner keeps requesting frames while this is true
+    /// and lets the app idle (0 frames) once every animation settles.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
         if self.surfaces.is_some() {
@@ -2826,13 +2870,14 @@ impl Interpreter {
         // across renders, so this runs before the walk, ink whose element no
         // longer renders (hot reload, `when` unmount) ages out here too.
         let now = self.now_ms;
-        self.ripples
-            .retain(|r| (now.saturating_sub(r.start_ms) as f32) < r.duration_ms);
+        self.ripples.retain(|r| r.ink.active(now));
         // One monotonic tick per render, the clock-independent basis for the
         // RFC-0021 "scroll has gone quiet" snap settle.
         if shared.is_none() {
             self.frame_seq = self.frame_seq.wrapping_add(1);
         }
+        let clock = self.clock_set.then_some(self.now_ms);
+        self.glows.begin(self.frame_seq, clock, self.reduced_motion);
         // Runtime diagnostics are recomputed per frame, so clear them *before*
         // the passes that record them (reconcile can raise one too, RFC-0026's
         // stack-depth guard fires while navigation is being reconciled).
@@ -2879,10 +2924,12 @@ impl Interpreter {
         // router's hit rects. RFC-0021 `snap: item` boundaries follow the same
         // lifecycle (settle above read the previous frame's; emit rebuilds them).
         self.scroll_targets.clear();
+        self.scroll_pieces.clear();
+        self.piece_of = None;
         self.placed.clear();
         self.scroll_parent = None;
-        self.wheel_fields.clear();
-        self.wheel_code.clear();
+        self.wheel_stops.clear();
+        self.scroll_ends.clear();
         self.scroll_item_bounds.clear();
         // RFC-0039: where each native view ended up is re-recorded every
         // render, for the same reason the scroll targets are, a rect from two
@@ -3140,7 +3187,7 @@ impl Interpreter {
             );
             let mut flat_idx = 0;
             for concrete in self.expand_concrete(tree, pools).iter() {
-                let node_id = flat_ids[flat_idx];
+                let node_id = flat_ids[flat_idx].id;
                 self.anim_slot = concrete.slot;
                 self.render_node_with_atlas(
                     concrete.node,
@@ -3202,6 +3249,12 @@ impl Interpreter {
             self.emit_overlay(ol, frame, width, height, pools);
         }
         self.anim_slot = AnimSlot::default();
+        // Every scroll view has said by now how far it can go.
+        self.hold_offsets_to_the_end();
+        if shared.is_none() && !self.row_metrics.is_empty() {
+            let seq = self.frame_seq;
+            self.row_metrics.retain(|_, (_, seen)| *seen == seq);
+        }
         if self.popup.frame.is_some() {
             self.end_popup_frame();
         }
@@ -3247,6 +3300,7 @@ impl Interpreter {
         // widget that asked for a tile on the frame it mounted has its request
         // in flight rather than waiting a frame for nothing.
         self.dispatch_native_calls(frame);
+        self.run_raised();
         // RFC-0069 §4: a platform view that was not drawn this frame (a
         // `NavStack` screen underneath, a branch a `when` stopped taking) is
         // hidden, not destroyed, so it keeps its state.
@@ -3410,6 +3464,10 @@ impl Interpreter {
     /// names), then lowers its top-level elements into a render tree, handling
     /// `when`/`for` structural members.
     pub fn lower_view(&mut self, view: &ViewDecl, known_views: &[&str]) -> Vec<RenderNode> {
+        // Determine this once per lowering, independent of the order in
+        // which the host loads the views and enables surface dispatch.
+        self.shell_entry = (!self.window_sites.is_empty() || self.has_surfaces())
+            && self.view_table.has_panel(view);
         self.action_cache.clear();
         // RFC-0032 §R4: another view is another tree, and last frame's build
         // order says nothing about it. The same view lowered again (the HUD's
@@ -3462,6 +3520,9 @@ impl Interpreter {
         self.retire_platform_views();
         self.clear_rendered_platform_slots();
         self.native_cursors.clear();
+        self.native_captures.clear();
+        self.native_hovers.clear();
+        self.native_strangers.clear();
         self.native_call_owners.clear();
         // The names and queued commands of the old tree go with it: a command
         // still queued would run against a view that no longer exists, and its
@@ -3544,16 +3605,6 @@ fn unset_param(param: &Param) -> Value {
         },
         _ => Value::Unit,
     }
-}
-
-/// The largest char boundary in `s` at or before `i`, so an IME's byte
-/// offset that lands inside a character (or past the end) still slices.
-fn floor_char_boundary(s: &str, i: usize) -> usize {
-    let mut i = i.min(s.len());
-    while !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
 }
 
 impl Drop for Interpreter {

@@ -1,0 +1,15 @@
+View Main() {
+    var sections = ["a", "b"]
+    var names = ["a", "b", "c"]
+    Column {
+        for section in sections key section {
+            let own = names.filter(name => name == section)
+            when own.len > 0 {
+                for name in own key name {
+                    let label = "{section}-{name}"
+                    Text(label)
+                }
+            }
+        }
+    }
+}

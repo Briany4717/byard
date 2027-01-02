@@ -104,6 +104,28 @@ damping_ratio: 0.6` and `stiffness: 200, damping: 17` are one spring. A spring t
 or the other, and both is an error. Mind the difference: `damping: 0.6` is a coefficient,
 and rings for many seconds.
 
+Any of these numbers, and a length of time, can be worked out while the program runs, for
+a setting of how things move. What is already moving takes the new number at once:
+
+```byld
+View Main() {
+    var open = false
+    var bounce = 0.4
+    var ms = 250
+
+    Column #[p: 32, gap: 16, width: 320] {
+        Slider #[bind: bounce, min: 0.0, max: 0.9]
+        Button("Toggle") #[tap => open = !open]
+        Box #[width: 60, height: 60, bg: 0x3B82F6, radius: 12,
+              translate.x: open ? 120 : 0 with anim.spring(stiffness: 300, damping_ratio: 1.0 - bounce),
+              opacity: open ? 1.0 : 0.5 with anim.ease(ms)] {}
+    }
+}
+```
+
+A spring worked out this way never has a damping ratio under 0.05, which would ring for
+minutes, and one with nothing to pull it gets the softest pull there is.
+
 A mistake in a curve is reported with the name you probably meant, whether it is the
 curve (`anim.sping`), an argument, or a modifier.
 

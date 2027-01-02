@@ -40,8 +40,12 @@ with Byard, in the `byard-desktop` crate, and that a project turns on by naming 
 | [`Audio`](#audio) | What plays, what records, and how loud each is |
 | [`Network`](#network) | The connection, Wi-Fi networks, and radio control |
 | [`Bluetooth`](#bluetooth) | The adapter radio, paired or nearby devices, and battery |
+| [`Login`](#login) | Whether a password is the one of the person who is here |
+| [`Mail`](#mail) | The inbox of your accounts, and what arrives |
 | [`Media`](#media) | What is playing, where it is, and play, pause and skip |
 | [`Power`](#power) | Batteries, power profiles, screen brightness, and lock, sleep and shut down |
+| [`OpenWindows`](#windows-and-workspaces) | The windows of every program, and what to do with one |
+| [`Workspaces`](#windows-and-workspaces) | The workspaces of the compositor, and going to one |
 
 The methods of a service are called as any [controller's](data-and-io.md) are. One that says how
 something *is* works the same way in all of them: it is a stream whose first value is how the thing is
@@ -280,6 +284,170 @@ program with the shell.
 nothing out: when a view is behind, the program waits at its pipe. When a program that is read by lines
 ends with a code other than 0, the stream ends with `exited`, which has the `code` and the end of what it
 wrote on `stderr`.
+
+## Terminal
+
+`TerminalView` is an element and not a service: it runs a program in a terminal and draws its
+screen, so `vim`, `htop` or your shell run inside the view.
+
+```byld
+View Main() {
+    var open = true
+    var name = "Terminal"
+    when open {
+        Column #[width: 640, height: 400, bg: 0xFF15181E, p: 10] {
+            Text(name) #[color: 0xFFFFFFFF]
+            TerminalView #[grow: 1, size: 13, autofocus: true, title(t) => name = t, exited(code) => open = false] as term
+            Button("Paste") => term.paste()
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Processes"]
+
+[desktop.processes]
+allow = ["fish", "vim", "htop"]
+```
+
+With no `command` it runs your shell, the one `SHELL` names, and `command: ["vim", path]`
+runs something else. Either has to be in the `allow` list of [Processes](#processes): a
+terminal with a shell in it is every program there is. What is not allowed, or not installed,
+says so on the screen and ends with the code a shell gives it, 126 or 127.
+
+| Property | What it is |
+|---|---|
+| `command` | The program and its words. Another one ends what runs and starts it |
+| `cwd` | The directory it starts in. Without it, your own |
+| `size`, `font` | The height of the letters and their family, which should be one whose letters are all as wide. Without it, the one the system writes code in |
+| `scrollback` | How many lines that went by can be gone back to, 1000 by default. They take memory once there are some: about 2 MB for a thousand of 80 letters |
+| `color`, `background`, `cursor`, `selection` | The colours of text, of what is behind it, of the cursor and over what is selected. With no `background` what is behind the element shows |
+| `black` to `white`, `bright_black` to `bright_white` | The sixteen colours programs call by name: `red`, `green`, `yellow`, `blue`, `magenta`, `cyan` and so on |
+| `focusable` | `false` for one that only shows |
+
+`title(t)` is told the title a program gives its window, `bell` that it rang, and `exited(code)`
+that it ended. Its screen stays until the element goes or `term.restart()` runs it again.
+`term.send(text)` types a text, `term.copy()` copies what is selected and says whether there
+was any, and `term.paste()` types what was copied.
+
+Every key is the program's while it has the keyboard, but `Ctrl+Shift+C` and `Ctrl+Shift+V`
+(`Cmd+C` and `Cmd+V` on a Mac), which copy and paste, `Shift` with `PageUp`, `PageDown`,
+`Home` or `End`, which go through what went by, and those with the `Super` key. The pointer
+selects, by words with two presses and by lines with three, and is the program's when it
+follows it, as `htop` does: with `Shift` it selects there too.
+
+The program ends with the element, as it does when you close the window of a terminal. To keep
+it while a panel is closed, keep the element and hide it. Each terminal waits for its program
+without a thread of its own and draws only when it writes.
+
+It is the terminal programs know as `xterm-256color`, with 24-bit colours. Letters in italics
+are drawn upright, there are no pictures, and the cursor does not blink. On Windows it is not
+there yet, and says so.
+
+## Video
+
+`Video` is an element too. It plays a film, or shows a camera as it happens.
+
+```byld
+View Main() {
+    var going = true
+    var at = 0.0
+    var long = 0.0
+    var problem = ""
+    Column #[width: 640, gap: 8] {
+        Video #[height: 360, src: "~/Videos/trip.mkv", playing: going, time(t) => at = t, duration(d) => long = d, ended => going = false, failed(why) => problem = why] as film
+        Slider #[value: at, min: 0.0, max: long, change(v) => film.seek(v)]
+        Row #[gap: 8] {
+            Button("Play or stop") => going = !going
+            Button("Save the picture") => film.save("~/Pictures/trip.png")
+        }
+        Text(problem)
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Files"]
+
+[desktop.files]
+read = ["~/Videos/**", "/dev/video*"]
+write = ["~/Pictures/**"]
+```
+
+`src` is a file, a camera (`/dev/video0`) or an address that begins with `http://` or
+`https://`. Files and cameras are the ones `[desktop.files] read` allows, and `save(path)`
+writes where `write` does, as a PNG or a JPEG by its name.
+
+| Property | What it is |
+|---|---|
+| `src` | What it plays. With nothing there is no player, and no decoder in memory |
+| `playing`, `looping`, `speed` | Whether it goes, whether it begins again at its end, and how fast |
+| `volume`, `muted` | How loud, from `0` to `1`, and whether it is heard at all |
+| `fit` | `"contain"`, which is the whole picture, `"cover"`, which fills the box, or `"fill"`, which changes its shape |
+
+`time(t)` is told where it is four times a second, `duration(d)` how long it is, `ended` that
+it got to its end, where its last picture stays, and `failed(why)` what went wrong, in words.
+`film.seek(seconds)` goes somewhere else, and back to the beginning after the end.
+
+What plays it is the library of [mpv](https://mpv.io), `libmpv.so.2`, which comes with the
+player. It is opened the first time there is something to play. On a system without it
+`failed` says so. None of what you set up for mpv itself is read.
+
+The graphics card decodes what it can. Each picture is then drawn no larger than its box, on
+one thread of the pool, and not at all while nobody sees it. A panel of 640 by 360 costs a
+few hundredths of a processor. A film over a whole 4K screen is better in a player with a
+window of its own, which does not take its pictures back from the card.
+
+## An app in a panel
+
+`AppView` shows another Byard app where the element is. The app runs in a process of its own,
+so one that fails or hangs leaves the rest as it is.
+
+```byld
+View Main() {
+    var open = true
+    var name = "Notes"
+    when open {
+        Column #[width: 420, height: 560, bg: 0xFF15181E, p: 10, gap: 8] {
+            Text(name) #[color: 0xFFFFFFFF]
+            AppView #[grow: 1, src: "apps/notes", autofocus: true, title(t) => name = t, ended(code) => open = false] as notes
+            Button("Start it again") => notes.restart()
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Processes"]
+```
+
+`src` is the folder of a project, from the one of yours. One inside your project needs no
+more. One from elsewhere has to be in the `allow` list of [Processes](#processes), and so has
+an app that was built: `src` is its program then, and it needs the feature `inside` of
+`byard`.
+
+The app is written as any other and runs by itself too, with `byard run apps/notes`. Here its
+first window is as large as the element, whatever size it asks for, and the others are not
+shown. It looks dark when yours does.
+
+`title(t)` is told the title of its window, and `ended(code)` that it closed it, with 0, or
+ended some other way. What it drew last stays until the element goes. `failed(why)` says why
+it cannot be shown. Another `src` ends the app and starts that one, and `restart()` the same
+one, which is also the way out of one that hangs.
+
+It has the keyboard while the element does, except for the keys with `Super`, and copies and
+pastes as if it were yours. `focusable: false` keeps the keyboard from it.
+
+It costs much less than a window of its own, because your program draws for it: an app in a
+panel has no graphics card to talk to. It ends with the element. To keep it while a panel is
+closed, keep the element and hide it.
+
+A web view, a view with a shader of its own and a menu that leaves the window are not shown
+in a panel yet, and a screen reader is told only the title. It works on Linux and macOS.
 
 ## Sockets
 
@@ -601,6 +769,121 @@ services = ["Bluetooth"]
 
 `Bluetooth` speaks to BlueZ on the system bus, and resets cleanly when BlueZ stops and returns.
 
+## Login
+
+```byld
+View Main() {
+    inject Login as login
+    var locked = false
+    var word = ""
+    var wrong = ""
+    Panel #[edge: top] {
+        Button("Lock") => locked = true
+    }
+    when locked {
+        for s in screens key s.name {
+            Panel #[screen: s, layer: lock, close => locked = false] {
+                Column #[grow: 1, align: center, justify: center, gap: 12, bg: 0xFF101218] {
+                    TextField #[bind: word, secret: true, autofocus: true, color: 0xFFFFFFFF, submit(text) => {
+                        login.check(text)
+                            ok _ => { locked = false }
+                            err e => { wrong = e.message }
+                        word = ""
+                    }]
+                    Text(wrong) #[color: 0xFFFFB4AB]
+                }
+            }
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Login"]
+```
+
+| Method | Gives |
+|--------|-------|
+| `check(password)` | Nothing, when it is the password of the person whose session this is. `denied` when it is wrong, with the system's words if it has any, as when there were too many tries; `refused` or `unavailable` when it could not be checked |
+
+`Login` asks PAM, with the rules in `/etc/pam.d/byard` if that file is there and otherwise with the ones
+of `login`, which every system has. Write the first to ask for something else, such as a fingerprint. The
+answer to a wrong password comes late, a couple of seconds on most systems: it is PAM that waits, so that
+nobody tries many. The panel that locks the session is in [panels](panels.md#locking-the-session).
+
+## Mail
+
+```byld
+type MailItem = { id: Str, from: Str, subject: Str, unread: Bool }
+
+View Main() {
+    inject Mail as mail
+    var letters: List<MailItem> = []
+    var words = ""
+    var notice = ""
+    on mount => mail.inbox() each now => letters = now
+    on mount => mail.arrivals() each m => notice = "{m.from}: {m.subject}"
+    Column #[gap: 6] {
+        Text(notice)
+        for m in letters key m.id {
+            Row #[gap: 8] {
+                Text(m.from) #[width: 120, color: if m.unread { 0xFFFFFF } else { 0x8A93A3 }]
+                Button(m.subject) => mail.read(m.id)
+                    ok letter => { words = letter.text mail.markRead(m.id, true) }
+                    err e => { words = e.message }
+            }
+        }
+        Text(words) #[selectable: true]
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["Mail"]
+```
+
+The accounts are yours and not the project's. They are in `~/.config/byard/mail.toml`, where every
+Byard program that has `Mail` finds them:
+
+```toml
+[[account]]
+name = "Home"
+address = "ana@example.com"
+server = "imap.example.com"
+password = ["pass", "mail/home"]
+
+[[account]]
+name = "Work"
+address = "ana@work.example"
+server = "imap.work.example"
+password = ["secret-tool", "lookup", "mail", "work"]
+```
+
+`password` is a program that writes it, so it is never in the file. `user` is who you are to the
+server when it is not the address, and `port` another than 993. With `oauth = true` what the program
+writes is a token. Gmail and others that ask for two steps want either a token or a password made for
+one app. `tls = false` is only for a server on your computer.
+
+| Method | Gives |
+|--------|-------|
+| `status()` | `ServiceStatus` stream: `missing` while there is no file of accounts, `denied` and why when it cannot be read |
+| `accounts()` | `List<MailAccount>` (`{ name, address, unread, status }`), with the `status` of each server |
+| `inbox()` | `List<MailItem>` (`{ id, account, from, address, subject, date, unread, starred, files }`): the newest hundred of each account, the newest first. `files` says that it seems to have some |
+| `arrivals()` | Each letter that arrives from then on, in the same shape |
+| `read(id)` | `{ id, from, address, to, cc, subject, date, text, files }`. Of a letter that is a page, the text |
+| `markRead(id, on)`, `star(id, on)` | Nothing. The list says what came of it |
+| `archive(id)`, `trash(id)` | Nothing. The letter goes to the folder the server has for it |
+| `save(id, file)` | The path. Saves a file of the letter, by its `id` in `files`, with what you download |
+| `retry()` | Nothing. Tries the servers that are not there, now |
+
+The server tells of each letter as it arrives, and nothing is asked again and again. A letter is read
+without its pictures and nothing in it is fetched, so who sent it is not told. The name in `from` is the
+one its sender wrote, and anyone can write any: show `address` beside it where it matters.
+
+`Mail` does not write letters, and knows only the inbox.
+
 ## Media
 
 ```byld
@@ -660,6 +943,66 @@ from suspend.
 is off by default because fetching it tells a server what is being listened to. With `[desktop.media]
 remote_art = true`, only `https://` URLs are fetched, up to 1 MiB, never to local network addresses, and
 cached in a private directory.
+
+## Windows and workspaces
+
+```byld
+type Workspace = { id: Str, name: Str, active: Bool, urgent: Bool, hidden: Bool, windows: Int? }
+type OpenWindow = { id: Str, title: Str }
+
+View Main() {
+    inject Workspaces as spaces
+    inject OpenWindows as windows
+    var all: List<Workspace> = []
+    var active: OpenWindow? = none
+    on mount => spaces.list() each now => all = now
+    on mount => windows.active() each now => active = now
+    Row #[gap: 6, align: center] {
+        for s in all.filter(s => !s.hidden) key s.id {
+            Button(s.name) => spaces.activate(s.id)
+        }
+        when let w = active {
+            Text(w.title) #[max_lines: 1]
+            Button("Close") => windows.close(w.id)
+        }
+    }
+}
+```
+
+```toml
+[desktop]
+services = ["OpenWindows", "Workspaces"]
+```
+
+| Method of `OpenWindows` | Gives |
+|--------|-------|
+| `status()` | `{ state, message, owner }`: `unsupported` on a compositor that does not tell |
+| `list()` | Every window (`{ id, app_id, title, screens, workspace, active, minimized, maximized, fullscreen, urgent }`), in the order they were opened |
+| `active()` | The window that has the keyboard, or `none` |
+| `activate(id)` | Nothing. Brings a window forward |
+| `close(id)` | Nothing. Asks a window to close |
+| `minimize(id, on)` | Nothing. Minimises a window, or brings it back |
+| `maximize(id, on)` | Nothing. Maximises a window, or restores it |
+| `fullscreen(id, on)` | Nothing. Makes a window full screen, or stops |
+
+| Method of `Workspaces` | Gives |
+|--------|-------|
+| `status()` | As above |
+| `list()` | Every workspace (`{ id, name, screen, active, focused, urgent, hidden, windows }`), in the compositor's order |
+| `activate(id)` | Nothing. Goes to one |
+| `send(window, id)` | Nothing. Moves a window to one and stays where you are |
+
+`id` is for `key` and for the calls: it is another one the next time the compositor starts. What to keep
+in a person's settings is `app_id`, which [`Apps`](#apps) knows a program by, or `name`.
+
+Both read the protocols a compositor has for this, `wlr-foreign-toplevel-management` and
+`ext-workspace`. What no protocol says is optional, and `none` where nothing tells it: the `workspace` of
+a window, and whether a workspace is `focused` and how many `windows` it has. On Hyprland its own sockets
+say these too, with which windows are `urgent`, and only there `send` works. There the `id` of a workspace
+is its number, and going to one that is not made yet makes it, for a bar that always shows ten.
+
+A workspace is `active` when its screen shows it, and `focused` when that is the screen in use. One that
+is `hidden` is not for a list: a scratchpad, or a special workspace of Hyprland.
 
 ## Power
 
@@ -860,7 +1203,9 @@ on `byard-desktop` links none of it. Such a program answers commands itself, as 
 | `Audio` | Yes | `unsupported` | `unsupported` |
 | `Network` | Yes | `unsupported` | `unsupported` |
 | `Bluetooth` | Yes | `unsupported` | `unsupported` |
-| `Media`, `Power` | Yes | `unsupported` | `unsupported` |
+| `Mail` | Yes | Yes | Yes |
+| `Login`, `Media`, `Power` | Yes | `unsupported` | `unsupported` |
+| `OpenWindows`, `Workspaces` | Where the compositor tells | `unsupported` | `unsupported` |
 | `byard run --replace` | Yes | Yes | No |
 
 The [`desk_bar` example](https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/desk_bar)

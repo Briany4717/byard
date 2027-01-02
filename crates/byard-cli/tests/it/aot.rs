@@ -8317,7 +8317,7 @@ View Main() {
         );
         project.run(
             &output.stdout,
-            r#"
+            r"
 pub mod native;
 use native::{Curve, Node, View};
 fn main() {
@@ -8341,7 +8341,7 @@ fn main() {
         view.tap(0).unwrap();
     }
 }
-"#,
+",
         );
     }
 }

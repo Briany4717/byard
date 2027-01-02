@@ -219,7 +219,7 @@ fn band(ribbon: &Ribbon, stroke: &Stroke, tolerance: f64) -> Vec<(Arc<FillMesh>,
     };
     let parts = f(f64::from(PARTS));
     let mut sorted: Vec<Vec<u32>> = vec![Vec::new(); PARTS as usize];
-    for corners in whole.indices.chunks_exact(3) {
+    for corners in whole.indices.as_chunks::<3>().0 {
         let mut t = [0.0; 3];
         for (t, i) in t.iter_mut().zip(corners) {
             *t = share(*i).unwrap_or(0.0);

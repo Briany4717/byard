@@ -276,16 +276,16 @@ fn alike(i: &mut Inner, kind: bool) {
 }
 
 fn select_all(i: &mut Inner) {
-    if i.session.view.bent != 0 {
-        if let Some((subs, _)) = crate::sheet::tools::bent(i) {
-            let all = subs
-                .iter()
-                .enumerate()
-                .flat_map(|(s, sub)| (0..sub.knots.len()).map(move |k| (s, k)))
-                .collect();
-            i.session.look(|v, _| v.knots = all);
-            return;
-        }
+    if i.session.view.bent != 0
+        && let Some((subs, _)) = crate::sheet::tools::bent(i)
+    {
+        let all = subs
+            .iter()
+            .enumerate()
+            .flat_map(|(s, sub)| (0..sub.knots.len()).map(move |k| (s, k)))
+            .collect();
+        i.session.look(|v, _| v.knots = all);
+        return;
     }
     let Some(board) = i.session.board() else {
         return;

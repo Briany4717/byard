@@ -2525,9 +2525,9 @@ fn windowed_append_keeps_place_for_tall_rows() {
         f.clear();
         interp.render(&tree, &mut f, 400.0, 300.0);
     }
-    let before_texts: Vec<String> = f.texts().iter().map(|t| t.text.to_string()).collect();
+    let before_texts: Vec<_> = f.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(
-        before_texts.iter().any(|t| t == "r50"),
+        before_texts.contains(&"r50"),
         "expected row 50 before append: {before_texts:?}"
     );
     interp.write_var(n, Value::Int(201));
@@ -2536,9 +2536,9 @@ fn windowed_append_keeps_place_for_tall_rows() {
         f.clear();
         interp.render(&tree, &mut f, 400.0, 300.0);
     }
-    let after_texts: Vec<String> = f.texts().iter().map(|t| t.text.to_string()).collect();
+    let after_texts: Vec<_> = f.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(
-        after_texts.iter().any(|t| t == "r50"),
+        after_texts.contains(&"r50"),
         "appending a row must not jump away from row 50: {after_texts:?}"
     );
 }

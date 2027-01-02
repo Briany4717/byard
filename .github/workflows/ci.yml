@@ -80,7 +80,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-daemon libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libgl1-mesa-dri mesa-vulkan-drivers
+          sudo apt-get install -y dbus-daemon libegl1-mesa-dev libgl1-mesa-dev libxkbcommon-dev libasound2-dev xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libgl1-mesa-dri mesa-vulkan-drivers
 
       # `--locked` on every cargo invocation that resolves. The lockfile is
       # committed, so a build that needs to change it is a build whose inputs
@@ -224,7 +224,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-daemon libegl1-mesa-dev libgl1-mesa-dev libasound2-dev
+          sudo apt-get install -y dbus-daemon libegl1-mesa-dev libgl1-mesa-dev libxkbcommon-dev libasound2-dev
 
       # The same on every platform, so once.
       - name: fmt
@@ -400,7 +400,13 @@ jobs:
           else
             cargo build --release --locked -p iris
             cp target/release/iris iris.built
-            # The same app twice: with the services of the desktop, and with none.
+            # Measure the original RFC-0083 set without CLI feature unification.
+            # Each configuration needs its own plain build for a fair delta.
+            cargo build --release --locked -p byard --example desktop --no-default-features
+            cp target/release/examples/desktop services.built
+            BYARD_PLAIN=1 cargo build --release --locked -p byard --example desktop --no-default-features
+            cp target/release/examples/desktop services-plain.built
+            # Also measure the full shipping configuration, including shell services.
             cargo build --release --locked -p byard --example desktop
             cp target/release/examples/desktop desktop.built
             BYARD_PLAIN=1 cargo build --release --locked -p byard --example desktop
@@ -462,13 +468,21 @@ jobs:
             fi
           else
             check_binary iris iris_stripped_bytes || failed=1
-            strip desktop.built plain.built
-            size="$(( $(stat -c %s desktop.built) - $(stat -c %s plain.built) ))"
+            strip desktop.built plain.built services.built services-plain.built
+            full="$(( $(stat -c %s desktop.built) - $(stat -c %s plain.built) ))"
+            size="$(( $(stat -c %s services.built) - $(stat -c %s services-plain.built) ))"
             ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['desktop']['services_stripped_bytes'])")"
             echo "services of the desktop: $size bytes, ceiling $ceiling bytes ($(( ceiling - size )) to spare)"
             echo "The services of the desktop in a stripped release app: **$size** bytes, ceiling $ceiling bytes." >> "$GITHUB_STEP_SUMMARY"
             if [ "$size" -gt "$ceiling" ]; then
               echo "::error title=Desktop services::they add $size bytes to a stripped app, over the ceiling of $ceiling bytes in ci/budgets.toml [desktop] services_stripped_bytes."
+              failed=1
+            fi
+            extra="$(( full - size ))"
+            shell_limit="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['desktop']['shell_extra_bytes'])")"
+            echo "Full desktop: $full bytes. Shell additions: $extra bytes, ceiling $shell_limit bytes." | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$extra" -gt "$shell_limit" ]; then
+              echo "::error title=Shell additions::the additional services cost $extra bytes, over $shell_limit."
               failed=1
             fi
           fi

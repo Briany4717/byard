@@ -483,10 +483,10 @@ impl Inner {
         });
         let mut out = Vec::new();
         for id in ids {
-            if let Some((node, way)) = node_way(&board, id, evaluator) {
-                if let Some(subs) = path_subs(&node) {
-                    out.extend(subs.iter().flat_map(|s| &s.knots).map(|k| way * k.at));
-                }
+            if let Some((node, way)) = node_way(&board, id, evaluator)
+                && let Some(subs) = path_subs(&node)
+            {
+                out.extend(subs.iter().flat_map(|s| &s.knots).map(|k| way * k.at));
             }
         }
         out
@@ -512,12 +512,12 @@ impl Inner {
         let to_sheet = self.camera.way();
         let (frame, way) = self.session.frame()?;
         if let Some(node) = self.one() {
-            if let Paint::Gradient(g) = &node.fill {
-                if let Some((a, b)) = node.shape().and_then(|s| ramp_ends(g, s.path_bounds())) {
-                    for (p, end) in [(b, true), (a, false)] {
-                        if (to_sheet * way * p).distance(at) <= NEAR + 1.0 {
-                            return Some(Grip::Ramp(end));
-                        }
+            if let Paint::Gradient(g) = &node.fill
+                && let Some((a, b)) = node.shape().and_then(|s| ramp_ends(g, s.path_bounds()))
+            {
+                for (p, end) in [(b, true), (a, false)] {
+                    if (to_sheet * way * p).distance(at) <= NEAR + 1.0 {
+                        return Some(Grip::Ramp(end));
                     }
                 }
             }
@@ -1301,18 +1301,18 @@ impl Inner {
             } => {
                 let area = Rect::from_points(from, on_board);
                 if knots {
-                    if let Some((node, way)) = bent_node(self) {
-                        if let Some(subs) = path_subs(&node) {
-                            let mut found = Vec::new();
-                            for (s, sub) in subs.iter().enumerate() {
-                                for (k, knot) in sub.knots.iter().enumerate() {
-                                    if area.contains(way * knot.at) {
-                                        found.push((s, k));
-                                    }
+                    if let Some((node, way)) = bent_node(self)
+                        && let Some(subs) = path_subs(&node)
+                    {
+                        let mut found = Vec::new();
+                        for (s, sub) in subs.iter().enumerate() {
+                            for (k, knot) in sub.knots.iter().enumerate() {
+                                if area.contains(way * knot.at) {
+                                    found.push((s, k));
                                 }
                             }
-                            self.session.look(|v, _| v.knots = found);
                         }
+                        self.session.look(|v, _| v.knots = found);
                     }
                 } else {
                     // With Alt only what is all in it.
@@ -1393,13 +1393,12 @@ impl Inner {
             }
             Drag::Handle { knot, hand, way } => {
                 let mut to = way.inverse() * on_board;
-                if mods.shift {
-                    if let Some((node, _)) = bent_node(self) {
-                        if let Some(subs) = path_subs(&node) {
-                            let at = subs[knot.0].knots[knot.1].at;
-                            to = at + straight(to - at, 8);
-                        }
-                    }
+                if mods.shift
+                    && let Some((node, _)) = bent_node(self)
+                    && let Some(subs) = path_subs(&node)
+                {
+                    let at = subs[knot.0].knots[knot.1].at;
+                    to = at + straight(to - at, 8);
                 }
                 self.preview_path(|subs, _| bend::pull(subs, knot, hand, to, mods.alt));
                 Drag::Handle { knot, hand, way }

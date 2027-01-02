@@ -48,11 +48,11 @@ pub fn shot_at(parts: &Parts, name: &str, size: (u32, u32), plan: &Shot) -> bool
     let png = shot_path(name);
     std::fs::create_dir_all(png.parent().unwrap()).unwrap();
     let done = estela::with(parts).size(size.0, size.1).shot(&png, plan);
-    if let Err(ByardError::Platform(says)) = &done {
-        if says.starts_with("no GPU") {
-            println!("skipped: {says}");
-            return false;
-        }
+    if let Err(ByardError::Platform(says)) = &done
+        && says.starts_with("no GPU")
+    {
+        println!("skipped: {says}");
+        return false;
     }
     done.unwrap();
     true

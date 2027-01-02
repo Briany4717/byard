@@ -7,7 +7,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-rust-version.workspace = true
+# Draft ownership uses std::fs::File::try_lock.
+rust-version = "1.89"
 
 [dependencies]
 # What a drawing is: no window in it, so a page could use it as it is.

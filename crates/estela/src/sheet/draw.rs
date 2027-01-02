@@ -420,16 +420,18 @@ fn over(
     let none = accent.faded(0.0);
     let dragging = !matches!(inner.drag, Drag::None);
     // What a press would choose.
-    if inner.hover != 0 && !dragging && !inner.session.view.chosen.contains(&inner.hover) {
-        if let Some(node) = board.node(inner.hover).map(Arc::clone) {
-            let above = ops::way_to(board, inner.hover, inner.session.evaluator());
-            let pieces = inner
-                .session
-                .evaluator()
-                .node(&node, Evaluator::tolerance(board));
-            for piece in pieces.iter().take(64) {
-                pen.path(&(way * above * &piece.path), accent, 1.5);
-            }
+    if inner.hover != 0
+        && !dragging
+        && !inner.session.view.chosen.contains(&inner.hover)
+        && let Some(node) = board.node(inner.hover).map(Arc::clone)
+    {
+        let above = ops::way_to(board, inner.hover, inner.session.evaluator());
+        let pieces = inner
+            .session
+            .evaluator()
+            .node(&node, Evaluator::tolerance(board));
+        for piece in pieces.iter().take(64) {
+            pen.path(&(way * above * &piece.path), accent, 1.5);
         }
     }
     if let Some((node, own)) = bent_node(inner) {
@@ -599,24 +601,24 @@ fn grip(pen: &mut Pen<'_>, at: Point, turn: f64, inside: Rgba, edge: Rgba) {
 fn extras(pen: &mut Pen<'_>, inner: &mut Inner, all: Affine, tones: &Tones) {
     let Some(node) = inner.one() else { return };
     let zoom = all.determinant().abs().sqrt();
-    if let Some(Shape::Rect { rect, radii, .. }) = node.shape() {
-        if rect.width().min(rect.height()) * zoom > 40.0 {
-            let at = all * round_at(*rect, radii[0], zoom);
-            pen.dot(at, 3.5, Rgba::WHITE, tones.accent, 1.25);
-        }
+    if let Some(Shape::Rect { rect, radii, .. }) = node.shape()
+        && rect.width().min(rect.height()) * zoom > 40.0
+    {
+        let at = all * round_at(*rect, radii[0], zoom);
+        pen.dot(at, 3.5, Rgba::WHITE, tones.accent, 1.25);
     }
-    if let (Paint::Gradient(g), Some(shape)) = (&node.fill, node.shape()) {
-        if let Some((a, b)) = ramp_ends(g, shape.path_bounds()) {
-            let (a, b) = (all * a, all * b);
-            let dark = Rgba::BLACK.faded(0.45);
-            pen.line(Line::new(a, b), dark, 3.0, [0.0; 2]);
-            pen.line(Line::new(a, b), Rgba::WHITE, 1.25, [0.0; 2]);
-            let document = inner.session.document();
-            for (at, stop) in [(a, g.stops.first()), (b, g.stops.last())] {
-                let c = stop.map_or(Rgba::WHITE, |s| document.color(&s.ink, inner.looks.dark));
-                pen.dot(at, 6.5, dark, dark, 0.0);
-                pen.dot(at, 5.0, c, Rgba::WHITE, 1.75);
-            }
+    if let (Paint::Gradient(g), Some(shape)) = (&node.fill, node.shape())
+        && let Some((a, b)) = ramp_ends(g, shape.path_bounds())
+    {
+        let (a, b) = (all * a, all * b);
+        let dark = Rgba::BLACK.faded(0.45);
+        pen.line(Line::new(a, b), dark, 3.0, [0.0; 2]);
+        pen.line(Line::new(a, b), Rgba::WHITE, 1.25, [0.0; 2]);
+        let document = inner.session.document();
+        for (at, stop) in [(a, g.stops.first()), (b, g.stops.last())] {
+            let c = stop.map_or(Rgba::WHITE, |s| document.color(&s.ink, inner.looks.dark));
+            pen.dot(at, 6.5, dark, dark, 0.0);
+            pen.dot(at, 5.0, c, Rgba::WHITE, 1.75);
         }
     }
     if let Some(pivot) = node.pivot {
@@ -636,20 +638,20 @@ fn knots(pen: &mut Pen<'_>, inner: &Inner, subs: &[Sub], all: Affine, tones: &To
     }
     pen.path(&(all * path), accent, 1.25);
     // Where the next side would go.
-    if inner.pen != 0 {
-        if let (Some(end), Some(at)) = (
+    if inner.pen != 0
+        && let (Some(end), Some(at)) = (
             subs.last()
                 .filter(|s| !s.closed)
                 .and_then(|s| s.knots.last()),
             inner.pointer,
-        ) {
-            let mut next = BezPath::new();
-            next.move_to(all * end.at);
-            let to = inner.camera.way() * at;
-            next.curve_to(all * (end.at + end.after), to, to);
-            if matches!(inner.drag, Drag::None) {
-                pen.path(&next, faded(accent, 0.6), 1.0);
-            }
+        )
+    {
+        let mut next = BezPath::new();
+        next.move_to(all * end.at);
+        let to = inner.camera.way() * at;
+        next.curve_to(all * (end.at + end.after), to, to);
+        if matches!(inner.drag, Drag::None) {
+            pen.path(&next, faded(accent, 0.6), 1.0);
         }
     }
     let view = &inner.session.view;

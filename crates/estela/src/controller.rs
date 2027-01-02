@@ -1213,13 +1213,13 @@ fn drop_swatch(d: &mut Document, name: &str) {
     let swatch = d.palette.remove(at);
     // What was painted with it keeps the colour it had on a dark ground.
     d.each_ink(&mut |ink| {
-        if let estela_core::paint::Ink::Named(n, a) = ink {
-            if **n == *swatch.name {
-                *ink = estela_core::paint::Ink::Own(Rgba {
-                    a: *a,
-                    ..swatch.dark
-                });
-            }
+        if let estela_core::paint::Ink::Named(n, a) = ink
+            && **n == *swatch.name
+        {
+            *ink = estela_core::paint::Ink::Own(Rgba {
+                a: *a,
+                ..swatch.dark
+            });
         }
     });
 }

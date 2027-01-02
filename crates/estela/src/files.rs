@@ -576,11 +576,11 @@ impl Shelf {
             return read_draft(&draft.path);
         }
         for path in self.drafts() {
-            if let Some(draft) = Draft::claim(&path) {
-                if let Some(document) = read_draft(&draft.path) {
-                    *owned = Some(draft);
-                    return Some(document);
-                }
+            if let Some(draft) = Draft::claim(&path)
+                && let Some(document) = read_draft(&draft.path)
+            {
+                *owned = Some(draft);
+                return Some(document);
             }
         }
         None

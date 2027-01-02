@@ -46,10 +46,10 @@ pub fn changes(studio: Arc<Studio>) -> impl byard::Stream<Item = bool> {
                     if let Some(old) = watched_dir.take() {
                         let _ = watcher.unwatch(&old);
                     }
-                    if let Some(dir) = next_dir.as_deref() {
-                        if watcher.watch(dir, RecursiveMode::NonRecursive).is_ok() {
-                            watched_dir = Some(path_copy(dir));
-                        }
+                    if let Some(dir) = next_dir.as_deref()
+                        && watcher.watch(dir, RecursiveMode::NonRecursive).is_ok()
+                    {
+                        watched_dir = Some(path_copy(dir));
                     }
                 }
                 watched_file = next_file;

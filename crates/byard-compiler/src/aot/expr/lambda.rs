@@ -619,7 +619,8 @@ View Main() {
             &mut NoPackages,
             Edition::BASELINE,
         );
-        let view = match compile(&program, &Theme::byard_base()) {
+        let theme = Theme::byard_base();
+        let view = match compile(&program, &theme) {
             Ok(view) => view,
             Err(err) => panic!("aot::compile failed: {err}"),
         };

@@ -1455,11 +1455,11 @@ fn look_into(inner: &mut Inner, fill: bool, what: &str, value: &str, step: &str)
         },
     );
     // What is drawn next looks like this.
-    if let Some(node) = inner.one() {
-        if node.shape().is_some() {
-            inner.look.fill = node.fill.duplicate();
-            inner.look.stroke.clone_from(&node.stroke);
-        }
+    if let Some(node) = inner.one()
+        && node.shape().is_some()
+    {
+        inner.look.fill = node.fill.duplicate();
+        inner.look.stroke.clone_from(&node.stroke);
     }
     done
 }

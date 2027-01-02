@@ -112,13 +112,13 @@ libloading = { version = "0.8.9", optional = true }
 # the runtime of every program that links this crate.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
-[target.'cfg(unix)'.dependencies]
-libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
-rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "pty", "stdio", "termios", "time"] }
 # What the bytes a program writes to a terminal do to its screen. Only that: its
 # own way of running one has a thread and takes the signals of the program.
 alacritty_terminal = { version = "0.26", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
+rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "pty", "stdio", "termios", "time"] }
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The messages of the PulseAudio protocol, which PipeWire speaks too (RFC-0083
 # Q3). Only those: its client has a thread, and ours is a task.

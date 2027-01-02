@@ -1,7 +1,13 @@
 type Item = { id: Str, from: Str, subject: Str, unread: Bool }
 
 View Chip(text: Str, on: Bool, press: Fn()) {
-    Row #[p: (6, 12), radius: 14, align_self: start, bg: on ? 0xFF57C7FF : 0xFF262B35, tap => press()] {
+    Row #[
+        p: (6, 12),
+        radius: 14,
+        align_self: start,
+        bg: on ? 0xFF57C7FF : 0xFF262B35,
+        tap => press(),
+    ] {
         Text(text) #[color: on ? 0xFF0E1116 : 0xFFC4CAD4, size: 13]
     }
 }
@@ -35,7 +41,14 @@ View Apps() {
     Row #[grow: 1, basis: 0, gap: 14] {
         Column #[grow: 1, basis: 0, gap: 8] {
             Title(text: left)
-            AppView #[grow: 1, src: "apps/notas", autofocus: true, title(t) => left = t, ended(code) => left = "Terminó con {code}", failed(why) => left = why] as one
+            AppView #[
+                grow: 1,
+                src: "apps/notas",
+                autofocus: true,
+                title(t) => left = t,
+                ended(code) => left = "Terminó con {code}",
+                failed(why) => left = why,
+            ] as one
             Chip(text: "Reiniciar", on: false, press: { one.restart() })
         }
         Column #[grow: 1, basis: 0, gap: 8] {
@@ -60,15 +73,31 @@ View Words() {
     var far = false
     Column #[grow: 1, basis: 0, gap: 16] {
         Title(text: "Selecciona esto con el mouse: dos clics toman una palabra y tres un renglón")
-        Text("La luz entra por el vidrio y se dobla en la orilla, que es donde es más grueso.\nCopia con Ctrl+C.") #[selectable: true, color: 0xFFE6E9EF, size: 17]
+        Text("La luz entra por el vidrio y se dobla en la orilla, que es donde es más grueso.\nCopia con Ctrl+C.")
+            #[selectable: true, color: 0xFFE6E9EF, size: 17]
         Title(text: answer)
-        TextField #[bind: word, secret: true, width: 320, height: 40, radius: 10, color: 0xFFFFFFFF, bg: 0xFF262B35, submit(t) => {
-            word = ""
-            answer = "Campo borrado"
-        }]
+        TextField #[
+            bind: word,
+            secret: true,
+            width: 320,
+            height: 40,
+            radius: 10,
+            color: 0xFFFFFFFF,
+            bg: 0xFF262B35,
+            submit(t) => {
+                word = ""
+                answer = "Campo borrado"
+            },
+        ]
         Title(text: "El rebote sale de un var: muévelo y toca la barra")
         Slider #[bind: bounce, min: 0.0, max: 0.9, width: 320]
-        Box #[height: 44, radius: 22, bg: 0xFF57C7FF, width: if far { 620 } else { 120 } with anim.spring(stiffness: 180, damping_ratio: 1.0 - bounce)] => far = !far
+        Box #[
+            height: 44,
+            radius: 22,
+            bg: 0xFF57C7FF,
+            width: if far { 620 } else { 120 }
+                with anim.spring(stiffness: 180, damping_ratio: 1.0 - bounce),
+        ] => far = !far
     }
 }
 
@@ -78,7 +107,16 @@ View Film() {
     var said = "Escribe la ruta de un video, o /dev/video0 para la cámara, y Enter"
     Column #[grow: 1, basis: 0, gap: 10] {
         Title(text: said)
-        TextField #[bind: path, width: 520, autofocus: true, height: 40, radius: 10, color: 0xFFFFFFFF, bg: 0xFF262B35, submit(t) => src = t]
+        TextField #[
+            bind: path,
+            width: 520,
+            autofocus: true,
+            height: 40,
+            radius: 10,
+            color: 0xFFFFFFFF,
+            bg: 0xFF262B35,
+            submit(t) => src = t,
+        ]
         when src != "" {
             Video #[grow: 1, src: src, looping: true, failed(why) => said = why] as film
             Chip(text: "Atrás al principio", on: false, press: { film.seek(0.0) })
@@ -100,12 +138,21 @@ View Inbox() {
             ScrollView #[grow: 1, basis: 0] {
                 Column #[gap: 4] {
                     for m in letters key m.id {
-                        Column #[p: 10, radius: 10, gap: 2, bg: 0xFF1B2029, tap => {
-                            mail.read(m.id)
-                                ok letter => { words = letter.text }
-                                err e => { words = e.message }
-                        }] {
-                            Text(m.from) #[size: 12, color: if m.unread { 0xFF57C7FF } else { 0xFF8A93A3 }]
+                        Column #[
+                            p: 10,
+                            radius: 10,
+                            gap: 2,
+                            bg: 0xFF1B2029,
+                            tap => {
+                                mail.read(m.id)
+                                    ok letter => { words = letter.text }
+                                    err e => { words = e.message }
+                            },
+                        ] {
+                            Text(m.from) #[
+                                size: 12,
+                                color: if m.unread { 0xFF57C7FF } else { 0xFF8A93A3 },
+                            ]
                             Text(m.subject) #[color: 0xFFE6E9EF, max_lines: 1]
                         }
                     }

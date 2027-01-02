@@ -100,7 +100,11 @@ platform-textures = ["external-textures", "byard-compiler/platform-textures", "b
 process-controllers = ["byard-core/process-controllers", "byard-project/process-controllers"]
 
 [dev-dependencies]
-byard-desktop.workspace = true
+# The original desktop service set measured by the desktop example.
+byard-desktop = { path = "../byard-desktop", version = "0.2.0-beta.1", default-features = false, features = [
+    "apps", "audio", "bluetooth", "clock", "commands", "files", "media",
+    "network", "notifications", "power", "processes", "sockets",
+] }
 # One GPU device for the whole test process, used by one test at a time.
 byard-test-gpu = { path = "../byard-test-gpu" }
 

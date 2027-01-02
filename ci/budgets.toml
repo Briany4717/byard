@@ -414,6 +414,10 @@ icons_rgba_bytes = 1_843_200
 # .github/workflows/ci.yml. 3_225_216 bytes on Linux on 2026-12-23, plus 5%,
 # rounded up.
 services_stripped_bytes = 3_390_000
+# Additional cost of the full shell (guest, login, mail, terminal, video and
+# windows) over RFC-0083. The full desktop measured 4,904,488 bytes on Linux
+# against the historical 3,225,216 bytes. Allow 5% on that delta, rounded up.
+shell_extra_bytes = 1_770_000
 # Symbols of `byard_desktop` in the unstripped release `aura-weather`, which
 # names the crate nowhere: an app that does not ask for it links nothing of it.
 # An invariant, not a ratchet. Read by the same step.

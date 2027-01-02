@@ -393,10 +393,10 @@ impl Inner {
     fn open_menu(&mut self, p: Point) {
         let on_board = self.camera.board(p);
         let slack = self.slack();
-        if let Some(id) = self.session.pick(on_board, slack * 0.5, false) {
-            if !self.session.view.chosen.contains(&id) {
-                self.session.look(|v, _| v.choose(vec![id]));
-            }
+        if let Some(id) = self.session.pick(on_board, slack * 0.5, false)
+            && !self.session.view.chosen.contains(&id)
+        {
+            self.session.look(|v, _| v.choose(vec![id]));
         }
         self.menu = Some(p);
     }
@@ -409,10 +409,8 @@ impl Inner {
                 if down && self.held.is_none() {
                     self.held = Some(self.tool);
                     self.tool = Tool::Hand;
-                } else if !down {
-                    if let Some(tool) = self.held.take() {
-                        self.tool = tool;
-                    }
+                } else if !down && let Some(tool) = self.held.take() {
+                    self.tool = tool;
                 }
                 true
             }

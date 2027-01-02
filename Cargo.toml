@@ -168,6 +168,11 @@ opt-level = 2
 lto = "fat"
 codegen-units = 1
 
+# Keep the parser and interpreter compact in standalone apps, without
+# changing the renderer or the native code emitted for views.
+[profile.release.package.byard-compiler]
+opt-level = "s"
+
 # Keep the editor compact while the engine retains its release settings.
 [profile.release.package.iris]
 opt-level = "s"

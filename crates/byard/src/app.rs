@@ -4357,7 +4357,7 @@ mod tests {
         let table = slot.table().unwrap();
         assert_eq!(table.direction(), byard_core::i18n::LayoutDirection::Rtl);
         assert_eq!(
-            table.locale().map(|l| l.to_tag()),
+            table.locale().map(byard_core::i18n::Locale::to_tag),
             Some("ar-SA".to_string())
         );
         assert_eq!(table.plural("files", 0).as_deref(), Some("لا ملفات"));

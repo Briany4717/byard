@@ -155,13 +155,12 @@ mod tests {
 
     #[test]
     fn what_the_person_chose_is_where_it_goes() {
-        let home = Path::new("/home/ana");
+        let home = &std::env::temp_dir().join("ana");
         let text = "# x\nXDG_DOWNLOAD_DIR=\"$HOME/Descargas\"\n";
         assert_eq!(chosen_in(text, home), Some(home.join("Descargas")));
-        assert_eq!(
-            chosen_in("XDG_DOWNLOAD_DIR=\"/data/in\"", home),
-            Some(PathBuf::from("/data/in"))
-        );
+        let absolute = std::env::temp_dir().join("data").join("in");
+        let setting = format!("XDG_DOWNLOAD_DIR=\"{}\"", absolute.display());
+        assert_eq!(chosen_in(&setting, home), Some(absolute));
         assert_eq!(chosen_in("XDG_DOWNLOAD_DIR=\"in\"", home), None);
     }
 }

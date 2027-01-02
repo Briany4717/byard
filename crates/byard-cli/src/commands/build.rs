@@ -35,6 +35,32 @@ pub fn run_native(
     destination: Option<&Path>,
     source_map: Option<&Path>,
 ) -> Result<(), String> {
+    // Large views such as Iris outgrow the Windows executable's default
+    // stack during lowering. Keep the extra reservation on the build worker.
+    #[cfg(windows)]
+    if output != Output::Atlas {
+        return std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("byard-aot".into())
+                .stack_size(16 << 20)
+                .spawn_scoped(scope, || {
+                    build_native(file, output, destination, source_map)
+                })
+                .map_err(|error| format!("cannot start the AOT compiler: {error}"))?;
+            worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+    }
+    build_native(file, output, destination, source_map)
+}
+
+fn build_native(
+    file: Option<&Path>,
+    output: Output,
+    destination: Option<&Path>,
+    source_map: Option<&Path>,
+) -> Result<(), String> {
     if source_map.is_some() && output == Output::Atlas {
         return Err("--source-map requires --aot, --emit-rust or --emit-window".into());
     }

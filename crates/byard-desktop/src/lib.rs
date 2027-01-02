@@ -139,7 +139,7 @@ mod clock;
 mod commands;
 #[cfg(feature = "files")]
 mod files;
-#[cfg(all(unix, feature = "guest"))]
+#[cfg(feature = "guest")]
 mod guest;
 #[cfg(feature = "login")]
 mod login;
@@ -175,7 +175,7 @@ pub use commands::{Command, Commands, Instance, call};
 pub use error::ServiceError;
 #[cfg(feature = "files")]
 pub use files::{Entry, Files, JsonFile};
-#[cfg(all(unix, feature = "guest"))]
+#[cfg(feature = "guest")]
 pub use guest::AppView;
 #[cfg(feature = "login")]
 pub use login::Login;

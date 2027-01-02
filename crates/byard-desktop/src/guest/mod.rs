@@ -1,31 +1,45 @@
 //! `AppView`: an app in a process of its own, drawn where the element is
 //! (RFC-0097).
 
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::sync::Arc;
 
+use byard_core::Wake;
+#[cfg(unix)]
 use byard_core::access::{AccessRole, NativeAccessible};
 use byard_core::bridge::HostValue;
+#[cfg(unix)]
 use byard_core::frame::{Rect, RenderFrame};
+#[cfg(unix)]
 use byard_core::platform::{EventKind, InputEvent, InputPayload};
-use byard_core::render::{
-    AttachCtx, Event, EventCtx, Handled, Layout, NativeView, NativeViewId, RenderCtx, TextureKey,
-};
+use byard_core::render::{AttachCtx, Layout, NativeView, RenderCtx};
+#[cfg(unix)]
+use byard_core::render::{Event, EventCtx, Handled, NativeViewId, TextureKey};
+#[cfg(unix)]
 use byard_core::scene::Guest;
+#[cfg(unix)]
 use byard_core::scene::talk::{ToGuest, carries};
+#[cfg(unix)]
 use byard_core::task::Handle;
-use byard_core::{CursorIcon, SharedClipboard, Wake};
+#[cfg(unix)]
+use byard_core::{CursorIcon, SharedClipboard};
 use byard_project::desktop::DesktopConfig;
 use byard_project::extension::Setup;
 
+#[cfg(unix)]
 use crate::processes::allow::Programs;
 
+#[cfg(unix)]
 mod session;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
+#[cfg(unix)]
 use session::{Live, News};
 
+#[cfg(unix)]
 /// Which apps may be shown.
 pub(crate) struct Allowed(Programs);
 
@@ -33,8 +47,13 @@ pub(crate) struct Allowed(Programs);
 /// manifest lets `Processes` start.
 pub(crate) fn bring(config: &DesktopConfig, setup: &mut Setup<'_>) {
     byard_core::render::registry::register::<AppView>();
-    let programs = Programs::new(&config.programs, setup.project);
-    setup.share(Arc::new(Allowed(programs)));
+    #[cfg(not(unix))]
+    let _ = (config, setup);
+    #[cfg(unix)]
+    {
+        let programs = Programs::new(&config.programs, setup.project);
+        setup.share(Arc::new(Allowed(programs)));
+    }
 }
 
 /// An app in a process of its own, as large as its box.
@@ -44,7 +63,8 @@ pub(crate) fn bring(config: &DesktopConfig, setup: &mut Setup<'_>) {
 /// ```
 ///
 /// One that fails or hangs takes nothing with it. It ends when the element
-/// goes.
+/// goes. On systems without Unix guest transport it reports a failed
+/// launch for each requested source.
 #[byard_macro::native_view(name = "AppView")]
 pub struct AppView {
     /// The directory of a project, or the program of an app.
@@ -66,19 +86,29 @@ pub struct AppView {
     #[expect(dead_code, reason = "declares the event for the catalog")]
     failed: (),
 
+    #[cfg(unix)]
     allowed: Option<Arc<Allowed>>,
+    #[cfg(unix)]
     pool: Option<Handle>,
     wake: Option<Wake>,
+    #[cfg(unix)]
     clipboard: SharedClipboard,
+    #[cfg(unix)]
     live: Option<Live>,
     /// What `live` was started with.
     running: String,
+    #[cfg(unix)]
     guest: Guest,
+    #[cfg(unix)]
     told: Told,
+    #[cfg(unix)]
     name: String,
+    #[cfg(unix)]
     cursor: CursorIcon,
     /// Where what is typed goes, when it goes somewhere.
+    #[cfg(unix)]
     caret: Option<[f32; 4]>,
+    #[cfg(unix)]
     why: Option<String>,
 }
 
@@ -90,22 +120,33 @@ impl Default for AppView {
             title: (),
             ended: (),
             failed: (),
+            #[cfg(unix)]
             allowed: None,
+            #[cfg(unix)]
             pool: None,
             wake: None,
+            #[cfg(unix)]
             clipboard: SharedClipboard::default(),
+            #[cfg(unix)]
             live: None,
             running: String::new(),
+            #[cfg(unix)]
             guest: Guest::new(),
+            #[cfg(unix)]
             told: Told::default(),
+            #[cfg(unix)]
             name: String::new(),
+            #[cfg(unix)]
             cursor: CursorIcon::Default,
+            #[cfg(unix)]
             caret: None,
+            #[cfg(unix)]
             why: None,
         }
     }
 }
 
+#[cfg(unix)]
 /// What the app was told last.
 #[derive(Default)]
 struct Told {
@@ -115,6 +156,7 @@ struct Told {
     hidden: bool,
 }
 
+#[cfg(unix)]
 #[byard_macro::commands]
 impl NativeView for AppView {
     fn attach(&mut self, cx: &AttachCtx<'_>) {
@@ -199,6 +241,7 @@ impl NativeView for AppView {
     }
 }
 
+#[cfg(unix)]
 impl AppView {
     /// Ends the app that runs, if one does. The next frame starts another.
     fn let_go(&mut self) {
@@ -317,21 +360,55 @@ impl AppView {
     }
 }
 
+#[cfg(unix)]
 /// The directory or the file `src` names, when it may be shown.
 fn find(src: &str, allowed: &Allowed) -> Result<std::path::PathBuf, crate::ServiceError> {
     allowed.0.check_app(src)
 }
 
+#[cfg(unix)]
 /// Whether `path` is a project, which the program that runs this one runs too,
 /// and not a program of its own.
 fn is_project(path: &Path) -> bool {
     path.is_dir() || path.extension().is_some_and(|extension| extension == "byd")
 }
 
+#[cfg(unix)]
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
             since.as_secs() * 1000 + u64::from(since.subsec_millis())
         })
+}
+
+// Keep the same catalog on every host so portable projects can be checked
+// and built even where the guest transport is unavailable.
+#[cfg(not(unix))]
+#[byard_macro::commands]
+impl NativeView for AppView {
+    fn attach(&mut self, cx: &AttachCtx<'_>) {
+        self.wake = Some(cx.wake());
+    }
+
+    fn render(&mut self, _: Layout, cx: &mut RenderCtx<'_>) {
+        if self.running != self.src {
+            self.running.clone_from(&self.src);
+            if !self.src.is_empty() {
+                cx.raise(
+                    "failed",
+                    HostValue::Str(String::from("AppView requires Unix guest transport")),
+                );
+            }
+        }
+    }
+
+    /// Retry the launch on the next frame.
+    #[command]
+    fn restart(&mut self) {
+        self.running.clear();
+        if let Some(wake) = &self.wake {
+            wake.view();
+        }
+    }
 }

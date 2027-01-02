@@ -239,7 +239,7 @@ async fn until(at: Option<Instant>) {
 
 /// Whether `path` is a camera's.
 pub(super) fn is_camera(path: &str) -> bool {
-    path.starts_with("/dev/video")
+    cfg!(unix) && path.starts_with("/dev/video")
 }
 
 /// Something to play.
@@ -326,7 +326,15 @@ mod tests {
             std::path::Path::new("/"),
         );
         let played = camera.to_play("/dev/video7").unwrap();
-        assert_eq!(played.at, "av://v4l2:/dev/video7");
-        assert!(played.live);
+        if cfg!(unix) {
+            assert_eq!(played.at, "av://v4l2:/dev/video7");
+            assert!(played.live);
+        } else {
+            assert_eq!(
+                std::path::Path::new(&played.at),
+                std::path::Path::new("/dev/video7")
+            );
+            assert!(!played.live);
+        }
     }
 }

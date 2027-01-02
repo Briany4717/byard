@@ -30,6 +30,8 @@ not = ['Group "Midnight City"', 'Button "Pause"']
 
 [[test]]
 name = "the pieces follow the name when it is pulled"
+# The title fits its text. Check the title and tile move together, including
+# the tile's full bounds, independently of the host's glyph advances.
 steps = [
   { key = "Escape" },
   { wait = 600 },
@@ -38,7 +40,7 @@ steps = [
   { drag = ["560,106", "760,286"] },
   { wait = 1200 },
 ]
-expect = ['Group "Home" @ 655,258 241x56', 'Button "Desktop" [focusable] @ 655,328 128.1x122.1']
+expect = ['Group "Home" @ 655,258 ', 'Label "Home" @ 714,270 ', 'Label "12 things" ', 'Button "Desktop" [focusable] @ 655,328 128.1x122.1']
 
 [[test]]
 name = "what is in front of a piece takes its place"
@@ -625,14 +627,14 @@ steps = [
   { wait = 600 },
   { tap = 'Button "Files"' },
   { wait = 1000 },
-  { expect = ['Group "Home" @ 455,78 241x56'] },
+  { expect = ['Group "Home" @ 455,78 ', 'Label "Home" @ 514,90 ', 'Label "12 things" ', 'Button "Desktop" [focusable] @ 455,148 128.1x122.1'] },
   { key = "F11" },
   { wait = 1000 },
   { expect = ['Group "Home" @ 36,72', 'Button "Back to its size"'] },
   { key = "F11" },
   { wait = 1000 },
 ]
-expect = ['Group "Home" @ 455,78 241x56', 'Button "Fill the screen"']
+expect = ['Group "Home" @ 455,78 ', 'Label "Home" @ 514,90 ', 'Label "12 things" ', 'Button "Desktop" [focusable] @ 455,148 128.1x122.1', 'Button "Fill the screen"']
 
 [[test]]
 name = "pulling the name of an app that fills the screen takes it out of it"

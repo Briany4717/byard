@@ -57,8 +57,8 @@ pub struct WindowInfo {
     pub hidden: bool,
     /// Whether it is being pulled, so it is to be where the hand is.
     pub held: bool,
-    /// What it fills: its `"place"`, the `"room"`, the `"screen"`, or one of the parts
-    /// that [`ClientWindows::fill`] takes.
+    /// The area the window fills, such as its `"place"`, the `"room"`, the whole
+    /// `"screen"` or a part of the screen such as `"left"`.
     pub filling: String,
     /// Whether it is a dialog of another one.
     pub dialog: bool,
@@ -182,8 +182,8 @@ pub struct Desktop {
     pub screens: Vec<ScreenInfo>,
     /// The desktops of all the screens, in their order.
     pub spaces: Vec<SpaceInfo>,
-    /// Where the window in a person's hand goes when it is let go, or the one of
-    /// [`ClientWindows::preview`].
+    /// Where a dragged window would land on release, or the area requested
+    /// by the shell for a placement preview.
     pub hint: HintInfo,
     /// How the windows share the screen in use: `"float"`, `"tile"` or `"stage"`.
     pub sharing: String,

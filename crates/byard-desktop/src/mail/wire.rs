@@ -99,6 +99,7 @@ impl Wire {
         let going = async {
             let stream = TcpStream::connect((account.server.as_str(), account.port)).await?;
             stream.set_nodelay(true)?;
+            #[cfg(unix)]
             stay(&stream)?;
             if !account.tls {
                 return Ok(Self::over(Box::new(stream)));
@@ -223,17 +224,13 @@ impl Wire {
 
 /// Has the system ask whether the other end is still there, which is how a
 /// session that waits for hours learns that the network went, without waking.
+#[cfg(unix)]
 fn stay(stream: &TcpStream) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use rustix::net::sockopt;
-        sockopt::set_socket_keepalive(stream, true)?;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        sockopt::set_tcp_keepidle(stream, Duration::from_secs(120))?;
-        sockopt::set_tcp_keepintvl(stream, Duration::from_secs(20))?;
-        sockopt::set_tcp_keepcnt(stream, 4)?;
-    }
-    #[cfg(not(unix))]
-    let _ = stream;
+    use rustix::net::sockopt;
+    sockopt::set_socket_keepalive(stream, true)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    sockopt::set_tcp_keepidle(stream, Duration::from_secs(120))?;
+    sockopt::set_tcp_keepintvl(stream, Duration::from_secs(20))?;
+    sockopt::set_tcp_keepcnt(stream, 4)?;
     Ok(())
 }

@@ -11,11 +11,10 @@ use alacritty_terminal::term::{Config, Osc52, Term};
 use alacritty_terminal::vte::ansi::Processor;
 use byard_core::Wake;
 use byard_core::task::Handle;
+#[cfg(unix)]
 use tokio::sync::mpsc;
 
 use super::colors::Palette;
-#[cfg(not(unix))]
-use super::nowhere as pty;
 #[cfg(unix)]
 use super::pty;
 use super::{Allowed, Size};
@@ -78,6 +77,7 @@ impl EventListener for Listener {
 }
 
 /// What a view has the task do.
+#[cfg(unix)]
 pub(super) enum Order {
     Type(Vec<u8>),
     Size(Size),
@@ -86,6 +86,7 @@ pub(super) enum Order {
 /// A program that runs, for the view. It ends when this is dropped.
 pub(super) struct Live {
     pub session: Arc<Session>,
+    #[cfg(unix)]
     orders: mpsc::UnboundedSender<Order>,
 }
 
@@ -99,7 +100,9 @@ pub(super) struct Program {
 }
 
 /// What to run, and how the screen is as it begins.
+#[cfg_attr(not(unix), derive(Clone, Copy))]
 pub(super) struct Begin {
+    #[cfg(unix)]
     pub program: Arc<Program>,
     pub scrollback: usize,
     pub size: Size,
@@ -126,29 +129,45 @@ impl Live {
             told,
             fresh: AtomicBool::new(true),
         });
-        let (orders, listen) = mpsc::unbounded_channel();
         let attended = Attended {
             session: Arc::clone(&session),
             wake,
         };
-        pool.spawn(attended.attend(begin, Arc::clone(allowed), listen));
-        Self { session, orders }
+        #[cfg(unix)]
+        {
+            let (orders, listen) = mpsc::unbounded_channel();
+            pool.spawn(attended.attend(begin, Arc::clone(allowed), listen));
+            Self { session, orders }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (allowed, pool);
+            attended.fail(&ServiceError::Unsupported {
+                what: String::from("a `TerminalView` runs its program on Linux and macOS"),
+            });
+            Self { session }
+        }
     }
 
     /// Types `bytes` to the program.
     pub fn write(&self, bytes: Vec<u8>) {
         // One that ended reads nothing.
+        #[cfg(unix)]
         let _ = self.orders.send(Order::Type(bytes));
+        #[cfg(not(unix))]
+        drop(bytes);
     }
 
     /// Gives the program another `size`.
     pub fn resize(&self, size: Size) {
         self.session.screen.lock().resize(size);
         self.session.told().size = size;
+        #[cfg(unix)]
         let _ = self.orders.send(Order::Size(size));
     }
 }
 
+#[cfg(unix)]
 impl Told {
     /// Takes what the program is answered.
     pub fn answers(&mut self) -> std::vec::Drain<'_, u8> {
@@ -185,31 +204,36 @@ pub(super) struct Attended {
 }
 
 impl Attended {
+    #[cfg(unix)]
     async fn attend(
         self,
         begin: Begin,
         allowed: Arc<Allowed>,
         mut orders: mpsc::UnboundedReceiver<Order>,
     ) {
-        let mut parser = Processor::new();
-        let ended = match pty::run(&begin, &allowed) {
-            Ok(running) => running.follow(&self, &mut parser, &mut orders).await,
-            Err(error) => {
-                let code = if matches!(error, ServiceError::Denied { .. }) {
-                    126
-                } else {
-                    127
-                };
-                self.show(&mut parser, format!("\x1b[31m{error}\x1b[0m").as_bytes());
-                Some(code)
+        match pty::run(&begin, &allowed) {
+            Ok(running) => {
+                let mut parser = Processor::new();
+                let ended = running.follow(&self, &mut parser, &mut orders).await;
+                self.session.told().ended = ended;
+                self.tell();
             }
-        };
-        self.session.told().ended = ended;
-        self.tell();
+            Err(error) => self.fail(&error),
+        }
     }
 
-    fn show(&self, parser: &mut Processor, text: &[u8]) {
-        parser.advance(&mut *self.session.screen.lock(), text);
+    fn fail(&self, error: &ServiceError) {
+        let code = if matches!(error, ServiceError::Denied { .. }) {
+            126
+        } else {
+            127
+        };
+        Processor::new().advance(
+            &mut *self.session.screen.lock(),
+            format!("\x1b[31m{error}\x1b[0m").as_bytes(),
+        );
+        self.session.told().ended = Some(code);
+        self.tell();
     }
 
     /// Has the view look.
@@ -217,4 +241,30 @@ impl Attended {
         self.session.fresh.store(true, Ordering::Release);
         self.wake.view();
     }
+}
+
+#[cfg(all(test, not(unix)))]
+#[tokio::test]
+async fn unsupported_terminal_reports_exit_without_a_child() {
+    use byard_core::relay::{WakeHub, WakeSlot};
+
+    let hub = Arc::new(WakeHub::standalone());
+    let slot = Arc::new(WakeSlot::new());
+    let begin = Begin {
+        size: Size {
+            columns: 120,
+            lines: 8,
+            cell: (8.0, 16.0),
+        },
+        scrollback: 0,
+        palette: Palette::default(),
+    };
+    let live = Live::start(
+        begin,
+        &Arc::new(Allowed {}),
+        &Handle::current(),
+        hub.wake_for(&slot),
+    );
+    assert_eq!(live.session.told().ended, Some(127));
+    assert!(live.session.text().contains("TerminalView"));
 }

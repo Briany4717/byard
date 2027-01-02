@@ -19,12 +19,11 @@ use byard_core::{SharedClipboard, Wake};
 use byard_project::desktop::DesktopConfig;
 use byard_project::extension::Setup;
 
+#[cfg(unix)]
 use crate::processes::allow::Programs;
 
 mod colors;
 mod keys;
-#[cfg(not(unix))]
-mod nowhere;
 #[cfg(unix)]
 mod pty;
 mod screen;
@@ -40,8 +39,10 @@ use session::{Begin, Live, Program};
 
 /// What a terminal may run, which the app's views find as they mount.
 pub(crate) struct Allowed {
+    #[cfg(unix)]
     programs: Programs,
     /// Where a directory that says no place of its own is taken from.
+    #[cfg(unix)]
     project: std::path::PathBuf,
 }
 
@@ -49,8 +50,12 @@ pub(crate) struct Allowed {
 /// its manifest lets `Processes` start.
 pub(crate) fn bring(config: &DesktopConfig, setup: &mut Setup<'_>) {
     byard_core::render::registry::register::<TerminalView>();
+    #[cfg(not(unix))]
+    let _ = config;
     setup.share(Arc::new(Allowed {
+        #[cfg(unix)]
         programs: Programs::new(&config.programs, setup.project),
+        #[cfg(unix)]
         project: setup.project.into(),
     }));
 }
@@ -76,11 +81,13 @@ impl Size {
         }
     }
 
+    #[cfg(unix)]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn width(self) -> u16 {
         (f32::from(self.columns) * self.cell.0) as u16
     }
 
+    #[cfg(unix)]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn height(self) -> u16 {
         (f32::from(self.lines) * self.cell.1) as u16
@@ -536,6 +543,7 @@ impl TerminalView {
             cwd: String::from(self.cwd.as_str()),
         });
         let begin = Begin {
+            #[cfg(unix)]
             program: Arc::clone(&self.running),
             scrollback: self.scrollback,
             size,

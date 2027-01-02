@@ -1,0 +1,1013 @@
+// The apps that work the computer: programs, a terminal, the monitor, captures and
+// passwords.
+
+// ── Programs ──
+
+type Pack = { name: Str, version: Str, said: Str, have: Bool }
+
+store Shelf { query: Str = "", mine: Bool = false, terminal: Str = "" }
+
+// Two lines of `pacman -Ss` say one package: "extra/name 1.2 [installed]", and what it is.
+fn packsIn(said: Str) -> List<Pack> => {
+    let lines = said.split("\n").filter(l => l.trim() != "")
+    let pairs = 0..lines.len / 2
+    pairs.map(i => {
+        name: (lines[i * 2].split(" ").first() ?? "").split("/").last() ?? "",
+        version: lines[i * 2].split(" ").get(1) ?? "",
+        said: lines[i * 2 + 1].trim(),
+        have: lines[i * 2].contains("[installed") || lines[i * 2].contains("[instalado"),
+    })
+}
+
+// What opens `words` in a terminal, in the way each one asks for it.
+fn inTerminal(terminal: Str, words: List<Str>) -> List<Str> => match terminal {
+    "kitty" => ["kitty"] + words
+    "foot" => ["foot"] + words
+    "wezterm" => ["wezterm", "start", "--"] + words
+    else => [terminal, "-e"] + words
+}
+
+let terminals = ["kitty", "ghostty", "foot", "alacritty", "wezterm", "konsole"]
+
+// Asks once which of the terminals there is.
+View TerminalFinder() {
+    inject Shelf as shelf
+    inject Processes as processes
+
+    on mount => processes.run(["which"] + terminals) ok r =>
+        shelf.terminal = (r.stdout.split("\n").first() ?? "").split("/").last() ?? ""
+    Box #[width: 0, height: 0]
+}
+
+View Programs() {
+    inject Theme as t
+    inject Tint as tint
+    inject Here as here
+    inject Desk as desk
+    inject Shelf as shelf
+    inject Processes as processes
+    var found: List<Pack> = []
+    var mine: List<Pack> = []
+    var due = 0
+    var problem = ""
+    var busy = false
+
+    let asked = shelf.query.trim()
+    let shown = shelf.mine
+        ? mine.filter(p => p.name.contains(asked.toLower()))
+        : found
+    let many = lanes(here.full, here.wide, 560.0)
+    let each = (shown.len.min(60) * 1.0 / many).ceil().max(1)
+    let search = () => {
+        if shelf.mine || asked.len < 2 {
+            busy = false
+        } else {
+            busy = true
+            latest processes.run(
+                ["pacman", "-Ss", "--color", "never", asked],
+                { env: ["LC_ALL": "C"] },
+            )
+                ok r => {
+                    busy = false
+                    let all = packsIn(r.stdout)
+                    let word = asked.toLower()
+                    found = all.filter(p => p.name == word)
+                        + all.filter(p => p.name != word && p.name.startsWith(word))
+                        + all.filter(p => !p.name.startsWith(word))
+                }
+                err said => {
+                    busy = false
+                    problem = said.message
+                }
+        }
+    }
+    let list = () => processes.run(["pacman", "-Qe"]) ok r => mine = r.stdout
+    .split("\n")
+    .filter(l => l != "")
+    .map(l => {
+        name: l.split(" ").first() ?? "",
+        version: l.split(" ").get(1) ?? "",
+        said: "",
+        have: true,
+    })
+    let inside = (words: List<Str>) => {
+        if shelf.terminal == "" {
+            desk.said = "There is no terminal to ask you in"
+        } else {
+            processes.launch(inTerminal(shelf.terminal, words)) err said => desk.said = said.message
+        }
+    }
+
+    on mount => list()
+    on mount => processes.run(["checkupdates"])
+        ok r => due = r.stdout.split("\n").filter(l => l != "").len
+    on change(asked, shelf.mine) => search()
+    Title(
+        name: shelf.mine ? "Yours" : "Programs",
+        sub: busy ? "Looking" : due > 0 ? "{due} to update" : "",
+    )
+    Rolling(back: "{asked} {shelf.mine}") {
+        when problem != "" { Hint(icon: "warning", said: problem, bad: true) }
+        when due > 0 && asked == "" {
+            Piece(
+                h: 132.0,
+                r: 44.0,
+                w: here.wide,
+                pad: 26.0,
+                still: true,
+                fill: tint.tone ?? t.tone2,
+                label: "{due} to update",
+            ) {
+                Text("{due}") #[typo: t.digits, color: t.ink100]
+                Column #[grow: 1, basis: 0, min_width: 0, ml: 10, gap: 2] {
+                    Text(due == 1 ? "program to update" : "programs to update") #[
+                        typo: t.actionLg,
+                        color: t.ink100,
+                        max_lines: 1,
+                    ]
+                    Text("pacman asks for your password in {shelf.terminal == "" ? "a terminal" : shelf.terminal}")
+                        #[typo: t.chip, color: t.ink200, max_lines: 1]
+                }
+                Do(name: "Update", key: "u", on_tap: { inside(["sudo", "pacman", "-Syu"]) })
+            }
+        }
+        when !shelf.mine && asked.len < 2 {
+            Blank(
+                art: "programs",
+                said: "What do you need?",
+                sub: "Write it at the top to look in the repositories of pacman",
+            )
+        } else when !busy && shown.len == 0 {
+            Hint(icon: "package", said: "Nothing is called that")
+        }
+        Columns {
+            for c in 0..many {
+                Lane(n: many) {
+                    for i, p in shown.take(60).slice(c * each, (c + 1) * each) key p.name {
+                        Line(
+                            lead: { Initial(name: p.name) },
+                            name: p.name,
+                            sub: p.said == "" ? p.version : p.said,
+                            turn: i.min(12),
+                            todo: p.have ? "Remove" : "Install",
+                            on_do: {
+                                inside(
+                                    p.have
+                                        ? ["sudo", "pacman", "-Rs", "--", p.name]
+                                        : ["sudo", "pacman", "-S", "--", p.name],
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+View ProgramsTop() {
+    inject Shelf as shelf
+
+    Ask(
+        text: shelf.query,
+        hint: "Find a program",
+        w: 210.0,
+        on_type: {|now| shelf.query = now },
+    )
+    Word(name: "All", on: !shelf.mine, on_tap: { shelf.mine = false })
+    Word(name: "Yours", on: shelf.mine, on_tap: { shelf.mine = true })
+}
+
+// ── Terminal ──
+//
+// What is written runs in `sh`, and each answer is a piece. A program that draws the whole
+// terminal needs a real one, and its button opens it here.
+
+type Turn = { id: Int, dir: Str, line: Str, out: List<Str>, code: Int?, on: Bool }
+
+store Shell {
+    dir: Str = "~",
+    turns: List<Turn> = [],
+    next: Int = 1,
+    past: List<Str> = [],
+}
+
+// It is put after the output, before the directory the line ended in.
+let endMark = "--refraction-shell-end--"
+
+View Terminal() {
+    inject Shell as shell
+    inject Place as place
+
+    Title(name: "Terminal", sub: shorter(shell.dir, place.root))
+    Rolling(back: "{shell.next}") {
+        when shell.turns.len == 0 {
+            Blank(
+                art: "terminal",
+                said: "Ready",
+                sub: "What you write below runs in {shorter(shell.dir, place.root)}",
+            )
+        }
+        Group(gap: 10.0) {
+            for turn in shell.turns.reverse() key turn.id { Answer(turn: turn) }
+        }
+    }
+}
+
+// A path with `~` for the home directory.
+fn shorter(path: Str, root: Str) -> Str =>
+    root != "" && path.startsWith(root) ? "~{path.slice(root.len)}" : path
+
+private View Answer(turn: Turn) {
+    inject Theme as t
+    inject Here as here
+    inject Shell as shell
+    inject Desk as desk
+    inject Place as place
+    inject Processes as processes
+
+    let shown = turn.out.slice((turn.out.len - 200).max(0), turn.out.len)
+
+    when turn.on { Runner(turn: turn) }
+    Piece(
+        h: 58.0 + (shown.len == 0 ? 0.0 : shown.len * 21.0 + 14.0),
+        r: 28.0,
+        w: here.wide,
+        pad: 19.0,
+        stack: true,
+        still: true,
+        fill: night,
+        label: turn.line,
+    ) {
+        Row #[height: 20, gap: 10, align: center, shrink: 0] {
+            Text(called(shorter(turn.dir, place.root))) #[
+                typo: t.mono,
+                color: 0xFF7CC4FF,
+                wrap: false,
+            ]
+            Glyph(
+                name: "chevron-right",
+                size: 15.0,
+                color: (turn.on || (turn.code ?? 0) == 0) ? 0xFF4BE38A : 0xFFFF8A7D,
+            )
+            Text(turn.line) #[
+                typo: t.mono,
+                color: 0xFFEEF2F7,
+                max_lines: 1,
+                grow: 1,
+                basis: 0,
+                min_width: 0,
+            ]
+            when turn.on {
+                Small(name: "Stop", on_tap: {
+                    shell.turns = shell.turns.map(x => x.id == turn.id ? { ..x, on: false } : x)
+                })
+            } else {
+                when (turn.code ?? 0) != 0 {
+                    Text("ended in {turn.code ?? 0}") #[
+                        typo: t.mono,
+                        color: 0xFFFF8A7D,
+                        wrap: false,
+                    ]
+                }
+                when shown.len > 0 {
+                    Small(name: "Copy", on_tap: {
+                        processes.run(["wl-copy"], { stdin: turn.out.join("\n") })
+                            ok r => desk.said = "Copied"
+                            err said => desk.said = said.message
+                    })
+                }
+            }
+        }
+        when shown.len > 0 {
+            Text(shown.join("\n")) #[typo: t.mono, color: 0xFFC3CCD8, wrap: false, mt: 12]
+        }
+    }
+}
+
+// The terminal is night in the light too, as terminals are.
+let night: Color = 0xFF10151C
+
+private View Small(name: Str, on_tap: Fn()) {
+    inject Theme as t
+    inject Keys as keys
+    inject Layer as layer
+
+    Box #[
+        height: 26,
+        radius: 13,
+        p: (0, 12),
+        my: -3,
+        shrink: 0,
+        align: center,
+        justify: center,
+        bg: 0x1FFFFFFF,
+        a11y_role: button,
+        a11y_label: name,
+        tap => on_tap(),
+    ] as me {
+        on hover { bg: 0x33FFFFFF }
+        on pressed { scale: 0.95 with t.springForm }
+        on focus_visible { outline: 0xFF7CC4FF, outline_width: 2 }
+        when keys.on && keys.shown.contains(layer.name) {
+            Overlay #[modal: false] {
+                Box #[
+                    anchor_to: me,
+                    anchor_edge: below,
+                    anchor_align: center,
+                    anchor_gap: -13,
+                    interactive: false,
+                ] { Mark(word: name, key: "", quick: false, on_press: { on_tap() }) }
+            }
+        }
+        Text(name) #[typo: t.labelMd, color: 0xFFEEF2F7]
+    }
+}
+
+private View Runner(turn: Turn) {
+    inject Shell as shell
+    inject Processes as processes
+
+    let change = (to: Fn(Turn) -> Turn) => {
+        shell.turns = shell.turns.map(x => x.id == turn.id ? to(x) : x)
+    }
+
+    on mount => processes.lines(
+        ["sh", "-c", "{turn.line}\ncode=$?; printf '\\n%s%s %s\\n' '{endMark}' \"$code\" \"$PWD\""],
+        { cwd: turn.dir, env: ["TERM": "dumb", "NO_COLOR": "1"] },
+    )
+    each line => {
+        if line.startsWith(endMark) {
+            let said = line.slice(endMark.len)
+            let code = (said.split(" ").first() ?? "0").toInt() ?? 0
+            shell.dir = said.slice("{code} ".len)
+            change(
+                x => {
+                    ..x,
+                    code: code,
+                    on: false,
+                    out: (x.out.last() ?? "") == "" ? x.out.slice(0, x.out.len - 1) : x.out,
+                }
+            )
+        } else {
+            change(x => { ..x, out: x.out.push(line) })
+        }
+    }
+        err said => change(x => { ..x, on: false, code: 1, out: x.out.push(said.message) })
+    Box #[width: 0, height: 0]
+}
+
+View TerminalTop() {
+    inject Desk as desk
+    inject Shell as shell
+    inject Shelf as shelf
+    inject Processes as processes
+
+    Tool(
+        icon: "delete",
+        label: "Clear", key: "l",
+        off: shell.turns.len == 0,
+        on_tap: { shell.turns = shell.turns.filter(x => x.on) },
+    )
+    when shelf.terminal != "" {
+        Word(name: "Open {shelf.terminal}", on_tap: {
+            processes.launch(
+                [shelf.terminal],
+                { cwd: shell.dir },
+            ) err said => desk.said = said.message
+        })
+    }
+}
+
+View TerminalFoot() {
+    inject Theme as t
+    inject Shell as shell
+    inject Desk as desk
+    var text = ""
+    var at = 0
+    var held = false
+
+    let run = () => {
+        let line = text.trim()
+        if line != "" {
+            shell.turns = shell.turns.slice((shell.turns.len - 30).max(0), shell.turns.len).push(
+                { id: shell.next, dir: shell.dir, line: line, out: [], code: none, on: true },
+            )
+            shell.past = shell.past.filter(x => x != line).push(line)
+            shell.next = shell.next + 1
+            at = 0
+            text = ""
+        }
+    }
+    let back = (by: Int) => {
+        at = (at + by).max(0).min(shell.past.len)
+        text = at == 0 ? "" : shell.past[shell.past.len - at]
+    }
+
+    on mount => held = true
+    Glyph(name: "chevron-right")
+    TextField #[
+        bind: text,
+        placeholder: "Write a line",
+        placeholder_color: t.ink300,
+        a11y_label: "A line for the terminal",
+        focused: held,
+        width: 380,
+        height: 38,
+        mx: 6,
+        radius: 19,
+        p: (0, 16),
+        bg: t.paper200,
+        indicator: none,
+        typo: t.mono,
+        color: t.ink100,
+        key_down(key) => {
+            if key == "ArrowUp" { back(1) }
+            if key == "ArrowDown" { back(-1) }
+            if key == "F11" {
+                let full = desk.bodies.any(b => b.id == "terminal" && b.full)
+                desk.bodies = spread(desk.bodies, "terminal", !full)
+            }
+        },
+        submit => run(),
+    ]
+    Do(name: "Run", on_tap: { run() })
+}
+
+// ── Monitor ──
+
+type Job = { pid: Str, name: Str, cpu: Float, mem: Float }
+
+store Watch {
+    by: Str = "cpu",
+    on: Str = "",
+    cpu: List<Float> = [],
+    mem: List<Float> = [],
+    gpu: List<Float> = [],
+    net: List<Float> = [],
+    used: Str = "",
+    jobs: List<Job> = [],
+}
+
+fn withLast(list: List<Float>, v: Float) -> List<Float> =>
+    list.slice((list.len - 39).max(0), list.len).push(v)
+
+// A line of /proc/meminfo, in kB.
+fn sizeOf(lines: List<Str>, name: Str) -> Float => {
+    let words = (lines.find(l => l.startsWith(name)) ?? "").split(" ").filter(w => w != "")
+    words.get(1)?.toFloat() ?? 0.0
+}
+
+// The second answer of `top`: the first counts from when the computer started.
+fn jobsIn(said: Str) -> List<Job> => {
+    let list = said.split("PID USER").last() ?? ""
+    list
+    .split("\n")
+    .slice(1, 1000)
+    .map(l => l.split(" ").filter(w => w != ""))
+    .filter(w => w.len > 11)
+    .map(w => {
+        pid: w[0],
+        name: w.slice(11, w.len).join(" "),
+        cpu: w[8].toFloat() ?? 0.0,
+        mem: w[9].toFloat() ?? 0.0,
+    })
+    .filter(j => j.cpu + j.mem > 0.0)
+}
+
+View Monitor() {
+    inject Theme as t
+    inject Tint as tint
+    inject Here as here
+    inject Look as look
+    inject Watch as watch
+    inject Processes as processes
+    var idle = 0.0
+    var all = 0.0
+    var bytes = 0.0
+    var hasGpu = true
+
+    let ask = () => {
+        processes.run(["cat", "/proc/stat", "/proc/meminfo", "/proc/net/dev"]) ok r => {
+            let lines = r.stdout.split("\n")
+            let cpu = (lines.first() ?? "").split(" ").filter(w => w != "").slice(1, 9).map(
+                w => w.toFloat() ?? 0.0,
+            )
+            let sum = cpu.reduce(0.0, (a, v) => a + v)
+            let rest = (cpu.get(3) ?? 0.0) + (cpu.get(4) ?? 0.0)
+            if all > 0.0 && sum > all {
+                watch.cpu = withLast(watch.cpu, 1.0 - (rest - idle) / (sum - all))
+            }
+            idle = rest
+            all = sum
+            let total = sizeOf(lines, "MemTotal:").max(1.0)
+            let used = total - sizeOf(lines, "MemAvailable:")
+            watch.mem = withLast(watch.mem, used / total)
+            watch.used = "{used / 1048576.0:.1} GB"
+            let got = lines.filter(
+                l => l.contains(":")
+                    && !l.contains("lo:")
+                    && l.split(" ").filter(w => w != "").len > 15
+            ).reduce(
+                0.0,
+                (a, l) => {
+                    let w = (l.split(":").last() ?? "").split(" ").filter(w => w != "")
+                    a + (w.get(0)?.toFloat() ?? 0.0) + (w.get(8)?.toFloat() ?? 0.0)
+                },
+            )
+            if bytes > 0.0 { watch.net = withLast(watch.net, ((got - bytes) / 2.0).max(0.0)) }
+            bytes = got
+        }
+        if hasGpu {
+            processes.run(
+                ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
+            )
+                ok r => {
+                    if r.code == 0 {
+                        watch.gpu = withLast(
+                            watch.gpu,
+                            (r.stdout.trim().split("\n").first()?.toFloat() ?? 0.0) / 100.0,
+                        )
+                    } else {
+                        hasGpu = false
+                    }
+                }
+                err said => hasGpu = false
+        }
+        processes.run(["top", "-b", "-n", "2", "-d", "0.8", "-w", "200"], { env: ["LC_ALL": "C"] })
+            ok r => watch.jobs = jobsIn(r.stdout)
+    }
+    let across = here.full ? (watch.gpu.len > 0 ? 4 : 3) : here.wide > 440.0 ? 2 : 1
+    let w = (here.wide - 10.0 * look.gap * (across - 1)) / across
+    let many = lanes(here.full, here.wide, 620.0)
+    let share = (job: Job) => watch.by == "cpu" ? job.cpu : job.mem
+    let jobs = watch.jobs.sortBy(j => 0.0 - share(j)).take(here.full ? 14 * many : 14)
+    let each = (jobs.len * 1.0 / many).ceil().max(1)
+    let most = watch.net.reduce(1000.0, (a, v) => a.max(v))
+
+    on mount => ask()
+    every 2s => { ask() }
+    Title(name: "Monitor", sub: watch.by == "cpu" ? "By processor" : "By memory")
+    Rolling(gap: 10.0) {
+        Group(flow: true, gap: 10.0) {
+            Graph(
+                name: "Processor",
+                said: "{((watch.cpu.last() ?? 0.0) * 100).round()}%",
+                hue: 1,
+                now: watch.cpu.last() ?? 0.0,
+                list: watch.cpu,
+                w: w,
+            )
+            Graph(
+                name: "Memory",
+                said: watch.used,
+                hue: 5,
+                now: watch.mem.last() ?? 0.0,
+                list: watch.mem,
+                w: w,
+            )
+            when watch.gpu.len > 0 {
+                Graph(
+                    name: "Graphics",
+                    said: "{((watch.gpu.last() ?? 0.0) * 100).round()}%",
+                    hue: 2,
+                    now: watch.gpu.last() ?? 0.0,
+                    list: watch.gpu,
+                    w: w,
+                )
+            }
+            Graph(
+                name: "Network",
+                said: "{weight((watch.net.last() ?? 0.0).round())}/s",
+                hue: 3,
+                now: (watch.net.last() ?? 0.0) / most,
+                list: watch.net.map(v => v / most),
+                w: w,
+            )
+        }
+        Columns {
+            for c in 0..many { Lane(n: many) {
+                for job in jobs.slice(c * each, (c + 1) * each) key job.pid {
+                    JobRow(job: job, most: share(jobs[0]))
+                }
+            } }
+        }
+    }
+}
+
+// A program that is running. Pressing it chooses it.
+private View JobRow(job: Job, most: Float) {
+    inject Theme as t
+    inject Tint as tint
+    inject Here as here
+    inject Watch as watch
+
+    let share = watch.by == "cpu" ? job.cpu : job.mem
+
+    Piece(
+        h: 50.0,
+        r: 26.0,
+        w: here.wide,
+        pad: 10.0,
+        on: watch.on == job.pid,
+        label: job.name,
+        on_tap: { watch.on = watch.on == job.pid ? "" : job.pid },
+    ) {
+        Initial(name: job.name, size: 30.0)
+        Text(job.name) #[
+            typo: t.action,
+            color: t.ink100,
+            max_lines: 1,
+            grow: 1,
+            basis: 0,
+            min_width: 0,
+        ]
+        // Beside the busiest of them.
+        Box #[width: 90, height: 6, radius: 3, bg: t.paper200, shrink: 0] {
+            Box #[
+                width: (share / most.max(0.1) * 90.0).max(6.0).min(90.0),
+                height: 6,
+                radius: 3,
+                bg: tint.main ?? t.light1,
+            ]
+        }
+        Text("{job.cpu:.1}%") #[
+            typo: t.chip,
+            color: watch.by == "cpu" ? t.ink100 : t.ink200,
+            width: 58,
+            align: end,
+        ]
+        Text("{job.mem:.1}% mem") #[
+            typo: t.chip,
+            color: watch.by == "mem" ? t.ink100 : t.ink200,
+            width: 84,
+            align: end,
+            mr: 8,
+        ]
+    }
+}
+
+// How much of something there is, and its last moments under it.
+View Graph(name: Str, said: Str, hue: Int, now: Float, list: List<Float>, w: Float) {
+    Lit(hue: hue) { Gauge(name: name, said: said, now: now, list: list, w: w) }
+}
+
+private View Gauge(name: Str, said: Str, now: Float, list: List<Float>, w: Float) {
+    inject Theme as t
+    inject Tint as tint
+    inject Look as look
+
+    let step = w / 39.0
+    let from = w - (list.len - 1).max(0) * step
+    let y = (v: Float) => 152.0 - v.max(0.0).min(1.0) * 46.0
+
+    Piece(h: 158.0, r: 38.0, w: w, still: true, label: "{name}, {said}") {
+        Clip #[rrect: 38.0 * look.round, width: w, height: 158] {
+            ZStack #[width: w, height: 158, alignment: top_start] {
+                Canvas #[width: w, height: 158] {
+                    when list.len > 1 {
+                        path(fill: tint.tone ?? t.tone1) {
+                            move(from, 158)
+                            for i, v in list { line(from + i * step, y(v)) }
+                            line(w, 158)
+                            close()
+                        }
+                        path(stroke: tint.main ?? t.light1, stroke_width: 2.5, join: round) {
+                            move(from, y(list[0]))
+                            for i, v in list { line(from + i * step, y(v)) }
+                        }
+                    }
+                }
+                Row #[p: (16, 18), gap: 14, align: center] {
+                    Ring(value: now, size: 64.0, thick: 9.0, label: "{name}, {said}") {
+                        Text("{(now.min(1.0) * 100).round()}") #[typo: t.action, color: t.ink100]
+                    }
+                    Column {
+                        Text(said) #[typo: t.headlineSm, color: t.ink100, wrap: false]
+                        Text(name) #[typo: t.chip, color: t.ink200]
+                    }
+                }
+            }
+        }
+    }
+}
+
+View MonitorTop() {
+    inject Watch as watch
+
+    Word(name: "By processor", on: watch.by == "cpu", on_tap: { watch.by = "cpu" })
+    Word(name: "By memory", on: watch.by == "mem", on_tap: { watch.by = "mem" })
+}
+
+View MonitorFoot() {
+    inject Desk as desk
+    inject Watch as watch
+    inject Processes as processes
+
+    let job: Job? = watch.jobs.find(j => j.pid == watch.on)
+
+    Say(said: job?.name ?? "It has ended", strong: true)
+    Do(name: "End it", key: "k", on_tap: {
+        let name = job?.name ?? ""
+        processes.run(["kill", "--", watch.on])
+            ok r => { desk.said = r.code == 0 ? "{name} was asked to end" : r.stderr.trim() }
+            err said => desk.said = said.message
+        watch.on = ""
+    })
+    Tool(icon: "close", label: "None of them", on_tap: { watch.on = "" })
+}
+
+// ── Captures ──
+
+store Shot {
+    mode: Str = "part",
+    wait: Bool = false,
+    busy: Bool = false,
+    last: Str = "",
+    screen: Str = "",
+}
+
+View Capture() {
+    inject Theme as t
+    inject Here as here
+    inject Shot as shot
+    inject Look as look
+    inject Place as place
+    var list: List<Entry> = []
+
+    let kept = list.filter(e => isPicture(e.name)).sortBy(e => e.name).reverse().take(
+        here.full ? 24 : 9
+    )
+    let across = ((here.wide + 12.0) / (here.full ? 270.0 : 180.0)).floor().max(2)
+    let w = (here.wide - 12.0 * look.gap * (across - 1)) / across
+
+    Listing(path: "~/Pictures/Screenshots", on_list: {|now| list = now })
+    Title(name: "Capture")
+    Rolling(gap: 12.0) {
+        Group(flow: true) {
+            for one in [
+                { id: "part", name: "A part" },
+                { id: "screen", name: "This screen" },
+                { id: "all", name: "Every screen" },
+            ] {
+                Piece(
+                    h: here.full ? 190.0 : 142.0,
+                    r: here.full ? 46.0 : 36.0,
+                    w: (here.wide - 16.0 * look.gap) / 3.0,
+                    stack: true,
+                    on: shot.mode == one.id,
+                    label: one.name,
+                    on_tap: { shot.mode = one.id },
+                ) {
+                    Column #[grow: 1, align: center, justify: center, gap: 12] {
+                        Screens(mode: one.id, on: shot.mode == one.id)
+                        Text(one.name) #[typo: t.action, color: t.ink100]
+                    }
+                }
+            }
+        }
+        Line(
+            icon: "timer",
+            name: "Wait 3 seconds",
+            sub: "To open a menu first",
+            knob: shot.wait,
+            on_tap: { shot.wait = !shot.wait },
+        )
+        Group(flow: true, gap: 12.0) {
+            for i, e in kept key e.id {
+                Picture(
+                    src: "{place.root}/Pictures/Screenshots/{e.name}",
+                    w: w,
+                    h: w / 1.6,
+                    label: e.name,
+                    turn: i,
+                    on_tap: { place.asked = "~/Pictures/Screenshots" },
+                )
+            }
+        }
+    }
+}
+
+// What each way takes, lit on two screens beside each other.
+private View Screens(mode: Str, on: Bool) {
+    inject Theme as t
+    inject Tint as tint
+
+    let light = tint.main ?? t.light5
+    let quiet = on ? t.paper000 : t.surface3
+
+    Canvas #[width: 104, height: 58] {
+        rect(x: 1, y: 1, w: 62, h: 42, radius: 9, fill: mode == "part" ? quiet : light)
+        rect(x: 69, y: 11, w: 34, h: 32, radius: 8, fill: mode == "all" ? light : quiet)
+        rect(x: 24, y: 48, w: 16, h: 6, radius: 3, fill: quiet)
+        rect(x: 78, y: 48, w: 16, h: 6, radius: 3, fill: quiet)
+        when mode == "part" {
+            rect(x: 16, y: 10, w: 34, h: 24, radius: 5, fill: light)
+        }
+    }
+}
+
+// The app is put away while the picture is taken, so it lives out of it.
+View Shutter() {
+    inject Shot as shot
+
+    for mode in shot.busy ? [shot.mode] : [] key mode { Shooting(mode: mode) }
+}
+
+private View Shooting(mode: Str) {
+    inject Shot as shot
+    inject Desk as desk
+    inject Processes as processes
+
+    let widthOf = (name: Str) => (screens.find(s => s.name == name)?.width ?? 1600) * 1.0
+    let finish = (said: Str) => {
+        shot.busy = false
+        desk.said = said
+        desk.bodies = opened(desk.bodies, desk.lay, "shot", shot.screen, widthOf(shot.screen), none)
+    }
+    let keep = (words: List<Str>) => {
+        let name = "{now().replace(":", "-").replace("T", " ")}.png"
+        processes.run(["grim"] + words + ["./{name}"], { cwd: "~/Pictures/Screenshots" })
+            ok r => {
+                if r.code == 0 {
+                    processes.run(
+                        ["sh", "-c", "wl-copy --type image/png < \"$1\"", "sh", "./{name}"],
+                        { cwd: "~/Pictures/Screenshots" },
+                    )
+                }
+                finish(r.code == 0 ? "Kept in Screenshots, and copied" : r.stderr.trim())
+            }
+            err said => finish(said.message)
+    }
+    let take = () => {
+        match mode {
+            "part" => processes.run(["slurp"])
+                ok r => {
+                    if r.code
+                        == 0 { keep(["-g", r.stdout.trim()]) } else {
+                            finish("Nothing was captured")
+                        }
+                }
+                err said => finish(said.message)
+            "screen" => keep(["-o", shot.screen])
+            else => keep([])
+        }
+    }
+
+    on mount => processes.run(["mkdir", "-p", "Pictures/Screenshots"], { cwd: "~" })
+    // Time for the pieces to go back into the bar.
+    after(shot.wait ? 3000 : 700) * 1ms => take()
+    Box #[width: 0, height: 0]
+}
+
+View CaptureFoot() {
+    inject Shot as shot
+    inject Desk as desk
+
+    Round(icon: "camera", label: "Take it", key: "p", on_tap: {
+        shot.screen = desk.bodies.find(b => b.id == "shot")?.screen ?? ""
+        shot.busy = true
+        desk.bodies = without(desk.bodies, "shot")
+    })
+    Say(said: shot.wait ? "In 3 seconds" : "Kept in Pictures/Screenshots")
+}
+
+// ── Passwords ──
+//
+// They are those of `pass`, which keeps each one in a file that only your key opens. None
+// is read or shown here: `pass` copies the one that is asked for, and takes it back from
+// the clipboard after 45 seconds.
+
+store Ring { query: Str = "", size: Int = 20 }
+
+View Passwords() {
+    inject Theme as t
+    inject Tint as tint
+    inject Here as here
+    inject Desk as desk
+    inject Ring as ring
+    inject Processes as processes
+    var names: List<Str> = []
+    var ready = false
+    var made = ""
+
+    let asked = ring.query.trim().toLower()
+    let shown = names.filter(n => n.toLower().contains(asked))
+    let make = () => processes.run(
+        [
+            "sh", "-c", "tr -dc 'A-Za-z0-9!#%+:=?@_' < /dev/urandom | head -c \"$1\"", "sh",
+            "{ring.size}",
+        ],
+    )
+        ok r => made = r.stdout
+
+    on mount => processes.run(
+        ["find", ".password-store", "-name", "*.gpg", "-printf", "%P\n"],
+        { cwd: "~" },
+    )
+        ok r => {
+            names = r.stdout.split("\n").filter(l => l != "").map(l => l.slice(
+                0,
+                l.len - 4,
+            )).sortBy(
+                l => l.toLower()
+            )
+            ready = true
+        }
+        err said => ready = true
+    on mount => make()
+    on change(ring.size) => make()
+    Title(name: "Passwords", sub: names.len > 0 ? "{names.len}" : "")
+    Rolling(back: asked) {
+        when ready && names.len == 0 {
+            Blank(
+                art: "keys",
+                said: "No passwords yet",
+                sub: "They are the ones of pass, and it has none in this computer",
+            )
+        }
+        Halves(
+            first: 0.56,
+            one: {
+                Group(joined: true) {
+                    for i, name in shown.take(60) key name {
+                        Line(
+                            lead: { Initial(name: name.split("/").last() ?? name) },
+                            name: name.split("/").last() ?? name,
+                            sub: name.contains("/")
+                                ? name.split("/").take(name.split("/").len - 1).join("/")
+                                : "",
+                            turn: i.min(12),
+                            todo: "Copy",
+                            on_do: {
+                                processes.run(["pass", "-c", "--", name])
+                                    ok r => desk.said = r.code == 0
+                                    ? "Copied for 45 seconds"
+                                    : r.stderr.trim().split("\n").last() ?? "It did not open"
+                                    err said => desk.said = said.message
+                            },
+                        )
+                    }
+                }
+            },
+            two: { NewOne(made: made, on_make: { make() }) },
+        )
+    }
+}
+
+// A password nobody has used, as long as one wants.
+private View NewOne(made: Str, on_make: Fn()) {
+    inject Theme as t
+    inject Tint as tint
+    inject Here as here
+    inject Desk as desk
+    inject Ring as ring
+    inject Processes as processes
+
+    Piece(
+        h: 172.0,
+        r: 44.0,
+        w: here.wide,
+        pad: 24.0,
+        stack: true,
+        still: true,
+        fill: tint.tone ?? t.tone3,
+        label: "A new one",
+    ) {
+        Text("A new one") #[typo: t.chip, color: t.ink200, mt: 20]
+        // The figures and the signs apart from the letters, so it can be told.
+        Row #[height: 44, align: center, wrap: false] {
+            for k in made.split("").filter(k => k != "") {
+                Text(k) #[
+                    typo: t.mono,
+                    size: made.len > 30 ? 15 : made.len > 22 ? 18 : 22,
+                    color: "0123456789".contains(k)
+                        ? t.glowText1
+                        : "!#%+:=?@_".contains(k)
+                        ? t.glowText4
+                        : t.ink100,
+                ]
+            }
+        }
+        Row #[align: center, gap: 8, height: 50] {
+            Text("{ring.size} long") #[typo: t.action, color: t.ink100, width: 62]
+            Track(
+                value: (ring.size - 8) / 40.0,
+                label: "How long",
+                on_move: {|to| ring.size = (8 + to * 40.0).round() },
+            )
+            Tool(icon: "refresh", label: "Another", key: "r", on_tap: { on_make() })
+            Do(name: "Copy", label: "Copy the new one", on_tap: {
+                processes.run(["wl-copy"], { stdin: made })
+                    ok r => desk.said = "Copied"
+                    err said => desk.said = said.message
+            })
+        }
+    }
+}
+
+View PasswordsTop() {
+    inject Ring as ring
+
+    Ask(text: ring.query, hint: "Find one", key: "f", w: 200.0, on_type: {|now| ring.query = now })
+}

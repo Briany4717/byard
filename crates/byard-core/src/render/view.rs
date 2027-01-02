@@ -193,6 +193,7 @@ impl Handled {
 pub struct EventCtx {
     cursor: Option<crate::platform::CursorIcon>,
     raised: Vec<Raised>,
+    captured: bool,
 }
 
 /// An event a view raised for its element to handle, `title(t) => …`.
@@ -211,6 +212,7 @@ impl EventCtx {
         Self {
             cursor: None,
             raised: Vec::new(),
+            captured: false,
         }
     }
 
@@ -224,6 +226,24 @@ impl EventCtx {
     #[must_use]
     pub fn take_raised(&mut self) -> Vec<Raised> {
         std::mem::take(&mut self.raised)
+    }
+
+    /// Keeps the pointer that was pressed for this view until it is let go:
+    /// its moves and its release come here wherever it is, over another
+    /// element or out of the window, and nowhere else. `local` is measured
+    /// from the view's corner as always, so it can be under zero or over the
+    /// view's size.
+    ///
+    /// Asked for from a `PointerDown`, it is what a drag that may leave the
+    /// view needs. Without it the events go to whatever is under the pointer.
+    pub fn capture_pointer(&mut self) {
+        self.captured = true;
+    }
+
+    /// Whether the view asked for the pointer during `on_event`.
+    #[must_use]
+    pub const fn is_pointer_captured(&self) -> bool {
+        self.captured
     }
 
     /// Requests the pointer cursor shape while the pointer is over this view
@@ -286,6 +306,16 @@ pub trait NativeProps {
     /// `focusable` when the view declares one, and a view with no such prop
     /// overrides this in its `impl NativeProps`.
     fn focusable(&self) -> bool {
+        false
+    }
+
+    /// Whether this view takes the keys no element has the focus for.
+    ///
+    /// They come as they do to a focused view, and what it does not handle
+    /// goes on to the program's shortcuts. It is for a view that is the
+    /// keyboard's place while nothing else is, as a game's or another
+    /// program's window. Of several, the one drawn last has them.
+    fn takes_loose_keys(&self) -> bool {
         false
     }
 }
@@ -413,9 +443,15 @@ pub trait NativeView: NativeProps + 'static {
     /// obliged to say so. Declining routes the event on to whatever is behind
     /// the view, exactly as an intrinsic without a listener does.
     ///
-    /// Pointer events arrive by position. Key, text and input-method events
+    /// Pointer events arrive by position, and a `PointerExit` when the pointer
+    /// goes where the view is not offered it. Key, text and input-method events
     /// arrive only while the view has focus, which is what
-    /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c).
+    /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c), or while
+    /// nothing has it and the view [takes loose
+    /// keys](NativeProps::takes_loose_keys). A key with no name, a modifier by
+    /// itself or a dead key, has its [`physical`](Event::physical) and no
+    /// payload. `WindowFocus` comes the same way, so a view can let go of the
+    /// keys it was told are down.
     fn on_event(&mut self, event: &Event, layout: Layout, cx: &mut EventCtx) -> Handled {
         let _ = (event, layout, cx);
         Handled::No

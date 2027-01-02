@@ -624,7 +624,7 @@ impl Interpreter {
                         let hit_rect = scrolled_hit_rect(
                             crate::interp::intrinsics::inflate_hit_rect(self_rect, parent_rect),
                             scroll_shift,
-                            cull_clip,
+                            self.hit_viewport(cull_clip),
                         );
                         self.note_hit_bounds(elem_idx, self_rect, scroll_shift, cull_clip);
                         self.register_event_attrs(
@@ -1058,7 +1058,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(current_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_viewport(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, current_rect, scroll_shift, cull_clip);
 
@@ -1109,7 +1109,7 @@ impl Interpreter {
                         self.router.drag_region(scrolled_hit_rect(
                             current_rect,
                             scroll_shift,
-                            cull_clip,
+                            self.hit_viewport(cull_clip),
                         ));
                     }
 
@@ -1891,7 +1891,8 @@ impl Interpreter {
                     );
                 }
                 // `route_change` and any pointer handlers on the container.
-                let hit_rect = scrolled_hit_rect(nav_rect, scroll_shift, cull_clip);
+                let hit_rect =
+                    scrolled_hit_rect(nav_rect, scroll_shift, self.hit_viewport(cull_clip));
                 self.register_event_attrs(
                     &p.attrs,
                     hit_rect,
@@ -2166,25 +2167,6 @@ impl Interpreter {
                         rect.width,
                         rect.height,
                     );
-                    let native_cursor = self.native_cursors.get(*slot).copied().flatten();
-                    let through = paint_attrs.iter().any(|a| a.name.as_str() == "interactive")
-                        && self.eval_bool_prop(paint_attrs, "interactive") == Some(false);
-                    if through {
-                        self.router.enter_pass_through();
-                    }
-                    self.register_element_cursor(
-                        name.as_str(),
-                        paint_attrs,
-                        elem_idx,
-                        view_rect,
-                        scroll_shift,
-                        cull_clip,
-                        native_cursor,
-                    );
-                    if through {
-                        self.router.leave_pass_through();
-                    }
-                    self.env.truncate(env_base);
                     let mut raised = Vec::new();
                     if let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) {
                         if entry.wake_slot.take_dirty() {
@@ -2193,14 +2175,18 @@ impl Interpreter {
                         if self.surfaces.is_some() {
                             self.rendered_native_slots.push(*slot);
                         }
+                        // What is scrolled, moved or scaled round a view takes
+                        // it along, as it does an `Image`. What it draws can't
+                        // be turned.
+                        let drawn_at = inherited_transform.apply_point([rect.x, rect.y]);
                         let outcome = frame.render_native_in(
                             entry.id,
                             entry.view.as_mut(),
                             byard_core::render::Layout::new([
-                                rect.x,
-                                rect.y,
-                                rect.width,
-                                rect.height,
+                                drawn_at[0],
+                                drawn_at[1],
+                                rect.width * inherited_transform.scale[0],
+                                rect.height * inherited_transform.scale[1],
                             ]),
                             byard_core::render::NativeHost {
                                 measurer: Some(&*self.text_measurer),
@@ -2227,8 +2213,8 @@ impl Interpreter {
                             if elem_idx.is_some_and(|idx| self.router.is_focused(idx)) {
                                 frame.set_text_input(byard_core::frame::TextInputState {
                                     caret: byard_core::frame::Rect::new(
-                                        view_rect.x + area[0],
-                                        view_rect.y + area[1],
+                                        drawn_at[0] + area[0],
+                                        drawn_at[1] + area[1],
                                         area[2],
                                         area[3],
                                     ),
@@ -2242,7 +2228,33 @@ impl Interpreter {
                         if !outcome.calls.is_empty() {
                             self.native_call_owners.push((*slot, outcome.calls));
                         }
+                        if let Some(icon) = outcome.cursor
+                            && let Some(kept) = self.native_cursors.get_mut(*slot)
+                        {
+                            *kept = Some(icon);
+                        }
                     }
+
+                    // After it drew, which may have said another cursor.
+                    let native_cursor = self.native_cursors.get(*slot).copied().flatten();
+                    let through = paint_attrs.iter().any(|a| a.name.as_str() == "interactive")
+                        && self.eval_bool_prop(paint_attrs, "interactive") == Some(false);
+                    if through {
+                        self.router.enter_pass_through();
+                    }
+                    self.register_element_cursor(
+                        name.as_str(),
+                        paint_attrs,
+                        elem_idx,
+                        view_rect,
+                        scroll_shift,
+                        cull_clip,
+                        native_cursor,
+                    );
+                    if through {
+                        self.router.leave_pass_through();
+                    }
+                    self.env.truncate(env_base);
                     if !raised.is_empty() {
                         self.env.restore(env_snapshot.as_ref());
                         self.queue_raised(attrs, raised);
@@ -2256,13 +2268,15 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_viewport(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
                     self.native_targets.push(NativeTarget {
                         slot: *slot,
                         elem: elem_idx,
                         rect: hit_rect,
+                        own: shifted_rect(view_rect, scroll_shift),
+                        frame: self.router.current_frame(),
                         drawn_at: self.router.handler_count(),
                     });
                     if self.access.on {
@@ -2573,7 +2587,7 @@ impl Interpreter {
                     let hit_rect = scrolled_hit_rect(
                         crate::interp::intrinsics::inflate_hit_rect(canvas_rect, parent_rect),
                         scroll_shift,
-                        cull_clip,
+                        self.hit_viewport(cull_clip),
                     );
                     self.note_hit_bounds(elem_idx, canvas_rect, scroll_shift, cull_clip);
                     // RFC-0016: an `on hover`/`on pressed` block with no handler
@@ -2755,12 +2769,15 @@ impl Interpreter {
         let blur = self
             .eval_float_prop(attrs, "blur")
             .map_or(0.0, |v| (v as f32).clamp(0.0, BLUR_MAX_RADIUS));
+        let refract = self
+            .eval_float_prop(attrs, "refract")
+            .map_or(0.0, |v| (v as f32).max(0.0));
         let tint = self.eval_color_prop(attrs, "backdrop_tint");
         // Alpha auto-detect (lexer tag or magnitude, RFC-0011): a tint is
         // translucent by nature, `0x00FFFFFF` included.
         let tint_rgba = tint.map_or([0.0; 4], super::intrinsics::color_rgba_auto);
 
-        if blur <= 0.0 {
+        if blur <= 0.0 && refract <= 0.0 {
             // Tint-only: a translucent wash over the (unblurred) content
             // behind, a plain alpha-blended fill composites identically.
             if tint_rgba[3] > 0.0 {
@@ -2780,9 +2797,16 @@ impl Interpreter {
             return;
         }
 
+        // The boost makes up for what a blur washes out, and clear glass washes
+        // nothing out.
+        let usual = if blur > 0.0 {
+            BLUR_DEFAULT_SATURATION
+        } else {
+            1.0
+        };
         let saturation = self
             .eval_float_prop(attrs, "blur_saturation")
-            .map_or(BLUR_DEFAULT_SATURATION, |v| (v as f32).max(0.0));
+            .map_or(usual, |v| (v as f32).max(0.0));
         let quality = attrs
             .iter()
             .find(|a| a.name.as_str() == "blur_quality")
@@ -2801,6 +2825,7 @@ impl Interpreter {
             radii,
             smooth,
             blur,
+            refract,
             tint: tint_rgba,
             saturation,
             quality,
@@ -2987,7 +3012,7 @@ impl Interpreter {
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
             scroll_shift,
-            cull_clip,
+            self.hit_viewport(cull_clip),
         );
         self.paint_platform_view(
             frame,
@@ -3003,7 +3028,7 @@ impl Interpreter {
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
             scroll_shift,
-            cull_clip,
+            self.hit_viewport(cull_clip),
         );
         self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
         // RFC-0069 §7: a platform view is one stop in the Tab order, at its

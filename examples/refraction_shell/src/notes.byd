@@ -1,0 +1,137 @@
+// Notices come out of the bell and pile up from it. With the bell pressed, all of them;
+// the rest of the time, the ones that are new.
+View Notes(s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    inject Heard as heard
+    inject Look as look
+    inject Habit as habit
+    inject Page as page
+    inject Places as places
+    inject Notifications as notifications
+
+    let quiet = look.quiet
+        || quietAt(desk.time, habit.hushes, habit.hushFrom, habit.hushTo)
+    let all = desk.panel == "notes" && desk.panelOn == s.name
+    let first = s.name == (screens.first()?.name ?? "")
+    let shown = all
+        ? heard.notes.take(6)
+        : first && !quiet && desk.panel == "" && desk.asking == ""
+        ? heard.notes.filter(n => n.fresh && !habit.muted.contains(n.app)).take(habit.atOnce)
+        : []
+
+    let bar = desk.lay.bar
+    let edge = edgesOf(bar)
+    let wide = 360.0
+    let width = s.width * 1.0
+    let height = s.height * 1.0
+    let bell = desk.seats["{s.name}:bell"] ?? height - 214.0
+    let at = places.notes
+    let app = front(desk.bodies, s.name)?.id ?? ""
+    // Beside the list of the app in front, when it has one.
+    let side = (app == "" || desk.asking != "") ? "" : sideAt(app, page.place, width, desk.lay)
+    let left = edge.left + 14.0 + (side == "left" ? sideW : 0.0)
+    let right = width - edge.right - 14.0 - wide - (side == "right" ? sideW : 0.0)
+    let mid = (width + edge.left - edge.right - wide) / 2.0
+    // Out of the bell, or where one wants them.
+    let x = at == "bell"
+        ? (bar == "left"
+                ? left
+                : bar == "right"
+                ? right
+                : (bell - wide / 2.0).min(right).max(left))
+        : at.endsWith("left") ? left : at.endsWith("right") ? right : mid
+    // From the top they pile down, and from the bottom up.
+    let down = at == "bell"
+        ? (bar == "top" || (!isFlat(bar) && bell < height / 2.0))
+        : at.startsWith("top")
+    let level = at == "bell" && !isFlat(bar)
+    // The lines of the app in front are in the middle of their edges.
+    let over = app != "" && x == mid ? takenOver(app, page.place, desk.lay) : edge.top + 14.0
+    let below = app != "" && x == mid
+        ? takenUnder(app, page.place, desk.lay)
+        : edge.bottom + 14.0
+    let begin = level && down ? bell - 22.0 : over
+    let finish = level && !down ? bell + 22.0 : height - below
+
+    Column #[
+        width: wide,
+        height: (finish - begin).max(60.0),
+        translate.x: x with t.springBecome,
+        translate.y: begin with t.springBecome,
+        justify: down ? start : end,
+        align: x == left ? start : x == right ? end : center,
+        gap: 10,
+    ] {
+        when all {
+            when heard.notes.len > 0 {
+                Pill(name: "Clear all", on_tap: {
+                    notifications.dismissAll()
+                    desk.panel = ""
+                })
+            } else {
+                Hint(
+                    said: heard.notesOwner == ""
+                        ? "No notifications"
+                        : "{heard.notesOwner} has them"
+                )
+            }
+        }
+        for i, n in down ? shown : shown.reverse() key n.id {
+            Notice(note: n, turn: i, hides: habit.hides && !all)
+        }
+    }
+}
+
+private View Notice(note: Note, turn: Int, hides: Bool) {
+    inject Theme as t
+    inject Notifications as notifications
+
+    on unmount => notifications.hold(note.id, false)
+    Box #[
+        pointer_enter => notifications.hold(note.id, true),
+        pointer_exit => notifications.hold(note.id, false),
+    ] {
+        Piece(
+            h: 84.0,
+            r: 30.0,
+            w: 360.0,
+            pad: 16.0,
+            turn: turn,
+            label: hides ? note.app : note.summary,
+            on_tap: { notifications.invoke(note.id, "default") },
+        ) {
+            when note.icon != "" {
+                Image(note.image ?? note.icon) #[
+                    width: 28,
+                    height: 28,
+                    shrink: 0,
+                    color: t.glowText1,
+                ]
+            } else {
+                Initial(name: note.app, size: 44.0)
+            }
+            Column #[grow: 1, basis: 0, min_width: 0, gap: 2] {
+                Text(hides ? note.app : note.summary) #[
+                    typo: t.action,
+                    color: t.ink100,
+                    max_lines: 1,
+                ]
+                Text(hides ? "Something new" : note.body == "" ? note.app : note.body) #[
+                    typo: t.chip,
+                    color: t.ink200,
+                    max_lines: 1,
+                ]
+            }
+            when let act = note.actions.first() {
+                Do(name: act.label, on_tap: { notifications.invoke(note.id, act.id) })
+            } else {
+                Tool(
+                    icon: "close",
+                    label: "Put it away",
+                    on_tap: { notifications.dismiss(note.id) },
+                )
+            }
+        }
+    }
+}

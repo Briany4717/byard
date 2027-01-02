@@ -279,7 +279,7 @@ impl Writer {
                 let b = &frame.backdrops()[index];
                 out.u8(BACKDROP);
                 out.pod(&[b.rect, b.radii, b.tint]);
-                out.pod(&[b.blur, b.saturation, b.opacity, b.smooth]);
+                out.pod(&[b.blur, b.refract, b.saturation, b.opacity, b.smooth]);
                 out.pod(&b.quality);
                 out.pod(&b.transform);
             }

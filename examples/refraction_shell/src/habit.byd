@@ -1,0 +1,141 @@
+// What the shell does and how it says things, kept between runs. Settings changes them, and
+// each is read where it is done.
+store Habit persist "habit" {
+    // The bar.
+    twelve: Bool = false,
+    date: Bool = false,
+    percent: Bool = false,
+    // The launcher: how large it is, and what it looks in.
+    tiles: Float = 1.0,
+    engine: Str = "duckduckgo",
+    files: Bool = true,
+    programs: Bool = true,
+    pages: Bool = true,
+    // The notifications. The quiet hours go over midnight when they start later than they end.
+    hushes: Bool = false,
+    hushFrom: Int = 22,
+    hushTo: Int = 7,
+    atOnce: Int = 3,
+    hides: Bool = false,
+    muted: List<Str> = [],
+    // Dates and degrees.
+    sunday: Bool = false,
+    fahrenheit: Bool = false,
+    // The screen stays on.
+    awake: Bool = false,
+    // Turning off asks for a second press.
+    sure: Bool = true,
+    // The apps that were open come back when the shell starts.
+    reopens: Bool = false,
+    last: List<Str> = [],
+    // Super shows the letter of everything, and four fingers on the touchpad open the launcher
+    // and put the apps away.
+    letters: Bool = true,
+    fingers: Bool = true,
+    // How many times the letters were shown.
+    seen: Int = 0,
+}
+
+let engines = [
+    { id: "duckduckgo", name: "DuckDuckGo", at: "https://duckduckgo.com/?q=" },
+    { id: "google", name: "Google", at: "https://www.google.com/search?q=" },
+    { id: "brave", name: "Brave", at: "https://search.brave.com/search?q=" },
+    { id: "startpage", name: "Startpage", at: "https://www.startpage.com/do/search?q=" },
+]
+
+fn searchAt(engine: Str, asked: Str) -> Str =>
+    "{(engines.find(e => e.id == engine) ?? engines[0]).at}{asked.urlEncoded()}"
+
+// The hour of a time as the bar has it, and a whole time as it is said.
+fn hourOf(time: Str, twelve: Bool) -> Str => {
+    let hour = time.slice(11, 13).toInt() ?? 0
+    twelve ? "{(hour + 11) % 12 + 1}" : twoOf(hour)
+}
+
+fn halfOf(time: Str) -> Str => (time.slice(11, 13).toInt() ?? 0) < 12 ? "AM" : "PM"
+
+fn timeOf(time: Str, twelve: Bool) -> Str =>
+    "{hourOf(time, twelve)}:{time.slice(14, 16)}{twelve ? " {halfOf(time)}" : ""}"
+
+// An hour alone, as in "from 10 PM".
+fn hourName(hour: Int, twelve: Bool) -> Str =>
+    twelve ? "{(hour + 11) % 12 + 1} {hour < 12 ? "AM" : "PM"}" : "{twoOf(hour)}:00"
+
+// Degrees as they are said, from the Celsius the service gives.
+fn degrees(celsius: Float, fahrenheit: Bool) -> Int =>
+    (fahrenheit ? celsius * 1.8 + 32.0 : celsius).round()
+
+// The names of the days from the first of the week, and where a day is among them, from the
+// one that counts from Monday.
+fn weekNames(sunday: Bool) -> List<Str> =>
+    sunday
+    ? ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    : ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+
+fn columnOf(day: Int, sunday: Bool) -> Int => sunday ? (day + 1) % 7 : day
+
+fn quietAt(time: Str, hushes: Bool, from: Int, to: Int) -> Bool => {
+    let hour = time.slice(11, 13).toInt() ?? 12
+    let over = from > to
+    hushes && ((over && (hour >= from || hour < to)) || (!over && hour >= from && hour < to))
+}
+
+// Whether it is dark out at this hour, for the one that goes by it.
+fn darkAt(time: Str) -> Bool => {
+    let hour = time.slice(11, 13).toInt() ?? 12
+    hour < 7 || hour >= 19
+}
+
+// What goes on for as long as it was asked for, whatever is open.
+View Keeping(s: Screen) {
+    inject Habit as habit
+    inject Desk as desk
+    inject Windows as windows
+    var ready = false
+
+    let open = desk.bodies.filter(b => !b.low).map(b => b.id)
+
+    on mount => {
+        if habit.reopens {
+            for id in habit.last {
+                if kinds.any(k => k.id == id) {
+                    desk.bodies = opened(desk.bodies, desk.lay,
+                        id,
+                        s.name,
+                        s.width * 1.0,
+                        none,
+                    )
+                    desk.dock = docked(desk.dock, id)
+                }
+            }
+        }
+        ready = true
+    }
+    on change(open) => { if ready { habit.last = open } }
+    when habit.awake { Awake() }
+    WindowsKeeper()
+    SuperKeeper()
+}
+
+// The screen stays on for as long as this program runs, and it ends with it.
+private View Awake() {
+    inject Processes as processes
+    inject Habit as habit
+    inject Desk as desk
+
+    on mount => processes.run(
+        [
+            "systemd-inhibit",
+            "--what=idle",
+            "--who=Refraction Shell",
+            "--why=Asked for in Settings",
+            "sleep",
+            "infinity",
+        ],
+    )
+        ok r => { if r.code != 0 { habit.awake = false } }
+        err said => {
+            habit.awake = false
+            desk.said = said.message
+        }
+}

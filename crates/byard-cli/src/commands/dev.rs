@@ -1103,6 +1103,7 @@ fn render_error_overlay(frame: &mut RenderFrame, errors: &[CompileError], w: f32
         rect: [0.0, 0.0, w, h],
         radii: [0.0; 4],
         blur: OVERLAY_BLUR,
+        refract: 0.0,
         tint: [0.05, 0.05, 0.07, 0.82],
         saturation: 0.35,
         quality: byard_core::frame::BLUR_QUALITY_HIGH,

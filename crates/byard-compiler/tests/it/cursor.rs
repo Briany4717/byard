@@ -507,6 +507,50 @@ fn native_view_sets_cursor_from_on_event_while_pointer_is_over_view() {
     );
 }
 
+/// Says a cursor as it draws, by how many times it has.
+#[derive(Default)]
+struct CursorDrawerView {
+    drawn: usize,
+}
+
+impl NativeProps for CursorDrawerView {}
+
+impl NativeView for CursorDrawerView {
+    fn render(&mut self, _layout: Layout, cx: &mut RenderCtx<'_>) {
+        let icons = [CursorIcon::Wait, CursorIcon::None];
+        if let Some(icon) = icons.get(self.drawn) {
+            cx.set_cursor(*icon);
+        }
+        self.drawn += 1;
+    }
+}
+
+impl NativeViewMeta for CursorDrawerView {
+    const INFO: NativeViewInfo = NativeViewInfo {
+        name: "CursorDrawerView",
+        props: &[],
+        events: &[],
+        commands: &[],
+    };
+
+    fn create() -> Box<dyn NativeView> {
+        Box::new(Self::default())
+    }
+}
+
+#[test]
+fn native_view_sets_cursor_as_it_draws_under_a_pointer_that_is_still() {
+    byard_core::render::registry::register::<CursorDrawerView>();
+
+    let (mut interp, tree) =
+        compile_and_lower("View Main() { CursorDrawerView #[width: 100, height: 60] }");
+    let to = pointer_event(EventKind::PointerMove, (20.0, 30.0), 1);
+    assert_eq!(step(&mut interp, &tree, &[to]), CursorIcon::Wait);
+    assert_eq!(step(&mut interp, &tree, &[]), CursorIcon::None);
+    // One that says nothing keeps what it said.
+    assert_eq!(step(&mut interp, &tree, &[]), CursorIcon::None);
+}
+
 #[test]
 fn dynamic_cursor_expression_rejects_unknown_keyword_with_hint() {
     let src = r#"

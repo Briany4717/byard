@@ -141,6 +141,7 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/layout.md#zstack-2
     docs/guide/src/motion.md#colours-and-gradients
     docs/guide/src/styling.md#frosted-glass-and-ripple
+    docs/guide/src/styling.md#frosted-glass-and-ripple-2
 
 expected a native element, when, lifecycle, timer or for item in [strings] key item: `fn`
     docs/guide/src/state.md#fn-a-function-inside-a-view
@@ -177,10 +178,12 @@ expected a native element, when, lifecycle, timer or for item in [strings] key i
     docs/guide/src/theming.md#colours-chosen-while-the-app-runs
     docs/guide/src/theming.md#theming
     examples/aura_weather
+    examples/compositor
     examples/controller_demo
     examples/inventory
     examples/plan
     examples/pulse
+    examples/refraction_shell
     examples/sky
     examples/sparkline_view
     examples/web_shell
@@ -390,7 +393,7 @@ unsupported native expression: `style`
     docs/guide/src/motion.md#transforms
     docs/guide/src/motion.md#transforms-2
     docs/guide/src/navigation.md#tabs-with-navhost
-    docs/guide/src/styling.md#frosted-glass-and-ripple-2
+    docs/guide/src/styling.md#frosted-glass-and-ripple-3
     docs/guide/src/styling.md#responsive-styles
     docs/guide/src/styling.md#states
     docs/guide/src/styling.md#states-2

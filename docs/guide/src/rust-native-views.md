@@ -109,7 +109,14 @@ impl NativeView for Sparkline {
   every bar, so a hundred bars are a hundred instances and one draw, not a hundred elements.
 - **`on_event`** handles a routed input event, in the view's own coordinates, and says
   whether it took it. Declining passes the event on to whatever is behind. Calling
-  `cx.set_cursor(icon)` sets the pointer cursor while the pointer is over the view.
+  `cx.set_cursor(icon)` sets the pointer cursor while the pointer is over the view. `render`
+  has the same call, for a cursor that changes while the pointer is still.
+  `cx.capture_pointer()` on a `PointerDown` keeps that pointer for the view until it is let
+  go, so a drag goes on over another element or out of the window. Without it, moves go to
+  whatever is under the pointer, and the view it leaves gets a `PointerExit`. A press that no
+  view took is of the element it was made on, and no view hears of it until it ends.
+  Keys come while the view has the focus, which a `#[prop] focusable: bool` lets it take. A
+  `#[prop] loose_keys: bool` gives it the keys that no element has the focus for.
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
 - **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
   a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.
@@ -266,6 +273,12 @@ encoder a window uses, before the window's frame, and shows it in `rect`. `zoom`
 many of the window's logical pixels one of the frame's takes; the engine multiplies it by the
 window's own scale, so text stays sharp at any zoom. Pass `None` for the frame on the frames after, and the texture is
 drawn as it was left.
+
+`cx.capture(CaptureWhen::Now, |captured| ..)` gives a copy in memory of what the window shows,
+once the GPU has drawn that frame, to save a picture of it or send it somewhere. With
+`CaptureWhen::Changed` it waits for the next frame that draws something, so a recording of a
+still window costs nothing. It is called on another thread, and `captured.pixels` lives only
+for the call.
 
 A view is made from `Default`, so what it needs from the rest of the app (the thread that
 renders those frames) is shared with `App::share(Arc::new(thing))` and taken in `attach`

@@ -1,0 +1,765 @@
+// The files: each folder, picture and document is a piece. Where one is, the search and
+// what is chosen live in the frame.
+
+type Entry = { id: Str, name: Str, dir: Bool, size: Int, modified: Str }
+
+store Place {
+    path: Str = "~",
+    been: List<Str> = [],
+    // What is chosen, and whether each press adds to it.
+    sel: List<Str> = [],
+    many: Bool = false,
+    // A picture that is open.
+    look: Str = "",
+    finding: Bool = false,
+    query: Str = "",
+    rows: Bool = false,
+    sort: Str = "name",
+    // What is there now, for the line at the bottom.
+    list: List<Entry> = [],
+    naming: Bool = false,
+    // What was asked to open, for the view that can.
+    opening: Str = "",
+    // How many are in a row, or in a column of the list, and where the one chosen with the
+    // arrows is.
+    cols: Int = 1,
+    see: Spot = nowhere,
+    // A folder that another app asks for.
+    asked: Str = "",
+    root: Str = "",
+    problem: Str = "",
+}
+
+fn ending(name: Str) -> Str => name.contains(".") ? (name.split(".").last() ?? "").toLower() : ""
+
+fn isPicture(name: Str) -> Bool => ["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(
+    ending(name)
+)
+
+fn isCode(name: Str) -> Bool => [
+    "rs", "byd", "c", "h", "cpp", "py", "js", "ts", "toml", "json", "sh", "css", "html", "kt",
+    "lua", "conf", "yml", "yaml", "nix",
+].contains(ending(name))
+
+fn isText(name: Str) -> Bool => isCode(name)
+    || ["md", "txt", "log", "csv", "ini"].contains(ending(name))
+
+fn isSong(name: Str) -> Bool => ["mp3", "flac", "ogg", "opus", "wav", "m4a"].contains(ending(name))
+
+fn isFilm(name: Str) -> Bool => ["mp4", "mkv", "webm", "mov", "avi"].contains(ending(name))
+
+fn glyphOf(e: Entry) -> Str =>
+    e.dir
+    ? (match e.name {
+        "Downloads" => "download"
+        "Pictures" => "image"
+        "Music" => "music"
+        "Videos" => "video"
+        "Documents" => "file-text"
+        "Desktop" => "monitor"
+        else => "folder"
+    })
+    : isPicture(e.name)
+    ? "file-image"
+    : isCode(e.name)
+    ? "file-code"
+    : isSong(e.name)
+    ? "music"
+    : isFilm(e.name)
+    ? "video"
+    : "file-text"
+
+// The light of a folder's picture: each of the usual ones has its own.
+fn folderArt(name: Str) -> Str => match name {
+    "Downloads" => "folder-verdant"
+    "Music" => "folder-coral"
+    "Videos" => "folder-violet"
+    "Pictures" => "folder-amber"
+    else => "folder-azure"
+}
+
+fn sheetOf(e: Entry) -> Str =>
+    e.dir
+    ? folderArt(e.name)
+    : isPicture(e.name)
+    ? "sheet-picture"
+    : isCode(e.name)
+    ? "sheet-code"
+    : isSong(e.name)
+    ? "sheet-sound"
+    : isFilm(e.name)
+    ? "sheet-film"
+    : ["zip", "gz", "xz", "zst", "7z", "rar", "tar"].contains(ending(e.name))
+    ? "sheet-packed"
+    : (isText(e.name) || ["pdf", "odt", "docx", "epub"].contains(ending(e.name)))
+    ? "sheet-text"
+    : "sheet-plain"
+
+fn weight(bytes: Int) -> Str =>
+    bytes < 1000
+    ? "{bytes} B"
+    : bytes < 1000000
+    ? "{bytes / 1000.0:.0} kB"
+    : bytes < 1000000000
+    ? "{bytes / 1000000.0:.1} MB"
+    : "{bytes / 1000000000.0:.1} GB"
+
+// The directories first, and nothing that starts with a dot.
+fn ordered(list: List<Entry>, sort: Str) -> List<Entry> => {
+    let seen = list.filter(e => !e.name.startsWith("."))
+    let by = match sort {
+        "date" => seen.sortBy(e => e.modified).reverse()
+        "size" => seen.sortBy(e => 0 - e.size)
+        else => seen.sortBy(e => e.name.toLower())
+    }
+    by.filter(e => e.dir) + by.filter(e => !e.dir)
+}
+
+// A path as the system writes it, for what does not take `~`.
+fn fullPath(root: Str, path: Str, id: Str) -> Str =>
+    path.startsWith("~") ? "{root}{path.slice(1)}/{id}" : "{path}/{id}"
+
+// The last part of a path, as a person calls it.
+fn called(path: Str) -> Str => path == "~"
+    ? "Home"
+    : path == ""
+    ? "Computer"
+    : (path.split("/").last() ?? "")
+
+// What `find` wrote, one thing a line.
+fn foundIn(said: Str) -> List<Entry> =>
+    said
+.split("\n")
+.map(l => l.split("\t"))
+.filter(p => p.len == 4)
+.map(
+    p => {
+        id: p[3],
+        name: p[3].split("/").last() ?? p[3],
+        dir: p[0] == "d",
+        size: p[1].toInt() ?? 0,
+        modified: p[2],
+    },
+)
+
+// Follows one directory for as long as it is there.
+View Listing(path: Str, on_list: Fn(List<Entry>), on_problem: Fn(Str) = {|said| }) {
+    inject Files as files
+
+    on mount => files.dir(path)
+    each now => { on_list(now ?? []) }
+        err e => { on_problem(e.message) }
+    Box #[width: 0, height: 0]
+}
+
+View Files() {
+    inject Here as here
+    inject Place as place
+    inject Look as look
+    inject Desk as desk
+    inject IrisDesk as iris
+    inject Processes as processes
+    var list: List<Entry> = []
+    var hits: List<Entry> = []
+    var looking = false
+    // Whether what is there has been read.
+    var ready = false
+
+    let asked = place.query.trim()
+    let shown = ordered(place.finding && asked != "" ? hits : list, place.sort)
+    let dirs = shown.filter(e => e.dir)
+    let things = shown.filter(e => !e.dir)
+    let open = shown.find(e => e.id == place.look)
+    let many = lanes(here.full, here.wide, 620.0)
+    let each = (shown.len.min(400) * 1.0 / many).ceil().max(1)
+    let count = place.problem != ""
+        ? "Closed"
+        : looking
+        ? "Looking"
+        : place.finding && asked != ""
+        ? "{shown.len} found"
+        : !ready
+        ? ""
+        : shown.len == 0
+        ? "Empty"
+        : "{shown.len} {shown.len == 1 ? "thing" : "things"}"
+
+    let search = () => {
+        if asked == "" {
+            hits = []
+            looking = false
+        } else {
+            looking = true
+            latest processes.run(
+                ["find", ".", "-maxdepth", "6", "-not", "-path", "*/.*", "-iname", "*{asked}*",
+                    "-printf", "%y\t%s\t%TY-%Tm-%TdT%TH:%TM:00\t%P\n"],
+                { cwd: place.path },
+            )
+                ok r => {
+                    hits = foundIn(r.stdout).take(120)
+                    looking = false
+                }
+                err said => {
+                    place.problem = said.message
+                    looking = false
+                }
+        }
+    }
+
+    let begin = () => {
+        let id = place.opening
+        place.opening = ""
+        for e in shown.filter(e => e.id == id) {
+            let full = "{place.path}/{e.id}"
+            if e.dir {
+                place.been = place.been.push(place.path)
+                place.path = full
+                place.sel = []
+                place.look = ""
+                place.finding = false
+                place.query = ""
+            } else if isPicture(e.name) {
+                place.look = place.look == e.id ? "" : e.id
+            } else if isText(e.name) {
+                iris.wanted = full
+                let on = screens.find(
+                    s => desk.bodies.any(b => b.id == "files" && b.screen == s.name)
+                )
+                desk.bodies = opened(desk.bodies, desk.lay,
+                    "iris",
+                    on?.name ?? "",
+                    (on?.width ?? 1600) * 1.0,
+                    { x: here.x, y: here.y, w: 40.0, h: 40.0 },
+                )
+                desk.dock = docked(desk.dock, "iris")
+            } else {
+                processes.launch(["xdg-open", "./{e.id}"], { cwd: place.path })
+                    err said => desk.said = said.message
+            }
+        }
+    }
+    on change(place.opening) => { if place.opening != "" { begin() } }
+
+    on change(asked, place.path) => search()
+    let cols = place.rows
+        ? each
+        : ((here.wide + 12.0 * look.gap) / (tileOf(
+            tileW,
+            here.full,
+        ) + 12.0 * look.gap)).floor().max(
+            1,
+        )
+
+    on change(shown) => place.list = dirs + things
+    on mount => place.cols = cols
+    on change(cols) => place.cols = cols
+    on change(place.sel) => {
+        let i = (dirs + things).map(e => e.id).indexOf(place.sel.last() ?? "")
+        let row = place.rows
+            ? i % cols
+            : i < dirs.len
+            ? i / cols
+            : (dirs.len * 1.0 / cols).ceil() + (i - dirs.len) / cols
+        let h = place.rows ? 53.0 : tileOf(tileH, here.full) + 12.0 * look.gap
+        if i >= 0 { place.see = { ..nowhere, y: row * h, h: h } }
+    }
+    for dir in [place.path] key dir {
+        Listing(
+            path: dir,
+            on_list: {|now|
+                list = now
+                ready = true
+                place.problem = ""
+            },
+            on_problem: {|said| place.problem = said },
+        )
+    }
+
+    Title(name: place.finding && asked != "" ? asked : called(place.path), sub: count)
+    when let e = open {
+        Still {
+            Opened(
+                src: fullPath(place.root, place.path, e.id),
+                label: e.name,
+                on_tap: { place.look = "" },
+            )
+        }
+    } else {
+        Rolling(gap: 12.0, back: "{place.path} {asked}", see: place.see) {
+            when place.problem != "" {
+                Hint(icon: "lock", said: place.problem, bad: true)
+            } else when shown.len == 0 && ready && !looking {
+                when place.finding && asked != "" {
+                    Hint(icon: "search", said: "Nothing is called that")
+                } else {
+                    Blank(
+                        art: folderArt(called(place.path)),
+                        said: "Nothing in here yet",
+                        sub: "What you keep in {called(place.path)} shows here",
+                    )
+                }
+            }
+            when place.rows {
+                Columns {
+                    for c in 0..many {
+                        Lane(n: many) {
+                            for i, e in shown.take(400).slice(c * each, (c + 1) * each) key e.id {
+                                Item(e: e, row: true, turn: i.min(20))
+                            }
+                        }
+                    }
+                }
+            } else {
+                when dirs.len > 0 {
+                    Group(flow: true, gap: 12.0) {
+                        for i, e in dirs key e.id { Item(e: e, turn: i.min(20)) }
+                    }
+                }
+                when things.len > 0 {
+                    Group(flow: true, gap: 12.0) {
+                        for i, e in things.take(400) key e.id {
+                            Item(e: e, turn: (dirs.len + i).min(24))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A thing of a folder, in the shape it has there: a folder is a pill, a picture itself,
+// and a file a sheet with what it is. Pressed once it is chosen, and again it opens.
+private View Item(e: Entry, row: Bool = false, turn: Int = 0) {
+    inject Theme as t
+    inject Here as here
+    inject Desk as desk
+    inject Place as place
+
+    let on = place.sel.contains(e.id)
+    let wide = tileOf(tileW, here.full)
+    let high = tileOf(tileH, here.full)
+    let press = () => {
+        if place.many {
+            place.sel = on ? place.sel.filter(x => x != e.id) : place.sel.push(e.id)
+            if place.sel.len == 0 { place.many = false }
+        } else if e.dir || (on && place.sel.len == 1) {
+            place.opening = e.id
+        } else {
+            place.sel = [e.id]
+        }
+        place.naming = false
+        desk.menu = noMenu
+    }
+    let menu = (x: Float, y: Float) => {
+        if !on { place.sel = [e.id] }
+        desk.menu = {
+            of: "file",
+            id: e.id,
+            screen: desk.bodies.find(b => b.id == "files")?.screen ?? "",
+            x: x,
+            y: y,
+        }
+    }
+
+    when row {
+        Piece(
+            h: 50.0,
+            r: 25.0,
+            w: here.wide,
+            pad: 14.0,
+            on: on,
+            turn: turn,
+            label: e.name,
+            on_tap: { press() },
+            on_menu: {|x, y| menu(x, y) },
+        ) {
+            FileArt(e: e, size: 30.0)
+            Text(e.name) #[
+                typo: t.action,
+                color: t.ink100,
+                max_lines: 1,
+                grow: 1,
+                basis: 0,
+                min_width: 0,
+            ]
+            Text(e.dir ? "Folder" : weight(e.size)) #[
+                typo: t.chip,
+                color: on ? t.ink100 : t.ink200,
+                width: 84,
+                align: end,
+            ]
+            Text(e.modified.formatDate("D MMM YYYY") ?? "") #[
+                typo: t.chip,
+                color: on ? t.ink100 : t.ink200,
+                width: 104,
+                align: end,
+                mr: 6,
+            ]
+        }
+    } else when isPicture(e.name) && e.size < 16000000 && place.root != "" {
+        Picture(
+            src: fullPath(place.root, place.path, e.id),
+            w: wide,
+            h: high,
+            r: 30.0,
+            on: on,
+            label: e.name,
+            tag: e.name,
+            turn: turn,
+            on_tap: { press() },
+            on_menu: {|x, y| menu(x, y) },
+        )
+    } else {
+        Piece(
+            h: high,
+            r: here.full ? 36.0 : 30.0,
+            w: wide,
+            stack: true,
+            on: on,
+            turn: turn,
+            label: e.name,
+            on_tap: { press() },
+            on_menu: {|x, y| menu(x, y) },
+        ) {
+            Column #[grow: 1, align: center, justify: center, gap: 8, p: (0, 10)] {
+                FileArt(e: e, size: here.full ? 82.0 : 64.0)
+                Text(e.name) #[
+                    typo: t.labelMd,
+                    color: t.ink100,
+                    max_lines: 1,
+                    max_width: wide - 26.0,
+                    align: center,
+                ]
+            }
+        }
+    }
+}
+
+// The size of a thing of a folder.
+let tileW = 128.0
+let tileH = 122.0
+
+fn tileOf(size: Float, full: Bool) -> Float => full ? size * 1.22 : size
+
+// The one that is `down` rows and `over` places from `at`, with the folders in rows of their
+// own before the rest.
+fn stepFrom(at: Int, over: Int, down: Int, dirs: Int, all: Int, cols: Int) -> Int => {
+    let first = at < dirs ? 0 : dirs
+    let end = at < dirs ? dirs : all
+    let col = (at - first) % cols
+    let last = (end - first - 1) / cols
+    let row = (at - first) / cols
+    let to = down == 0
+        ? at + over
+        : down > 0
+        ? (row < last
+                ? (at + cols).min(end - 1)
+                : (at < dirs && all > dirs)
+                ? (dirs + col).min(all - 1)
+                : at)
+        : (row > 0
+                ? at - cols
+                : (at >= dirs && dirs > 0)
+                ? ((dirs - 1) / cols * cols + col).min(dirs - 1)
+                : at)
+    to.max(0).min(all - 1)
+}
+
+// A folder with what it is for on its glass, or a sheet with what is in it.
+private View FileArt(e: Entry, size: Float) {
+    inject Theme as t
+
+    ZStack #[width: size, height: size, alignment: center, shrink: 0] {
+        Art(name: sheetOf(e), size: size)
+        when e.dir && glyphOf(e) != "folder" {
+            Box #[translate.y: size * 0.12, interactive: false] {
+                Glyph(name: glyphOf(e), size: size * 0.36, color: 0xFFFFFFFF)
+            }
+        }
+    }
+}
+
+// A picture grown to the room there is, in the middle of it.
+View Opened(src: Str, label: Str, on_tap: Fn()) {
+    inject Here as here
+
+    let w = here.full ? here.wide.min(here.tall * 1.6) : here.wide
+
+    Amid(most: w) {
+        Picture(
+            src: src,
+            w: w,
+            h: here.full ? here.tall : here.tall.min(w * 0.66),
+            r: 34.0,
+            label: "Close {label}",
+            on_tap: { on_tap() },
+        )
+    }
+}
+
+// Where one is, and how it is looked at.
+View FilesTop() {
+    inject Theme as t
+    inject Place as place
+    inject Processes as processes
+
+    let parts = place.path.split("/")
+    let first = (parts.len - 3).max(0)
+    let go = (to: Str) => {
+        if to != place.path {
+            place.been = place.been.push(place.path)
+            place.path = to
+            place.sel = []
+            place.look = ""
+        }
+    }
+
+    Tool(
+        icon: "back",
+        label: "Back", key: "[",
+        off: place.been.len == 0,
+        on_tap: {
+            place.path = place.been.last() ?? "~"
+            place.been = place.been.take(place.been.len - 1)
+            place.sel = []
+            place.look = ""
+        },
+    )
+    when place.finding {
+        Ask(
+            text: place.query,
+            hint: "Search in {called(place.path)}",
+            w: 240.0,
+            focus: true,
+            on_type: {|now| place.query = now },
+        )
+        Tool(
+            icon: "close",
+            label: "Stop searching",
+            on_tap: {
+                place.finding = false
+                place.query = ""
+            },
+        )
+    } else {
+        for i, part in parts {
+            when i >= first {
+                when i > first { Glyph(name: "chevron-right", size: 14.0, color: t.ink300) }
+                Word(
+                    name: called(part),
+                    on: false,
+                    on_tap: { go(parts.take(i + 1).join("/")) },
+                )
+            }
+        }
+        Tool(icon: "search", label: "Search", key: "f", on_tap: { place.finding = true })
+        Tool(
+            icon: "plus",
+            label: "New folder", key: "n",
+            on_tap: {
+                processes.run(["mkdir", "--", "New folder"], { cwd: place.path })
+                    ok r => {
+                        place.sel = ["New folder"]
+                        place.naming = true
+                    }
+            },
+        )
+        Tool(
+            icon: place.rows ? "grid" : "list",
+            label: place.rows ? "Show as pieces" : "Show as a list", key: "g",
+            on_tap: { place.rows = !place.rows },
+        )
+        when place.rows {
+            Word(
+                name: "By {place.sort}", key: "o",
+                on_tap: {
+                    place.sort = place.sort == "name"
+                        ? "date"
+                        : place.sort == "date"
+                        ? "size"
+                        : "name"
+                },
+            )
+        }
+    }
+}
+
+View FilesSide() {
+    inject Theme as t
+    inject Place as place
+    inject Processes as processes
+    var home: List<Entry> = []
+    var free = ""
+    var used = 0.0
+
+    let go = (to: Str) => {
+        if to != place.path {
+            place.been = place.been.push(place.path)
+            place.path = to
+            place.sel = []
+            place.look = ""
+            place.finding = false
+            place.query = ""
+        }
+    }
+
+    on mount => processes.run(["df", "-B1", "--output=avail,size", "."], { cwd: "~" }) ok r => {
+        let n = (r.stdout.split("\n").get(1) ?? "").split(" ").filter(x => x != "").map(
+            x => x.toFloat() ?? 0.0
+        )
+        if n.len == 2 {
+            free = "{n[0] / 1000000000.0:.0} GB free"
+            used = 1.0 - n[0] / n[1].max(1.0)
+        }
+    }
+    Listing(path: "~", on_list: {|now| home = now })
+    Nook(icon: "home", name: "Home", here: place.path == "~", on_tap: { go("~") })
+    for e in ordered(home, "name").filter(e => e.dir).take(8) key e.id {
+        Nook(
+            icon: glyphOf(e),
+            name: e.name,
+            here: place.path == "~/{e.name}" || place.path.startsWith("~/{e.name}/"),
+            on_tap: { go("~/{e.name}") },
+        )
+    }
+    when free != "" {
+        Column #[p: (8, 12, 4, 12), gap: 7] {
+            Row #[height: 6, radius: 3, bg: t.surface3] {
+                Box #[width: 152.0 * used, height: 6, radius: 3, bg: t.glowText1]
+            }
+            Text(free) #[typo: t.labelMd, color: t.ink200]
+        }
+    }
+}
+
+// What is chosen, and what to do with it.
+View FilesFoot() {
+    inject Theme as t
+    inject Desk as desk
+    inject Place as place
+    inject Processes as processes
+    var name = ""
+    // The arrows go through what is there, and what was pressed before gives up the keys.
+    var walking = false
+
+    let all = place.list.filter(e => place.sel.contains(e.id))
+    let one: Entry? = all.len == 1 ? all.first() : none
+    let bytes = all.reduce(0, (sum, e) => sum + e.size)
+    let walk = (over: Int, down: Int) => {
+        let ids = place.list.map(e => e.id)
+        let at = ids.indexOf(place.sel.last() ?? "")
+        let dirs = place.list.filter(e => e.dir).len
+        let to = at < 0
+            ? 0
+            : place.rows
+            ? (at + down + over * place.cols).max(0).min(ids.len - 1)
+            : stepFrom(at, over, down, dirs, ids.len, place.cols)
+        if ids.len > 0 && !place.naming && place.look == "" {
+            walking = true
+            place.sel = [ids[to]]
+        }
+    }
+    let trash = () => {
+        if place.sel.len > 0 {
+            processes.run(["gio", "trash", "--"] + place.sel.map(x => "./{x}"), { cwd: place.path })
+                ok r => {
+                    desk.said = r.code == 0
+                        ? "{place.sel.len == 1 ? (place.sel.first() ?? "") : "{place.sel.len} things"} in the trash"
+                        : r.stderr.trim()
+                    place.sel = []
+                    place.many = false
+                }
+                err said => desk.said = said.message
+        }
+    }
+    let rename = () => {
+        // What a search found can be in a folder further in, and it stays there.
+        let from = place.sel.first() ?? ""
+        let dir = from.split("/").take(from.split("/").len - 1).join("/")
+        let word = name.trim().replace("/", "-")
+        let to = (word == "" || dir == "") ? word : "{dir}/{word}"
+        place.naming = false
+        if to != "" && from != "" && to != from {
+            processes.run(["mv", "-n", "--", "./{from}", "./{to}"], { cwd: place.path })
+                ok r => {
+                    if r.code == 0 {
+                        place.sel = [to]
+                    } else {
+                        desk.said = r.stderr.trim() == ""
+                            ? "There is one called that"
+                            : r.stderr.trim()
+                    }
+                }
+                err said => desk.said = said.message
+        }
+    }
+    let same = one?.name ?? ""
+    on change(same) => name = same
+    on mount => name = same
+
+    when place.naming && one != none {
+        Ask(
+            text: name,
+            hint: "New name",
+            w: 260.0,
+            focus: true,
+            on_type: {|now| name = now },
+            on_enter: { rename() },
+        )
+        Do(name: "Rename", on_tap: { rename() })
+    } else {
+        Say(said: one == none ? "{all.len} chosen" : same, strong: true)
+        when let e = one {
+            Say(
+                said: e.dir
+                    ? "Folder"
+                    : "{weight(e.size)}, {e.modified.formatDate("D MMM YYYY") ?? ""}"
+            )
+            Do(
+                name: place.look == e.id ? "Close" : "Open",
+                key: "p",
+                on_tap: { place.opening = e.id },
+            )
+            Box #[width: 4]
+            Tool(icon: "edit", label: "Rename", key: "r", on_tap: { place.naming = true })
+        } else {
+            Say(said: weight(bytes))
+        }
+        Tool(icon: "delete", label: "Move to the trash", key: "k", on_tap: { trash() })
+    }
+    Box #[
+        width: 1,
+        height: 1,
+        mr: -3,
+        focused: walking,
+        focus => {},
+        a11y_role: group,
+        a11y_label: "Files",
+    ]
+    shortcut "Left" #[repeat: true] => walk(-1, 0)
+    shortcut "Right" #[repeat: true] => walk(1, 0)
+    shortcut "Up" #[repeat: true] => walk(0, -1)
+    shortcut "Down" #[repeat: true] => walk(0, 1)
+    shortcut "Enter" => { if one != none { place.opening = one?.id ?? "" } }
+    shortcut "Backspace" => {
+        let up = place.path.split("/")
+        if up.len > 1 && !place.naming {
+            place.been = place.been.push(place.path)
+            place.path = up.take(up.len - 1).join("/")
+            place.sel = [up.last() ?? ""]
+            place.look = ""
+        }
+    }
+    shortcut "mod+a" => {
+        place.sel = place.list.map(e => e.id)
+        place.many = true
+    }
+    shortcut "Delete" => { if !place.naming { trash() } }
+    shortcut "F2" => place.naming = one != none
+    shortcut "Escape" => {
+        place.naming = false
+        place.sel = []
+        place.many = false
+        place.look = ""
+    }
+}

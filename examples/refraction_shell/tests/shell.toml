@@ -1,0 +1,887 @@
+# The shell driven as a person drives it, with the desktop played from a scene. From the
+# repository root:
+#   cargo run -p byard-cli -- test examples/refraction_shell
+
+desktop = "scenes/desk.json"
+screens = "DP-1:1600x900"
+
+[[test]]
+name = "an app comes out of its button, and what it is worked with out of the frame"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+]
+expect = ['Group "Home"', 'Group "Files controls"', 'Button "Projects"', 'Button "budget.pdf"', "12 things"]
+
+[[test]]
+name = "its button takes it back into the bar"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Music"' },
+  { wait = 1200 },
+  { expect = ['Group "Midnight City"', 'Button "Pause"'] },
+  { tap = 'Button "Music"' },
+  { wait = 1200 },
+]
+not = ['Group "Midnight City"', 'Button "Pause"']
+
+[[test]]
+name = "the pieces follow the name when it is pulled"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { drag = ["560,106", "760,286"] },
+  { wait = 1200 },
+]
+expect = ['Group "Home" @ 655,258 241x56', 'Button "Desktop" [focusable] @ 655,328 128.1x122.1']
+
+[[test]]
+name = "what is in front of a piece takes its place"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { tap = 'Button "Settings"' },
+  { wait = 1400 },
+  { expect = 'Group "Look"' },
+  { tap = 'Button "Files"' },
+  { wait = 1400 },
+]
+expect = ['Button "Desktop"', 'Button "budget.pdf"']
+not = ['Button "Wallpaper"', 'Group "Settings controls"']
+
+[[test]]
+name = "pressing a piece brings its app to the front"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { drag = ["560,106", "900,300"] },
+  { wait = 600 },
+  { tap = 'Button "Settings"' },
+  { wait = 1400 },
+  { expect = 'Group "Settings controls"' },
+  { tap = 'Button "Videos"' },
+  { wait = 1400 },
+]
+expect = 'Group "Files controls"'
+not = 'Group "Settings controls"'
+
+[[test]]
+name = "the launcher opens one of the shell's apps"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 900 },
+  { expect = ['Button "Little Iris"', 'Button "Wallpapers"'] },
+  { type = "fi" },
+  { wait = 600 },
+  { expect = ['Button "Files" [focusable selected]', 'Button "Firefox"', 'Button "fi"'] },
+  { key = "Enter" },
+  { wait = 1400 },
+]
+expect = 'Group "Home"'
+not = 'Dialog "Open something"'
+
+[[test]]
+name = "a program that is not the shell's is launched"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 900 },
+  { type = "fi" },
+  { wait = 600 },
+  { tap = 'Button "Firefox"' },
+  { wait = 600 },
+  { expect_calls = ['Apps.launch("firefox.desktop")'] },
+]
+not = 'Group "Home"'
+
+[[test]]
+name = "what is near the hand in the launcher is larger"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 1500 },
+  { expect = ['Button "Files" [focusable selected]', 'Button "budget.pdf"', 'Button "Downloads"'] },
+  { hover = 'Button "Photos"' },
+  { wait = 1200 },
+  { expect = 'Button "Photos" [focusable selected]' },
+]
+not = 'Button "Files" [focusable selected]'
+
+[[test]]
+name = "the arrows go round the launcher, and out to what its apps open"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 1500 },
+  { key = "Right" },
+  { wait = 300 },
+  { expect = 'Button "Web" [focusable selected]' },
+  { key = "Left" },
+  { key = "Left" },
+  { wait = 300 },
+  { expect = 'Button "Little Iris" [focusable selected]' },
+  { key = "Down" },
+  { key = "Down" },
+  { wait = 300 },
+  { expect = 'Button "main.rs" [focusable selected]' },
+  { key = "Up" },
+  { key = "Up" },
+  { wait = 300 },
+  { expect = 'Button "Notes" [focusable selected]' },
+]
+
+[[test]]
+name = "from the sun to a folder opens it"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 1500 },
+  { drag = ["777,500", "1270,310"] },
+  { wait = 1500 },
+]
+expect = ['Group "Projects"', "3 things"]
+not = 'Dialog "Open something"'
+
+[[test]]
+name = "a file is before the web in the launcher"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 900 },
+  { type = "bud" },
+  { wait = 900 },
+  { expect = ['Button "budget.pdf" [focusable selected]', 'Button "bud"'] },
+  { key = "Escape" },
+  { wait = 900 },
+  { expect = ['Dialog "Open something"', 'Button "Weather"'] },
+  { type = "bud" },
+  { wait = 900 },
+  { key = "Enter" },
+  { wait = 1500 },
+]
+expect = 'Group "Home"'
+not = 'Dialog "Open something"'
+
+[[test]]
+name = "a letter opens something of the launcher"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 1500 },
+  { key = "F1" },
+  { wait = 900 },
+  { key = "n" },
+  { wait = 1500 },
+]
+expect = 'Group "Notes controls"'
+not = 'Dialog "Open something"'
+
+[[test]]
+name = "a path in the launcher opens that folder"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 900 },
+  { type = "~/pro" },
+  { wait = 600 },
+  { key = "Enter" },
+  { wait = 1400 },
+]
+expect = ['Group "Projects"', 'Button "byard"', "3 things"]
+
+[[test]]
+name = "Escape puts the launcher away"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 900 },
+  { expect = 'Dialog "Open something"' },
+  { key = "Escape" },
+  { wait = 900 },
+]
+not = 'Dialog "Open something"'
+
+[[test]]
+name = "a file is chosen with one press, and what can be done with it comes up"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { tap = 'Button "budget.pdf"' },
+  { wait = 900 },
+  { expect = ['Button "Rename"', 'Button "Move to the trash"'] },
+  { tap = 'Button "budget.pdf"' },
+  { wait = 300 },
+  { expect_calls = ['Processes.launch(["xdg-open", "./budget.pdf"], _)'] },
+]
+expect = "budget.pdf"
+
+[[test]]
+name = "a text opens in Little Iris"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { tap = 'Button "notes.md"' },
+  { tap = 'Button "notes.md"' },
+  { wait = 1600 },
+]
+expect = ['Group "notes"', 'Group "Little Iris controls"']
+
+[[test]]
+name = "what is moved to the trash goes with the system's own tool"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { tap = 'Button "budget.pdf"' },
+  { wait = 600 },
+  { tap = 'Button "Move to the trash"' },
+  { wait = 300 },
+  { expect_calls = ['Processes.run(["gio", "trash", "--", "./budget.pdf"], _)'] },
+]
+
+[[test]]
+name = "a text of Little Iris is saved where Files is"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Little Iris"' },
+  { wait = 1400 },
+  { tap = 'TextInput "The text"' },
+  { type = "Hello there" },
+  { wait = 900 },
+  { expect = "2 words" },
+  { tap = 'Button "Save"' },
+  { wait = 600 },
+  { key = "Enter" },
+  { wait = 300 },
+  { expect_calls = ['Files.write("~/Untitled.md", "Hello there")'] },
+]
+
+[[test]]
+name = "dark and light change at once, from Settings"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Settings"' },
+  { wait = 1200 },
+  { tap = 'Button "Dark"' },
+  { wait = 600 },
+]
+expect = 'Button "Dark" [focusable focused selected]'
+
+[[test]]
+name = "a network that asks for a password is joined with it"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Settings"' },
+  { wait = 1200 },
+  { tap = 'Button "Network"' },
+  { wait = 1200 },
+  { expect = ['Group "Casa 5G" [selected]', 'Group "Vecinos"'] },
+  { tap = 'Button "Join: Vecinos"' },
+  { wait = 600 },
+  { type = "clave" },
+  { key = "Enter" },
+  { wait = 300 },
+  { expect_calls = ['Network.join("c", _)'] },
+]
+
+[[test]]
+name = "a wallpaper is used with one press"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Wallpapers"' },
+  { wait = 1400 },
+  { tap = 'Button "Refraction at night"' },
+  { wait = 1200 },
+]
+expect = ['Button "Refraction at night" [focusable focused selected]']
+
+[[test]]
+name = "an app left on the desktop is under the windows, and its button brings it back"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { tap = 'Button "Leave on the desktop"' },
+  { wait = 900 },
+  { expect = 'Panel "shell-desktop" @ DP-1' },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+]
+expect = 'Group "Files controls"'
+not = 'Panel "shell-desktop"'
+
+[[test]]
+name = "turning off asks twice"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Turn off"' },
+  { wait = 900 },
+  { expect = 'Button "Sleep"' },
+  { key = "Escape" },
+]
+
+[[test]]
+name = "the calculator does products before sums, from the keyboard"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Calculator"' },
+  { wait = 1400 },
+  { key = "2" },
+  { key = "+" },
+  { key = "3" },
+  { key = "*" },
+  { key = "4" },
+  { key = "Enter" },
+  { wait = 200 },
+  { expect = ['Label "14"', 'Label "2+3×4 ="'] },
+  { tap = 'Button "Clear"' },
+  { key = "." },
+  { key = "1" },
+  { key = "+" },
+  { key = "." },
+  { key = "2" },
+  { tap = 'Button "="' },
+  { wait = 200 },
+  { expect = 'Label "0.3"' },
+  { tap = 'Button "*"' },
+  { key = "-" },
+  { key = "2" },
+  { key = "0" },
+  { key = "Enter" },
+  { wait = 200 },
+  { expect = 'Label "−6"' },
+  { key = "/" },
+  { key = "0" },
+  { key = "Enter" },
+  { wait = 200 },
+]
+expect = 'Label "That cannot be divided"'
+
+[[test]]
+name = "a note is kept, and an empty one is not"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Notes"' },
+  { wait = 1400 },
+  { tap = 'Button "New note"' },
+  { wait = 900 },
+  { type = "Coffee" },
+  { wait = 200 },
+  { tap = 'Button "All the notes"' },
+  { wait = 900 },
+  { expect = 'Button "Coffee"' },
+  { tap = 'Button "New note"' },
+  { wait = 600 },
+  { tap = 'Button "All the notes"' },
+  { wait = 900 },
+]
+expect = ['Button "Coffee"', 'Label "1"']
+
+[[test]]
+name = "a plan goes on the day that is chosen, at its hour"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Calendar"' },
+  { wait = 1400 },
+  { tap = 'Button "5, 0 plans"' },
+  { wait = 300 },
+  { tap = 'TextInput "18:30 Something for that day"' },
+  { type = "9:15 Dentist" },
+  { key = "Enter" },
+  { wait = 900 },
+]
+expect = ['Group "Dentist"', 'Label "09:15"', 'Button "5, 1 plan"', 'Label "Tuesday"']
+
+[[test]]
+name = "a line of the terminal runs where the one before ended"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Terminal"' },
+  { wait = 1400 },
+  { type = "ls" },
+  { key = "Enter" },
+  { wait = 900 },
+]
+expect = ['Group "ls"', 'Label "~"', 'Button "Copy"']
+
+[[test]]
+name = "a program is installed in a terminal, where pacman asks"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Programs"' },
+  { wait = 1400 },
+  { tap = 'TextInput "Find a program"' },
+  { type = "blender" },
+  { wait = 900 },
+  { expect = ['Button "Remove: blender-manual"'] },
+  { tap = 'Button "Install: blender"' },
+  { wait = 200 },
+  { expect_calls = ['Processes.launch(["kitty", "sudo", "pacman", "-S", "--", "blender"])'] },
+]
+
+[[test]]
+name = "a process is asked to end"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Monitor"' },
+  { wait = 1800 },
+  { tap = 'Button "firefox"' },
+  { wait = 600 },
+  { tap = 'Button "End it"' },
+  { wait = 200 },
+  { expect_calls = ['Processes.run(["kill", "--", "2210"])'] },
+]
+
+[[test]]
+name = "the shell is out of the picture when it captures the screen"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Capture"' },
+  { wait = 1400 },
+  { tap = 'Button "This screen"' },
+  { tap = 'Button "Take it"' },
+  { wait = 900 },
+  { expect_calls = ['Processes.run(["mkdir", "-p", "Pictures/Screenshots"], _)'] },
+]
+expect = ["Kept in Screenshots, and copied", 'Group "Capture"']
+
+[[test]]
+name = "a password is copied by pass, and never read"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Passwords"' },
+  { wait = 1400 },
+  { tap = 'Button "Copy: github"' },
+  { wait = 200 },
+  { expect_calls = ['Processes.run(["pass", "-c", "--", "github"])'] },
+]
+expect = "Copied for 45 seconds"
+
+[[test]]
+name = "a photo is used as the wallpaper"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Photos"' },
+  { wait = 1600 },
+  { tap = 'Button "desk.jpg"' },
+  { wait = 1200 },
+  { tap = 'Button "Use as wallpaper"' },
+  { wait = 300 },
+]
+expect = "It is your wallpaper now"
+
+[[test]]
+name = "the tabs of the browser go on the side one chooses, and keep their workspace"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Web"' },
+  { wait = 1200 },
+  { tap = 'Button "Where the tabs go"' },
+  { wait = 300 },
+  { tap = 'Button "left"' },
+  { wait = 1200 },
+  { tap = 'Button "New tab"' },
+  { wait = 300 },
+  { tap = 'Button "Work"' },
+  { wait = 600 },
+]
+expect = ['Button "Work" [focusable focused selected]', 'Tab "New tab"']
+
+[[test]]
+name = "what is written in a new tab opens there"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Web"' },
+  { wait = 1400 },
+  { tap = 'TextInput "Search the web"' },
+  { type = "wiki.hypr.land" },
+  { key = "Enter" },
+  { wait = 900 },
+]
+expect = 'Group "wiki.hypr.land"'
+not = 'Button "Wikipedia"'
+
+[[test]]
+name = "a note begins from the page that has none"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 600 },
+  { tap = 'Button "Notes"' },
+  { wait = 1400 },
+  { tap = 'Button "Write one"' },
+  { wait = 900 },
+  { type = "Glass and light" },
+  { tap = 'Button "All the notes"' },
+  { wait = 900 },
+]
+expect = 'Button "Glass and light"'
+
+[[test]]
+name = "a city elsewhere has the time of its own zone"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = "Open something" },
+  { wait = 1200 },
+  { tap = 'Button "Clock"' },
+  { wait = 1200 },
+  { expect_calls = ['Processes.run(["date", "+%H:%M Asia/Tokyo"], { "env": [{ "key": "TZ", "value": "Asia/Tokyo" }] })'] },
+]
+expect = ["01:42", "17:42", "13:42"]
+
+[[test]]
+name = "the first time the shell says hello, and what is chosen there stays"
+steps = [
+  { wait = 600 },
+  { expect = ['Dialog "Welcome"', 'Button "Begin"'] },
+  { key = "Enter" },
+  { wait = 600 },
+  { tap = 'Button "Dark"' },
+  { wait = 400 },
+  { expect = ['Button "Dark" [focusable focused selected]'] },
+  { tap = 'Button "Next"' },
+  { wait = 600 },
+  { tap = 'Button "Next"' },
+  { wait = 600 },
+  { tap = 'Button "Calendar"' },
+  { wait = 300 },
+  { tap = 'Button "Next"' },
+  { wait = 600 },
+  { tap = 'Button "Start"' },
+  { wait = 1200 },
+]
+expect = ['Button "Open something"', 'Button "Calendar"']
+not = ['Dialog "Welcome"']
+
+[[test]]
+name = "an app fills the screen with a key and goes back to its size with it"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1000 },
+  { expect = ['Group "Home" @ 455,78 241x56'] },
+  { key = "F11" },
+  { wait = 1000 },
+  { expect = ['Group "Home" @ 36,72', 'Button "Back to its size"'] },
+  { key = "F11" },
+  { wait = 1000 },
+]
+expect = ['Group "Home" @ 455,78 241x56', 'Button "Fill the screen"']
+
+[[test]]
+name = "pulling the name of an app that fills the screen takes it out of it"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1000 },
+  { tap = 'Button "Fill the screen"' },
+  { wait = 1000 },
+  { drag = ["160,100", "460,300"] },
+  { wait = 1000 },
+]
+expect = ['Button "Fill the screen"']
+not = ['Button "Back to its size"']
+
+[[test]]
+name = "a setting is found by what it is called elsewhere"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Settings"' },
+  { wait = 1000 },
+  { tap = "Find a setting" },
+  { type = "percent" },
+  { wait = 500 },
+  { expect = ["1 thing", "Battery as a number"] },
+  { key = "ctrl+a" },
+  { type = "fahrenheit" },
+  { key = "Enter" },
+  { wait = 600 },
+]
+expect = ['Group "Time"', "Cities in Clock, as many as six"]
+
+[[test]]
+name = "Hyprland is asked for what was changed, and for nothing else"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Settings"' },
+  { wait = 1000 },
+  { tap = 'Button "Windows"' },
+  { tap = 'Button "Fill the screen"' },
+  { wait = 1000 },
+  { tap = 'Button "Blur"' },
+  { wait = 400 },
+  { expect_calls = ['Processes.run(["hyprctl", "eval", "hl.config({ decoration = { blur = { enabled = false } } })"])'] },
+  { tap = 'Button "Go back: As your file has it"' },
+  { wait = 400 },
+  { expect_calls = ['Processes.run(["hyprctl", "reload"])'] },
+]
+not = ['Button "Go back: As your file has it"']
+
+[[test]]
+name = "the clock of the bar goes to twelve hours and the calendar to Sundays"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Settings"' },
+  { wait = 1000 },
+  { tap = 'Button "Time"' },
+  { wait = 800 },
+  { tap = 'Button "12 hours"' },
+  { tap = 'Button "Sunday"' },
+  { wait = 300 },
+  { tap = 'Button "The date"' },
+  { wait = 800 },
+]
+expect = ['Label "Su" @ 1252']
+
+[[test]]
+name = "quiet keeps the notifications in the bell"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { expect = ['Button "Dante"'] },
+  { tap = 'Button "Settings"' },
+  { wait = 1000 },
+  { tap = 'Button "Notifications" [focusable] @ 1380' },
+  { wait = 800 },
+  { tap = 'Button "Quiet"' },
+  { wait = 800 },
+]
+not = ['Button "Dante"']
+
+[[test]]
+name = "the bar goes to the side it is pulled to, and everything with it"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { expect = ['Button "Open something" [focusable] @ 1549.8,10 44x44'] },
+  { drag = ["1572,450", "820,870"] },
+  { wait = 1000 },
+  { expect = ['Button "Open something" [focusable] @ 10,850'] },
+  { tap = 'Button "The date"' },
+  { wait = 800 },
+]
+expect = ['Dialog "calendar"', "January 2027"]
+
+[[test]]
+name = "each part goes where Settings says"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Settings"' },
+  { wait = 800 },
+  { tap = 'Button "Fill the screen"' },
+  { wait = 800 },
+  { tap = 'Button "Positions"' },
+  { wait = 800 },
+  { tap = 'Button "Take out: Turn off"' },
+  { wait = 300 },
+  { tap = 'Button "Before: The time"' },
+  { wait = 300 },
+  { not = ['Button "Turn off"'] },
+  { tap = 'Button "Open something"' },
+  { wait = 800 },
+  { expect = ['TextInput "What to open"'] },
+]
+
+[[test]]
+name = "each thing shows its letter, and pressing it is pressing the thing"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { key = "F1" },
+  { wait = 600 },
+  { expect = 'Group "Press the letter of something"' },
+  { expect_calls = ["Processes.run([\"hyprctl\", \"eval\", \"hl.dispatch(hl.dsp.submap('refraction'))\"])"] },
+  { key = "2" },
+  { wait = 1200 },
+  { expect_calls = ["Processes.run([\"hyprctl\", \"eval\", \"hl.dispatch(hl.dsp.submap('reset'))\"])"] },
+]
+expect = ['Group "New tab"', 'Group "Web controls"']
+not = 'Group "Press the letter of something"'
+
+[[test]]
+name = "a second letter is asked for when there are many things"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { key = "F1" },
+  { wait = 600 },
+  { key = "z" },
+  { key = "a" },
+  { wait = 1000 },
+]
+expect = 'Button "Rename"'
+not = 'Group "Press the letter of something"'
+
+[[test]]
+name = "an app is worked with from the keyboard alone"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { key = "mod+e" },
+  { wait = 1000 },
+  { expect = 'Button "Back to its size"' },
+  { key = "Down" },
+  { key = "Right" },
+  { key = "Down" },
+  { wait = 400 },
+  { expect = 'Button "cover.png" [focusable selected]' },
+  { key = "Up" },
+  { key = "Enter" },
+  { wait = 1000 },
+  { expect = 'Group "Documents"' },
+  { key = "mod+[" },
+  { wait = 1000 },
+  { expect = 'Group "Home"' },
+  { key = "mod+w" },
+  { wait = 1000 },
+]
+not = ['Group "Home"', 'Group "Files controls"']
+
+[[test]]
+name = "the arrows go through the days, over the end of the month"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Open something"' },
+  { wait = 600 },
+  { type = "calendar" },
+  { key = "Enter" },
+  { wait = 1200 },
+  { key = "Left" },
+  { wait = 400 },
+]
+expect = ['Group "December"', 'Label "Thursday"']
+
+[[test]]
+name = "two fingers apart fill the screen, and together take the app back"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { hover = 'Button "budget.pdf"' },
+  { pinch = 1.5 },
+  { wait = 1000 },
+  { expect = 'Button "Back to its size"' },
+  { hover = 'Button "budget.pdf"' },
+  { pinch = 0.6 },
+  { wait = 1000 },
+  { expect = 'Button "Fill the screen"' },
+  { hover = 'Button "budget.pdf"' },
+  { swipe = "down" },
+  { wait = 1000 },
+]
+not = 'Group "Files controls"'
+
+[[test]]
+name = "a swipe to the side goes to what is before"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { tap = 'Button "Files"' },
+  { wait = 1200 },
+  { tap = [519, 330] },
+  { wait = 1000 },
+  { expect = 'Group "Projects"' },
+  { hover = [519, 200] },
+  { swipe = "right" },
+  { wait = 1000 },
+]
+expect = 'Group "Home"'
+
+[[test]]
+name = "Hyprland is asked for Super and for four fingers, and told when they are not wanted"
+steps = [
+  { key = "Escape" },
+  { wait = 600 },
+  { expect_calls = [
+    """Processes.run(["hyprctl", "eval", "for _, b in ipairs(refraction_binds or {}) do b:set_enabled(false) end refraction_binds = { hl.bind('Super_L', hl.dsp.exec_cmd('/home/brian/byard/target/release/refraction-shell --call keys hold'), { long_press = true, submap_universal = true }), hl.bind('Super_L', hl.dsp.exec_cmd('/home/brian/byard/target/release/refraction-shell --call keys tap'), { release = true, submap_universal = true }) } if not refraction_map then refraction_map = true hl.define_submap('refraction', function() hl.bind('Escape', hl.dsp.submap('reset'), { non_consuming = true }) end) end pcall(hl.gesture, { fingers = 4, direction = 'up', action = 'unset' }) hl.gesture({ fingers = 4, direction = 'up', action = function() hl.exec_cmd('/home/brian/byard/target/release/refraction-shell --call launcher') end }) pcall(hl.gesture, { fingers = 4, direction = 'down', action = 'unset' }) hl.gesture({ fingers = 4, direction = 'down', action = function() hl.exec_cmd('/home/brian/byard/target/release/refraction-shell --call away') end })"])""",
+  ] },
+  { tap = 'Button "Settings"' },
+  { wait = 1000 },
+  { tap = 'Button "Shortcuts"' },
+  { wait = 800 },
+  { tap = 'Button "Super shows the letters"' },
+  { wait = 400 },
+  { expect_calls = [
+    """Processes.run(["hyprctl", "eval", "for _, b in ipairs(refraction_binds or {}) do b:set_enabled(false) end refraction_binds = {} if not refraction_map then refraction_map = true hl.define_submap('refraction', function() hl.bind('Escape', hl.dsp.submap('reset'), { non_consuming = true }) end) end pcall(hl.gesture, { fingers = 4, direction = 'up', action = 'unset' }) hl.gesture({ fingers = 4, direction = 'up', action = function() hl.exec_cmd('/home/brian/byard/target/release/refraction-shell --call launcher') end }) pcall(hl.gesture, { fingers = 4, direction = 'down', action = 'unset' }) hl.gesture({ fingers = 4, direction = 'down', action = function() hl.exec_cmd('/home/brian/byard/target/release/refraction-shell --call away') end })"])""",
+  ] },
+]
+not = "Hyprland did not take the keys: F1 shows the letters"

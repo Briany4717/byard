@@ -1,0 +1,31 @@
+// How the shell looks, kept between runs: what Settings and Wallpapers change.
+store Look persist "look" {
+    // "light", "dark", "system", or "hours", which is dark by night.
+    mode: Str = "dark",
+    fuse: Float = 36.0,
+    round: Float = 1.0,
+    gap: Float = 1.0,
+    // How much of a shadow a piece has, and whether a line goes round it.
+    shadow: Float = 1.0,
+    outline: Bool = true,
+    // The light of every app, from 1 to 5, or 0 for each its own.
+    light: Int = 0,
+    // A picture of the shell's own, as "coast/3", a path, or nothing: what was there.
+    wall: Str = "dusk/1",
+    // Another one each "hour" or "day", from the set `pool`, or "never".
+    turns: Str = "never",
+    pool: Str = "all",
+    // The hour it is seen at: the one it is, or `hour`, or under 0 the one it was made for.
+    follows: Bool = false,
+    hour: Float = -1.0,
+    dim: Float = 0.0,
+    // All of a picture, with an edge if it needs one.
+    whole: Bool = false,
+    quiet: Bool = false,
+    // What stays in the bar, in its order.
+    pinned: List<Str> = firstOnes,
+    // Apps open with all the room inside the frame.
+    fills: Bool = false,
+    // What is behind an app that fills the screen: "wall", "veil" or "clear", the windows.
+    behind: Str = "wall",
+}

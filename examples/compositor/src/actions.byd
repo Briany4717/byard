@@ -1,0 +1,215 @@
+// What a window can do, out of its bar: where to put it, each place as a small picture of
+// the screen, and what else there is to do with it. The place the hand is over is marked on
+// the screen before it is pressed.
+
+// A place, as parts of the screen from 0 to 1.
+type PlaceOf = { id: Str, says: Str, x: Float, y: Float, w: Float, h: Float }
+
+let halves: List<PlaceOf> = [
+    { id: "left", says: "Left half", x: 0, y: 0, w: 0.5, h: 1 },
+    { id: "right", says: "Right half", x: 0.5, y: 0, w: 0.5, h: 1 },
+    { id: "top", says: "Top half", x: 0, y: 0, w: 1, h: 0.5 },
+    { id: "bottom", says: "Bottom half", x: 0, y: 0.5, w: 1, h: 0.5 },
+]
+let quarters: List<PlaceOf> = [
+    { id: "top_left", says: "Top left quarter", x: 0, y: 0, w: 0.5, h: 0.5 },
+    { id: "top_right", says: "Top right quarter", x: 0.5, y: 0, w: 0.5, h: 0.5 },
+    { id: "bottom_left", says: "Bottom left quarter", x: 0, y: 0.5, w: 0.5, h: 0.5 },
+    { id: "bottom_right", says: "Bottom right quarter", x: 0.5, y: 0.5, w: 0.5, h: 0.5 },
+]
+let thirds: List<PlaceOf> = [
+    { id: "first_third", says: "First third", x: 0, y: 0, w: 0.333, h: 1 },
+    { id: "middle_third", says: "Middle third", x: 0.333, y: 0, w: 0.334, h: 1 },
+    { id: "last_third", says: "Last third", x: 0.667, y: 0, w: 0.333, h: 1 },
+    { id: "first_two_thirds", says: "First two thirds", x: 0, y: 0, w: 0.667, h: 1 },
+]
+let wholes: List<PlaceOf> = [
+    { id: "last_two_thirds", says: "Last two thirds", x: 0.333, y: 0, w: 0.667, h: 1 },
+    { id: "middle", says: "Middle", x: 0.18, y: 0.14, w: 0.64, h: 0.72 },
+    { id: "room", says: "All the room", x: 0, y: 0, w: 1, h: 1 },
+    { id: "screen", says: "All the screen", x: -0.1, y: -0.16, w: 1.2, h: 1.32 },
+]
+
+let actionsW = 268.0
+let actionsH = 430.0
+
+View Actions(p: Pane, left: Float, top: Float) {
+    inject Theme as t
+    inject Space as space
+    inject ClientWindows as windows
+
+    let close = () => {
+        space.acting = 0
+        windows.preview(0, "") err e => space.failed = e.message
+    }
+    // Under the button of the bar that opens it, and whole on the screen.
+    let x = (p.x - left + p.width - actionsW + 6.0).max(12.0).min(window.width - actionsW - 12.0)
+    let y = (p.y - top + 6.0).max(12.0).min((window.height - actionsH - 12.0).max(12.0))
+    let desks = space.desks.filter(d => d.screen == p.screen)
+
+    Box #[width: window.width, height: window.height, pointer_down => close()]
+    Column #[
+        width: actionsW,
+        p: 12,
+        gap: 8,
+        radius: 24,
+        refract: 14,
+        backdrop_tint: t.paper000.alpha(0.82),
+        border: t.paper000.alpha(0.6),
+        border_width: 1,
+        shadow: (y: 14, blur: 36, color: 0x40000000),
+        origin: top_right,
+        translate: (x, y),
+        scale: 1.0 with t.springSettle,
+        opacity: 1.0 with t.springPress,
+        a11y_role: menu,
+        a11y_label: "What {p.title} can do",
+    ] {
+        on enter { scale: 0.6, opacity: 0.0 }
+        on leave { scale: 0.8 with anim.easeIn(120ms), opacity: 0.0 with anim.easeIn(120ms) }
+        for row in [halves, quarters, thirds, wholes] key row.first()?.id ?? "" {
+            Row #[gap: 6, justify: between, align_self: stretch] {
+                for to in row key to.id { Place(p: p, to: to, on_done: close) }
+            }
+        }
+        Box #[height: 1, align_self: stretch, bg: t.ink100.alpha(0.1), m: (2, 4)]
+        Row #[gap: 6, align_self: stretch] {
+            Flag(
+                icon: "layers",
+                name: "Float",
+                on: p.floating,
+                on_tap: { windows.loosen(p.id) },
+            )
+            Flag(icon: "pin", name: "On top", on: p.above, on_tap: { windows.raise(p.id) })
+        }
+        Row #[gap: 6, align: center, align_self: stretch] {
+            Text("Desktop") #[typo: t.label, color: t.ink200, grow: 1]
+            for d in desks key d.id {
+                Number(
+                    n: "{d.place}",
+                    on: d.id == p.space,
+                    on_tap: {
+                        windows.send(p.id, d.id) err e => space.failed = e.message
+                        close()
+                    },
+                )
+            }
+            Number(n: "+", on: false, on_tap: { windows.addSpace(p.screen) })
+        }
+        Box #[height: 1, align_self: stretch, bg: t.ink100.alpha(0.1), m: (2, 4)]
+        ActLine(icon: "minus", name: "Put away", keys: "h", on_tap: {
+            windows.hide(p.id)
+            close()
+        })
+        ActLine(icon: "close", name: "Close", keys: "q", on_tap: {
+            windows.close(p.id)
+            close()
+        })
+    }
+    shortcut "Escape" => close()
+}
+
+// A small picture of the screen with the part that the window would have.
+private View Place(p: Pane, to: PlaceOf, on_done: Fn()) {
+    inject Theme as t
+    inject Space as space
+    inject ClientWindows as windows
+
+    let on = p.filling == to.id
+    let w = 46.0
+    let h = 30.0
+    let see = (what: Str) => windows.preview(p.id, what) err e => space.failed = e.message
+
+    Box #[
+        width: w + 10.0,
+        height: h + 10.0,
+        radius: 11,
+        p: 5,
+        bg: t.ink100.alpha(0.06) with t.springPress,
+        a11y_role: menu_item,
+        a11y_label: to.says,
+        a11y_selected: on,
+        pointer_enter => see(to.id),
+        pointer_exit => see(""),
+        tap => {
+            windows.fill(p.id, to.id) err e => space.failed = e.message
+            on_done()
+        },
+    ] {
+        on hover { bg: t.ink100.alpha(0.12) }
+        on focus_visible { bg: t.ink100.alpha(0.16) }
+        Box #[
+            width: w * to.w - 2.0,
+            height: h * to.h - 2.0,
+            translate: (w * to.x + 1.0, h * to.y + 1.0),
+            radius: 5,
+            interactive: false,
+            bg: on ? t.lit1 : t.ink100.alpha(0.55) with t.springPress,
+        ]
+    }
+}
+
+// Something a window is or is not.
+private View Flag(icon: Str, name: Str, on: Bool, on_tap: Fn()) {
+    inject Theme as t
+
+    Row #[
+        grow: 1,
+        height: 36,
+        radius: 13,
+        gap: 8,
+        align: center,
+        justify: center,
+        bg: on ? t.lit1 : t.ink100.alpha(0.06) with t.springPress,
+        a11y_role: switch,
+        a11y_label: name,
+        a11y_checked: on,
+        tap => on_tap(),
+    ] {
+        on hover { bg: on ? t.lit1 : t.ink100.alpha(0.12) }
+        VectorIcon("icons/{icon}.svg") #[size: 16, color: t.ink100]
+        Text(name) #[typo: t.label, color: t.ink100]
+    }
+}
+
+private View Number(n: Str, on: Bool, on_tap: Fn()) {
+    inject Theme as t
+
+    Box #[
+        width: 28,
+        height: 28,
+        radius: 9,
+        align: center,
+        justify: center,
+        bg: on ? t.lit1 : t.ink100.alpha(0.06) with t.springPress,
+        a11y_role: button,
+        a11y_label: n == "+" ? "Add a desktop" : "Send it to desktop {n}",
+        tap => on_tap(),
+    ] {
+        on hover { bg: on ? t.lit1 : t.ink100.alpha(0.12) }
+        Text(n) #[typo: t.label, color: t.ink100]
+    }
+}
+
+private View ActLine(icon: Str, name: Str, keys: Str, on_tap: Fn()) {
+    inject Theme as t
+    inject Space as space
+
+    Row #[
+        height: 34,
+        radius: 12,
+        p: (0, 10),
+        gap: 10,
+        align: center,
+        align_self: stretch,
+        bg: t.ink100.alpha(0.0) with t.springPress,
+        a11y_role: menu_item,
+        a11y_label: name,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.ink100.alpha(0.1) }
+        VectorIcon("icons/{icon}.svg") #[size: 16, color: t.ink100]
+        Text(name) #[typo: t.label, color: t.ink100, grow: 1]
+        Text("{space.own} {keys}".toUpper()) #[typo: t.label, color: t.ink200]
+    }
+}

@@ -1,0 +1,1779 @@
+// The apps of each day: notes, a calculator, the clock, the calendar, the weather and mail.
+
+// ── Notes ──
+
+type Memo = { id: Int, text: Str }
+
+store Memos persist "notes" { list: List<Memo> = [], next: Int = 1 }
+store MemoLine { open: Int = 0 }
+
+View NotesApp() {
+    inject Theme as t
+    inject Here as here
+    inject Memos as memos
+    inject MemoLine as line
+
+    let open: Memo? = memos.list.find(n => n.id == line.open)
+    let across = ((here.wide + 12.0) / (here.full ? 268.0 : 176.0)).floor().max(2)
+    let side = (here.wide - 12.0 * (across - 1)) / across
+    let newNote = () => {
+        memos.list = [{ id: memos.next, text: "" }] + memos.list
+        line.open = memos.next
+        memos.next = memos.next + 1
+    }
+
+    Title(
+        name: "Notes",
+        sub: memos.list.len == 0 ? "" : "{memos.list.len}",
+    )
+    when let note = open {
+        Still {
+            Amid(most: 820.0) {
+                for id in [note.id] key id {
+                    Lit(hue: id % 5 + 1) {
+                        Paper(
+                            text: note.text,
+                            size: here.full ? 24 : 20,
+                            w: here.wide.min(here.full ? 820.0 : 460.0),
+                            tall: here.full ? here.tall : here.tall.min(360.0),
+                            hint: "Something you would not want to forget",
+                            toned: true,
+                            on_text: {|now|
+                                memos.list = memos.list.map(
+                                    n => n.id == id ? { ..n, text: now } : n,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Rolling(gap: 12.0) {
+            when memos.list.len == 0 {
+                Blank(
+                    art: "notes",
+                    said: "No notes yet",
+                    sub: "What you write stays here between one day and the next",
+                    todo: "Write one",
+                    on_do: { newNote() },
+                )
+            } else {
+                // Each note goes under the last one of its column, so none waits for a taller one.
+                Columns {
+                    for c in 0..across {
+                        Group(gap: 12.0) {
+                            for i, note in memos.list key note.id {
+                                when i % across
+                                    == c { NoteCard(note: note, w: side, turn: i.min(20)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Some columns beside each other, which tell what is in them where they are.
+View Columns(gap: Float = 12.0, content) {
+    inject Ground as g
+    inject Look as look
+    var x = 0.0
+    var y = 0.0
+
+    provide Ground(x: g.x + x, y: g.y + y, top: g.top, end: g.end, over: g.over)
+    Row #[gap: gap * look.gap, align: start, shrink: 0] {
+        on measure => {
+            x = it.x
+            y = it.y
+        }
+        content
+    }
+}
+
+private View NoteCard(note: Memo, w: Float, turn: Int) {
+    inject MemoLine as line
+
+    Lit(hue: note.id % 5 + 1) {
+        NoteBody(text: note.text, w: w, turn: turn, on_tap: { line.open = note.id })
+    }
+}
+
+private View NoteBody(text: Str, w: Float, turn: Int, on_tap: Fn()) {
+    inject Theme as t
+    inject Tint as tint
+
+    let lines = text.split("\n")
+    let first = lines.first() ?? ""
+    let rest = lines.slice(1, 9).filter(l => l.trim() != "")
+    // As high as what it says, as near as the letters tell.
+    let across = ((w - 42.0) / 7.4).max(8.0)
+    let high = rest.reduce(0, (sum, l) => sum + (l.len / across).ceil().max(1)).min(7)
+    let top = (first.len / (across * 0.86)).ceil().max(1).min(3)
+
+    Piece(
+        h: 46.0 + top * 23.0 + high * 19.0 + (high > 0 ? 8.0 : 0.0),
+        r: 28.0,
+        w: w,
+        pad: 18.0,
+        stack: true,
+        fill: tint.tone ?? t.tone3,
+        turn: turn,
+        label: first,
+        on_tap: { on_tap() },
+    ) {
+        Text(first == "" ? "Empty note" : first) #[typo: t.actionLg, color: t.ink100, max_lines: 3]
+        when high > 0 {
+            Text(rest.join("\n")) #[typo: t.note, color: t.ink200, max_lines: 7, mt: 8]
+        }
+    }
+}
+
+View NotesTop() {
+    inject Memos as memos
+    inject MemoLine as line
+
+    when line.open != 0 {
+        Tool(
+            icon: "back",
+            label: "All the notes", key: "b",
+            on_tap: {
+                memos.list = memos.list.filter(n => n.text.trim() != "")
+                line.open = 0
+            },
+        )
+        Tool(
+            icon: "delete",
+            label: "Throw this note away", key: "k",
+            on_tap: {
+                memos.list = memos.list.filter(n => n.id != line.open)
+                line.open = 0
+            },
+        )
+    } else {
+        Do(name: "New note", key: "n", on_tap: {
+            memos.list = [{ id: memos.next, text: "" }] + memos.list
+            line.open = memos.next
+            memos.next = memos.next + 1
+        })
+    }
+}
+
+// ── Calculator ──
+
+store Sum {
+    text: Str = "",
+    past: Str = "",
+    done: Bool = false,
+    // What was worked out before, the last one first.
+    tape: List<Worked> = [],
+}
+
+type Worked = { id: Int, said: Str, text: Str }
+
+type Term = { total: Float, product: Float, sign: Str, fine: Bool }
+
+fn isSign(k: Str) -> Bool => ["+", "-", "*", "/"].contains(k)
+
+// As it is written by hand.
+fn signed(text: Str) -> Str => text.replace("*", "×").replace("/", "÷").replace("-", "−")
+
+// Without the signs it ends in.
+fn bareOf(text: Str) -> Str => {
+    let once = isSign(text.slice((text.len - 1).max(0))) ? text.slice(0, text.len - 1) : text
+    isSign(once.slice((once.len - 1).max(0))) ? once.slice(0, once.len - 1) : once
+}
+
+// Apart, what is a number and what is a sign. A minus at the start, or after another
+// sign, is of the number, and is written `~` there.
+fn pieces(text: Str) -> List<Str> =>
+    text.split("").filter(k => k != "").reduce(
+        [] as List<Str>,
+        (all, k) => {
+            let last = all.last() ?? ""
+            let opens = last == "" || isSign(last)
+            let word = k == "-" && opens ? "~" : k
+            let apart = opens || isSign(word)
+            apart ? all.push(word) : all.slice(0, all.len - 1).push(last + word)
+        },
+    )
+
+fn number(text: Str) -> Float => {
+    let plain = text.replace("~", "-").replace("%", "").toFloat() ?? 0.0
+    text.endsWith("%") ? plain / 100.0 : plain
+}
+
+// What it comes to, products before sums, or nothing when it divides by 0.
+fn reckon(text: Str) -> Float? => {
+    let end = pieces(text).reduce(
+        { total: 0.0, product: 0.0, sign: "+", fine: true } as Term,
+        (now, k) => isSign(k)
+            ? { ..now, sign: k }
+            : now.sign == "*"
+            ? { ..now, product: now.product * number(k) }
+            : now.sign == "/"
+            ? number(k) == 0.0
+            ? { ..now, fine: false }
+            : { ..now, product: now.product / number(k) }
+            : {
+                total: now.total + now.product,
+                product: now.sign == "-" ? 0.0 - number(k) : number(k),
+                sign: now.sign,
+                fine: now.fine,
+            },
+    )
+    end.fine ? end.total + end.product : none
+}
+
+fn figure(v: Float) -> Str => {
+    let near = "{v:.8}"
+    near.contains(".") ? trimmed(near) : near
+}
+
+// Without the zeros a fraction ends in.
+fn trimmed(text: Str) -> Str => {
+    let cut = text.split("").filter(k => k != "")
+    let last = cut.len - (cut.reverse().map(k => k != "0").indexOf(true))
+    let kept = cut.take(last).join("")
+    kept.endsWith(".") ? kept.slice(0, kept.len - 1) : kept
+}
+
+View Calc() {
+    inject Theme as t
+    inject Here as here
+    inject Desk as desk
+    inject Sum as sum
+    inject Tint as tint
+
+    var held = false
+
+    let side = ((here.wide - 24.0) / 4.0).min((here.tall - 176.0) / 5.0).min(
+        here.full ? 104.0 : 70.0,
+    )
+    let press = (k: Str) => {
+        let text = sum.text
+        let last = text.slice((text.len - 1).max(0))
+        if k == "C" {
+            sum.text = ""
+            sum.past = ""
+            sum.done = false
+        } else if k == "del" {
+            sum.text = sum.done ? "" : text.slice(0, (text.len - 1).max(0))
+            sum.done = false
+        } else if k == "=" {
+            let whole = bareOf(text)
+            if whole != "" && !sum.done {
+                if let v = reckon(whole) {
+                    sum.past = "{whole} ="
+                    sum.text = figure(v)
+                    sum.tape = ([{ id: sum.tape.len + 1, said: whole, text: figure(v) }]
+                            + sum.tape).take(12)
+                } else {
+                    sum.past = "That cannot be divided"
+                    sum.text = ""
+                }
+                sum.done = true
+            }
+        } else if isSign(k) {
+            if text != "" || k == "-" {
+                // A minus after `*` or `/` is of the number that comes.
+                sum.text = k == "-" && (last == "*" || last == "/")
+                    ? text + k
+                    : bareOf(text) + k
+                sum.done = false
+            }
+        } else {
+            let from = sum.done && k != "%" ? "" : text
+            let run = pieces(from).last() ?? ""
+            let twice = k == "." && run.contains(".") && !isSign(run)
+            let bare = k == "%" && (from == "" || isSign(last) || last == "%")
+            if !twice && !bare && from.len < 24 { sum.text = from + k }
+            sum.done = false
+        }
+    }
+
+    on mount => held = true
+    Title(name: "Calculator")
+    Still {
+        Columns(gap: 24.0) {
+            Group {
+                Piece(
+                    h: 112.0,
+                    r: 34.0,
+                    w: side * 4.0 + 24.0,
+                    pad: 22.0,
+                    stack: true,
+                    still: true,
+                    fill: tint.tone ?? t.tone2,
+                    label: "Result",
+                ) {
+                    Text(signed(sum.past)) #[
+                        typo: t.chip,
+                        color: t.ink200,
+                        max_lines: 1,
+                        align: end,
+                    ]
+                    Spacer
+                    Text(sum.text == "" ? "0" : signed(sum.text)) #[
+                        typo: sum.text.len > 10 ? t.headlineMd : t.result,
+                        color: t.ink100,
+                        max_lines: 1,
+                        align: end,
+                    ]
+                }
+                for row in [
+                    ["C", "del", "%", "/"],
+                    ["7", "8", "9", "*"],
+                    ["4", "5", "6", "-"],
+                    ["1", "2", "3", "+"],
+                    ["0", ".", "="],
+                ] {
+                    Group(flow: true) {
+                        for k in row key k {
+                            Key(k: k, side: side, on_tap: {
+                                press(k)
+                                held = true
+                            })
+                        }
+                    }
+                }
+            }
+            // With room to spare, what was worked out before goes beside.
+            when here.full
+                && here.wide > side * 4.0 + 320.0 { Tape(w: here.wide - side * 4.0 - 48.0) }
+        }
+    }
+    // It takes the keys while nothing else in the shell is being written on.
+    Box #[
+        width: 1,
+        height: 1,
+        a11y_role: group,
+        a11y_label: "The keyboard",
+        focused: held,
+        key_down(key) => {
+            if "0123456789.%+-*/".contains(key) { press(key) }
+            if key == "," { press(".") }
+            if key == "Enter" || key == "=" { press("=") }
+            if key == "Backspace" { press("del") }
+            if key == "Delete" || key == "Escape" { press("C") }
+            if key == "F11" { desk.bodies = spread(desk.bodies, "calc", !here.full) }
+        },
+    ]
+}
+
+// What was worked out before. Pressing one brings it back.
+private View Tape(w: Float) {
+    inject Theme as t
+    inject Sum as sum
+
+    Group(joined: true) {
+        when sum.tape.len == 0 {
+            Hint(icon: "history", said: "What you work out stays here")
+        }
+        for one in sum.tape key one.id {
+            Piece(
+                h: 74.0,
+                r: 32.0,
+                w: w,
+                pad: 24.0,
+                label: "{signed(one.said)} is {signed(one.text)}",
+                on_tap: {
+                    sum.text = one.text
+                    sum.past = ""
+                    sum.done = true
+                },
+            ) {
+                Text(signed(one.said)) #[
+                    typo: t.chip,
+                    color: t.ink200,
+                    max_lines: 1,
+                    grow: 1,
+                    basis: 0,
+                    min_width: 0,
+                ]
+                Text(signed(one.text)) #[typo: t.headlineSm, color: t.ink100, wrap: false]
+            }
+        }
+    }
+}
+
+private View Key(k: Str, side: Float, on_tap: Fn()) {
+    inject Theme as t
+    inject Tint as tint
+
+    let works = isSign(k) || ["C", "del", "%"].contains(k)
+
+    Piece(
+        h: side,
+        r: k == "=" ? side / 2.0 : isSign(k) ? side * 0.3 : side * 0.42,
+        w: k == "0" ? side * 2.0 + 8.0 : side,
+        stack: true,
+        fill: k == "="
+            ? (tint.main ?? t.light2)
+            : isSign(k) ? (tint.lit ?? t.lit2) : works ? t.paper200 : t.paper000,
+        label: k == "del" ? "Delete the last one" : k == "C" ? "Clear" : k,
+        on_tap: { on_tap() },
+    ) {
+        Column #[grow: 1, align: center, justify: center] {
+            when k == "del" {
+                Glyph(name: "back", size: 24.0, color: t.ink100)
+            } else {
+                Text(signed(k)) #[typo: t.headlineSm, color: k == "=" ? t.paper000 : t.ink100]
+            }
+        }
+    }
+}
+
+// ── Clock ──
+
+type Bell = { id: Int, at: Str, days: Str, on: Bool }
+
+store Times persist "clock" {
+    bells: List<Bell> = [
+        { id: 1, at: "06:45", days: "Weekdays", on: false },
+        { id: 2, at: "09:30", days: "Weekends", on: false },
+    ],
+    next: Int = 3,
+    // When each of the two started, in seconds, or 0 while it is stopped; and what had
+    // passed before that.
+    watch: Int = 0,
+    watchHad: Int = 0,
+    laps: List<Int> = [],
+    timer: Int = 0,
+    timerHad: Int = 0,
+    timerFor: Int = 300,
+    zones: List<Str> = ["Asia/Tokyo", "Europe/Berlin", "America/Argentina/Buenos_Aires"],
+}
+
+store ClockLine { at: Str = "now", now: Int = 0 }
+
+// The days since the year 0, by the civil calendar.
+fn dayCount(y: Int, m: Int, d: Int) -> Int => {
+    let year = m < 3 ? y - 1 : y
+    let month = m < 3 ? m + 9 : m - 3
+    let leaps = year / 4 - year / 100 + year / 400
+    year * 365 + leaps + (month * 153 + 2) / 5 + d
+}
+
+// A date and time as seconds, to take one from another.
+fn secondsOf(iso: Str) -> Int => {
+    let part = (from: Int, to: Int) => iso.slice(from, to).toInt() ?? 0
+    dayCount(part(0, 4), part(5, 7), part(8, 10)) * 86400 + part(11, 13) * 3600
+        + part(14, 16) * 60 + part(17, 19)
+}
+
+fn spanOf(s: Int) -> Str =>
+    s >= 3600 ? "{s / 3600}:{twoOf(s / 60 % 60)}:{twoOf(s % 60)}" : "{s / 60}:{twoOf(s % 60)}"
+
+// Counts while something counts, also with the app closed, and rings.
+View Ringer() {
+    inject Times as times
+    inject ClockLine as line
+    inject Desk as desk
+    inject Clock as clock
+    inject Processes as processes
+
+    let ring = (name: Str, said: Str) => {
+        processes.run(["notify-send", "-a", "Clock", "-u", "critical", name, said])
+            err e => desk.said = "{name}: {said}"
+        processes.run(["pw-play", "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"])
+    }
+    let minute = desk.time.slice(0, 16)
+
+    on change(minute) => {
+        let y = minute.slice(0, 4).toInt() ?? 2027
+        let day = weekday(y, minute.slice(5, 7).toInt() ?? 1, minute.slice(8, 10).toInt() ?? 1)
+        for bell in times.bells {
+            let today = bell.days == "Every day" || (bell.days == "Weekdays") == (day < 5)
+            if bell.on && today && bell.at == minute.slice(11, 16) { ring(bell.at, "The alarm") }
+        }
+    }
+    when times.watch != 0 || times.timer != 0 {
+        Second(on_turn: {|now|
+            line.now = secondsOf(now)
+            if times.timer != 0 && times.timerHad + line.now - times.timer >= times.timerFor {
+                times.timer = 0
+                times.timerHad = times.timerFor
+                ring("Time is up", "{times.timerFor / 60} minutes have passed")
+            }
+        })
+    }
+}
+
+private View Second(on_turn: Fn(Str)) {
+    inject Clock as clock
+
+    on mount => clock.second() each now => on_turn(now)
+    Box #[width: 0, height: 0]
+}
+
+// What goes round as something passes, with what it is at in the middle.
+View Ring(value: Float, size: Float, thick: Float = 12.0, label: Str, content) {
+    inject Theme as t
+    inject Tint as tint
+
+    let r = (size - thick) / 2.0
+
+    ZStack #[width: size, height: size, shrink: 0, alignment: center] {
+        Canvas #[width: size, height: size, a11y_role: image, a11y_label: label] {
+            circle(
+                cx: size / 2.0,
+                cy: size / 2.0,
+                r: r,
+                stroke: tint.tone ?? t.tone1,
+                stroke_width: thick,
+            )
+            when value > 0.002 {
+                arc(
+                    cx: size / 2.0,
+                    cy: size / 2.0,
+                    r: r,
+                    start: -90,
+                    sweep: value.min(0.9999) * 360.0,
+                    stroke: tint.main ?? t.light1,
+                    stroke_width: thick,
+                    cap: round,
+                )
+            }
+        }
+        content
+    }
+}
+
+// A dial with its hands. `hour` and `minute` are what it says.
+View Dial(hour: Int, minute: Int, size: Float, marks: Bool = false) {
+    inject Theme as t
+    inject Tint as tint
+
+    let mid = size / 2.0
+    let big = minute * 6.0
+    let small = (hour % 12) * 30.0 + minute * 0.5
+    let across = (turn: Float, far: Float) => mid + far * mid * (turn * 3.14159 / 180.0).sin()
+    let down = (turn: Float, far: Float) => mid - far * mid * (turn * 3.14159 / 180.0).cos()
+
+    Canvas #[
+        width: size,
+        height: size,
+        shrink: 0,
+        a11y_role: image,
+        a11y_label: "{twoOf(hour)}:{twoOf(minute)}",
+    ] {
+        when !marks { circle(cx: mid, cy: mid, r: mid, fill: t.paper000) }
+        when marks {
+            for i in 0..60 {
+                when i % 5 == 0 {
+                    line(
+                        x1: across(i * 6.0, 0.84),
+                        y1: down(i * 6.0, 0.84),
+                        x2: across(i * 6.0, i % 15 == 0 ? 0.72 : 0.78),
+                        y2: down(i * 6.0, i % 15 == 0 ? 0.72 : 0.78),
+                        stroke: i % 15 == 0 ? t.ink100 : t.ink300,
+                        stroke_width: i % 15 == 0 ? 5 : 3,
+                        cap: round,
+                    )
+                } else {
+                    circle(
+                        cx: across(i * 6.0, 0.84),
+                        cy: down(i * 6.0, 0.84),
+                        r: 1.2,
+                        fill: t.line200,
+                    )
+                }
+            }
+        }
+        line(
+            x1: mid,
+            y1: mid,
+            x2: across(small, 0.44),
+            y2: down(small, 0.44),
+            stroke: t.ink100,
+            stroke_width: size * 0.06,
+            cap: round,
+        )
+        line(
+            x1: mid,
+            y1: mid,
+            x2: across(big, 0.66),
+            y2: down(big, 0.66),
+            stroke: tint.main ?? t.light1,
+            stroke_width: size * 0.04,
+            cap: round,
+        )
+        circle(cx: mid, cy: mid, r: size * 0.045, fill: t.ink100)
+    }
+}
+
+View ClockApp() {
+    inject Habit as habit
+    inject Here as here
+    inject Times as times
+    inject ClockLine as line
+    inject Desk as desk
+    inject Theme as t
+    inject Tint as tint
+    inject Look as look
+
+    let row = here.full ? times.zones.len.max(3).min(6) : 3
+    let round = here.wide.min(here.tall - 130.0).min(here.full ? 460.0 : 300.0)
+    // The dial, as large as there is room for over the other places.
+    let face = here.full ? (here.tall - 230.0).min(here.wide * 0.42).max(212.0) : 212.0
+    let hour = desk.time.slice(11, 13).toInt() ?? 0
+    let minute = desk.time.slice(14, 16).toInt() ?? 0
+    let watched = times.watchHad + (times.watch == 0 ? 0 : (line.now - times.watch).max(0))
+    let gone = times.timerHad + (times.timer == 0 ? 0 : (line.now - times.timer).max(0))
+    let left = (times.timerFor - gone).max(0)
+
+    Title(
+        name: match line.at {
+            "alarms" => "Alarms"
+            "watch" => "Stopwatch"
+            "timer" => "Timer"
+            else => "Clock"
+        },
+    )
+    Rolling(back: line.at) {
+        match line.at {
+            "now" => {
+                Group(flow: true) {
+                    Piece(h: face, r: face / 2.0, w: face, still: true, label: "The dial") {
+                        Dial(hour: hour, minute: minute, size: face - 10.0, marks: true)
+                    }
+                    Piece(
+                        h: face,
+                        r: here.full ? 64.0 : 44.0,
+                        w: here.wide - face - 8.0,
+                        pad: here.full ? 56.0 : 24.0,
+                        stack: true,
+                        still: true,
+                        fill: tint.tone ?? t.tone3,
+                        label: timeOf(desk.time, habit.twelve),
+                    ) {
+                        Column #[grow: 1, justify: center] {
+                            Text(desk.time.formatDate("dddd") ?? "") #[
+                                typo: here.full ? t.headlineSm : t.action,
+                                color: t.ink200,
+                            ]
+                            Text("{hourOf(desk.time, habit.twelve)}:{twoOf(minute)}") #[
+                                typo: here.full ? t.digitsLg : t.digitsSm,
+                                color: t.ink100,
+                            ]
+                            Text(desk.time.formatDate("D MMMM") ?? "") #[
+                                typo: here.full ? t.headlineSm : t.action,
+                                color: t.ink200,
+                            ]
+                        }
+                    }
+                }
+                Group(flow: true) {
+                    for zone in times.zones key zone {
+                        Elsewhere(
+                            zone: zone,
+                            w: (here.wide - 8.0 * look.gap * (row - 1)) / row,
+                        )
+                    }
+                }
+            }
+            "alarms" => {
+                Group(joined: true) {
+                    for i, bell in times.bells key bell.id {
+                        BellRow(bell: bell,)
+                    }
+                }
+                Group(flow: true) {
+                    Pill(name: "New alarm", icon: "plus", on_tap: {
+                        times.bells = times.bells.push(
+                            { id: times.next, at: "08:00", days: "Every day", on: true },
+                        )
+                        times.next = times.next + 1
+                    })
+                }
+            }
+            "watch" => {
+                Passing(
+                    said: spanOf(watched),
+                    sub: times.watch == 0 ? "Stopped" : "Since you pressed start",
+                    value: watched % 60 / 60.0,
+                    size: round,
+                )
+                Group(flow: true) {
+                    Pill(
+                        name: times.watch == 0 ? "Start" : "Stop",
+                        icon: times.watch == 0 ? "play" : "pause",
+                        on: times.watch != 0,
+                        on_tap: {
+                            if times.watch == 0 {
+                                line.now = secondsOf(now())
+                                times.watch = line.now
+                            } else {
+                                times.watchHad = watched
+                                times.watch = 0
+                            }
+                        },
+                    )
+                    when times.watch != 0 {
+                        Pill(name: "Lap", icon: "flag", on_tap: {
+                            times.laps = ([watched] + times.laps).take(8)
+                        })
+                    } else {
+                        Pill(name: "To zero", icon: "undo", on_tap: {
+                            times.watchHad = 0
+                            times.laps = []
+                        })
+                    }
+                }
+                Group(joined: true) {
+                    for i, lap in times.laps {
+                        Line(
+                            name: "Lap {times.laps.len - i}",
+                            icon: "flag",
+                            said: spanOf(lap),
+                        )
+                    }
+                }
+            }
+            else => {
+                Passing(
+                    said: spanOf(left),
+                    sub: "of {times.timerFor / 60} minutes",
+                    value: left * 1.0 / times.timerFor.max(1),
+                    size: round,
+                )
+                Group(flow: true) {
+                    Pill(
+                        name: times.timer == 0 ? "Start" : "Stop",
+                        icon: times.timer == 0 ? "play" : "pause",
+                        on: times.timer != 0,
+                        on_tap: {
+                            if times.timer == 0 {
+                                if left == 0 { times.timerHad = 0 }
+                                line.now = secondsOf(now())
+                                times.timer = line.now
+                            } else {
+                                times.timerHad = gone
+                                times.timer = 0
+                            }
+                        },
+                    )
+                    Pill(name: "Again", icon: "undo", on_tap: {
+                        times.timerHad = 0
+                        times.timer = 0
+                    })
+                }
+                Group(flow: true) {
+                    for m in [1, 5, 10, 25] {
+                        Pill(name: "{m} min", on: times.timerFor == m * 60, on_tap: {
+                            times.timerFor = m * 60
+                            times.timerHad = 0
+                            times.timer = 0
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A time that goes by, in the round it goes.
+private View Passing(said: Str, sub: Str, value: Float, size: Float) {
+    inject Theme as t
+
+    Piece(h: size, r: size / 2.0, w: size, stack: true, still: true, label: said) {
+        Column #[grow: 1, align: center, justify: center] {
+            Ring(value: value, size: size - 44.0, thick: 14.0, label: said) {
+                Column #[align: center] {
+                    Text(said) #[
+                        typo: said.len > 5 ? t.headlineLg : t.digitsSm,
+                        color: t.ink100,
+                        wrap: false,
+                    ]
+                    Text(sub) #[typo: t.chip, color: t.ink200]
+                }
+            }
+        }
+    }
+}
+
+private View BellRow(bell: Bell) {
+    inject Theme as t
+    inject Here as here
+    inject Times as times
+
+    let change = (to: Bell) => times.bells = times.bells.map(b => b.id == to.id ? to : b)
+    let move = (by: Int) => {
+        let all = (bell.at.slice(0, 2).toInt() ?? 0) * 60 + (bell.at.slice(3, 5).toInt() ?? 0)
+        let to = (all + by + 1440) % 1440
+        change({ ..bell, at: "{twoOf(to / 60)}:{twoOf(to % 60)}" })
+    }
+
+    Piece(
+        h: 70.0,
+        r: 34.0,
+        w: here.wide,
+        pad: 12.0,
+        still: true,
+        label: "Alarm at {bell.at}",
+    ) {
+        Tool(icon: "minus", label: "5 minutes before", on_tap: { move(-5) })
+        Text(bell.at) #[typo: t.headlineSm, color: t.ink100, width: 62, align: center]
+        Tool(icon: "plus", label: "5 minutes later", on_tap: { move(5) })
+        Word(name: bell.days, on_tap: {
+            change(
+                {
+                    ..bell,
+                    days: bell.days == "Every day"
+                        ? "Weekdays"
+                        : bell.days == "Weekdays"
+                        ? "Weekends"
+                        : "Every day",
+                },
+            )
+        })
+        Spacer
+        Tool(icon: "delete", label: "Take this alarm out", on_tap: {
+            times.bells = times.bells.filter(b => b.id != bell.id)
+        })
+        Box #[
+            a11y_role: switch,
+            a11y_checked: bell.on,
+            a11y_label: "Alarm at {bell.at}",
+            tap => change({ ..bell, on: !bell.on }),
+        ] {
+            Knob(on: bell.on)
+        }
+    }
+}
+
+// The time in another place, as the system's own table has it.
+private View Elsewhere(zone: Str, w: Float) {
+    inject Theme as t
+    inject Habit as habit
+    inject Here as here
+    inject Desk as desk
+    inject Processes as processes
+    var said = ""
+
+    let minute = desk.time.slice(0, 16)
+    let ask = () => {
+        // The answer names the zone it is for, and so a scene can have a time for each.
+        processes.run(["date", "+%H:%M {zone}"], { env: ["TZ": zone] })
+            ok r => said = r.stdout.slice(0, 5)
+    }
+    let hour = said.slice(0, 2).toInt() ?? 12
+    let day = hour > 6 && hour < 19
+
+    on mount => ask()
+    on change(minute) => ask()
+    Piece(
+        h: here.full ? 190.0 : 138.0,
+        r: here.full ? 46.0 : 34.0,
+        w: w,
+        stack: true,
+        still: true,
+        fill: day ? t.tone3 : t.tone5,
+        label: (zone.split("/").last() ?? zone).replace("_", " "),
+    ) {
+        Column #[grow: 1, align: center, justify: center, gap: 5] {
+            Lit(hue: day ? 3 : 5) {
+                Dial(
+                    hour: hour,
+                    minute: said.slice(3, 5).toInt() ?? 0,
+                    size: here.full ? 92.0 : 56.0,
+                )
+            }
+            Text(said == "" ? "" : timeOf("2027-01-01T{said}", habit.twelve)) #[
+                typo: here.full ? t.headlineSm : t.actionLg,
+                color: t.ink100,
+            ]
+            Text((zone.split("/").last() ?? zone).replace("_", " ")) #[
+                typo: t.labelMd,
+                color: t.ink200,
+                max_lines: 1,
+            ]
+        }
+    }
+}
+
+View ClockTop() {
+    inject ClockLine as line
+
+    for one in [
+        { id: "now", name: "Time" },
+        { id: "alarms", name: "Alarms" },
+        { id: "watch", name: "Stopwatch" },
+        { id: "timer", name: "Timer" },
+    ] {
+        Word(name: one.name, on: line.at == one.id, on_tap: { line.at = one.id })
+    }
+}
+
+// ── Calendar ──
+
+type Plan = { id: Int, day: Str, at: Str, name: Str }
+
+store Agenda persist "calendar" { plans: List<Plan> = [], next: Int = 1 }
+store AgendaLine { off: Int = 0, day: Str = "", text: Str = "" }
+
+fn numberIn(text: Str, from: Int, to: Int) -> Int => text.slice(from, to).toInt() ?? 0
+
+// A day some days away, which are no more than a month.
+fn movedBy(day: Str, by: Int) -> Str => {
+    let y = numberIn(day, 0, 4)
+    let m = numberIn(day, 5, 7)
+    let d = numberIn(day, 8, 10) + by
+    let before = m == 1 ? 12 : m - 1
+    d < 1
+        ? dayOf(m == 1 ? y - 1 : y, before, d + daysIn(m == 1 ? y - 1 : y, before))
+        : d > daysIn(y, m)
+        ? dayOf(m == 12 ? y + 1 : y, m == 12 ? 1 : m + 1, d - daysIn(y, m))
+        : dayOf(y, m, d)
+}
+
+fn monthAt(time: Str, off: Int) -> List<Int> => {
+    let y = time.slice(0, 4).toInt() ?? 2027
+    let m = (time.slice(5, 7).toInt() ?? 1) - 1 + off + 12000
+    let month = [y + m / 12 - 1000, m % 12 + 1]
+    month
+}
+
+View Calendar() {
+    inject Theme as t
+    inject Habit as habit
+    inject Here as here
+    inject Desk as desk
+    inject Agenda as agenda
+    inject AgendaLine as line
+
+    let of = monthAt(desk.time, line.off)
+    let today = desk.time.slice(0, 10)
+    let day = line.day == "" ? today : line.day
+    let lead = columnOf(weekday(of[0], of[1], 1), habit.sunday)
+    let count = daysIn(of[0], of[1])
+    let beside = here.wide > 620.0
+    let side = ((here.full && beside ? here.wide - 282.0 : beside ? 460.0 : here.wide) - 32.0)
+        / 7.0
+    let tall = (here.full ? 180.0 : side).min((here.tall - 76.0) / 6.0)
+    let first = dayOf(of[0], of[1], 1)
+    let plans = agenda.plans.filter(p => p.day == day).sortBy(p => p.at)
+
+    Title(name: first.formatDate("MMMM") ?? "", sub: "{of[0]}")
+    Still {
+        Columns {
+            Days(lead: lead, count: count, side: side, tall: tall, of: of, today: today, day: day)
+            when beside { PlansOf(day: day, plans: plans) }
+        }
+        when !beside { PlansOf(day: day, plans: plans) }
+    }
+}
+
+// The month, all in one piece.
+private View Days(
+    lead: Int,
+    count: Int,
+    side: Float,
+    tall: Float,
+    of: List<Int>,
+    today: Str,
+    day: Str,
+) {
+    inject Theme as t
+    inject Agenda as agenda
+    inject AgendaLine as line
+
+    inject Habit as habit
+
+    let weeks = ((lead + count) / 7.0).ceil()
+    // With room for it, each day says what there is to do in it.
+    let wide = side > 110.0
+
+    Piece(
+        h: 62.0 + weeks * tall,
+        r: 40.0,
+        w: side * 7.0 + 32.0,
+        pad: 11.0,
+        stack: true,
+        still: true,
+        label: "The days",
+    ) {
+        Row #[height: 34, mt: 2, align: center] {
+            for name in weekNames(habit.sunday) {
+                Text(name) #[typo: t.labelMd, color: t.ink300, grow: 1, basis: 0, align: center]
+            }
+        }
+        for week in (0..weeks * 7).chunk(7) {
+            Row #[height: tall] {
+                for i in week key i {
+                    let d = i - lead + 1
+                    when d < 1 || d > count {
+                        Box #[width: side, height: tall]
+                    } else {
+                        Day(
+                            plans: wide
+                                ? agenda.plans.filter(p => p.day == dayOf(of[0], of[1], d)).sortBy(
+                                    p => p.at
+                                )
+                                : [],
+                            wide: wide,
+                            d: d,
+                            w: side,
+                            h: tall,
+                            on: dayOf(of[0], of[1], d) == day,
+                            now: dayOf(of[0], of[1], d) == today,
+                            rest: habit.sunday ? i % 7 == 0 || i % 7 == 6 : i % 7 > 4,
+                            count: agenda.plans.filter(p => p.day == dayOf(of[0], of[1], d)).len,
+                            on_tap: { line.day = dayOf(of[0], of[1], d) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private View Day(
+    plans: List<Plan>,
+    wide: Bool,
+    d: Int,
+    w: Float,
+    h: Float,
+    on: Bool,
+    now: Bool,
+    rest: Bool,
+    count: Int,
+    on_tap: Fn(),
+) {
+    inject Theme as t
+    inject Tint as tint
+
+    let size = w.min(h) - 6.0
+
+    when wide {
+        Column #[width: w, height: h, p: 4] {
+            Column #[
+                grow: 1,
+                align_self: stretch,
+                p: (10, 10, 8, 12),
+                gap: 4,
+                radius: 22,
+                bg: on ? tint.lit ?? t.lit4 : rest ? t.paper200.alpha(0.55) : t.paper200
+                    with t.springPress,
+                a11y_role: button,
+                a11y_label: "{d}, {count} {count == 1 ? "plan" : "plans"}",
+                a11y_selected: on,
+                tap => on_tap(),
+            ] {
+                on hover { bg: tint.tone ?? t.tone4 }
+                on pressed { scale: 0.97 with t.springForm }
+                on focus_visible { outline: t.glowText1, outline_width: 2 }
+                Box #[
+                    width: 32,
+                    height: 32,
+                    m: (-2, 0, 0, -4),
+                    radius: 16,
+                    align: center,
+                    justify: center,
+                    bg: now ? tint.main ?? t.light4 : t.paper000.alpha(0.0),
+                ] {
+                    Text("{d}") #[
+                        typo: t.actionLg,
+                        color: now ? t.paper000 : rest && !on ? t.ink300 : t.ink100,
+                    ]
+                }
+                for p in plans.take(((h - 62.0) / 22.0).floor().max(0)) key p.id {
+                    Text("{p.at} {p.name}") #[
+                        typo: t.labelMd,
+                        color: on ? t.ink100 : t.ink200,
+                        max_lines: 1,
+                        max_width: w - 32.0,
+                    ]
+                }
+            }
+        }
+    } else {
+        Column #[width: w, height: h, align: center, justify: center] {
+            Column #[
+                width: size,
+                height: size,
+                radius: on ? size * 0.32 : size / 2.0 with t.springForm,
+                align: center,
+                justify: center,
+                gap: 3,
+                bg: now ? tint.main ?? t.light4 : on ? tint.lit ?? t.lit4 : t.paper000.alpha(0.0)
+                    with t.springPress,
+                a11y_role: button,
+                a11y_label: "{d}, {count} {count == 1 ? "plan" : "plans"}",
+                a11y_selected: on,
+                tap => on_tap(),
+            ] {
+                on hover { bg: now ? tint.main ?? t.light4 : on ? tint.lit ?? t.lit4 : t.paper200 }
+                on pressed { scale: 0.92 with t.springForm }
+                on focus_visible { outline: t.glowText1, outline_width: 2 }
+                Text("{d}") #[
+                    typo: t.actionLg,
+                    color: now ? t.paper000 : rest && !on ? t.ink300 : t.ink100,
+                ]
+                when count > 0 {
+                    Row #[gap: 3, height: 5] {
+                        for i in 0..count.min(3) {
+                            Box #[
+                                width: 5,
+                                height: 5,
+                                radius: 3,
+                                bg: now ? t.paper000 : tint.main ?? t.light4,
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private View PlansOf(day: Str, plans: List<Plan>) {
+    inject Theme as t
+    inject Tint as tint
+    inject Agenda as agenda
+
+    Group {
+        Piece(
+            h: 118.0,
+            r: 40.0,
+            w: 270.0,
+            pad: 22.0,
+            still: true,
+            fill: tint.tone ?? t.tone4,
+            label: day.formatDate("dddd D MMMM") ?? day,
+        ) {
+            Text(day.formatDate("D") ?? "") #[typo: t.digitsSm, color: t.ink100]
+            Column #[ml: 6] {
+                Text(day.formatDate("dddd") ?? "") #[typo: t.actionLg, color: t.ink100]
+                Text(day.formatDate("MMMM") ?? "") #[typo: t.chip, color: t.ink200]
+            }
+        }
+        when plans.len == 0 { Hint(icon: "check", said: "Nothing that day") }
+        Group(joined: true) {
+            for i, p in plans key p.id {
+                PlanRow(
+                    plan: p,
+                    on_drop: { agenda.plans = agenda.plans.filter(x => x.id != p.id) },
+                )
+            }
+        }
+    }
+}
+
+private View PlanRow(plan: Plan, on_drop: Fn()) {
+    inject Theme as t
+    inject Tint as tint
+
+    Piece(
+        h: 66.0,
+        r: 30.0,
+        w: 270.0,
+        pad: 16.0,
+        still: true,
+        label: plan.name,
+    ) {
+        Box #[width: 5, height: 34, radius: 3, shrink: 0, bg: tint.main ?? t.light4]
+        Column #[grow: 1, basis: 0, min_width: 0] {
+            Text(plan.name) #[typo: t.action, color: t.ink100, max_lines: 1]
+            Text(plan.at == "" ? "All day" : plan.at) #[typo: t.chip, color: t.ink200]
+        }
+        Tool(icon: "delete", label: "Take {plan.name} out", on_tap: { on_drop() })
+    }
+}
+
+View CalendarTop() {
+    inject Desk as desk
+    inject AgendaLine as line
+
+    let of = monthAt(desk.time, line.off)
+
+    Tool(
+        icon: "chevron-left",
+        label: "The month before",
+        key: "[",
+        on_tap: { line.off = line.off - 1 },
+    )
+    Say(said: dayOf(of[0], of[1], 1).formatDate("MMMM YYYY") ?? "", strong: true)
+    Tool(
+        icon: "chevron-right",
+        label: "The month after",
+        key: "]",
+        on_tap: { line.off = line.off + 1 },
+    )
+    Do(name: "Today", key: "t", on_tap: {
+        line.off = 0
+        line.day = ""
+    })
+}
+
+View CalendarFoot() {
+    inject Desk as desk
+    inject Agenda as agenda
+    inject AgendaLine as line
+
+    let add = () => {
+        let text = line.text.trim()
+        let word = text.split(" ").first() ?? ""
+        let timed = word.contains(":") && (word.replace(":", "").toInt() ?? -1) >= 0
+        if text != "" {
+            agenda.plans = agenda.plans.push(
+                {
+                    id: agenda.next,
+                    day: line.day == "" ? desk.time.slice(0, 10) : line.day,
+                    at: timed ? (word.len == 4 ? "0{word}" : word) : "",
+                    name: timed ? text.slice(word.len).trim() : text,
+                },
+            )
+            agenda.next = agenda.next + 1
+            line.text = ""
+        }
+    }
+    let walk = (by: Int) => {
+        let day = movedBy(line.day == "" ? desk.time.slice(0, 10) : line.day, by)
+        line.day = day
+        line.off = (numberIn(day, 0, 4) - numberIn(desk.time, 0, 4)) * 12
+            + numberIn(day, 5, 7) - numberIn(desk.time, 5, 7)
+    }
+
+    shortcut "Left" #[repeat: true] => walk(-1)
+    shortcut "Right" #[repeat: true] => walk(1)
+    shortcut "Up" #[repeat: true] => walk(-7)
+    shortcut "Down" #[repeat: true] => walk(7)
+    Glyph(name: "plus")
+    Ask(
+        text: line.text,
+        hint: "18:30 Something for that day", key: "n",
+        w: 270.0,
+        on_type: {|now| line.text = now },
+        on_enter: { add() },
+    )
+    Do(name: "Add", key: "s", on_tap: { add() })
+}
+
+// ── Weather ──
+
+type Town = { name: Str, lat: Float, lon: Float }
+type SkyNow = { temperature_2m: Float, weather_code: Int, wind_speed_10m: Float }
+type SkyHours = { time: List<Str>, temperature_2m: List<Float>, weather_code: List<Int> }
+type SkyDays = {
+    time: List<Str>,
+    temperature_2m_max: List<Float>,
+    temperature_2m_min: List<Float>,
+    weather_code: List<Int>,
+}
+type Sky = { current: SkyNow, hourly: SkyHours, daily: SkyDays }
+type TownHit = { name: Str, country: Str?, latitude: Float, longitude: Float }
+type TownHits = { results: List<TownHit>? }
+
+store Towns persist "weather" { list: List<Town> = [], on: Str = "" }
+store TownLine { finding: Bool = false, query: Str = "" }
+
+// The names the service has for its codes, put in a few.
+fn skyIcon(code: Int) -> Str =>
+    code < 2
+    ? "sun"
+    : code < 50
+    ? "cloud"
+    : [71, 73, 75, 77, 85, 86].contains(code) ? "snow" : code < 90 ? "rain" : "storm"
+
+// Its picture, which at night has the moon in the place of the sun.
+fn skyArt(code: Int, hour: Int) -> Str => match skyIcon(code) {
+    "sun" => hour > 6 && hour < 19 ? "sky-sun" : "sky-moon"
+    "cloud" => code < 3 && hour > 6 && hour < 19 ? "weather" : "sky-cloud"
+    "rain" => "sky-rain"
+    "snow" => "sky-snow"
+    else => "sky-storm"
+}
+
+fn skyName(code: Int) -> Str => match skyIcon(code) {
+    "sun" => "Clear"
+    "cloud" => "Cloudy"
+    "rain" => "Rain"
+    "snow" => "Snow"
+    else => "Storm"
+}
+
+View Weather() {
+    inject Theme as t
+    inject Here as here
+    inject Towns as towns
+    inject TownLine as line
+    inject Desk as desk
+    inject Http as http
+    inject Tint as tint
+    var sky: Sky? = none
+    var problem = ""
+    var found: List<TownHit> = []
+
+    let town: Town? = towns.list.find(x => x.name == towns.on)
+    let many = ((here.wide * (here.full ? 0.58 : 1.0) - 40.0) / 58.0).floor().min(14)
+    let hour = desk.time.slice(0, 13)
+    let ask = () => {
+        if let at = town {
+            latest http.get(
+                "https://api.open-meteo.com/v1/forecast?latitude={at.lat}&longitude={at.lon}&current=temperature_2m,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=6",
+            )
+                ok res => {
+                    sky = res.json as Sky
+                    problem = ""
+                }
+                err said => problem = said.message
+        }
+    }
+    let asked = line.query.trim()
+    let search = () => {
+        if asked.len > 1 {
+            latest http.get(
+                "https://geocoding-api.open-meteo.com/v1/search?name={asked.urlEncoded()}&count=6"
+            )
+                ok res => found = (res.json as TownHits).results ?? []
+                err said => problem = said.message
+        } else {
+            found = []
+        }
+    }
+
+    on mount => ask()
+    on change(towns.on, hour) => ask()
+    on change(asked) => search()
+    Title(
+        name: (line.finding || town == none) ? "Weather" : towns.on,
+        sub: (line.finding || town == none || sky == none)
+            ? ""
+            : skyName(sky?.current?.weather_code ?? 0),
+    )
+    Rolling(gap: 12.0) {
+        when problem != "" { Hint(icon: "warning", said: problem, bad: true) }
+        when line.finding || town == none {
+            when found.len == 0 {
+                Blank(
+                    art: "weather",
+                    said: "Where are you?",
+                    sub: "Write the name of a place at the top. Only its position is sent, to open-meteo.com",
+                )
+            }
+            Group(joined: true) {
+                for i, hit in found {
+                    Line(
+                        icon: "map-pin",
+                        name: hit.name,
+                        sub: hit.country ?? "",
+                        turn: i,
+                        on_tap: {
+                            towns.list = towns.list.filter(x => x.name != hit.name).push(
+                                { name: hit.name, lat: hit.latitude, lon: hit.longitude },
+                            )
+                            towns.on = hit.name
+                            line.finding = false
+                            line.query = ""
+                        },
+                    )
+                }
+            }
+        } else when let now = sky {
+            let from = now.hourly.time.map(x => x.slice(0, 13)).indexOf(hour).max(0)
+            let soon = now.hourly.temperature_2m.slice(from, from + many)
+            let most = now.daily.temperature_2m_max.reduce(-100.0, (a, v) => a.max(v))
+            let least = now.daily.temperature_2m_min.reduce(100.0, (a, v) => a.min(v))
+
+            Halves(
+                first: 0.58,
+                one: {
+                    Skies(sky: now, hour: hour)
+                    Hours(
+                        heats: soon,
+                        names: now.hourly.time.slice(from, from + many).map(x => x.slice(11, 13)),
+                        codes: now.hourly.weather_code.slice(from, from + many),
+                    )
+                },
+                two: {
+                    Group(joined: true) {
+                        for i, day in now.daily.time {
+                            when i > 0 {
+                                DayLine(
+                                    name: day.formatDate("dddd") ?? day,
+                                    code: now.daily.weather_code[i],
+                                    low: now.daily.temperature_2m_min[i],
+                                    high: now.daily.temperature_2m_max[i],
+                                    least: least,
+                                    most: most,
+                                )
+                            }
+                        }
+                    }
+                },
+            )
+        } else when problem == "" {
+            Hint(icon: "cloud", said: "Asking")
+        }
+    }
+}
+
+// The weather there is, as large as it is felt.
+private View Skies(sky: Sky, hour: Str) {
+    inject Habit as habit
+    inject Theme as t
+    inject Here as here
+    inject Tint as tint
+
+    Piece(
+        h: here.full ? (here.tall - 190.0).max(196.0).min(420.0) : 196.0,
+        r: 46.0,
+        w: here.wide,
+        stack: true,
+        still: true,
+        label: "Now, {degrees(sky.current.temperature_2m, habit.fahrenheit)} degrees",
+    ) {
+        Row #[
+            grow: 1,
+            radius: 41,
+            align: center,
+            p: (0, 26, 0, 28),
+            gradient: (angle: 20deg, from: tint.lit ?? t.lit1, to: tint.tone ?? t.tone1),
+        ] {
+            Column #[grow: 1, gap: 2] {
+                Text("{degrees(sky.current.temperature_2m, habit.fahrenheit)}°") #[
+                    typo: here.full ? t.digitsLg : t.digits,
+                    color: t.ink100,
+                ]
+                Row #[gap: 16, mt: 4] {
+                    for one in [
+                        "High {degrees(sky.daily.temperature_2m_max[0], habit.fahrenheit)}°",
+                        "Low {degrees(sky.daily.temperature_2m_min[0], habit.fahrenheit)}°",
+                        "Wind {sky.current.wind_speed_10m.round()} km/h",
+                    ] { Text(one) #[typo: t.action, color: t.ink200, wrap: false] }
+                }
+            }
+            Art(
+                name: skyArt(sky.current.weather_code, hour.slice(11, 13).toInt() ?? 12),
+                size: here.full ? 236.0 : 148.0,
+            )
+        }
+    }
+}
+
+// The hours that come, on the line their heat draws.
+private View Hours(heats: List<Float>, names: List<Str>, codes: List<Int>) {
+    inject Habit as habit
+    inject Theme as t
+    inject Here as here
+    inject Tint as tint
+    inject Look as look
+
+    let wide = here.wide
+    let step = wide / heats.len.max(1)
+    let top = heats.reduce(-100.0, (a, v) => a.max(v))
+    let low = heats.reduce(100.0, (a, v) => a.min(v))
+    let x = (i: Int) => step * (i + 0.5)
+    let y = (v: Float) => 112.0 - (v - low) / (top - low).max(1.0) * 48.0
+
+    Piece(h: 178.0, r: 40.0, w: here.wide, still: true, label: "The next hours") {
+        Clip #[rrect: 40.0 * look.round, width: wide, height: 178] {
+            ZStack #[width: wide, height: 178, alignment: top_start] {
+                Canvas #[width: wide, height: 178] {
+                    when heats.len > 1 {
+                        path(fill: tint.tone ?? t.tone1) {
+                            move(0, 178)
+                            line(0, y(heats[0]))
+                            line(x(0), y(heats[0]))
+                            for i, v in heats {
+                                when i > 0 {
+                                    cubic(
+                                        x(i) - step / 2.0,
+                                        y(heats[i - 1]),
+                                        x(i) - step / 2.0,
+                                        y(v),
+                                        x(i),
+                                        y(v),
+                                    )
+                                }
+                            }
+                            line(wide, y(heats[heats.len - 1]))
+                            line(wide, 178)
+                            close()
+                        }
+                        path(stroke: tint.glow ?? t.glowText1, stroke_width: 3, cap: round) {
+                            move(x(0), y(heats[0]))
+                            for i, v in heats {
+                                when i > 0 {
+                                    cubic(
+                                        x(i) - step / 2.0,
+                                        y(heats[i - 1]),
+                                        x(i) - step / 2.0,
+                                        y(v),
+                                        x(i),
+                                        y(v),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    circle(
+                        cx: x(0),
+                        cy: y(heats.first() ?? 0.0),
+                        r: 6,
+                        fill: tint.glow ?? t.glowText1,
+                    )
+                }
+                for i, v in heats {
+                    Column #[
+                        width: step,
+                        align: center,
+                        translate: (i * step, y(v) - 54.0),
+                        interactive: false,
+                    ] {
+                        Art(
+                            name: skyArt(codes.get(i) ?? 0, names.get(i)?.toInt() ?? 12),
+                            size: 26.0,
+                        )
+                        Text("{degrees(v, habit.fahrenheit)}°") #[typo: t.action, color: t.ink100]
+                    }
+                    Text(i == 0 ? "Now" : names.get(i) ?? "") #[
+                        typo: t.labelMd,
+                        color: t.ink200,
+                        width: step,
+                        align: center,
+                        translate: (i * step, 146),
+                    ]
+                }
+            }
+        }
+    }
+}
+
+// A day that comes, with its heat between the least and the most of them all.
+private View DayLine(
+    name: Str,
+    code: Int,
+    low: Float,
+    high: Float,
+    least: Float,
+    most: Float,
+) {
+    inject Habit as habit
+    inject Theme as t
+    inject Here as here
+
+    let wide = (here.wide - 330.0).max(60.0)
+    let whole = (most - least).max(1.0)
+
+    Piece(
+        h: 54.0,
+        r: 28.0,
+        w: here.wide,
+        pad: 14.0,
+        still: true,
+        label: "{name}, {skyName(code)}, {degrees(low, habit.fahrenheit)} to {degrees(high, habit.fahrenheit)} degrees",
+    ) {
+        Art(name: skyArt(code, 12), size: 34.0)
+        Text(name) #[typo: t.action, color: t.ink100, width: 110, max_lines: 1]
+        Spacer
+        Text("{degrees(low, habit.fahrenheit)}°") #[
+            typo: t.chip,
+            color: t.ink200,
+            width: 40,
+            align: end,
+        ]
+        ZStack #[width: wide, height: 8, alignment: start, shrink: 0] {
+            Box #[width: wide, height: 8, radius: 4, bg: t.paper200]
+            Box #[
+                width: ((high - low) / whole * wide).max(10.0),
+                height: 8,
+                radius: 4,
+                translate.x: (low - least) / whole * wide,
+                gradient: (from: t.light1, to: t.light3),
+            ]
+        }
+        Text("{degrees(high, habit.fahrenheit)}°") #[
+            typo: t.chip,
+            color: t.ink100,
+            width: 40,
+            mr: 4,
+        ]
+    }
+}
+
+View WeatherTop() {
+    inject Towns as towns
+    inject TownLine as line
+
+    when line.finding || towns.list.len == 0 {
+        Ask(
+            text: line.query,
+            hint: "A town or a city",
+            w: 220.0,
+            focus: line.finding,
+            on_type: {|now| line.query = now },
+        )
+        when towns.list.len > 0 {
+            Tool(icon: "close", label: "Stop looking", on_tap: { line.finding = false })
+        }
+    } else {
+        for town in towns.list.slice((towns.list.len - 4).max(0), towns.list.len) key town.name {
+            Word(name: town.name, on: towns.on == town.name, on_tap: { towns.on = town.name })
+        }
+        Tool(icon: "plus", label: "Another place", key: "n", on_tap: {
+            line.query = ""
+            line.finding = true
+        })
+        Tool(icon: "delete", label: "Take {towns.on} out", key: "k", on_tap: {
+            towns.list = towns.list.filter(x => x.name != towns.on)
+            towns.on = towns.list.last()?.name ?? ""
+        })
+    }
+}
+
+// ── Mail ──
+//
+// Byard has no service for mail accounts, so there is no inbox here. A letter is written
+// in the shell and handed to the program of yours that sends it.
+
+store Letter { to: Str = "", about: Str = "", text: Str = "" }
+
+View Mail() {
+    inject Theme as t
+    inject Here as here
+    inject Letter as letter
+    inject Desk as desk
+    inject Processes as processes
+    var opener = ""
+
+    let send = () => {
+        let to = letter.to.trim()
+        processes.launch(
+            [
+                "xdg-open",
+                "mailto:{to}?subject={letter.about.urlEncoded()}&body={letter.text.urlEncoded()}",
+            ],
+        )
+            err said => desk.said = said.message
+    }
+
+    on mount => processes.run(["xdg-mime", "query", "default", "x-scheme-handler/mailto"])
+        ok r => opener = r.stdout.trim().replace(".desktop", "")
+    Title(
+        name: "New letter",
+        sub: letter.text.trim() == ""
+            ? ""
+            : "{wordCount(letter.text)} {wordCount(letter.text) == 1 ? "word" : "words"}",
+    )
+    Still {
+        Group(joined: true) {
+            FieldPiece(hint: "To", text: letter.to, grab: true, on_type: {|now| letter.to = now })
+            FieldPiece(
+                hint: "About",
+                text: letter.about,
+                on_type: {|now| letter.about = now },
+            )
+            Paper(
+                text: letter.text,
+                size: 17,
+                tall: here.full ? here.tall - 190.0 : (here.tall - 200.0).min(380.0),
+                hint: "What you want to say",
+                joined: true,
+                grab: false,
+                on_text: {|now| letter.text = now },
+            )
+        }
+        Group(flow: true) {
+            when opener == "" {
+                Hint(icon: "warning", said: "There is no program for mail to send it with")
+            } else {
+                Pill(
+                    name: "Send with {opener}",
+                    icon: "send",
+                    on: letter.to.trim() != "",
+                    on_tap: { send() },
+                )
+            }
+            Hint(icon: "info", said: "Your inbox is not here yet")
+        }
+    }
+}
+
+// A line that is written on.
+View FieldPiece(
+    hint: Str,
+    text: Str,
+    grab: Bool = false,
+    on_type: Fn(Str),
+    on_enter: Fn() = {},
+) {
+    inject Theme as t
+    inject Here as here
+    var now = text
+    var held = false
+
+    on mount => held = grab
+
+    on change(text) => { if text != now { now = text } }
+    Piece(
+        h: 56.0,
+        r: 28.0,
+        w: here.wide,
+        still: true,
+        label: hint,
+        on_tap: { held = true },
+    ) {
+        Text(hint) #[typo: t.labelMd, color: t.ink300, width: 56, ml: 24, shrink: 0]
+        TextField #[
+            bind: now,
+            a11y_label: hint,
+            focused: held,
+            grow: 1,
+            height: 40,
+            p: (0, 18, 0, 0),
+            indicator: none,
+            typo: t.row,
+            color: t.ink100,
+            input(typed) => on_type(typed),
+            submit => on_enter(),
+        ]
+    }
+}
+
+// The weather with no network, for `byard shot --preview "Forecast/a cold front"`.
+View Forecast() {
+    inject Towns as towns
+    inject Desk as desk
+
+    on mount => {
+        desk.time = "2027-01-01T10:42:00"
+        towns.list = [{ name: "Monterrey", lat: 25.67, lon: -100.31 }]
+        towns.on = "Monterrey"
+    }
+    provide Here(id: "weather", x: 24.0, y: 24.0, wide: 620.0, tall: 640.0)
+    Column #[width: 680, height: 760, p: 24, align: start] { Weather() }
+}
+
+preview "a cold front" {
+    answer Http.get(_) after 100 => ok({
+        status: 200,
+        ok: true,
+        body: "",
+        json: {
+            current: { temperature_2m: 14.2, weather_code: 3, wind_speed_10m: 18.4 },
+            hourly: {
+                time: [
+                    "2027-01-01T10:00", "2027-01-01T11:00", "2027-01-01T12:00", "2027-01-01T13:00",
+                    "2027-01-01T14:00", "2027-01-01T15:00", "2027-01-01T16:00", "2027-01-01T17:00",
+                    "2027-01-01T18:00", "2027-01-01T19:00",
+                ],
+                temperature_2m: [14.2, 15.8, 17.1, 18.0, 18.3, 17.2, 15.0, 12.6, 11.1, 9.8],
+                weather_code: [3, 2, 1, 0, 0, 2, 3, 61, 61, 80],
+            },
+            daily: {
+                time: [
+                    "2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04", "2027-01-05",
+                    "2027-01-06",
+                ],
+                temperature_2m_max: [18.3, 12.0, 9.5, 11.2, 16.8, 21.0],
+                temperature_2m_min: [9.8, 6.1, 3.0, 2.4, 5.5, 9.0],
+                weather_code: [61, 63, 71, 3, 1, 0],
+            },
+        },
+    })
+    Forecast()
+}

@@ -1,0 +1,42 @@
+[package]
+name = "byard-compositor"
+version.workspace = true
+description = "A Wayland compositor whose windows are views of a Byard app"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# Runs without a session under it, from a console: the screens, the keyboard and the
+# pointers are its own. Needs libseat, libinput, libudev and libgbm.
+console = [
+    "smithay/backend_gbm",
+    "smithay/backend_libinput",
+    "smithay/backend_session_libseat",
+    "smithay/backend_udev",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+byard = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["platform-textures", "wayland"] }
+rustix = { workspace = true }
+# Only the protocols of Wayland: what is drawn is drawn by Byard, so none of its
+# renderers, and none of its backends. `backend_drm` is the clock two GPUs'
+# programs agree on when a picture is finished (`linux-drm-syncobj-v1`).
+smithay = { version = "0.7.1", default-features = false, features = ["backend_drm", "desktop", "wayland_frontend", "xwayland"] }
+# What is asked of the session this one runs in.
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+tokio = { workspace = true, features = ["process", "sync"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+byard-core.workspace = true
+tempfile = "3"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+
+[lints]
+workspace = true

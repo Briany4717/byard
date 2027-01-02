@@ -159,6 +159,7 @@ fn push_overlay(f: &mut RenderFrame) {
         rect: [0.0, 0.0, SIZE as f32, SIZE as f32],
         radii: [0.0; 4],
         blur: 18.0,
+        refract: 0.0,
         tint: [0.05, 0.05, 0.07, 0.82],
         saturation: 0.35,
         quality: BLUR_QUALITY_HIGH,
@@ -258,7 +259,7 @@ fn a_full_redraw_request_survives_a_frame_that_was_never_rendered() {
 
     let mut next = RenderFrame::new();
     assert!(!next.wants_full_redraw());
-    next.merge_dirty_from(&mounted);
+    next.merge_dirty_from(&mounted, 0);
     assert!(
         next.wants_full_redraw(),
         "a skipped mount frame must hand its request to the frame that replaces it"

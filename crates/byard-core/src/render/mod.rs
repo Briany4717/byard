@@ -32,6 +32,7 @@
 //! frame is the encoder choosing which registered pipeline draws.
 
 pub mod batch;
+pub(crate) mod capture;
 pub mod ctx;
 #[cfg(feature = "external-textures")]
 pub mod external;
@@ -50,11 +51,15 @@ pub use batch::{ClipShape, NativeBatch, NativeBatches, PipelineKey};
 /// The crate a [`Shader`]'s instance record derives `Pod` from, re-exported
 /// so an app needs no dependency of its own to write one.
 pub use bytemuck;
+pub use capture::{CaptureRequest, CaptureWhen, Captured};
 pub use ctx::{
     FrameSize, NativeCall, NativeHost, NativeViewId, OwnedTextureSource, PersistentTexture,
     PersistentTextureId, PipelineHandle, RenderCtx, SharedMeasurer, TextStyle, TextureDesc,
-    TextureFormat, TextureHandle, TextureKey, TextureLost, TextureRequest, TextureSource,
+    TextureDraw, TextureFormat, TextureHandle, TextureKey, TextureLost, TextureRequest,
+    TextureSource,
 };
+#[cfg(all(target_os = "linux", feature = "platform-textures"))]
+pub use external::DmaBufSupport;
 #[cfg(all(target_os = "linux", feature = "external-textures"))]
 pub use external::{
     CompositorDmaBufFeedback, PlatformSubsurface, SubsurfaceBackend, SubsurfaceCallbacks,
@@ -110,15 +115,17 @@ pub use crate::encoder::canvas_shape::CanvasShapePipeline;
 /// The `DecoratedBox` pipeline, for a rectangle with a border, a shadow or a
 /// gradient.
 pub use crate::encoder::decorated_box::DecoratedBoxPipeline;
+pub use crate::encoder::pipeline::{BatchDraw, PipelineCtx, RenderPipeline, SegmentDraw};
 /// The trait a package implements to register a pipeline of its own, and the
 /// contexts its methods receive.
-pub use crate::encoder::pipeline::{BatchDraw, PipelineCtx, RenderPipeline, SegmentDraw};
+pub use crate::encoder::texture_quad::TextureAlpha;
 /// The instance records the core pipelines draw.
 pub use crate::frame::{BoxInstance, CanvasShape, DecoratedBox, Transform};
 /// The event vocabulary [`Event`] carries and the cursor shapes [`EventCtx`] takes,
 /// and the whole event [`PlatformView::input`] is given.
 pub use crate::platform::{
-    CursorIcon, EventKind, InputEvent, InputPayload, KeyModifiers, PointerButton,
+    CursorIcon, EventKind, InputEvent, InputPayload, KeyModifiers, PhysicalKey, PointerButton,
+    PointerId,
 };
 /// The family the system writes code in, for a [`TextStyle`].
 pub use crate::text::monospace_family;

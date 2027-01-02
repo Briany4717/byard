@@ -195,6 +195,7 @@ fn pane(rect: [f32; 4], radii: [f32; 4], blur: f32, tint: [f32; 4]) -> BackdropI
         rect,
         radii,
         blur,
+        refract: 0.0,
         tint,
         saturation: 1.0,
         quality: BLUR_QUALITY_AUTO,
@@ -453,4 +454,66 @@ fn a_cached_pane_renders_like_a_fresh_one_and_stops_creating_bind_groups() {
         "backdrop bind groups created over {} frames: {previous}",
         sequence.len()
     );
+}
+
+/// The edge of glass that refracts shows what is further in, by what it was told
+/// at the very edge and nothing past twice that, with the picture as sharp as the
+/// scene when there is no blur.
+#[test]
+fn the_edge_shows_what_is_further_in() {
+    let Some((device, queue, _is_warp, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping backdrop readback");
+        return;
+    };
+    let (w, h) = (200.0_f32, 200.0_f32);
+    // A ramp: each logical pixel across is two steps brighter than the last.
+    let scene = |turn: f32| {
+        let mut frame = RenderFrame::new();
+        for x in 0..100_u8 {
+            let level = f32::from(x) * 2.0 / 255.0;
+            frame.push_instance(solid(
+                [f32::from(x) * 2.0, 0.0, 2.0, h],
+                [level, level, level, 1.0],
+            ));
+        }
+        let mut glass = pane([40.0, 40.0, 120.0, 120.0], [0.0; 4], 0.0, [0.0; 4]);
+        glass.refract = 20.0;
+        glass.transform = Transform {
+            rotate: turn,
+            origin: [100.0, 100.0],
+            ..Transform::IDENTITY
+        };
+        frame.push_backdrop(glass);
+        render(&device, &queue, &frame, w, h)
+    };
+    let bare = {
+        let mut frame = RenderFrame::new();
+        for x in 0..100_u8 {
+            let level = f32::from(x) * 2.0 / 255.0;
+            frame.push_instance(solid(
+                [f32::from(x) * 2.0, 0.0, 2.0, h],
+                [level, level, level, 1.0],
+            ));
+        }
+        render(&device, &queue, &frame, w, h)
+    };
+    // Turned a quarter the pane is the same square, and so is what it shows.
+    for turn in [0.0, std::f32::consts::FRAC_PI_2] {
+        let glass = scene(turn);
+        let shows = |x: f32, from: f32| {
+            let (seen, there) = (glass.at(x, 100.0).2, bare.at(from, 100.0).2);
+            assert!(
+                seen.abs_diff(there) <= 3,
+                "at {x}, turned {turn}: {seen} and not {there}, as at {from}"
+            );
+        };
+        // At 1 from the edge: 1 + 20 * (1 - 1/40)^2 in.
+        shows(41.0, 60.0);
+        shows(50.0, 50.0 + 20.0 * 0.75 * 0.75);
+        shows(150.0, 150.0 - 20.0 * 0.75 * 0.75);
+        // Past the rim and out of the pane it is what is there.
+        shows(85.0, 85.0);
+        shows(100.0, 100.0);
+        shows(36.0, 36.0);
+    }
 }

@@ -205,7 +205,7 @@ impl Guest {
                         view,
                         key,
                         rect: (x, y, width, height),
-                        pixels: pixels.to_vec(),
+                        pixels: Arc::new(pixels.to_vec()),
                     });
                 }
                 RELEASE => {
@@ -696,7 +696,7 @@ impl Drawing<'_> {
 
     fn backdrop(&mut self, r: &mut In<'_>) -> Read<()> {
         let [rect, radii, tint] = r.numbers()?;
-        let [blur, saturation, opacity, smooth]: [f32; 4] = r.numbers()?;
+        let [blur, refract, saturation, opacity, smooth]: [f32; 5] = r.numbers()?;
         let quality = r.pod()?;
         if quality > 2 {
             return Err(Refused("an unknown blur"));
@@ -706,6 +706,7 @@ impl Drawing<'_> {
             rect,
             radii,
             blur: blur.clamp(0.0, BLUR_MAX_RADIUS),
+            refract,
             tint,
             saturation,
             quality,

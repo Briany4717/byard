@@ -188,9 +188,46 @@ impl Interpreter {
         if let Some(elem) = elem
             && (rect.w < HIT_MIN || rect.h < HIT_MIN)
         {
+            let viewport = self.hit_viewport(viewport);
             self.router
                 .note_bounds(elem, scrolled_hit_rect(rect, shift, viewport));
         }
+    }
+
+    /// A scroll viewport in the space hit rects are registered in.
+    ///
+    /// The viewport is where the clip is drawn, with the transforms of its
+    /// ancestors already applied, and a hit rect is laid out and has the
+    /// router's frame for those. Clipping one with the other as they are
+    /// would move the clip twice, and a list inside a card moved 400 to the
+    /// right would take no press in its first 400 pixels. Rotation is left
+    /// out because a clip is always upright (RFC-0005).
+    pub(super) fn hit_viewport(
+        &self,
+        viewport: Option<byard_core::frame::Rect>,
+    ) -> Option<byard_core::frame::Rect> {
+        let v = viewport?;
+        let Some(frame) = self.router.current_frame() else {
+            return Some(v);
+        };
+        let [sx, sy] = frame.scale;
+        if sx == 0.0 || sy == 0.0 {
+            // Nothing of it is drawn, so nothing of it is pressed.
+            return Some(byard_core::frame::Rect::new(v.x, v.y, 0.0, 0.0));
+        }
+        let undo =
+            |at: f32, moved: f32, origin: f32, scale: f32| origin + (at - moved - origin) / scale;
+        let (x0, x1) = (v.x, v.x + v.width);
+        let (y0, y1) = (v.y, v.y + v.height);
+        let ([tx, ty], [ox, oy]) = (frame.translate, frame.origin);
+        let (ax, bx) = (undo(x0, tx, ox, sx), undo(x1, tx, ox, sx));
+        let (ay, by) = (undo(y0, ty, oy, sy), undo(y1, ty, oy, sy));
+        Some(byard_core::frame::Rect::new(
+            ax.min(bx),
+            ay.min(by),
+            (bx - ax).abs(),
+            (by - ay).abs(),
+        ))
     }
 }
 

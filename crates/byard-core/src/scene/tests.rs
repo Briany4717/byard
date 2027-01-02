@@ -245,7 +245,7 @@ fn a_frame_that_was_not_drawn_leaves_its_icons_to_the_next() {
     guest.draw(NativeViewId::new(0), ROOM, &mut lost).unwrap();
     guest.draw(NativeViewId::new(0), ROOM, &mut next).unwrap();
     assert_eq!(next.atlas_uploads().len(), 0);
-    next.merge_dirty_from(&lost);
+    next.merge_dirty_from(&lost, 0);
     assert_eq!(next.atlas_uploads().len(), 1);
 }
 

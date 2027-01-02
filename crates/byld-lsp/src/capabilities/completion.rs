@@ -109,6 +109,10 @@ const STYLE_PROPS: &[(&str, &str)] = &[
         "Float (backdrop blur radius in px, max 40, RFC-0023)",
     ),
     (
+        "refract",
+        "Float (how far the edge bends what is behind, in px)",
+    ),
+    (
         "backdrop_tint",
         "Color (tint over the blurred backdrop, RFC-0023)",
     ),

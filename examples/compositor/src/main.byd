@@ -1,0 +1,197 @@
+// A desktop that is one Byard app: the windows of other programs are elements of it, and
+// so are their bars, the panel and what the panel's glass bends.
+//
+// Look for it:
+//   1. Press Terminal. It is a real one, drawn from the pictures it gives.
+//   2. Pull its bar to a side of the screen: it says where it would go, and goes there.
+//   3. Press the second button of its bar, and pass over the small pictures.
+//   4. Alt+T has the windows split the screen. Pull one over another, and a side of one.
+//   5. Alt+G puts the ones that are not in use small at the left. Press one.
+//   6. Alt+O shows all of them. Pull one to a desktop at the top.
+//   7. Put a window behind the dock: the glass bends what the program draws.
+
+type Pane = {
+    id: Int,
+    title: Str,
+    app: Str,
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int,
+    home_x: Int,
+    home_y: Int,
+    zoom: Float,
+    bar: Int,
+    look: Str,
+    space: Int,
+    screen: Str,
+    slide: Int,
+    active: Bool,
+    floating: Bool,
+    loose: Bool,
+    above: Bool,
+    hidden: Bool,
+    held: Bool,
+    filling: Str,
+    dialog: Bool,
+}
+type PopUp = { id: Int, x: Int, y: Int, width: Int, height: Int }
+type PanelOf = {
+    id: Int,
+    layer: Str,
+    namespace: Str,
+    screen: Str,
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int,
+}
+type OutputOf = { name: Str, x: Int, y: Int }
+type DeskOf = { id: Int, screen: Str, place: Int, shown: Bool, sharing: Str, slide: Int }
+type HintOf = { shown: Bool, x: Int, y: Int, width: Int, height: Int }
+
+let noHint: HintOf = { shown: false, x: 0, y: 0, width: 0, height: 0 }
+
+store Space {
+    // The screens there are to draw on.
+    outputs: List<OutputOf> = [],
+    panes: List<Pane> = [],
+    popUps: List<PopUp> = [],
+    panels: List<PanelOf> = [],
+    desks: List<DeskOf> = [],
+    hint: HintOf = noHint,
+    // How the windows share the screen: "float", "tile" or "stage".
+    sharing: Str = "float",
+    // All of them are shown apart, to choose one.
+    spread: Bool = false,
+    // The window whose actions are open, or 0.
+    acting: Int = 0,
+    // What the frame of the shell takes of each side, which the dock is inside of.
+    edge: Edges = { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 },
+    // How many times Super was pressed by itself, and whether it is held.
+    supers: Int = 0,
+    superHeld: Bool = false,
+    // A program covers the screen until a person says who they are.
+    locked: Bool = false,
+    // The desktop that a window is being pulled over, or 0.
+    over: Int = 0,
+    failed: Str = "",
+    // Nothing is drawn round the programs until it is known what to draw.
+    dress: Str = "",
+    // The key that the shortcuts of the desktop begin with.
+    own: Str = "alt",
+}
+
+// How high the dock is, with the room under it.
+let dockH = 72
+
+View Main() {
+    inject Space as space
+    inject ClientWindows as windows
+    inject Session as session
+
+    on mount => {
+        windows.dress(barH, 10, "left") err e => space.failed = e.message
+        windows.watch() each now => {
+            space.outputs = now.outputs
+            space.panes = now.windows
+            space.popUps = now.menus
+            space.panels = now.layers
+            space.desks = now.spaces
+            space.hint = now.hint
+            space.sharing = now.sharing
+            space.spread = now.spread
+            space.locked = now.locked
+            space.superHeld = now.super_held
+            space.supers = now.supers
+            if now.locked { space.acting = 0 }
+        }
+        session.keys() ok own => space.own = own
+        session.bare() ok bare => space.dress = bare ? "bare" : "shell"
+        session.programs() ok first => {
+            for program in first {
+                windows.run(program) err e => space.failed = e.message
+            }
+        }
+    }
+
+    // A window for each screen there is, called as the screen so that it goes there.
+    for s in space.outputs key s.name {
+        Window #[title: s.name] {
+            Screenful(name: s.name, left: s.x * 1.0, top: s.y * 1.0)
+        }
+    }
+}
+
+// All that is on a screen, from the back to the front.
+View Screenful(name: Str, left: Float, top: Float) {
+    inject Theme as t
+    inject Space as space
+    inject Desk as desk
+    inject Hello as hello
+    inject Keys as keys
+    // Takes the keys from what has them, a button that was pressed or a field, and lets
+    // go of them at once: those nobody has are for the window in front.
+    var taken = false
+
+    let here = space.panes.filter(p => p.screen == name && !p.hidden)
+    let chosen = space.panes.find(p => p.active)?.id ?? 0
+    on change(chosen) => taken = true
+    // What the shell shows and waits for an answer to has the keys, as Escape.
+    let asking = !space.locked && (space.acting != 0
+            || space.spread
+            || (space.dress == "shell"
+                    && (desk.asking != "" || desk.panel != "" || keys.on || !hello.done)))
+    on change(asking) => { if !asking { taken = true } }
+    // A window on the whole screen is over everything else that is on it.
+    let covered = !space.spread
+        && here.any(p => p.filling == "screen" && p.look == "own" && p.active)
+
+    // While the letters show, a key is the letter of something and not a chord.
+    when !space.locked && !keys.on { WindowKeys() }
+    ZStack #[grow: 1, align_self: stretch, alignment: top_start, bg: t.paper200] {
+        ClientScreen #[
+            grow: 1,
+            align_self: stretch,
+            name: name,
+            left: left,
+            top: top,
+            scale: (screens.find(s => s.name == name)?.scale ?? screens.first()?.scale ?? 1) * 1.0,
+            own_keys: space.own,
+            loose_keys: !asking,
+        ]
+        Box #[width: 0, height: 0, focused: taken, a11y_hidden: true, focus => taken = false]
+        when space.dress == "shell" { UnderWindows(name: name) }
+        ClientPanels(name: name, left: left, top: top, under: true)
+        when space.spread { Veil() }
+        for p in here key p.id { Framed(p: p, left: left, top: top) }
+        when space.spread { Desks(name: name, left: left, top: top) }
+        when space.hint.shown { Landing(left: left, top: top) }
+        ClientPanels(name: name, left: left, top: top, under: false)
+        ZStack #[
+            grow: 1,
+            align_self: stretch,
+            alignment: top_start,
+            interactive: !covered,
+            opacity: covered ? 0.0 : 1.0 with anim.ease(180ms),
+        ] {
+            when space.dress != "" { Dock(name: name) }
+            when space.dress == "shell" { OverWindows(name: name) }
+        }
+        for p in here.filter(p => p.id == space.acting) key p.id {
+            Actions(p: p, left: left, top: top)
+        }
+        for m in space.popUps key m.id {
+            SurfaceAt(
+                id: m.id,
+                on: name,
+                x: m.x - left,
+                y: m.y - top,
+                w: m.width,
+                h: m.height,
+            )
+        }
+        when space.locked { Covered(name: name, left: left, top: top) }
+        ClientCursor #[grow: 1, align_self: stretch, screen: name]
+    }
+}

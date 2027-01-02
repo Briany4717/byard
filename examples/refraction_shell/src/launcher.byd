@@ -1,0 +1,645 @@
+// What there is to open, round the sun. The apps are nothing but their icons, and what an app
+// opens has its name beside it: files at the left and folders at the right. What is near the
+// hand, or near what is chosen, is large, and the rest is smaller the further it is.
+
+type Found = { id: Str, name: Str, icon: Str, note: Str, what: Str }
+type Program = { id: Str, name: Str, icon: Str }
+
+// Where something is: from the middle of the sun, at which angle, and in which ring, from the
+// inside out. The ones that are `far` are not what was written, and are only dots.
+type Seat = { one: Found, x: Float, y: Float, deg: Float, ring: Int, far: Bool }
+
+store Hunt {
+    query: Str = "",
+    chosen: Int = 0,
+    // Where the hand is from the middle of the sun, when it is what makes things large.
+    near: Bool = false,
+    x: Float = 0.0,
+    y: Float = 0.0,
+}
+
+// The smallest and the largest a thing gets, as parts of the room there is.
+let least = 0.05
+let most = 0.155
+
+// The app as a whole or any word of its name starts like what was written.
+fn named(name: Str, asked: Str) -> Bool =>
+    name.toLower().split(" ").any(w => w.startsWith(asked))
+
+fn isPage(query: Str) -> Bool =>
+    query.contains("://") || (query.contains(".") && !query.contains(" ") && !query.startsWith("~"))
+
+// What is written, as a page or as a search for one.
+fn pageOf(asked: Str, engine: Str) -> Found => {
+    id: isPage(asked)
+        ? (asked.contains("://") ? asked : "https://{asked}")
+        : searchAt(engine, asked),
+    name: asked,
+    icon: "globe",
+    note: isPage(asked) ? "Open the page" : "Search the web",
+    what: "page",
+}
+
+fn farFrom(x: Float, y: Float) -> Float => (x * x + y * y).sqrt()
+
+// How large something is at a distance, as a part of the room there is.
+fn sizeAt(far: Float, room: Float) -> Float => {
+    let near = (1.0 - far / (room * 0.85)).max(0.0)
+    least + (most - least) * near * near * (0.77 + 0.23 * near)
+}
+
+fn seated(one: Found, deg: Float, far: Float, ring: Int, dot: Bool = false) -> Seat => {
+    one: one,
+    x: (deg * 1deg).cos() * far,
+    y: (deg * 1deg).sin() * far,
+    deg: deg,
+    ring: ring,
+    far: dot,
+}
+
+// The apps all the way round, the first at the top.
+fn round(list: List<Found>, far: Float, ring: Int, dot: Bool = false) -> List<Seat> =>
+    list.enumerate().map(p => seated(p.item, p.index * 360.0 / list.len - 90.0, far, ring, dot))
+
+// What an app opens, from the top down at one of the sides.
+fn beside(list: List<Found>, far: Float, right: Bool) -> List<Seat> =>
+    list.enumerate().map(p => {
+        let down = (p.index - (list.len - 1) / 2.0) * 16.0
+        seated(p.item, right ? down : 180.0 - down, far, 2)
+    })
+
+fn ownOf(k: Kind) -> Found => { id: k.id, name: k.name, icon: k.icon, note: "App", what: "own" }
+
+// The nearest way from an angle to another.
+fn turned(from: Float, to: Float, each: Float) -> Float => {
+    let off = (to - from) / each
+    from + (off - (off + 0.5).floor()) * each
+}
+
+// Whether it opens over the sky of the shell's own wallpaper, where its sun already is.
+fn overSky(wall: Str, behind: Str) -> Bool =>
+    behind == "wall" && (landOf(wall)?.way ?? "") == "glass"
+
+// What is behind it, over the windows: the sky of the wallpaper with its light turned down, or
+// the wallpaper behind a veil.
+View Hush(s: Screen) {
+    inject Theme as t
+    inject Look as look
+    inject Desk as desk
+
+    let w = s.width * 1.0
+    let h = s.height * 1.0
+    let at = hourFor(look.follows, look.hour, desk.time)
+    let own = overSky(look.wall, look.behind)
+    let glass = glassOf(look.wall, w, h)
+    let dark = isNight(look.wall, at)
+    let sky = skyOf(dark)
+
+    ZStack #[
+        width: w,
+        height: h,
+        alignment: top_start,
+        opacity: 1.0 with anim.ease(260ms),
+        pointer_down => desk.asking = "",
+    ] {
+        on enter { opacity: 0.0 }
+        on leave { opacity: 0.0 with anim.ease(220ms) }
+        when own {
+            Box #[width: w, height: h, gradient: (angle: 70deg, from: sky[0], to: sky[1])]
+            Ray(
+                cx: glass.x,
+                cy: glass.y,
+                long: (w + h) * 1.1,
+                wide: glass.d * 0.3,
+                turn: glass.turn,
+                dark: dark,
+                faint: 0.2,
+            )
+        } else {
+            when look.behind == "wall" && look.wall != "" {
+                Backdrop(name: look.wall, w: w, h: h)
+            }
+            Box #[width: w, height: h, bg: t.surface3.alpha(look.behind == "wall" ? 0.72 : 0.9)]
+        }
+    }
+}
+
+View Launcher(s: Screen) {
+    inject Theme as t
+    inject Desk as desk
+    inject Hunt as hunt
+    inject Apps as apps
+    inject Place as place
+    inject Page as web
+    inject Look as look
+    inject Habit as habit
+    inject Places as places
+    inject Playing as playing
+    inject Keys as keys
+    var programs: List<Program> = []
+    var folders: List<Entry> = []
+    var around: List<Entry> = []
+    // The button that opened it has the focus, and `autofocus` gives way to what has it.
+    var held = false
+    // Where the light points, and how far the sun has turned for one of its points to be there.
+    var turn = -90.0
+    var spin = 0.0
+    // Where a press began, and how much of a turn two fingers have made.
+    var fromX = 0.0
+    var fromY = 0.0
+    var rolled = 0.0
+    var climbed = 0.0
+
+    provide Layer(name: "ask")
+    let edge = edgesOf(desk.lay.bar)
+    let width = s.width - edge.left - edge.right
+    let height = s.height - edge.top - edge.bottom
+    // The names at the sides need their room too.
+    let room = height.min((width - 226.0) / 1.305).min(1080.0 * habit.tiles)
+    let d = room * 0.375
+    let reach = room * 0.6525 + 113.0
+    let cx = places.launcher == "left"
+        ? edge.left + reach
+        : places.launcher == "right"
+        ? s.width - edge.right - reach
+        : edge.left + width / 2.0
+    let cy = edge.top + height / 2.0
+
+    let dark = overSky(look.wall, look.behind)
+        ? isNight(look.wall, hourFor(look.follows, look.hour, desk.time))
+        : t.dark
+    let asked = hunt.query.trim().toLower()
+    // The folder a path is in, and the start of a name in it.
+    let isPath = hunt.query.startsWith("~/")
+    let cut = hunt.query.split("/")
+    let inside = cut.slice(0, cut.len - 1).join("/")
+    let start = (cut.last() ?? "").toLower()
+    let entries = (list: List<Entry>, dir: Str) => {
+        list.map(e => {
+            id: "{dir}/{e.id}",
+            name: e.name,
+            icon: sheetOf(e),
+            note: e.dir ? "Folder" : "In {called(dir)}",
+            what: e.dir ? "folder" : "file",
+        })
+    }
+    // With nothing written, the last ones that were touched.
+    let things = isPath
+        ? entries(
+            ordered(folders, "name").filter(e => e.name.toLower().startsWith(start)),
+            inside,
+        )
+        : !habit.files
+        ? []
+        : entries(
+            ordered(around, asked == "" ? "date" : "name").filter(
+                e => asked == "" || named(e.name, asked),
+            ),
+            "~",
+        )
+    let files = things.filter(e => e.what == "file").take(isPath ? 5 : 3)
+    let dirs = things.filter(e => e.what == "folder").take(isPath ? 5 : 3)
+    // The ones of the bar are the nearest, and the rest in their order.
+    let all = (look.pinned.map(id => kindOf(id))
+            + kinds.filter(k => !look.pinned.contains(k.id))).map(k => ownOf(k))
+    let hits = (isPath || asked == "")
+        ? []
+        : (all.filter(k => named(k.name, asked))
+                + programs.map(
+                    p => { id: p.id, name: p.name, icon: p.icon, note: "Program", what: "program" },
+                )).take(9)
+    let looks = habit.pages && asked != "" && !isPath
+    let page: List<Found> = looks ? [pageOf(hunt.query.trim(), habit.engine)] : []
+    let rest = all.filter(k => !hits.any(h => h.what == "own" && h.id == k.id))
+    let sides = beside(files, room * 0.575, false) + beside(dirs, room * 0.575, true)
+    let seats = asked == ""
+        ? (round(all.take(8), room * 0.276, 0) + round(all.slice(8), room * 0.424, 1) + sides)
+        : (round(hits + page, room * 0.315, 0) + sides + round(rest, room * 0.424, 1, true))
+    let live = seats.filter(x => !x.far)
+    // The web is for when there is nothing else by that name.
+    let first = (hits.len == 0 && page.len > 0 && live.len > 1) ? 1 : 0
+    let at = (hunt.chosen < 0 ? first : hunt.chosen).min(live.len - 1)
+    let pick = live.get(at)
+    let app = pick == none || ["own", "program", "page"].contains(pick?.one?.what ?? "own")
+    let hotX = hunt.near ? hunt.x : pick?.x ?? 0.0
+    let hotY = hunt.near ? hunt.y : pick?.y ?? 0.0
+
+    let open = (id: Str) => {
+        desk.asking = ""
+        desk.bodies = opened(desk.bodies, desk.lay,
+            id,
+            s.name,
+            s.width * 1.0,
+            { x: cx + hotX - 40.0, y: cy + hotY - 40.0, w: 80.0, h: 80.0 },
+        )
+        desk.dock = docked(desk.dock, id)
+    }
+    let choose = (one: Found) => {
+        match one.what {
+            "own" => open(one.id)
+            "folder" => {
+                place.path = one.id
+                place.sel = []
+                open("files")
+            }
+            "file" => {
+                let dir = one.id.split("/").take(one.id.split("/").len - 1).join("/")
+                place.path = dir
+                place.sel = [one.name]
+                open("files")
+            }
+            "page" => {
+                web.asked = one.id
+                open("web")
+            }
+            else => {
+                apps.launch(one.id) err said => desk.said = said.message
+                desk.asking = ""
+            }
+        }
+    }
+    let take = () => { for x in pick == none ? [] : [pick] { choose(x?.one ?? ownOf(kinds[0])) } }
+    let back = () => { if hunt.query == "" { desk.asking = "" } else { hunt.query = "" } }
+    let search = () => {
+        hunt.chosen = -1
+        hunt.near = false
+        if asked == "" || isPath || !habit.programs {
+            programs = []
+        } else {
+            latest apps.search(asked, 5) ok hits => programs = hits as List<Program>
+        }
+    }
+    // What is nearest to the hand is chosen. Over the sun nothing changes.
+    let aim = (x: Float, y: Float) => {
+        if farFrom(x, y) < d * 0.45 {
+            hunt.near = false
+        } else {
+            let close = live.enumerate().sortBy(p => farFrom(p.item.x - x, p.item.y - y)).first()
+            hunt.chosen = close?.index ?? at
+            hunt.x = x
+            hunt.y = y
+            hunt.near = true
+        }
+    }
+    // Round the ring by one, or to the nearest of the next ring out or in.
+    let step = (by: Int) => {
+        let me = pick?.deg ?? 0.0
+        let same = live.enumerate().filter(p => p.index != at && p.item.ring == (pick?.ring ?? 0))
+        let next = same.sortBy(p => ((p.item.deg - me) * by + 720.0) % 360.0).first()
+        hunt.near = false
+        hunt.chosen = next?.index ?? at
+    }
+    let climb = (out: Int) => {
+        let me = pick?.deg ?? 0.0
+        let mine = pick?.ring ?? 0
+        let on = live.enumerate().filter(p => (p.item.ring - mine) * out > 0)
+        let next = on.sortBy(
+            p => (p.item.ring - mine).abs() * 1000.0
+                + (turned(0.0, p.item.deg - me, 360.0)).abs(),
+        ).first()
+        hunt.near = false
+        hunt.chosen = next?.index ?? at
+    }
+    let roll = (x: Float, y: Float, fine: Bool) => {
+        if !fine {
+            step(x + y > 0.0 ? 1 : -1)
+        } else {
+            rolled = rolled + x
+            climbed = climbed + y
+            if rolled.abs() > 44.0 {
+                step(rolled > 0.0 ? 1 : -1)
+                rolled = 0.0
+                climbed = 0.0
+            } else if climbed.abs() > 72.0 {
+                climb(climbed > 0.0 ? 1 : -1)
+                rolled = 0.0
+                climbed = 0.0
+            }
+        }
+    }
+
+    on mount => {
+        hunt.query = ""
+        hunt.chosen = -1
+        hunt.near = false
+        held = true
+    }
+    on change(hunt.query) => search()
+    on change(pick?.deg ?? turn) => {
+        turn = turned(turn, pick?.deg ?? turn, 360.0)
+        spin = turned(spin, (pick?.deg ?? turn) + 90.0, 360.0 / points)
+    }
+    Listing(path: "~", on_list: {|now| around = now })
+    when isPath {
+        for dir in [inside] key dir { Listing(path: dir, on_list: {|list| folders = list }) }
+    }
+    shortcut "Escape" => back()
+
+    ZStack #[
+        width: s.width,
+        height: s.height,
+        alignment: top_start,
+        a11y_role: dialog,
+        a11y_label: "Open something",
+        pointer_move(e) => aim(e.x - cx, e.y - cy),
+        pointer_leave => hunt.near = false,
+        pointer_down(e) => {
+            fromX = e.x - cx
+            fromY = e.y - cy
+        },
+        tap => {
+            if farFrom(fromX, fromY) < d * 0.45 { take() } else { desk.asking = "" }
+        },
+        drag(e) => aim(e.x - cx, e.y - cy),
+        drag_end(e) => {
+            // From the sun to something and let go opens it. From anywhere else it only chooses.
+            if farFrom(e.x - cx, e.y - cy) > d * 0.5 && farFrom(fromX, fromY) < d * 0.45 { take() }
+        },
+        wheel(e) => roll(e.dx * 1.0, e.dy * 1.0, e.precise),
+    ] {
+        Shine(
+            x: cx,
+            y: cy,
+            turn: turn,
+            long: room * ((pick?.ring ?? 0) == 1 ? 0.424 : asked == "" ? 0.276 : 0.315),
+            room: room,
+            dark: dark,
+            white: false,
+            on: pick != none && app,
+        )
+        Shine(
+            x: cx,
+            y: cy,
+            turn: turn,
+            long: room * 0.575,
+            room: room,
+            dark: dark,
+            white: true,
+            on: pick != none && !app,
+        )
+        Sun(s: s, d: d, x: cx, y: cy, spin: spin, dark: dark) {
+            Column #[width: d, height: d, align: center, justify: center, gap: 0, pb: d * 0.06] {
+                TextField #[
+                    bind: hunt.query,
+                    focused: held,
+                    placeholder: "Write or turn",
+                    placeholder_color: t.ink300,
+                    a11y_label: "What to open",
+                    width: d * 0.5,
+                    height: d * 0.1,
+                    p: 0,
+                    text_align: center,
+                    indicator: none,
+                    typo: t.lead,
+                    size: (d * 0.048).max(13.0),
+                    color: t.ink100,
+                    // A field with this keeps every key, so the ones of the shell are here too.
+                    key_down(key) => {
+                        match key {
+                            "ArrowUp" => climb(-1)
+                            "ArrowDown" => climb(1)
+                            "ArrowLeft" => { if hunt.query == "" { step(-1) } }
+                            "ArrowRight" => { if hunt.query == "" { step(1) } }
+                            "Escape" => back()
+                            "F1" => keys.on = true
+                            else => {}
+                        }
+                    },
+                    submit => take(),
+                ]
+                when pick == none {
+                    Text("Nothing by that name") #[
+                        typo: t.lead,
+                        size: d * 0.055,
+                        color: t.ink200,
+                        wrap: false,
+                        interactive: false,
+                    ]
+                } else {
+                    Likeness(one: pick?.one ?? ownOf(kinds[0]), size: d * 0.25)
+                    Text(pick?.one?.name ?? "") #[
+                        typo: t.name,
+                        size: d * 0.08,
+                        color: t.ink100,
+                        max_lines: 1,
+                        max_width: d * 0.64,
+                        interactive: false,
+                    ]
+                    Text(noteOf(pick?.one ?? ownOf(kinds[0]), playing.song?.title ?? "")) #[
+                        typo: t.labelLg,
+                        size: (d * 0.045).max(12.0),
+                        color: t.ink200,
+                        max_lines: 1,
+                        max_width: d * 0.6,
+                        interactive: false,
+                    ]
+                }
+            }
+        }
+        for side in [files, dirs].filter(l => l.len > 0) key side[0].what {
+            let right = side[0].what == "folder"
+            let up = (side.len + 1) * 8.0
+            let px = ((right ? -up : 180.0 + up) * 1deg).cos() * room * 0.575
+            Box #[
+                width: 200,
+                height: 20,
+                direction: row,
+                justify: right ? start : end,
+                interactive: false,
+                translate: (
+                    cx + px + room * 0.025 * (right ? 1 : -1) - (right ? 0.0 : 200.0),
+                    cy - (up * 1deg).sin() * room * 0.575 - 10.0,
+                ),
+                opacity: 1.0 with anim.ease(200ms),
+            ] {
+                on enter { opacity: 0.0 }
+                on leave { opacity: 0.0 with anim.ease(120ms) }
+                Text(right ? "Folders" : "Files") #[typo: t.labelLg, color: t.ink300, wrap: false]
+            }
+        }
+        for i, x in seats key "{x.one.what}:{x.one.id}" {
+            Orbit(
+                seat: x,
+                turn: x.ring * 3,
+                on: !x.far && i == at,
+                room: room,
+                x: cx + x.x,
+                y: cy + x.y,
+                far: farFrom(x.x - hotX, x.y - hotY),
+                fromX: cx,
+                fromY: cy,
+                on_tap: { choose(x.one) },
+            )
+        }
+    }
+}
+
+fn noteOf(one: Found, song: Str) -> Str =>
+    one.what == "own" && one.id == "music" && song != "" ? song : one.note
+
+// The sun of the wallpaper, come here. Without one there it grows where it is.
+private View Sun(s: Screen, d: Float, x: Float, y: Float, spin: Float, dark: Bool, content) {
+    inject Theme as t
+    inject Look as look
+
+    let own = overSky(look.wall, look.behind)
+    let glass = glassOf(look.wall, s.width * 1.0, s.height * 1.0)
+
+    Box #[
+        width: d,
+        height: d,
+        interactive: true,
+        translate.x: x - d / 2.0 with t.springBecome,
+        translate.y: y - d / 2.0 with t.springBecome,
+        scale: 1.0 with t.springBecome,
+    ] {
+        on enter {
+            translate.x: (own ? glass.x : x) - d / 2.0,
+            translate.y: (own ? glass.y : y) - d / 2.0,
+            scale: own ? glass.d / d : 0.3,
+        }
+        on leave {
+            translate.x: (own ? glass.x : x) - d / 2.0 with t.springBecome,
+            translate.y: (own ? glass.y : y) - d / 2.0 with t.springBecome,
+            scale: (own ? glass.d / d : 0.3) with t.springBecome,
+            opacity: 0.0 with anim.ease(220ms),
+        }
+        ZStack #[width: d, height: d, alignment: top_start] {
+            Sunny(d: d, turn: spin, dark: dark, near: true)
+            content
+        }
+    }
+}
+
+// The picture of something: its own, or the one the system has for a program.
+private View Likeness(one: Found, size: Float) {
+    inject Theme as t
+
+    when one.what == "program" {
+        Image(one.icon) #[
+            width: size * 0.84,
+            height: size * 0.84,
+            m: size * 0.08,
+            interactive: false,
+        ]
+    } else when one.what == "page" {
+        Box #[width: size, height: size, align: center, justify: center, interactive: false] {
+            Glyph(name: one.icon, size: size * 0.7, color: t.glowText1)
+        }
+    } else {
+        Art(name: one.what == "own" ? one.id : one.icon, size: size)
+    }
+}
+
+// One of the things round the sun. It is drawn at its largest and made smaller, so nothing
+// moves inside it.
+private View Orbit(
+    seat: Seat,
+    turn: Int,
+    on: Bool,
+    room: Float,
+    x: Float,
+    y: Float,
+    far: Float,
+    fromX: Float,
+    fromY: Float,
+    on_tap: Fn(),
+) {
+    inject Theme as t
+    inject Hunt as hunt
+    inject Keys as keys
+
+    let big = room * most
+    let size = seat.far ? least * 0.5 : sizeAt(far, room)
+    let named = !seat.far && (seat.one.what == "file" || seat.one.what == "folder")
+    // A program is somebody else's, and its icon may not be known or may not be there.
+    let guest = seat.one.what == "program"
+    let right = seat.one.what == "folder"
+    let off = room * size / 2.0 + 12.0
+
+    Box #[
+        width: big,
+        height: big,
+        interactive: !seat.far,
+        a11y_role: button,
+        a11y_hidden: seat.far,
+        a11y_label: seat.one.name,
+        a11y_selected: on,
+        translate.x: x - big / 2.0 with anim.stagger(t.springBecome, 24ms, turn),
+        translate.y: y - big / 2.0 with anim.stagger(t.springBecome, 24ms, turn),
+        scale: size / most with t.springPress,
+        opacity: seat.far ? 0.35 : 0.72 + 0.28 * (size - least) / (most - least) with t.springPress,
+        tap => on_tap(),
+    ] {
+        on enter {
+            translate.x: fromX - big / 2.0,
+            translate.y: fromY - big / 2.0,
+            scale: 0.05,
+            opacity: 0.0,
+        }
+        on leave {
+            translate.x: fromX - big / 2.0 with anim.easeIn(180ms),
+            translate.y: fromY - big / 2.0 with anim.easeIn(180ms),
+            scale: 0.05 with anim.easeIn(180ms),
+            opacity: 0.0 with anim.easeIn(160ms),
+        }
+        on focus_visible { outline: t.glowText1, outline_width: 2, radius: big * 0.3 }
+        Likeness(one: seat.one, size: big)
+    }
+    when keys.on && !seat.far {
+        Box #[
+            width: 60,
+            height: 24,
+            align: center,
+            justify: center,
+            interactive: false,
+            translate: (x - 30.0, y + room * size / 2.0 - 14.0),
+        ] { Mark(word: seat.one.name, on_press: { on_tap() }) }
+    }
+    when guest {
+        Box #[
+            width: 140,
+            height: 22,
+            align: center,
+            justify: center,
+            interactive: false,
+            a11y_hidden: true,
+            translate.x: x - 70.0 with t.springBecome,
+            translate.y: y + room * size / 2.0 with t.springPress,
+            opacity: 1.0 with anim.ease(200ms),
+        ] {
+            on enter { opacity: 0.0 }
+            on leave { opacity: 0.0 with anim.ease(120ms) }
+            Text(seat.one.name) #[
+                typo: t.labelMd,
+                color: on ? t.ink100 : t.ink200,
+                max_lines: 1,
+                max_width: 130,
+            ]
+        }
+    }
+    when named {
+        Box #[
+            width: 200,
+            height: 24,
+            direction: row,
+            align: center,
+            justify: right ? start : end,
+            interactive: false,
+            a11y_hidden: true,
+            translate.x: right ? x + off : x - off - 200.0 with t.springPress,
+            translate.y: y - 12.0 with t.springBecome,
+            opacity: 1.0 with anim.ease(200ms),
+        ] {
+            on enter { opacity: 0.0 }
+            on leave { opacity: 0.0 with anim.ease(120ms) }
+            Text(seat.one.name) #[
+                typo: t.labelLg,
+                size: 15,
+                color: on ? t.ink100 : t.ink200,
+                max_lines: 1,
+                max_width: 120,
+            ]
+        }
+    }
+}

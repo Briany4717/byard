@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="sky-cloud">
+<defs>
+<linearGradient id="b" x1="0.15" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#3fb0ff"/><stop offset="1" stop-color="#0560e8"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="0.55" stop-color="#dcecff" stop-opacity="0.6"/><stop offset="1" stop-color="#dcecff" stop-opacity="0.6"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0.8"/></linearGradient>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="10"/></filter>
+<filter id="d" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<clipPath id="g"><path d="M82 192C50 192 28 174 28 148C28 124 48 106 72 104C82 82 102 70 126 70C158 70 182 90 186 118C204 120 218 134 218 154C218 176 200 192 178 192Z"/></clipPath>
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><g fill="#fff"><path d="M81 202C47 202 23 179 23 149C23 121 44 100 71 97C80 70 104 53 133 53C169 53 197 79 200 114C219 118 233 134 233 156C233 182 212 202 186 202Z"/></g></mask>
+</defs>
+<g><path d="M81 202C47 202 23 179 23 149C23 121 44 100 71 97C80 70 104 53 133 53C169 53 197 79 200 114C219 118 233 134 233 156C233 182 212 202 186 202Z" fill="url(#b)"/></g>
+<g mask="url(#m)"><path d="M82 192C50 192 28 174 28 148C28 124 48 106 72 104C82 82 102 70 126 70C158 70 182 90 186 118C204 120 218 134 218 154C218 176 200 192 178 192Z" transform="translate(0 8)" fill="#0560e8" opacity="0.5" filter="url(#d)"/></g>
+<g clip-path="url(#g)"><path d="M82 192C50 192 28 174 28 148C28 124 48 106 72 104C82 82 102 70 126 70C158 70 182 90 186 118C204 120 218 134 218 154C218 176 200 192 178 192Z" fill="#dcecff" opacity="0.92"/><g filter="url(#s)" opacity="1.0"><g transform="translate(112 148) scale(1) translate(-128 -128)"><path d="M81 202C47 202 23 179 23 149C23 121 44 100 71 97C80 70 104 53 133 53C169 53 197 79 200 114C219 118 233 134 233 156C233 182 212 202 186 202Z" fill="url(#b)"/></g></g><path d="M82 192C50 192 28 174 28 148C28 124 48 106 72 104C82 82 102 70 126 70C158 70 182 90 186 118C204 120 218 134 218 154C218 176 200 192 178 192Z" fill="url(#t)"/><path d="M82 192C50 192 28 174 28 148C28 124 48 106 72 104C82 82 102 70 126 70C158 70 182 90 186 118C204 120 218 134 218 154C218 176 200 192 178 192Z" fill="none" stroke="url(#r)" stroke-width="9"/></g>
+
+</svg>

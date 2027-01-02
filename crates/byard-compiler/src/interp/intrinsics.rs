@@ -356,7 +356,8 @@ const TRANSFORM: &[(&str, PropDef)] = &[
 /// fade-out. `blur` is the iOS frosted-glass backdrop blur (logical px,
 /// clamped to 40, `0` disables); `backdrop_tint` blends a colour over the
 /// blurred sample (with `blur`, the vibrancy pair; alone, a plain translucent
-/// wash); `blur_saturation` is the vibrancy saturation boost (default 1.8)
+/// wash); `refract` bends what is behind at the edge, as thick glass does (px,
+/// with or without `blur`); `blur_saturation` is the vibrancy saturation boost (default 1.8)
 /// and `blur_quality` the tier override (`auto`/`high`/`low`). Attached
 /// everywhere [`DECORATION`] is on the box render path, effects composite
 /// against an element's background, so they follow the same prop surface.
@@ -375,6 +376,7 @@ const EFFECTS: &[(&str, PropDef)] = &[
     ("ripple_radius", pnt(PropType::Float)),
     ("ripple_duration", pnt(PropType::Int)),
     ("blur", pnt(PropType::Float)),
+    ("refract", pnt(PropType::Float)),
     ("backdrop_tint", pnt(PropType::Color)),
     ("blur_saturation", pnt(PropType::Float)),
     ("blur_quality", pnt(PropType::Enum(BLUR_QUALITY))),
@@ -1723,6 +1725,9 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic<'static>> {
             let mut props = props_from(&[LAYOUT, BASIS, DECORATION, EFFECTS, TRANSFORM]);
             props.insert("focused", pnt(PropType::Bool));
             props.insert("disabled", pnt(PropType::Bool));
+            // RFC-0084: children that share a place are the ones most likely to
+            // be one surface, a drawer over the bar it comes out of.
+            props.insert("fuse", pnt(PropType::Float));
             props.insert("anchor", lay(PropType::Enum(ANCHOR)));
             // A ZStack can itself be a grid child.
             props.insert("col", lay(PropType::Int));

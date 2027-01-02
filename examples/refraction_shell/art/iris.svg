@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="iris">
+<defs>
+<linearGradient id="b" x1="0.15" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="#3fb0ff"/><stop offset="1" stop-color="#0560e8"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="0.55" stop-color="#bfe0ff" stop-opacity="0.2"/><stop offset="1" stop-color="#3fb0ff" stop-opacity="0.2"/></linearGradient>
+<linearGradient id="r" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0.8"/></linearGradient>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="8"/></filter>
+<filter id="d" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+<clipPath id="g"><path d="M114 74H142C164.09 74 182 91.91 182 114V142C182 164.09 164.09 182 142 182H114C91.91 182 74 164.09 74 142V114C74 91.91 91.91 74 114 74Z"/></clipPath>
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><g fill="#fff"><path d="M28 128A100 100 0 0 1 128 28H208Q228 28 228 48V128A100 100 0 0 1 128 228H48Q28 228 28 208Z"/></g></mask>
+<linearGradient id="w" gradientUnits="userSpaceOnUse" x1="50" y1="40" x2="206" y2="216"><stop offset="0" stop-color="#0a84ff"/><stop offset="0.25" stop-color="#00c965"/><stop offset="0.5" stop-color="#ffb000"/><stop offset="0.75" stop-color="#ff3355"/><stop offset="1" stop-color="#8b2eff"/></linearGradient></defs>
+<g><path d="M28 128A100 100 0 0 1 128 28H208Q228 28 228 48V128A100 100 0 0 1 128 228H48Q28 228 28 208Z" fill="url(#w)"/></g>
+<g mask="url(#m)"><path d="M114 74H142C164.09 74 182 91.91 182 114V142C182 164.09 164.09 182 142 182H114C91.91 182 74 164.09 74 142V114C74 91.91 91.91 74 114 74Z" transform="translate(0 8)" fill="#0560e8" opacity="0.5" filter="url(#d)"/></g>
+<g clip-path="url(#g)"><path d="M114 74H142C164.09 74 182 91.91 182 114V142C182 164.09 164.09 182 142 182H114C91.91 182 74 164.09 74 142V114C74 91.91 91.91 74 114 74Z" fill="#bfe0ff" opacity="0.92"/><g filter="url(#s)" opacity="1.0"><g transform="translate(128 128) scale(1.5) translate(-128 -128)"><path d="M28 128A100 100 0 0 1 128 28H208Q228 28 228 48V128A100 100 0 0 1 128 228H48Q28 228 28 208Z" fill="url(#w)"/></g></g><path d="M114 74H142C164.09 74 182 91.91 182 114V142C182 164.09 164.09 182 142 182H114C91.91 182 74 164.09 74 142V114C74 91.91 91.91 74 114 74Z" fill="url(#t)"/><path d="M114 74H142C164.09 74 182 91.91 182 114V142C182 164.09 164.09 182 142 182H114C91.91 182 74 164.09 74 142V114C74 91.91 91.91 74 114 74Z" fill="none" stroke="url(#r)" stroke-width="9"/></g>
+<path d="M128 100V156M114 100H142M114 156H142" fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" opacity="1.0"/>
+</svg>

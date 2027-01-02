@@ -1274,10 +1274,14 @@ pub struct BackdropInstance {
     pub radii: [f32; 4],
     /// Gaussian blur σ in logical pixels, the CSS `backdrop-filter:
     /// blur(N)` convention the RFC cites as its inspiration, already
-    /// clamped to [`BLUR_MAX_RADIUS`] by the evaluator; always `> 0` (a
-    /// blur-less tint never becomes a backdrop, the evaluator lowers it to
-    /// a plain translucent fill instead).
+    /// clamped to [`BLUR_MAX_RADIUS`] by the evaluator. `0` shows what is
+    /// behind as sharp as it is, which only a pane that bends it has a use for:
+    /// with neither, a tint is lowered to a plain translucent fill instead.
     pub blur: f32,
+    /// How far the edge of the glass bends what is behind it, in logical pixels:
+    /// what shows at the very edge is from that much further in, and less of it
+    /// over twice the distance, down to nothing. `0` is flat glass.
+    pub refract: f32,
     /// `backdrop_tint` colour `[r, g, b, a]`, blended over the blurred
     /// sample (`a = 0` disables the tint).
     pub tint: [f32; 4],
@@ -2311,6 +2315,9 @@ pub struct RenderFrame {
     /// Textures this frame's native views asked the engine to make available,
     /// drained by the encoder (RFC-0039).
     native_textures: Vec<crate::render::TextureRequest>,
+    /// For each of those that are first, which frames before this one asked for,
+    /// the [`version`](Self::version) it was asked in.
+    native_owed: Vec<u64>,
 
     /// External-texture backend capabilities stamped by the relay so
     /// [`RenderCtx::import_texture`](crate::render::RenderCtx::import_texture)
@@ -2381,6 +2388,9 @@ pub struct NativeOutcome {
     /// The events it raised, in order, for the element to handle
     /// ([`RenderCtx::raise`](crate::render::RenderCtx::raise)).
     pub raised: Vec<crate::render::Raised>,
+    /// The cursor the view wants over it from now on, if it said one
+    /// ([`RenderCtx::set_cursor`](crate::render::RenderCtx::set_cursor)).
+    pub cursor: Option<crate::platform::CursorIcon>,
 }
 
 /// A content-clip rectangle (RFC-0005 `ScrollView`). `rect` is in logical
@@ -2937,6 +2947,7 @@ impl RenderFrame {
         self.text_size.clear();
         self.native.begin_frame();
         self.native_textures.clear();
+        self.native_owed.clear();
         self.native_calls.clear();
         self.placements.clear();
         self.promoted.clear();
@@ -3805,6 +3816,7 @@ impl RenderFrame {
             calls: cx.calls_issued(),
             ime_area: cx.ime_area(),
             raised: cx.take_raised(),
+            cursor: cx.cursor(),
         };
         self.write_native(layout);
         #[cfg(feature = "scene")]
@@ -3975,7 +3987,14 @@ impl RenderFrame {
     /// gives it its members afterwards. An empty head draws nothing, so a
     /// container whose children turn out to have no fusable background costs
     /// one discarded quad of zero size.
+    ///
+    /// The group is a layer by itself. Inside one layer the boxes are drawn
+    /// before the shapes and the text after them, so the text of what the group
+    /// covers would be drawn over it. And the partly covered pixels at the edge
+    /// of a box it holds would hide the group behind them instead of blending
+    /// with it: on a transparent surface the desktop shows through there.
     pub fn reserve_fusion(&mut self) -> FusionSlot {
+        self.begin_layer();
         let slot = FusionSlot(self.canvas_shapes.len());
         self.push_canvas_shape(CanvasShape {
             kind: CANVAS_SHAPE_RECT,
@@ -3983,6 +4002,7 @@ impl RenderFrame {
             dirty: true,
             ..CanvasShape::default()
         });
+        self.begin_layer();
         slot
     }
 
@@ -4232,7 +4252,7 @@ impl RenderFrame {
     /// single layer and renders through the exact pre-layering draw stream.
     pub fn begin_layer(&mut self) {
         let mark = self.cursor();
-        if self.layer_marks.last() == Some(&mark) {
+        if self.layer_marks.last().copied().unwrap_or_default() == mark {
             return; // empty layer, dedup, an overlay that emitted nothing is free
         }
         self.layer_marks.push(mark);
@@ -4609,7 +4629,9 @@ impl RenderFrame {
     ///
     /// A pool whose length differs is marked dirty in full: positions no
     /// longer mean the same thing, so there is nothing to merge index-wise.
-    pub fn merge_dirty_from(&mut self, previous: &Self) {
+    ///
+    /// `rendered` is the version of the frame that was drawn last.
+    pub fn merge_dirty_from(&mut self, previous: &Self, rendered: u64) {
         // A full-redraw request is monotone in exactly the same way a dirty
         // bit is: if the frame that mounted an overlay was published and never
         // rendered, its request is still owed. Dropping it here would make the
@@ -4625,18 +4647,36 @@ impl RenderFrame {
         // own so a newer write to the same layer wins. The same holds for a
         // persistent texture's creation, write and release (RFC-0069 §10a):
         // the view asked once, and the next frame may only draw it.
-        let owed: Vec<crate::render::TextureRequest> = previous
-            .native_textures
-            .iter()
-            .filter_map(|request| {
-                Some(crate::render::TextureRequest {
-                    id: request.id,
-                    source: request.source.carried_over()?,
-                })
-            })
-            .collect();
+        //
+        // `previous` has in it what it was owed itself. What was asked in a frame
+        // up to the one that was drawn is done: on a GPU that is always a frame
+        // behind it would go from each frame to the next for ever. So would a
+        // write that a newer one covers, with its pixels.
+        let mut owed: Vec<(u64, crate::render::TextureRequest)> = Vec::new();
+        for (i, request) in previous.native_textures.iter().enumerate().rev() {
+            let asked = previous
+                .native_owed
+                .get(i)
+                .copied()
+                .unwrap_or(previous.version);
+            let undone = owed
+                .iter()
+                .map(|(_, later)| later)
+                .chain(&self.native_textures)
+                .any(|later| request.source.is_undone_by(&later.source));
+            if asked > rendered
+                && !undone
+                && let Some(source) = request.source.carried_over()
+            {
+                let id = request.id;
+                owed.push((asked, crate::render::TextureRequest { id, source }));
+            }
+        }
         if !owed.is_empty() {
-            self.native_textures.splice(0..0, owed);
+            self.native_owed
+                .splice(0..0, owed.iter().rev().map(|(asked, _)| *asked));
+            self.native_textures
+                .splice(0..0, owed.into_iter().rev().map(|(_, request)| request));
         }
         // The icon of a guest is sent once too.
         let owed = previous.atlas_uploads.iter();
@@ -5394,6 +5434,25 @@ mod tests {
         assert_eq!(head.group_mode, GROUP_FUSE_ALIKE);
         assert_eq!(head.group_count, 2);
         assert_eq!(f.shape_records().len(), 2);
+    }
+
+    /// The boxes of a layer are drawn before its shapes and its text after them,
+    /// so what a group covers is in an earlier layer, and what is over it in a
+    /// later one. Nothing is before a group that opens a frame.
+    #[test]
+    fn a_fusion_is_a_layer_by_itself() {
+        let mut f = RenderFrame::new();
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0)]);
+        f.push_instance(BoxInstance::default());
+        let slot = f.reserve_fusion();
+        f.fill_fusion(slot, 10.0, &[fused(0.0, 0.0)]);
+        let marks: Vec<_> = f
+            .layer_marks()
+            .iter()
+            .map(|m| (m.canvas, m.solid))
+            .collect();
+        assert_eq!(marks, [(1, 0), (1, 1), (2, 1)]);
     }
 
     /// RFC-0084 §5: the quad is the union of the boxes grown by `k`, the
@@ -6402,6 +6461,7 @@ mod motion_tests {
             rect: [0.0, 0.0, 80.0, 40.0],
             radii: [8.0; 4],
             blur: 20.0,
+            refract: 0.0,
             tint: [1.0, 1.0, 1.0, 0.5],
             saturation: 1.8,
             quality: BLUR_QUALITY_AUTO,
@@ -7354,6 +7414,7 @@ mod paint_digest_tests {
             rect: [80.0, 80.0, 40.0, 40.0],
             radii: [0.0; 4],
             blur: 8.0,
+            refract: 0.0,
             tint: [0.0; 4],
             saturation: 1.0,
             quality: BLUR_QUALITY_AUTO,
